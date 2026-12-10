@@ -31753,6 +31753,7 @@
     "homeChat": "主对话",
     "untitledChat": "新对话",
     "botHomeSummary": "Bot 主对话",
-    "searchAllInPalette": "在快速跳转中搜全部历史对话…"
+    "searchAllInPalette": "在全局快速跳转中查找更多（{{shortcut}}）…",
+    "searchAllInPaletteNoShortcut": "在全局快速跳转中查找更多…"
   }
 }

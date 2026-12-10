@@ -34020,6 +34020,7 @@
     "homeChat": "Home chat",
     "untitledChat": "New chat",
     "botHomeSummary": "Bot home conversation",
-    "searchAllInPalette": "Search all chats & history in Quick Jump…"
+    "searchAllInPalette": "Open Orca quick jump for more ({{shortcut}})…",
+    "searchAllInPaletteNoShortcut": "Open Orca quick jump for more…"
   }
 }

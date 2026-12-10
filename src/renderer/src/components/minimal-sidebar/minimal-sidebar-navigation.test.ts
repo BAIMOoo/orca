@@ -49,7 +49,7 @@ vi.mock('@/lib/workspace/activation/sidebar-worktree-activation', () => ({
 }))
 
 import { openMinimalSidebarTarget } from './minimal-sidebar-navigation'
-import { buildHostScopedBotPreviewFacts } from './minimal-sidebar-bot-summaries'
+import { buildBotSummaries, buildHostScopedBotPreviewFacts } from './minimal-sidebar-bot-summaries'
 import {
   buildDeviceDescriptors,
   buildMinimalSidebarRepoIndex,
@@ -98,8 +98,9 @@ describe('minimal-sidebar review regressions (B4-B12)', () => {
     vi.clearAllMocks()
   })
 
-  it('admits remote Bot Home before opening closed or automation chats (B4)', () => {
+  it('admits target Bot Home before opening closed or run chats on both remote and local hosts (B4)', () => {
     const remoteBot = makeBot('cto', 'runtime:mac-mini', 'fw-shared')
+    const localBot = makeBot('cto', 'local', 'fw-shared')
     const closedChat: BotChatTreeChat = {
       chatId: 'c-old',
       title: 'Archived topic',
@@ -114,23 +115,37 @@ describe('minimal-sidebar review regressions (B4-B12)', () => {
       finishedTotal: 0,
       failedTotal: 0
     }
-    const callOrder: string[] = []
-    openBotFromSidebarSpy.mockImplementationOnce((_bot, onOpened) => {
-      callOrder.push('admit-home')
-      onOpened()
-      return true
-    })
-    openWorkspaceChatRowSpy.mockImplementationOnce(() => {
-      callOrder.push('open-chat-row')
-    })
+    const runChat: BotChatTreeChat = {
+      ...closedChat,
+      chatId: 'c-run',
+      closed: false,
+      origin: 'automation',
+      run: { automationId: 'auto-1', runId: 'run-1' }
+    }
 
-    openMinimalSidebarTarget({ kind: 'chat', bot: remoteBot, chat: closedChat }, () => {
-      callOrder.push('after-open')
-    })
+    for (const [bot, chat] of [
+      [remoteBot, closedChat],
+      [localBot, closedChat],
+      [localBot, runChat]
+    ] as const) {
+      const callOrder: string[] = []
+      openBotFromSidebarSpy.mockImplementationOnce((_bot, onOpened) => {
+        callOrder.push('admit-home')
+        onOpened()
+        return true
+      })
+      openWorkspaceChatRowSpy.mockImplementationOnce(() => {
+        callOrder.push('open-chat-row')
+      })
 
-    expect(callOrder).toEqual(['admit-home', 'open-chat-row', 'after-open'])
-    expect(openBotFromSidebarSpy).toHaveBeenCalledWith(remoteBot, expect.any(Function))
-    expect(openWorkspaceChatRowSpy).toHaveBeenCalledWith(remoteBot, closedChat)
+      openMinimalSidebarTarget({ kind: 'chat', bot, chat }, () => {
+        callOrder.push('after-open')
+      })
+
+      expect(callOrder).toEqual(['admit-home', 'open-chat-row', 'after-open'])
+      expect(openBotFromSidebarSpy).toHaveBeenLastCalledWith(bot, expect.any(Function))
+      expect(openWorkspaceChatRowSpy).toHaveBeenLastCalledWith(bot, chat)
+    }
   })
 
   it('picks the highest-priority pending agent pane and opens it via activateWorktreeAgentPane (B7)', () => {
@@ -182,12 +197,20 @@ describe('minimal-sidebar review regressions (B4-B12)', () => {
     expect(onAfterOpen).toHaveBeenCalledTimes(1)
   })
 
-  it('resolves legacy SSH worktrees via repo.connectionId and isolates same-ID repos across hosts (B5 + B12)', () => {
+  it('resolves legacy SSH worktrees, paired-HUB nested SSH repos, and isolates same-ID repos across hosts (B5 + B12)', () => {
     // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: minimal Repo fixtures for cross-host repo index.
     const repos = [
       { id: 'repo-ssh', displayName: 'Prod API', connectionId: 'prod-box' },
       { id: 'repo-twin', displayName: 'Local Orca', executionHostId: 'local' },
-      { id: 'repo-twin', displayName: 'Remote Orca', executionHostId: 'runtime:mac-mini' }
+      { id: 'repo-twin', displayName: 'Remote Orca', executionHostId: 'runtime:mac-mini' },
+      { id: 'repo-hub', displayName: 'Hub Local', executionHostId: 'runtime:hub-1' },
+      {
+        id: 'repo-hub',
+        displayName: 'Hub Nested SSH',
+        executionHostId: 'runtime:hub-1',
+        connectionId: 'ssh-node-a'
+      },
+      { id: 'repo-hub-only', displayName: 'Hub Runtime Repo', executionHostId: 'runtime:hub-2' }
     ] as unknown as Repo[]
 
     const repoIndex = buildMinimalSidebarRepoIndex(repos)
@@ -205,6 +228,28 @@ describe('minimal-sidebar review regressions (B4-B12)', () => {
         repoIndex
       )?.displayName
     ).toBe('Remote Orca')
+    // B12: paired HUB SSH worktrees keep ssh:* hostId while repo records live under runtime:<hub>.
+    expect(
+      lookupWorktreeRepo(
+        { hostId: 'ssh:ssh-node-a', repoId: 'repo-hub', runtimeOwnerEnvironmentId: 'hub-1' },
+        'ssh:ssh-node-a',
+        repoIndex
+      )?.displayName
+    ).toBe('Hub Nested SSH')
+    expect(
+      lookupWorktreeRepo(
+        { hostId: 'ssh:ssh-node-b', repoId: 'repo-hub-only', runtimeOwnerEnvironmentId: 'hub-2' },
+        'ssh:ssh-node-b',
+        repoIndex
+      )?.displayName
+    ).toBe('Hub Runtime Repo')
+    expect(
+      lookupWorktreeRepo(
+        { hostId: 'ssh:ssh-node-b', repoId: 'repo-hub-only', runtimeOwnerEnvironmentId: 'hub-1' },
+        'ssh:ssh-node-b',
+        repoIndex
+      )
+    ).toBeUndefined()
   })
 
   it('isolates child lineage and bot home statuses across hosts sharing identical IDs (B6)', () => {
@@ -262,6 +307,36 @@ describe('minimal-sidebar review regressions (B4-B12)', () => {
 
     expect(previews.get(botRefKey(localBot))?.status).toBe('inactive')
     expect(previews.get(botRefKey(remoteBot))?.status).toBe('permission')
+
+    // N3: child worker permission rolls into fallbackStatus (for Bots group dot) without polluting homeStatus.
+    // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: minimal worker worktree fixture.
+    const workerWt = { id: 'repo::worker-1', repoId: 'r1', hostId: 'local' } as unknown as Worktree
+    const workerPreviews = buildHostScopedBotPreviewFacts({
+      pairs: [{ bot: localBot, home: makeFolder('fw-shared', false) }],
+      statusWorkersByHome: [[workerWt]],
+      statusByWorktreeIdentity: new Map([
+        [composeWorktreeHostIdentity('local', 'folder:fw-shared'), 'inactive'],
+        [composeWorktreeHostIdentity('local', 'repo::worker-1'), 'permission']
+      ]),
+      repoIndex
+    })
+    const [summary] = buildBotSummaries({
+      orderedBots: [localBot],
+      botMetaSnapshot: '0:0:0',
+      previewByBotKey: workerPreviews,
+      activeSelection: {
+        activeWorktreeId: null,
+        activeWorkspaceExecutionHostId: null,
+        activeSessionId: null,
+        activeSessionWorkspaceId: null,
+        activeSessionHostId: null
+      },
+      hostLabels: new Map(),
+      localDeviceLabel: 'Local',
+      offlineHostIds: new Set()
+    })
+    expect(summary?.fallbackStatus).toBe('needs_you')
+    expect(summary?.homeStatus).toBe('idle')
   })
 
   it('lists configured direct SSH targets with zero worktrees and tracks live SSH connection status (B8)', () => {
@@ -303,29 +378,45 @@ describe('minimal-sidebar review regressions (B4-B12)', () => {
     ])
   })
 
-  it('meets WCAG 1.4.3 AA (>= 4.5:1) contrast for light and dark muted/faint tokens (B10)', () => {
+  it('meets WCAG 1.4.3 AA (>= 4.5:1) contrast for light/dark muted, faint, and offline device pills without low opacity (B10)', () => {
     const css = readFileSync(resolve(__dirname, 'minimal-sidebar.css'), 'utf8')
     const [lightBlock, darkBlock] = css.split('.dark .orca-ms-root')
     if (!lightBlock || !darkBlock) {
       throw new Error('Expected light and dark token blocks in minimal-sidebar.css')
     }
 
+    const offlinePillRule = /\.orca-ms-dev-pill\.is-offline\s*\{([^}]*)\}/.exec(css)?.[1]
+    expect(offlinePillRule).toBeDefined()
+    expect(offlinePillRule).not.toContain('opacity')
+    expect(offlinePillRule).toContain('--ms-offline')
+
+    const offlineDotRule = /\.orca-ms-dev-dot\.is-off\s*\{([^}]*)\}/.exec(css)?.[1]
+    expect(offlineDotRule).toContain('background: transparent')
+    expect(offlineDotRule).toContain('border:')
+
     const lightSidebar = extractCssVar(lightBlock, '--ms-sidebar')
     const lightCanvas = extractCssVar(lightBlock, '--ms-canvas')
     const lightFaint = extractCssVar(lightBlock, '--ms-faint')
     const lightMuted = extractCssVar(lightBlock, '--ms-muted')
+    const lightOffline = extractCssVar(lightBlock, '--ms-offline')
     expect(contrastRatio(lightFaint, lightSidebar)).toBeGreaterThanOrEqual(4.5)
     expect(contrastRatio(lightFaint, lightCanvas)).toBeGreaterThanOrEqual(4.5)
     expect(contrastRatio(lightMuted, lightSidebar)).toBeGreaterThanOrEqual(4.5)
+    expect(contrastRatio(lightOffline, lightSidebar)).toBeGreaterThanOrEqual(4.5)
+    expect(contrastRatio(lightOffline, lightCanvas)).toBeGreaterThanOrEqual(4.5)
 
     const darkSidebar = extractCssVar(darkBlock, '--ms-sidebar')
     const darkCanvas = extractCssVar(darkBlock, '--ms-canvas')
     const darkSelected = extractCssVar(darkBlock, '--ms-selected-bg')
     const darkFaint = extractCssVar(darkBlock, '--ms-faint')
     const darkMuted = extractCssVar(darkBlock, '--ms-muted')
+    const darkOffline = extractCssVar(darkBlock, '--ms-offline')
     expect(contrastRatio(darkFaint, darkSidebar)).toBeGreaterThanOrEqual(4.5)
     expect(contrastRatio(darkFaint, darkCanvas)).toBeGreaterThanOrEqual(4.5)
     expect(contrastRatio(darkFaint, darkSelected)).toBeGreaterThanOrEqual(4.5)
     expect(contrastRatio(darkMuted, darkSelected)).toBeGreaterThanOrEqual(4.5)
+    expect(contrastRatio(darkOffline, darkSidebar)).toBeGreaterThanOrEqual(4.5)
+    expect(contrastRatio(darkOffline, darkCanvas)).toBeGreaterThanOrEqual(4.5)
+    expect(contrastRatio(darkOffline, darkSelected)).toBeGreaterThanOrEqual(4.5)
   })
 })

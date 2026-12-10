@@ -48,6 +48,7 @@ function makeSummary(
     sidebarIndex: 0,
     listedNeedsOwner,
     fallbackStatus: 'idle',
+    homeStatus: 'idle',
     fallbackUnread: false,
     active: false
   }
@@ -159,5 +160,86 @@ describe('MinimalSidebarBotSubscriptions (Invariant 2 + B1/B2)', () => {
 
     expect(useBotItemsSpy).toHaveBeenCalledTimes(1)
     expect(useBotOwnChatTreeSpy).toHaveBeenCalledTimes(1)
+  })
+
+  it('tracks live chat/item subscriptions and strips stale live/unread flags on fold (N1)', () => {
+    const bot = makeSummary('bot-live', 'local', 0)
+    const activeChat: BotChatTreeChat = {
+      chatId: 'topic-urgent',
+      title: 'Deploy approval',
+      origin: 'side',
+      live: 'needs-you',
+      lastActiveAt: 1_500,
+      unread: true,
+      unseen: true,
+      closed: false,
+      running: [{ key: 'w1', title: 'Worker', state: 'needs-you', startedAt: 1_400 }],
+      runningTotal: 1,
+      finished: [],
+      finishedTotal: 0,
+      failedTotal: 1
+    }
+    useBotOwnChatTreeSpy.mockReturnValue({ state: 'ready', chats: [activeChat] })
+
+    const cache = createMinimalSidebarLiveBotCache()
+    const { rerender } = render(
+      <MinimalSidebarBotSubscriptions
+        bots={[bot]}
+        subscribedBotKeys={new Set([bot.botKey])}
+        cache={cache}
+      />
+    )
+
+    expect(cache.getSnapshot().liveChatBotKeys.has(bot.botKey)).toBe(true)
+    expect(cache.getSnapshot().chatsByBotKey.get(bot.botKey)?.[0]?.live).toBe('needs-you')
+
+    // Folding unmounts BotChatsSubscriber: live flag clears and cached entry becomes silent history.
+    rerender(
+      <MinimalSidebarBotSubscriptions bots={[bot]} subscribedBotKeys={new Set()} cache={cache} />
+    )
+
+    expect(cache.getSnapshot().liveChatBotKeys.has(bot.botKey)).toBe(false)
+    expect(cache.getSnapshot().chatsByBotKey.get(bot.botKey)).toEqual([
+      {
+        ...activeChat,
+        live: 'idle',
+        unread: false,
+        unseen: false,
+        running: [],
+        runningTotal: 0,
+        failedTotal: 0
+      }
+    ])
+
+    // Re-expanding while loading keeps liveChatBotKeys false until fresh ready data lands.
+    useBotOwnChatTreeSpy.mockReturnValue({ state: 'loading', chats: [] })
+    rerender(
+      <MinimalSidebarBotSubscriptions
+        bots={[bot]}
+        subscribedBotKeys={new Set([bot.botKey])}
+        cache={cache}
+      />
+    )
+    expect(cache.getSnapshot().liveChatBotKeys.has(bot.botKey)).toBe(false)
+
+    const refreshedChat: BotChatTreeChat = {
+      ...activeChat,
+      live: 'idle',
+      unread: false,
+      unseen: false,
+      running: [],
+      runningTotal: 0,
+      failedTotal: 0
+    }
+    useBotOwnChatTreeSpy.mockReturnValue({ state: 'ready', chats: [refreshedChat] })
+    rerender(
+      <MinimalSidebarBotSubscriptions
+        bots={[bot]}
+        subscribedBotKeys={new Set([bot.botKey])}
+        cache={cache}
+      />
+    )
+    expect(cache.getSnapshot().liveChatBotKeys.has(bot.botKey)).toBe(true)
+    expect(cache.getSnapshot().chatsByBotKey.get(bot.botKey)).toEqual([refreshedChat])
   })
 })

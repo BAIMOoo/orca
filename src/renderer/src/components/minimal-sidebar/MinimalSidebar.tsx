@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useAppStore } from '@/store/index'
 import { useTranslate } from '@/i18n/use-translate'
+import { useOptionalShortcutLabel } from '@/lib/keyboard/useShortcutLabel'
 import { selectWorkspaceListOpen } from '@/components/app-rail/app-rail-layout'
 import { listHiddenByRailPage } from '@/components/app-rail/app-rail-navigation'
 import {
@@ -73,6 +74,7 @@ export default function MinimalSidebar({
   onOpenTarget: () => void
 }): React.JSX.Element {
   const t = useTranslate()
+  const paletteShortcut = useOptionalShortcutLabel('worktree.palette')
   const openModal = useAppStore((s) => s.openModal)
   const workspaceListOpen = useAppStore(selectWorkspaceListOpen)
   const prefs = useMinimalSidebarPrefs()
@@ -326,7 +328,13 @@ export default function MinimalSidebar({
         )}
         {hasSearchQuery ? (
           <button type="button" className="orca-ms-palette-hint" onClick={handleOpenPalette}>
-            {t('minimalSidebar.searchAllInPalette', 'Search all chats & history in Quick Jump…')}
+            {paletteShortcut
+              ? t(
+                  'minimalSidebar.searchAllInPalette',
+                  'Open Orca quick jump for more ({{shortcut}})…',
+                  { shortcut: paletteShortcut }
+                )
+              : t('minimalSidebar.searchAllInPaletteNoShortcut', 'Open Orca quick jump for more…')}
           </button>
         ) : null}
       </div>

@@ -97,6 +97,7 @@ export type MinimalSidebarBotSummary = {
   readonly sidebarIndex: number
   readonly listedNeedsOwner: number
   readonly fallbackStatus: MinimalSidebarStatus
+  readonly homeStatus: MinimalSidebarStatus
   readonly fallbackUnread: boolean
   readonly active: boolean
 }

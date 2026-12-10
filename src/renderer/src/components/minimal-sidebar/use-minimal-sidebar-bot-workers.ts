@@ -16,6 +16,7 @@ import {
 } from '@/lib/bot-items-seen'
 import { isBotHostDown } from '@/lib/bot-host-views'
 import { useBotsStatusWorkers } from '@/lib/bot-own-work'
+import { recomputeOn } from '@/lib/recompute-on'
 import { botItemsLastRead } from '@/components/bots/items/use-bot-items'
 import {
   selectBotStoreInstallationId,
@@ -118,10 +119,14 @@ export function useMinimalSidebarBotWorkers(
     return merged
   }, [liveItemsByBotKey, orderedBots])
 
-  const botSeenCursorByBotKey = useMemo(() => {
-    void botItemsSeenVersion
-    return new Map(orderedBots.map((bot) => [botRefKey(bot), readBotItemsSeen(bot)]))
-  }, [orderedBots, botItemsSeenVersion])
+  const botSeenCursorByBotKey = useMemo(
+    () =>
+      recomputeOn(
+        [botItemsSeenVersion],
+        () => new Map(orderedBots.map((bot) => [botRefKey(bot), readBotItemsSeen(bot)]))
+      ),
+    [orderedBots, botItemsSeenVersion]
+  )
 
   return {
     homeByBotKey: botWithHome.homeByBotKey,

@@ -48,6 +48,7 @@ function makeBotSummary(
   bot: Bot,
   overrides: Partial<MinimalSidebarBotSummary> = {}
 ): MinimalSidebarBotSummary {
+  const fallbackStatus = overrides.fallbackStatus ?? 'idle'
   return {
     botKey: botRefKey(bot),
     bot,
@@ -57,7 +58,8 @@ function makeBotSummary(
     offline: false,
     sidebarIndex: 0,
     listedNeedsOwner: 0,
-    fallbackStatus: 'idle',
+    fallbackStatus,
+    homeStatus: overrides.homeStatus ?? fallbackStatus,
     fallbackUnread: false,
     active: false,
     ...overrides
@@ -590,9 +592,11 @@ describe('minimal-sidebar-model', () => {
       bots: [summary],
       homeByBotKey: new Map([[summary.botKey, home]]),
       itemsByBotKey: new Map([[summary.botKey, { items, seenEventId: 'e10' }]]),
+      liveItemBotKeys: new Set([summary.botKey]),
       botSeenCursorByBotKey: new Map([[summary.botKey, 10]]),
       botItemActivityMarks: {},
       chatsByBotKey: new Map([[summary.botKey, chats]]),
+      liveChatBotKeys: new Set([summary.botKey]),
       worktrees,
       botByWorktreeIdentity: new Map([
         [getWorktreeHostIdentity({ id: 'repo::wt-live', hostId: 'local' }), summary]

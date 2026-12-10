@@ -4,7 +4,6 @@ import { openBotItem } from '@/components/bots/items/bot-item-open'
 import { openBotSession, openWorkspaceChatRow } from '@/components/bots/bot-session-open'
 import { activateWorktreeAgentPane } from '@/components/sidebar/workspace-card/activity/use-worktree-agent-activation'
 import { activateWorktreeFromSidebar } from '@/lib/workspace/activation/sidebar-worktree-activation'
-import { LOCAL_EXECUTION_HOST_ID } from '../../../../shared/execution-host/execution-host'
 import type { MinimalSidebarTarget } from './minimal-sidebar-types'
 
 export function openMinimalSidebarTarget(
@@ -21,15 +20,14 @@ export function openMinimalSidebarTarget(
     }
     case 'chat': {
       if (target.chat.closed || target.chat.run) {
-        if (target.bot.hostId !== LOCAL_EXECUTION_HOST_ID) {
-          openBotFromSidebar(target.bot, () => {
-            openWorkspaceChatRow(target.bot, target.chat)
-            onAfterOpen()
-          })
-          return
-        }
-        openWorkspaceChatRow(target.bot, target.chat)
-      } else if (target.chat.origin === 'home') {
+        // Admit target Bot Home on every host (local or remote) so history/run lookup targets the right host.
+        openBotFromSidebar(target.bot, () => {
+          openWorkspaceChatRow(target.bot, target.chat)
+          onAfterOpen()
+        })
+        return
+      }
+      if (target.chat.origin === 'home') {
         void openBotHomeTab(target.bot)
       } else {
         openBotSession(target.bot, target.chat.chatId)

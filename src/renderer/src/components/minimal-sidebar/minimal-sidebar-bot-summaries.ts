@@ -24,13 +24,17 @@ import { mapWorktreeStatusToMinimal, maxMinimalStatus } from './minimal-sidebar-
 import type { MinimalSidebarActiveSelection } from './minimal-sidebar-rows'
 import type { MinimalSidebarBotSummary } from './minimal-sidebar-types'
 
+export type MinimalSidebarBotPreviewFacts = BotPreviewFacts & {
+  readonly ownStatus: WorktreeStatus
+}
+
 export function buildHostScopedBotPreviewFacts(input: {
   readonly pairs: readonly { readonly bot: Bot; readonly home: FolderWorkspace }[]
   readonly statusWorkersByHome: readonly (readonly Worktree[])[]
   readonly statusByWorktreeIdentity: ReadonlyMap<string, WorktreeStatus>
   readonly repoIndex: MinimalSidebarRepoIndex
-}): ReadonlyMap<string, BotPreviewFacts> {
-  const map = new Map<string, BotPreviewFacts>()
+}): ReadonlyMap<string, MinimalSidebarBotPreviewFacts> {
+  const map = new Map<string, MinimalSidebarBotPreviewFacts>()
   input.pairs.forEach(({ bot, home }, index) => {
     const homeIdentity = composeWorktreeHostIdentity(bot.hostId, folderWorkspaceKey(home.id))
     const own = input.statusByWorktreeIdentity.get(homeIdentity) ?? 'inactive'
@@ -42,15 +46,15 @@ export function buildHostScopedBotPreviewFacts(input: {
         'inactive'
       )
     })
-    map.set(
-      botRefKey(bot),
-      botPreviewFacts({
+    map.set(botRefKey(bot), {
+      ...botPreviewFacts({
         own,
         workspaces: workerStatuses,
         homeUnread: home.isUnread,
         paused: bot.paused
-      })
-    )
+      }),
+      ownStatus: own
+    })
   })
   return map
 }
@@ -58,7 +62,7 @@ export function buildHostScopedBotPreviewFacts(input: {
 export function buildBotSummaries(input: {
   readonly orderedBots: readonly Bot[]
   readonly botMetaSnapshot: string
-  readonly previewByBotKey: ReadonlyMap<string, BotPreviewFacts>
+  readonly previewByBotKey: ReadonlyMap<string, MinimalSidebarBotPreviewFacts>
   readonly activeSelection: MinimalSidebarActiveSelection
   readonly hostLabels: ReadonlyMap<ExecutionHostId, string>
   readonly localDeviceLabel: string
@@ -71,6 +75,10 @@ export function buildBotSummaries(input: {
     const fact = input.previewByBotKey.get(botKey)
     const baseStatus = fact ? mapWorktreeStatusToMinimal(fact.status, fact.unread) : 'idle'
     const fallbackStatus = askFlag === '1' ? maxMinimalStatus(baseStatus, 'needs_you') : baseStatus
+    // Keep Bot Home row scoped to the bot's own Home session so child worker prompts are not double-counted.
+    const ownBaseStatus = fact ? mapWorktreeStatusToMinimal(fact.ownStatus, fact.unread) : 'idle'
+    const homeStatus =
+      askFlag === '1' ? maxMinimalStatus(ownBaseStatus, 'needs_you') : ownBaseStatus
     return {
       botKey,
       bot,
@@ -81,6 +89,7 @@ export function buildBotSummaries(input: {
       sidebarIndex: index,
       listedNeedsOwner: Number.parseInt(needsRaw, 10) || 0,
       fallbackStatus,
+      homeStatus,
       fallbackUnread: fact?.unread ?? false,
       active:
         input.activeSelection.activeWorktreeId === folderWorkspaceKey(bot.folderWorkspaceId) &&

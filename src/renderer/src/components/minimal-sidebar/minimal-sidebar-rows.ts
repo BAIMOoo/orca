@@ -32,7 +32,10 @@ import {
   resolveWorktreeHostId,
   type MinimalSidebarRepoIndex
 } from './minimal-sidebar-devices'
-import type { MinimalSidebarBotItemsEntry } from './MinimalSidebarBotSubscriptions'
+import {
+  stripLiveBotChatState,
+  type MinimalSidebarBotItemsEntry
+} from './MinimalSidebarBotSubscriptions'
 import type {
   MinimalSidebarAgentPaneRef,
   MinimalSidebarBotSummary,
@@ -61,9 +64,11 @@ export function assembleMinimalSidebarRows(input: {
   readonly bots: readonly MinimalSidebarBotSummary[]
   readonly homeByBotKey: ReadonlyMap<string, FolderWorkspace>
   readonly itemsByBotKey: ReadonlyMap<string, MinimalSidebarBotItemsEntry>
+  readonly liveItemBotKeys: ReadonlySet<string>
   readonly botSeenCursorByBotKey: ReadonlyMap<string, number>
   readonly botItemActivityMarks: BotItemActivityMarks
   readonly chatsByBotKey: ReadonlyMap<string, readonly BotChatTreeChat[]>
+  readonly liveChatBotKeys: ReadonlySet<string>
   readonly worktrees: readonly Worktree[]
   readonly botByWorktreeIdentity: ReadonlyMap<string, MinimalSidebarBotSummary>
   readonly childWorktreeIdentities: ReadonlySet<string>
@@ -88,6 +93,7 @@ export function assembleMinimalSidebarRows(input: {
         ) ?? home.lastActivityAt)
       : (bot.createdAt ?? 0)
 
+    const isItemsLiveSubscribed = input.liveItemBotKeys.has(botKey)
     let hasLoadedNeedsYou = false
     const itemEntry = input.itemsByBotKey.get(botKey)
     const botSeenCursor = input.botSeenCursorByBotKey.get(botKey)
@@ -104,7 +110,10 @@ export function assembleMinimalSidebarRows(input: {
         botSeenCursor,
         mark
       })
-      const status = mapBotItemToMinimalStatus(item, itemUnread)
+      let status = mapBotItemToMinimalStatus(item, itemUnread)
+      if (!isItemsLiveSubscribed && (status === 'needs_you' || status === 'working')) {
+        status = 'idle'
+      }
       if (item.status === 'done' && status === 'idle') {
         continue
       }
@@ -138,15 +147,58 @@ export function assembleMinimalSidebarRows(input: {
       })
     }
 
+    const liveHomeStatus: MinimalSidebarStatus =
+      botSummary.listedNeedsOwner > 0 && !hasLoadedNeedsYou
+        ? maxMinimalStatus(botSummary.homeStatus, 'needs_you')
+        : botSummary.homeStatus
+    const liveHomeUnread =
+      botSummary.fallbackUnread || liveHomeStatus === 'needs_you' || liveHomeStatus === 'failed'
+    const isChatTreeLiveSubscribed = input.liveChatBotKeys.has(botKey)
     const loadedChats = input.chatsByBotKey.get(botKey)
+    const buildBotHomeRow = (): MinimalSidebarRow => ({
+      id: `bot-home:${botKey}`,
+      kind: 'bot_home',
+      isTemporaryWorktree: false,
+      origin: 'home',
+      botKey,
+      botName: bot.name,
+      hostId,
+      hostLabel,
+      title: `${bot.name} · ${input.labels.homeChat}`,
+      summary: home?.comment.trim() || input.labels.botHomeSummary,
+      status: liveHomeStatus,
+      unread: liveHomeUnread,
+      lastActivityAt: homeActivityAt,
+      repoName: '',
+      branch: '',
+      path: homePath,
+      selected: isBotHomeSelected(bot, input.active),
+      target: { kind: 'bot_home', bot }
+    })
+
     if (loadedChats && loadedChats.length > 0) {
-      for (const chat of loadedChats) {
+      const foldedHomeChat = isChatTreeLiveSubscribed
+        ? undefined
+        : loadedChats.find((chat) => chat.origin === 'home' && !chat.closed)
+      for (const rawChat of loadedChats) {
+        const chat = isChatTreeLiveSubscribed ? rawChat : stripLiveBotChatState(rawChat)
+        const isFoldedHomeChat = !isChatTreeLiveSubscribed && rawChat === foldedHomeChat
         const title =
           chat.title.trim() ||
           (chat.origin === 'home'
             ? `${bot.name} · ${input.labels.homeChat}`
             : input.labels.untitledChat)
         const contextLabel = chat.originLabel?.trim() || undefined
+        const status: MinimalSidebarStatus = isChatTreeLiveSubscribed
+          ? mapBotChatToMinimalStatus(chat)
+          : isFoldedHomeChat
+            ? liveHomeStatus
+            : 'idle'
+        const unread = isChatTreeLiveSubscribed
+          ? chat.unread || Boolean(chat.unseen)
+          : isFoldedHomeChat
+            ? liveHomeUnread
+            : false
         rows.push({
           id: `chat:${botKey}:${chat.chatId}`,
           kind: 'chat',
@@ -159,9 +211,11 @@ export function assembleMinimalSidebarRows(input: {
           hostLabel,
           title,
           summary: chat.preview?.trim() || chat.originLabel || '',
-          status: mapBotChatToMinimalStatus(chat),
-          unread: chat.unread || Boolean(chat.unseen),
-          lastActivityAt: chat.lastActiveAt || homeActivityAt,
+          status,
+          unread,
+          lastActivityAt: isFoldedHomeChat
+            ? Math.max(chat.lastActiveAt || 0, homeActivityAt)
+            : chat.lastActiveAt || homeActivityAt,
           repoName: '',
           branch: '',
           path: homePath,
@@ -169,31 +223,11 @@ export function assembleMinimalSidebarRows(input: {
           target: { kind: 'chat', bot, chat }
         })
       }
+      if (!isChatTreeLiveSubscribed && !foldedHomeChat) {
+        rows.push(buildBotHomeRow())
+      }
     } else {
-      const status: MinimalSidebarStatus =
-        botSummary.listedNeedsOwner > 0 && !hasLoadedNeedsYou
-          ? maxMinimalStatus(botSummary.fallbackStatus, 'needs_you')
-          : botSummary.fallbackStatus
-      rows.push({
-        id: `bot-home:${botKey}`,
-        kind: 'bot_home',
-        isTemporaryWorktree: false,
-        origin: 'home',
-        botKey,
-        botName: bot.name,
-        hostId,
-        hostLabel,
-        title: `${bot.name} · ${input.labels.homeChat}`,
-        summary: home?.comment.trim() || input.labels.botHomeSummary,
-        status,
-        unread: botSummary.fallbackUnread || status === 'needs_you' || status === 'failed',
-        lastActivityAt: homeActivityAt,
-        repoName: '',
-        branch: '',
-        path: homePath,
-        selected: isBotHomeSelected(bot, input.active),
-        target: { kind: 'bot_home', bot }
-      })
+      rows.push(buildBotHomeRow())
     }
   }
 
@@ -214,17 +248,27 @@ export function assembleMinimalSidebarRows(input: {
     )
     const repo = lookupWorktreeRepo(worktree, hostId, input.repoIndex)
     const agentPane = input.pendingAgentPaneByWorktreeIdentity.get(identity)
+    const activeWorkspace = {
+      worktreeId: input.active.activeWorktreeId,
+      hostId: input.active.activeWorkspaceExecutionHostId
+    }
     const selected =
       isActiveSidebarWorkspace(
-        { id: worktree.id, hostId },
         {
-          worktreeId: input.active.activeWorktreeId,
-          hostId: input.active.activeWorkspaceExecutionHostId
-        }
+          id: worktree.id,
+          hostId,
+          runtimeOwnerEnvironmentId: worktree.runtimeOwnerEnvironmentId
+        },
+        activeWorkspace
       ) ||
-      (input.active.activeWorktreeId === workspaceKeyOfRow(worktree.id) &&
-        (input.active.activeWorkspaceExecutionHostId === null ||
-          input.active.activeWorkspaceExecutionHostId === hostId))
+      isActiveSidebarWorkspace(
+        {
+          id: workspaceKeyOfRow(worktree.id),
+          hostId,
+          runtimeOwnerEnvironmentId: worktree.runtimeOwnerEnvironmentId
+        },
+        activeWorkspace
+      )
     rows.push({
       id: `wt:${identity}`,
       kind: 'worktree',

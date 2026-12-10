@@ -10,9 +10,10 @@
   --ms-border-soft: rgba(15, 23, 42, 0.075);
   --ms-ink: #111827;
   --ms-ink-2: #4b5563;
-  /* WCAG AA >= 4.5:1 on #f3f4f6 (6.87:1 / 6.34:1) and #ffffff (7.56:1 / 6.97:1) */
+  /* WCAG AA >= 4.5:1 on #f3f4f6 (6.87:1 / 6.34:1 / 5.34:1) and #ffffff (7.56:1 / 6.97:1 / 5.88:1) */
   --ms-muted: #4b5563;
   --ms-faint: #525a66;
+  --ms-offline: #5d6572;
   --ms-idle-ring: #cbd5e1;
   --ms-scroll-thumb: rgba(15, 23, 42, 0.14);
 
@@ -65,9 +66,10 @@
   --ms-border-soft: rgba(243, 244, 246, 0.08);
   --ms-ink: #ebedf0;
   --ms-ink-2: #b4bcc8;
-  /* WCAG AA >= 4.5:1 on #1c1f25 (7.88:1 / 7.20:1), #252830 (7.12:1 / 6.43:1), #2a2e38 (6.56:1 / 5.92:1) */
+  /* WCAG AA >= 4.5:1 on #1c1f25 (7.88:1 / 7.20:1 / 5.60:1), #252830 (7.12:1 / 6.43:1 / 5.01:1), #2a2e38 (6.56:1 / 5.92:1 / 4.61:1) */
   --ms-muted: #aeb6c2;
   --ms-faint: #a3acb9;
+  --ms-offline: #8e97a6;
   --ms-idle-ring: #4b5463;
   --ms-scroll-thumb: rgba(243, 244, 246, 0.16);
 
@@ -220,6 +222,10 @@
   flex: 0 0 auto;
 }
 
+.orca-ms-dev-pill.is-offline {
+  color: var(--ms-offline);
+}
+
 .orca-ms-dev-pill:hover {
   background: var(--ms-hover);
   color: var(--ms-ink);
@@ -231,10 +237,6 @@
   color: var(--ms-ink);
   box-shadow: 0 1px 1.5px rgba(15, 23, 42, 0.045);
   font-weight: 600;
-}
-
-.orca-ms-dev-pill.is-offline {
-  opacity: 0.56;
 }
 
 .orca-ms-dev-dot {
