@@ -27,6 +27,7 @@ import {
   unregisterTitlebarSidebarToggle
 } from './titlebar-sidebar-toggle-ref'
 import { useLatchedOpen } from '../root-surfaces/use-latched-open'
+import { MinimalSidebarTitlebarToggle } from '@/components/minimal-sidebar/MinimalSidebarTitlebarToggle'
 
 type TitlebarControlRole = 'menu' | 'toggle' | 'back' | 'forward'
 type TitlebarControls = Record<TitlebarControlRole, HTMLButtonElement | null>
@@ -214,6 +215,15 @@ export function TitlebarLeftControls({ layout }: { layout: AppChromeLayout }): R
               })}
             </TooltipContent>
           </Tooltip>
+        )}
+        {showSidebar && (
+          <MinimalSidebarTitlebarToggle
+            onEnsureSidebarOpen={() => {
+              if (!useAppStore.getState().sidebarOpen && !showWorkspaceListThen(useAppStore)) {
+                toggleSidebar()
+              }
+            }}
+          />
         )}
       </div>
       {/* Show shared workspace/page history wherever its shortcut is available. */}

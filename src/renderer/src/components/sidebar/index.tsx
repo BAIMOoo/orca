@@ -51,6 +51,9 @@ import { useRailPageListFocusRelease } from '@/components/app-rail/rail-page-lis
 import { setWorkspaceListRegionPresent } from '@/components/app-rail/workspace-list-region-presence'
 import { SidebarModalHost } from './SidebarModalHost'
 import { isWorkspaceBoardAvailable } from '../../../../shared/settings/workspace-board-availability'
+import { useMinimalSidebarEnabled } from '@/components/minimal-sidebar/minimal-sidebar-prefs'
+
+const MinimalSidebar = lazyWithRetry(() => import('@/components/minimal-sidebar/MinimalSidebar'))
 
 const SidebarBotsSection = lazyWithRetry(() =>
   import('@/components/bots/SidebarBotsSection').then((module) => ({
@@ -104,6 +107,7 @@ function Sidebar({
   const setSidebarWidth = useAppStore((s) => s.setSidebarWidth)
   const repos = useAppStore((s) => s.repos)
   const botsEnabled = useBotsEnabled()
+  const minimalSidebarEnabled = useMinimalSidebarEnabled()
   const startupWorktreeRefreshCompleted = useAppStore((s) => s.startupWorktreeRefreshCompleted)
   const settings = useAppStore((s) => s.settings)
   const sidebarBody = useAppStore((s) => s.sidebarBody ?? 'workspaces')
@@ -321,7 +325,12 @@ function Sidebar({
           aria-hidden={hiddenByRailPage || undefined}
           {...dropHandlers}
         >
-          {rowsMounted && (
+          {rowsMounted && minimalSidebarEnabled ? (
+            <React.Suspense fallback={null}>
+              <MinimalSidebar onOpenTarget={closeWorkspaceBoard} />
+            </React.Suspense>
+          ) : null}
+          {rowsMounted && !minimalSidebarEnabled && (
             <>
               <DndContext
                 sensors={sidebarSectionDragSensors}

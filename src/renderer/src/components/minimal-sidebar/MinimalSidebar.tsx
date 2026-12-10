@@ -1,0 +1,250 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useAppStore } from '@/store/index'
+import {
+  buildBotViewGroups,
+  buildStatusViewBuckets,
+  filterMinimalSidebarRows,
+  resolveDefaultOpenBotKey,
+  summarizeStatusCounts
+} from './minimal-sidebar-model'
+import { openMinimalSidebarTarget } from './minimal-sidebar-navigation'
+import {
+  selectMinimalSidebarDevice,
+  setMinimalSidebarEnabled,
+  setMinimalSidebarView,
+  toggleMinimalSidebarBotFold,
+  toggleMinimalSidebarOnlyAttention,
+  toggleMinimalSidebarSectionFold,
+  toggleMinimalSidebarTempWorktrees,
+  useMinimalSidebarPrefs
+} from './minimal-sidebar-prefs'
+import {
+  createMinimalSidebarLiveBotCache,
+  MinimalSidebarBotSubscriptions
+} from './MinimalSidebarBotSubscriptions'
+import { MinimalSidebarHeader } from './MinimalSidebarHeader'
+import { MinimalSidebarStatusView } from './MinimalSidebarStatusView'
+import { MinimalSidebarBotsView } from './MinimalSidebarBotsView'
+import { MinimalSidebarFooter } from './MinimalSidebarFooter'
+import { MinimalSidebarHoverPeek } from './MinimalSidebarHoverPeek'
+import { useMinimalSidebarData } from './use-minimal-sidebar-data'
+import { useMinimalSidebarPeek } from './use-minimal-sidebar-peek'
+import type { MinimalSidebarRow } from './minimal-sidebar-types'
+import './minimal-sidebar.css'
+
+function isEditableElement(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) {
+    return false
+  }
+  const tag = target.tagName
+  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable
+}
+
+export default function MinimalSidebar({
+  onOpenTarget
+}: {
+  onOpenTarget: () => void
+}): React.JSX.Element {
+  const openModal = useAppStore((s) => s.openModal)
+  const prefs = useMinimalSidebarPrefs()
+  const [query, setQuery] = useState('')
+  const [liveCache] = useState(createMinimalSidebarLiveBotCache)
+  const rootRef = useRef<HTMLDivElement | null>(null)
+  const searchInputRef = useRef<HTMLInputElement | null>(null)
+  const { peek, hidePeekImmediate, handleHoverStart, handleHoverEnd } =
+    useMinimalSidebarPeek(rootRef)
+
+  const { bots, rows, devices, now } = useMinimalSidebarData(liveCache)
+
+  const effectiveDevice = useMemo(() => {
+    if (prefs.activeDevice === 'all') {
+      return 'all' as const
+    }
+    return devices.some((device) => device.id === prefs.activeDevice) ? prefs.activeDevice : 'all'
+  }, [devices, prefs.activeDevice])
+
+  const scopedAllRows = useMemo(
+    () => (effectiveDevice === 'all' ? rows : rows.filter((row) => row.hostId === effectiveDevice)),
+    [rows, effectiveDevice]
+  )
+  const scopedCounts = useMemo(() => summarizeStatusCounts(scopedAllRows), [scopedAllRows])
+
+  const filteredRows = useMemo(
+    () =>
+      filterMinimalSidebarRows(rows, {
+        activeDevice: effectiveDevice,
+        onlyAttention: prefs.onlyAttention,
+        query
+      }),
+    [rows, effectiveDevice, prefs.onlyAttention, query]
+  )
+
+  const statusBuckets = useMemo(
+    () =>
+      buildStatusViewBuckets(filteredRows, {
+        query,
+        showTempWorktrees: prefs.showTempWorktrees
+      }),
+    [filteredRows, query, prefs.showTempWorktrees]
+  )
+
+  const botView = useMemo(
+    () =>
+      buildBotViewGroups(bots, scopedAllRows, filteredRows, {
+        activeDevice: effectiveDevice,
+        onlyAttention: prefs.onlyAttention,
+        query,
+        showTempWorktrees: prefs.showTempWorktrees
+      }),
+    [
+      bots,
+      scopedAllRows,
+      filteredRows,
+      effectiveDevice,
+      prefs.onlyAttention,
+      query,
+      prefs.showTempWorktrees
+    ]
+  )
+
+  const defaultOpenBotKey = useMemo(
+    () => resolveDefaultOpenBotKey(botView.groups),
+    [botView.groups]
+  )
+
+  const expandedBotKeys = useMemo<ReadonlySet<string>>(() => {
+    const keys = new Set<string>()
+    const autoExpandMatches =
+      prefs.view === 'bots' && (query.trim().length > 0 || prefs.onlyAttention)
+    for (const group of botView.groups) {
+      const botKey = group.bot.botKey
+      const explicitOpen = prefs.folds.hasExplicitBotFolds
+        ? prefs.folds.openBotKeys[botKey] === true
+        : botKey === defaultOpenBotKey
+      if (explicitOpen || (autoExpandMatches && group.rows.length > 0)) {
+        keys.add(botKey)
+      }
+    }
+    return keys
+  }, [botView.groups, prefs.folds, prefs.view, defaultOpenBotKey, query, prefs.onlyAttention])
+
+  const botsInDeviceScopeCount = useMemo(
+    () =>
+      effectiveDevice === 'all'
+        ? bots.length
+        : bots.filter((bot) => bot.hostId === effectiveDevice).length,
+    [bots, effectiveDevice]
+  )
+
+  useEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent): void => {
+      if (
+        event.key === '/' &&
+        !event.metaKey &&
+        !event.ctrlKey &&
+        !event.altKey &&
+        !isEditableElement(event.target)
+      ) {
+        event.preventDefault()
+        searchInputRef.current?.focus()
+        searchInputRef.current?.select()
+      }
+    }
+    window.addEventListener('keydown', handleKeyDown)
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown)
+    }
+  }, [])
+
+  const handleSelectRow = useCallback(
+    (row: MinimalSidebarRow) => {
+      hidePeekImmediate()
+      openMinimalSidebarTarget(row.target, onOpenTarget)
+    },
+    [hidePeekImmediate, onOpenTarget]
+  )
+
+  const handleToggleBot = useCallback(
+    (botKey: string, currentlyOpen: boolean) => {
+      toggleMinimalSidebarBotFold(botKey, currentlyOpen, defaultOpenBotKey)
+    },
+    [defaultOpenBotKey]
+  )
+
+  const handleOpenPalette = useCallback(() => {
+    hidePeekImmediate()
+    openModal('worktree-palette')
+  }, [hidePeekImmediate, openModal])
+
+  return (
+    <div ref={rootRef} className="orca-ms-root" data-minimal-sidebar="">
+      <MinimalSidebarBotSubscriptions
+        bots={bots}
+        expandedBotKeys={expandedBotKeys}
+        cache={liveCache}
+      />
+
+      <MinimalSidebarHeader
+        view={prefs.view}
+        onlyAttention={prefs.onlyAttention}
+        urgentCount={scopedCounts.urgent}
+        botCount={botsInDeviceScopeCount}
+        devices={devices}
+        activeDevice={effectiveDevice}
+        query={query}
+        searchInputRef={searchInputRef}
+        onSelectView={(nextView) => {
+          hidePeekImmediate()
+          setMinimalSidebarView(nextView)
+        }}
+        onToggleOnlyAttention={toggleMinimalSidebarOnlyAttention}
+        onSelectDevice={(device) => {
+          hidePeekImmediate()
+          selectMinimalSidebarDevice(device)
+        }}
+        onQueryChange={setQuery}
+        onOpenPalette={handleOpenPalette}
+      />
+
+      <div className="orca-ms-scroll" onMouseLeave={handleHoverEnd}>
+        {prefs.view === 'status' ? (
+          <MinimalSidebarStatusView
+            buckets={statusBuckets}
+            folds={prefs.folds}
+            onlyAttention={prefs.onlyAttention}
+            query={query}
+            now={now}
+            onToggleSection={toggleMinimalSidebarSectionFold}
+            onSelectRow={handleSelectRow}
+            onHoverStart={handleHoverStart}
+            onHoverEnd={handleHoverEnd}
+          />
+        ) : (
+          <MinimalSidebarBotsView
+            groups={botView.groups}
+            standaloneRows={botView.standaloneRows}
+            expandedBotKeys={expandedBotKeys}
+            query={query}
+            now={now}
+            onToggleBot={handleToggleBot}
+            onSelectRow={handleSelectRow}
+            onHoverStart={handleHoverStart}
+            onHoverEnd={handleHoverEnd}
+          />
+        )}
+      </div>
+
+      <MinimalSidebarFooter
+        counts={scopedCounts}
+        showTempWorktrees={prefs.showTempWorktrees}
+        onToggleTempWorktrees={toggleMinimalSidebarTempWorktrees}
+        onExitToClassic={() => {
+          hidePeekImmediate()
+          setMinimalSidebarEnabled(false)
+        }}
+      />
+
+      <MinimalSidebarHoverPeek peek={peek} />
+    </div>
+  )
+}

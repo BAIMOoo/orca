@@ -1,0 +1,446 @@
+import { describe, expect, it } from 'vitest'
+import { botRefKey } from '@/lib/bot-hosts'
+import type { Bot } from '../../../../shared/bot-types'
+import type { BotChatTreeChat } from '../../../../shared/bots/bot-chat-tree'
+import type { BotItem } from '../../../../shared/bots/bot-items'
+import type { FolderWorkspace } from '../../../../shared/folder-workspaces/folder-workspace-types'
+import type { ExecutionHostId } from '../../../../shared/execution-host/execution-host'
+import { getWorktreeHostIdentity } from '../../../../shared/worktree/host-qualified-identity'
+import type { Worktree } from '../../../../shared/worktree/types'
+import {
+  buildBotViewGroups,
+  buildStatusViewBuckets,
+  filterMinimalSidebarRows,
+  formatCompactRelativeTime,
+  mapBotChatToMinimalStatus,
+  mapBotItemToMinimalStatus,
+  mapWorktreeStatusToMinimal,
+  resolveDefaultOpenBotKey,
+  splitHighlightSegments
+} from './minimal-sidebar-model'
+import { buildDevicePills } from './minimal-sidebar-devices'
+import { assembleMinimalSidebarRows } from './minimal-sidebar-rows'
+import type { MinimalSidebarBotSummary, MinimalSidebarRow } from './minimal-sidebar-types'
+
+function makeBot(id: string, name: string, hostId: ExecutionHostId): Bot {
+  // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: test fixture providing minimal fields read by minimal-sidebar selectors.
+  return {
+    id,
+    name,
+    hostId,
+    folder: id,
+    folderWorkspaceId: `fw-${id}`,
+    agent: 'codex',
+    avatar: null,
+    paused: false,
+    notifications: { needsPermission: true, taskComplete: true, couldNotFinish: true },
+    members: [],
+    slack: null,
+    linear: null,
+    github: null,
+    chatSessionId: null,
+    createdAt: 1_000
+  } as unknown as Bot
+}
+
+function makeBotSummary(
+  bot: Bot,
+  overrides: Partial<MinimalSidebarBotSummary> = {}
+): MinimalSidebarBotSummary {
+  return {
+    botKey: botRefKey(bot),
+    bot,
+    name: bot.name,
+    hostId: bot.hostId,
+    hostLabel: bot.hostId === 'local' ? 'Local' : 'Mac Mini',
+    offline: false,
+    sidebarIndex: 0,
+    listedNeedsOwner: 0,
+    fallbackStatus: 'idle',
+    fallbackUnread: false,
+    active: false,
+    ...overrides
+  }
+}
+
+function makeRow(overrides: Partial<MinimalSidebarRow> & { id: string }): MinimalSidebarRow {
+  const hostId = overrides.hostId ?? 'local'
+  return {
+    kind: 'chat',
+    botKey: null,
+    botName: null,
+    hostId,
+    hostLabel: hostId === 'local' ? 'Local' : 'Mac Mini',
+    title: 'Row title',
+    summary: 'Row summary',
+    status: 'idle',
+    unread: false,
+    lastActivityAt: 10_000,
+    repoName: 'orca',
+    branch: 'main',
+    path: '/repo',
+    selected: false,
+    target: { kind: 'worktree', worktreeId: overrides.id, hostId },
+    ...overrides
+  }
+}
+
+describe('minimal-sidebar-model', () => {
+  it('maps worktree, chat, and item statuses into the 4 Morandi states plus idle', () => {
+    expect(mapWorktreeStatusToMinimal('failed', false)).toBe('failed')
+    expect(mapWorktreeStatusToMinimal('interrupted', false)).toBe('failed')
+    expect(mapWorktreeStatusToMinimal('permission', false)).toBe('needs_you')
+    expect(mapWorktreeStatusToMinimal('unconfirmed', false)).toBe('needs_you')
+    expect(mapWorktreeStatusToMinimal('working', false)).toBe('working')
+    expect(mapWorktreeStatusToMinimal('monitoring', false)).toBe('working')
+    expect(mapWorktreeStatusToMinimal('done', false)).toBe('done_unread')
+    expect(mapWorktreeStatusToMinimal('inactive', true)).toBe('done_unread')
+    expect(mapWorktreeStatusToMinimal('inactive', false)).toBe('idle')
+
+    const baseChat: BotChatTreeChat = {
+      chatId: 'c1',
+      title: 'Chat',
+      origin: 'side',
+      live: 'idle',
+      lastActiveAt: 100,
+      unread: false,
+      closed: false,
+      running: [],
+      runningTotal: 0,
+      finished: [],
+      finishedTotal: 0,
+      failedTotal: 0
+    }
+    expect(mapBotChatToMinimalStatus({ ...baseChat, live: 'needs-you' })).toBe('needs_you')
+    expect(mapBotChatToMinimalStatus({ ...baseChat, failedTotal: 1, unread: true })).toBe('failed')
+    expect(mapBotChatToMinimalStatus({ ...baseChat, live: 'replying' })).toBe('working')
+    expect(mapBotChatToMinimalStatus({ ...baseChat, unread: true })).toBe('done_unread')
+    expect(mapBotChatToMinimalStatus(baseChat)).toBe('idle')
+
+    expect(mapBotItemToMinimalStatus({ status: 'needs_you', links: [] })).toBe('needs_you')
+    expect(mapBotItemToMinimalStatus({ status: 'working', links: [] })).toBe('working')
+    expect(mapBotItemToMinimalStatus({ status: 'waiting', links: [] })).toBe('working')
+    expect(mapBotItemToMinimalStatus({ status: 'done', links: [] }, true)).toBe('done_unread')
+    expect(mapBotItemToMinimalStatus({ status: 'done', links: [] }, false)).toBe('idle')
+  })
+
+  it('separates identical bot and worktree IDs across hosts with host-qualified keys (Invariant 3)', () => {
+    const localBot = makeBot('twin-bot', 'Local CTO', 'local')
+    const remoteBot = makeBot('twin-bot', 'Remote CTO', 'runtime:mac-mini')
+    const localSummary = makeBotSummary(localBot, { sidebarIndex: 0 })
+    const remoteSummary = makeBotSummary(remoteBot, {
+      sidebarIndex: 1,
+      hostLabel: 'Mac Mini',
+      listedNeedsOwner: 1
+    })
+
+    expect(localSummary.botKey).not.toBe(remoteSummary.botKey)
+
+    const localRow = makeRow({
+      id: `chat:${localSummary.botKey}:c1`,
+      botKey: localSummary.botKey,
+      botName: localBot.name,
+      hostId: 'local',
+      hostLabel: 'Local',
+      status: 'done_unread',
+      unread: true
+    })
+    const remoteRow = makeRow({
+      id: `item:${remoteSummary.botKey}:i1`,
+      kind: 'item',
+      botKey: remoteSummary.botKey,
+      botName: remoteBot.name,
+      hostId: 'runtime:mac-mini',
+      hostLabel: 'Mac Mini',
+      status: 'failed',
+      unread: true
+    })
+    const rows = [localRow, remoteRow]
+
+    const devices = buildDevicePills(
+      [
+        { id: 'local', label: 'Local', fullName: 'Local', online: true },
+        { id: 'runtime:mac-mini', label: 'Mac Mini', fullName: 'Mac Mini', online: true },
+        { id: 'runtime:offline-box', label: 'Offline', fullName: 'Offline', online: false }
+      ],
+      rows,
+      'All',
+      'All devices'
+    )
+
+    expect(devices[0]!.urgentCount).toBe(2)
+    expect(devices[1]!.dotTone).toBe('green')
+    expect(devices[1]!.urgentCount).toBe(1)
+    expect(devices[2]!.dotTone).toBe('red')
+    expect(devices[2]!.urgentCount).toBe(1)
+    expect(devices[3]!.dotTone).toBe('off')
+    expect(devices[3]!.urgentCount).toBe(0)
+
+    const remoteFiltered = filterMinimalSidebarRows(rows, {
+      activeDevice: 'runtime:mac-mini',
+      onlyAttention: false,
+      query: ''
+    })
+    expect(remoteFiltered.map((r) => r.id)).toEqual([remoteRow.id])
+
+    const botView = buildBotViewGroups([localSummary, remoteSummary], rows, rows, {
+      activeDevice: 'all',
+      onlyAttention: false,
+      query: '',
+      showTempWorktrees: false
+    })
+    expect(botView.groups.map((g) => g.bot.botKey)).toEqual([
+      remoteSummary.botKey,
+      localSummary.botKey
+    ])
+    expect(botView.groups[0]!.counts.failed).toBe(1)
+    expect(botView.groups[0]!.counts.needsYou).toBe(1)
+    expect(botView.groups[1]!.counts.doneUnread).toBe(1)
+  })
+
+  it('pins failed before needs_you and hides ended temporary worktrees unless searching or toggled (Invariant 4)', () => {
+    const rows: MinimalSidebarRow[] = [
+      makeRow({ id: 'needs-older', status: 'needs_you', lastActivityAt: 100 }),
+      makeRow({ id: 'failed-1', status: 'failed', lastActivityAt: 50 }),
+      makeRow({ id: 'needs-newer', status: 'needs_you', lastActivityAt: 200 }),
+      makeRow({ id: 'done-1', status: 'done_unread', lastActivityAt: 300 }),
+      makeRow({ id: 'work-1', kind: 'worktree', status: 'working', lastActivityAt: 400 }),
+      makeRow({ id: 'chat-idle', kind: 'chat', status: 'idle', lastActivityAt: 500 }),
+      makeRow({ id: 'wt-ended', kind: 'worktree', status: 'idle', lastActivityAt: 600 })
+    ]
+
+    const defaultBuckets = buildStatusViewBuckets(rows, { query: '', showTempWorktrees: false })
+    expect(defaultBuckets.attention.map((r) => r.id)).toEqual([
+      'failed-1',
+      'needs-newer',
+      'needs-older'
+    ])
+    expect(defaultBuckets.failedCount).toBe(1)
+    expect(defaultBuckets.needsYouCount).toBe(2)
+    expect(defaultBuckets.doneUnread.map((r) => r.id)).toEqual(['done-1'])
+    expect(defaultBuckets.working.map((r) => r.id)).toEqual(['work-1'])
+    expect(defaultBuckets.archive.map((r) => r.id)).toEqual(['chat-idle'])
+
+    const toggledBuckets = buildStatusViewBuckets(rows, { query: '', showTempWorktrees: true })
+    expect(toggledBuckets.archive.map((r) => r.id)).toEqual(['wt-ended', 'chat-idle'])
+
+    const searchedBuckets = buildStatusViewBuckets(rows, { query: 'wt', showTempWorktrees: false })
+    expect(searchedBuckets.archive.map((r) => r.id)).toEqual(['wt-ended', 'chat-idle'])
+  })
+
+  it('hides non-urgent temp worktrees in Bots view by default and expands only one default bot', () => {
+    const botA = makeBot('a', 'Alpha Bot', 'local')
+    const botB = makeBot('b', 'Beta Bot', 'local')
+    const sumA = makeBotSummary(botA, { sidebarIndex: 0, active: false })
+    const sumB = makeBotSummary(botB, { sidebarIndex: 1, active: true })
+
+    const rows: MinimalSidebarRow[] = [
+      makeRow({ id: 'a-chat', kind: 'chat', botKey: sumA.botKey, status: 'idle' }),
+      makeRow({ id: 'a-wt-work', kind: 'worktree', botKey: sumA.botKey, status: 'working' }),
+      makeRow({ id: 'a-wt-fail', kind: 'worktree', botKey: sumA.botKey, status: 'failed' }),
+      makeRow({ id: 'b-chat', kind: 'chat', botKey: sumB.botKey, status: 'done_unread' }),
+      makeRow({ id: 'standalone-wt', kind: 'worktree', botKey: null, status: 'idle' })
+    ]
+
+    const cleanView = buildBotViewGroups([sumA, sumB], rows, rows, {
+      activeDevice: 'all',
+      onlyAttention: false,
+      query: '',
+      showTempWorktrees: false
+    })
+    expect(cleanView.groups[0]!.bot.botKey).toBe(sumA.botKey)
+    expect(cleanView.groups[0]!.rows.map((r) => r.id)).toEqual(['a-wt-fail', 'a-chat'])
+    expect(cleanView.standaloneRows).toEqual([])
+    expect(resolveDefaultOpenBotKey(cleanView.groups)).toBe(sumB.botKey)
+
+    const withTemp = buildBotViewGroups([sumA, sumB], rows, rows, {
+      activeDevice: 'all',
+      onlyAttention: false,
+      query: '',
+      showTempWorktrees: true
+    })
+    expect(withTemp.groups[0]!.rows.map((r) => r.id)).toEqual(['a-wt-fail', 'a-wt-work', 'a-chat'])
+    expect(withTemp.standaloneRows.map((r) => r.id)).toEqual(['standalone-wt'])
+  })
+
+  it('filters multi-token search queries, splits highlight segments safely, and formats relative ages', () => {
+    const rows = [
+      makeRow({
+        id: 'item-234',
+        kind: 'item',
+        itemNumber: 234,
+        title: 'Anti-focus taskbar flash policy',
+        botName: 'Y3-MCP Bot',
+        branch: 'BAIM00/anti-focus'
+      }),
+      makeRow({ id: 'other', title: 'Unrelated task', branch: 'main' })
+    ]
+
+    const matched = filterMinimalSidebarRows(rows, {
+      activeDevice: 'all',
+      onlyAttention: false,
+      query: '#234 y3-mcp anti-focus'
+    })
+    expect(matched.map((r) => r.id)).toEqual(['item-234'])
+
+    expect(splitHighlightSegments('Anti-Focus Policy', 'focus')).toEqual([
+      { text: 'Anti-', match: false, start: 0 },
+      { text: 'Focus', match: true, start: 5 },
+      { text: ' Policy', match: false, start: 10 }
+    ])
+
+    const now = 1_000_000_000
+    expect(formatCompactRelativeTime(now - 5 * 60_000, now)).toBe('5m')
+    expect(formatCompactRelativeTime(now - 120 * 60_000, now)).toBe('2h')
+    expect(formatCompactRelativeTime(now - 3 * 24 * 60 * 60_000, now)).toBe('3d')
+  })
+
+  it('deduplicates bot home row once chat tree loads and skips archived worktrees or snoozed/canceled items', () => {
+    const bot = makeBot('orca-cto', 'Orca CTO', 'local')
+    const summary = makeBotSummary(bot, { listedNeedsOwner: 1 })
+    const home = {
+      id: bot.folderWorkspaceId,
+      name: 'Orca CTO',
+      folderPath: '/bots/orca-cto',
+      comment: 'Primary coordinator',
+      isArchived: false,
+      isUnread: false,
+      isPinned: false,
+      sortOrder: 0,
+      lastActivityAt: 500,
+      createdAt: 100,
+      updatedAt: 500,
+      projectGroupId: 'bots',
+      linkedTask: null
+    } satisfies FolderWorkspace
+
+    const worktrees: Worktree[] = [
+      // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: minimal worktree fixture for row assembly test.
+      {
+        id: 'repo::wt-live',
+        repoId: 'repo-1',
+        hostId: 'local',
+        displayName: 'Live Worker',
+        comment: '',
+        branch: 'refs/heads/feat/sidebar',
+        path: '/wt/live',
+        isArchived: false,
+        isUnread: false,
+        lastActivityAt: 800
+      } as unknown as Worktree,
+      // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: minimal archived worktree fixture.
+      {
+        id: 'repo::wt-archived',
+        repoId: 'repo-1',
+        hostId: 'local',
+        displayName: 'Archived Worker',
+        comment: '',
+        branch: 'main',
+        path: '/wt/archived',
+        isArchived: true,
+        isUnread: false,
+        lastActivityAt: 900
+      } as unknown as Worktree
+    ]
+
+    const items: BotItem[] = [
+      // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: minimal item fixture.
+      {
+        uid: 'u1',
+        number: 5,
+        title: 'Approve minimal sidebar',
+        description: null,
+        doneMeans: null,
+        status: 'needs_you',
+        chat: { id: 'c-home', kind: 'home', title: 'Home' },
+        madeBy: null,
+        owner: { botId: bot.id, name: bot.name },
+        question: { eventId: 'e1', text: 'Ship A1?', gist: 'Ship A1?' },
+        closeNote: null,
+        wait: null,
+        links: [],
+        version: 1,
+        lastEventId: 'e1',
+        othersLastEventId: 'e1',
+        snoozedUntil: null,
+        lastActivityAt: 950,
+        createdAt: 900,
+        updatedAt: 950,
+        closedAt: null
+      } as unknown as BotItem,
+      // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: minimal snoozed item fixture.
+      {
+        uid: 'u2',
+        number: 6,
+        title: 'Snoozed item',
+        status: 'needs_you',
+        chat: { id: 'c-home', kind: 'home', title: 'Home' },
+        owner: { botId: bot.id, name: bot.name },
+        question: null,
+        wait: null,
+        links: [],
+        snoozedUntil: 2_000,
+        lastActivityAt: 960,
+        createdAt: 900,
+        updatedAt: 960,
+        closedAt: null
+      } as unknown as BotItem
+    ]
+
+    const chats: BotChatTreeChat[] = [
+      {
+        chatId: 'c-home',
+        title: 'Home conversation',
+        origin: 'home',
+        live: 'idle',
+        lastActiveAt: 900,
+        unread: false,
+        closed: false,
+        running: [],
+        runningTotal: 0,
+        finished: [],
+        finishedTotal: 0,
+        failedTotal: 0
+      }
+    ]
+
+    const rows = assembleMinimalSidebarRows({
+      bots: [summary],
+      homeByBotKey: new Map([[summary.botKey, home]]),
+      itemsByBotKey: new Map([[summary.botKey, items]]),
+      chatsByBotKey: new Map([[summary.botKey, chats]]),
+      worktrees,
+      botByWorktreeIdentity: new Map([
+        [getWorktreeHostIdentity({ id: 'repo::wt-live', hostId: 'local' }), summary]
+      ]),
+      statusByWorktreeIdentity: new Map([
+        [getWorktreeHostIdentity({ id: 'repo::wt-live', hostId: 'local' }), 'working']
+      ]),
+      activityAtByWorktreeIdentity: new Map(),
+      reposById: new Map(),
+      hostLabels: new Map(),
+      active: {
+        activeWorktreeId: null,
+        activeWorkspaceExecutionHostId: null,
+        activeSessionId: null,
+        activeSessionWorkspaceId: null,
+        activeSessionHostId: null
+      },
+      labels: {
+        localDevice: 'Local',
+        homeChat: 'Home chat',
+        untitledChat: 'New chat',
+        botHomeSummary: 'Bot home'
+      },
+      now: 1_000
+    })
+
+    expect(rows.map((r) => r.id)).toEqual([
+      `item:${summary.botKey}:u1`,
+      `chat:${summary.botKey}:c-home`,
+      `wt:${getWorktreeHostIdentity({ id: 'repo::wt-live', hostId: 'local' })}`
+    ])
+    expect(rows[0]!.question).toBe('Ship A1?')
+    expect(rows[2]!.branch).toBe('feat/sidebar')
+  })
+})
