@@ -1,5 +1,5 @@
 import React from 'react'
-import { Command, Search, X } from 'lucide-react'
+import { Search, SearchCode, X } from 'lucide-react'
 import { useTranslate } from '@/i18n/use-translate'
 import { useShortcutLabel } from '@/lib/keyboard/useShortcutLabel'
 import { cn } from '@/lib/class-names'
@@ -169,7 +169,7 @@ export const MinimalSidebarHeader = React.memo(function MinimalSidebarHeader({
           type="text"
           value={query}
           className="orca-ms-search-input"
-          placeholder={t('minimalSidebar.searchPlaceholder', 'Filter chats, bots, branches… (/)')}
+          placeholder={t('minimalSidebar.searchPlaceholder', 'Search chats, bots, branches…')}
           aria-label={t('minimalSidebar.searchLabel', 'Filter minimal sidebar')}
           autoComplete="off"
           onChange={(event) => onQueryChange(event.target.value)}
@@ -200,7 +200,7 @@ export const MinimalSidebarHeader = React.memo(function MinimalSidebarHeader({
           aria-label={paletteTitle}
           onClick={onOpenPalette}
         >
-          <Command aria-hidden="true" className="size-3" />
+          <SearchCode aria-hidden="true" className="size-3" />
         </button>
       </div>
     </div>

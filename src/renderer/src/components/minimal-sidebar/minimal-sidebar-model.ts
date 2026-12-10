@@ -137,7 +137,7 @@ export function buildStatusViewBuckets(
       doneUnread.push(row)
     } else if (row.status === 'working') {
       working.push(row)
-    } else if (includeEndedWorktrees || row.kind !== 'worktree') {
+    } else if (includeEndedWorktrees || !row.isTemporaryWorktree) {
       archive.push(row)
     }
   }
@@ -184,7 +184,7 @@ export function buildBotViewGroups(
         (row) =>
           row.botKey === bot.botKey &&
           (showWorktrees ||
-            row.kind !== 'worktree' ||
+            !row.isTemporaryWorktree ||
             row.status === 'failed' ||
             row.status === 'needs_you')
       )

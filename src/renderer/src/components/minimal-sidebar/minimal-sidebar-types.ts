@@ -8,6 +8,8 @@ export type MinimalSidebarStatus = 'failed' | 'needs_you' | 'done_unread' | 'wor
 
 export type MinimalSidebarRowKind = 'item' | 'chat' | 'bot_home' | 'worktree'
 
+export type MinimalSidebarWorkspaceKind = 'main' | 'folder' | 'workspace' | 'temp'
+
 export type MinimalSidebarDeviceScope = 'all' | ExecutionHostId
 
 export type MinimalStatusCounts = {
@@ -51,6 +53,8 @@ export type MinimalSidebarTarget =
 export type MinimalSidebarRow = {
   readonly id: string
   readonly kind: MinimalSidebarRowKind
+  readonly workspaceKind?: MinimalSidebarWorkspaceKind
+  readonly isTemporaryWorktree: boolean
   readonly origin?: BotChatOrigin
   readonly itemNumber?: number
   readonly botKey: string | null

@@ -19,7 +19,7 @@ import {
   splitHighlightSegments
 } from './minimal-sidebar-model'
 import { buildDevicePills } from './minimal-sidebar-devices'
-import { assembleMinimalSidebarRows } from './minimal-sidebar-rows'
+import { assembleMinimalSidebarRows, classifyWorkspaceRow } from './minimal-sidebar-rows'
 import type { MinimalSidebarBotSummary, MinimalSidebarRow } from './minimal-sidebar-types'
 
 function makeBot(id: string, name: string, hostId: ExecutionHostId): Bot {
@@ -67,6 +67,7 @@ function makeRow(overrides: Partial<MinimalSidebarRow> & { id: string }): Minima
   const hostId = overrides.hostId ?? 'local'
   return {
     kind: 'chat',
+    isTemporaryWorktree: false,
     botKey: null,
     botName: null,
     hostId,
@@ -198,15 +199,45 @@ describe('minimal-sidebar-model', () => {
     expect(botView.groups[1]!.counts.doneUnread).toBe(1)
   })
 
-  it('pins failed before needs_you and hides ended temporary worktrees unless searching or toggled (Invariant 4)', () => {
+  it('pins failed before needs_you and retains main/pinned/folder workspaces while hiding temp worktrees (Invariant 4)', () => {
     const rows: MinimalSidebarRow[] = [
       makeRow({ id: 'needs-older', status: 'needs_you', lastActivityAt: 100 }),
       makeRow({ id: 'failed-1', status: 'failed', lastActivityAt: 50 }),
       makeRow({ id: 'needs-newer', status: 'needs_you', lastActivityAt: 200 }),
       makeRow({ id: 'done-1', status: 'done_unread', lastActivityAt: 300 }),
-      makeRow({ id: 'work-1', kind: 'worktree', status: 'working', lastActivityAt: 400 }),
+      makeRow({
+        id: 'work-1',
+        kind: 'worktree',
+        workspaceKind: 'temp',
+        isTemporaryWorktree: true,
+        status: 'working',
+        lastActivityAt: 400
+      }),
       makeRow({ id: 'chat-idle', kind: 'chat', status: 'idle', lastActivityAt: 500 }),
-      makeRow({ id: 'wt-ended', kind: 'worktree', status: 'idle', lastActivityAt: 600 })
+      makeRow({
+        id: 'main-repo',
+        kind: 'worktree',
+        workspaceKind: 'main',
+        isTemporaryWorktree: false,
+        status: 'idle',
+        lastActivityAt: 550
+      }),
+      makeRow({
+        id: 'regular-folder',
+        kind: 'worktree',
+        workspaceKind: 'folder',
+        isTemporaryWorktree: false,
+        status: 'idle',
+        lastActivityAt: 520
+      }),
+      makeRow({
+        id: 'wt-ended',
+        kind: 'worktree',
+        workspaceKind: 'temp',
+        isTemporaryWorktree: true,
+        status: 'idle',
+        lastActivityAt: 600
+      })
     ]
 
     const defaultBuckets = buildStatusViewBuckets(rows, { query: '', showTempWorktrees: false })
@@ -219,13 +250,83 @@ describe('minimal-sidebar-model', () => {
     expect(defaultBuckets.needsYouCount).toBe(2)
     expect(defaultBuckets.doneUnread.map((r) => r.id)).toEqual(['done-1'])
     expect(defaultBuckets.working.map((r) => r.id)).toEqual(['work-1'])
-    expect(defaultBuckets.archive.map((r) => r.id)).toEqual(['chat-idle'])
+    expect(defaultBuckets.archive.map((r) => r.id)).toEqual([
+      'main-repo',
+      'regular-folder',
+      'chat-idle'
+    ])
 
     const toggledBuckets = buildStatusViewBuckets(rows, { query: '', showTempWorktrees: true })
-    expect(toggledBuckets.archive.map((r) => r.id)).toEqual(['wt-ended', 'chat-idle'])
+    expect(toggledBuckets.archive.map((r) => r.id)).toEqual([
+      'wt-ended',
+      'main-repo',
+      'regular-folder',
+      'chat-idle'
+    ])
 
     const searchedBuckets = buildStatusViewBuckets(rows, { query: 'wt', showTempWorktrees: false })
-    expect(searchedBuckets.archive.map((r) => r.id)).toEqual(['wt-ended', 'chat-idle'])
+    expect(searchedBuckets.archive.map((r) => r.id)).toEqual([
+      'wt-ended',
+      'main-repo',
+      'regular-folder',
+      'chat-idle'
+    ])
+  })
+
+  it('classifies main checkouts, pinned workspaces, and regular folders as non-temporary while marking branch/child/bot workers as temporary', () => {
+    expect(
+      classifyWorkspaceRow(
+        { id: 'repo::/orca', isMainWorktree: true, isPinned: false },
+        { hasBotOwner: false, hasParent: false }
+      )
+    ).toEqual({ isTemporaryWorktree: false, workspaceKind: 'main' })
+
+    expect(
+      classifyWorkspaceRow(
+        { id: 'folder:notes-1', isMainWorktree: false, isPinned: false },
+        { hasBotOwner: false, hasParent: false }
+      )
+    ).toEqual({ isTemporaryWorktree: false, workspaceKind: 'folder' })
+
+    expect(
+      classifyWorkspaceRow(
+        { id: 'repo::/orca/pinned-branch', isMainWorktree: false, isPinned: true },
+        { hasBotOwner: false, hasParent: false }
+      )
+    ).toEqual({ isTemporaryWorktree: false, workspaceKind: 'workspace' })
+
+    expect(
+      classifyWorkspaceRow(
+        { id: 'repo::/orca/feat-x', isMainWorktree: false, isPinned: false },
+        { hasBotOwner: false, hasParent: false }
+      )
+    ).toEqual({ isTemporaryWorktree: true, workspaceKind: 'temp' })
+
+    expect(
+      classifyWorkspaceRow(
+        { id: 'repo::/orca', isMainWorktree: true, isPinned: false },
+        { hasBotOwner: false, hasParent: true }
+      )
+    ).toEqual({ isTemporaryWorktree: true, workspaceKind: 'temp' })
+
+    expect(
+      classifyWorkspaceRow(
+        {
+          id: 'repo::/orca',
+          isMainWorktree: true,
+          isPinned: false,
+          botOwner: { installationId: 'inst-1', botId: 'b1', how: 'created' }
+        },
+        { hasBotOwner: false, hasParent: false }
+      )
+    ).toEqual({ isTemporaryWorktree: true, workspaceKind: 'temp' })
+
+    expect(
+      classifyWorkspaceRow(
+        { id: 'folder:bot-worker-1', isMainWorktree: false, isPinned: false },
+        { hasBotOwner: true, hasParent: false }
+      )
+    ).toEqual({ isTemporaryWorktree: true, workspaceKind: 'temp' })
   })
 
   it('hides non-urgent temp worktrees in Bots view by default and expands only one default bot', () => {
@@ -236,10 +337,31 @@ describe('minimal-sidebar-model', () => {
 
     const rows: MinimalSidebarRow[] = [
       makeRow({ id: 'a-chat', kind: 'chat', botKey: sumA.botKey, status: 'idle' }),
-      makeRow({ id: 'a-wt-work', kind: 'worktree', botKey: sumA.botKey, status: 'working' }),
-      makeRow({ id: 'a-wt-fail', kind: 'worktree', botKey: sumA.botKey, status: 'failed' }),
+      makeRow({
+        id: 'a-wt-work',
+        kind: 'worktree',
+        workspaceKind: 'temp',
+        isTemporaryWorktree: true,
+        botKey: sumA.botKey,
+        status: 'working'
+      }),
+      makeRow({
+        id: 'a-wt-fail',
+        kind: 'worktree',
+        workspaceKind: 'temp',
+        isTemporaryWorktree: true,
+        botKey: sumA.botKey,
+        status: 'failed'
+      }),
       makeRow({ id: 'b-chat', kind: 'chat', botKey: sumB.botKey, status: 'done_unread' }),
-      makeRow({ id: 'standalone-wt', kind: 'worktree', botKey: null, status: 'idle' })
+      makeRow({
+        id: 'standalone-wt',
+        kind: 'worktree',
+        workspaceKind: 'main',
+        isTemporaryWorktree: false,
+        botKey: null,
+        status: 'idle'
+      })
     ]
 
     const cleanView = buildBotViewGroups([sumA, sumB], rows, rows, {
@@ -413,6 +535,7 @@ describe('minimal-sidebar-model', () => {
       botByWorktreeIdentity: new Map([
         [getWorktreeHostIdentity({ id: 'repo::wt-live', hostId: 'local' }), summary]
       ]),
+      childWorktreeIdentities: new Set(),
       statusByWorktreeIdentity: new Map([
         [getWorktreeHostIdentity({ id: 'repo::wt-live', hostId: 'local' }), 'working']
       ]),
@@ -442,5 +565,7 @@ describe('minimal-sidebar-model', () => {
     ])
     expect(rows[0]!.question).toBe('Ship A1?')
     expect(rows[2]!.branch).toBe('feat/sidebar')
+    expect(rows[2]!.isTemporaryWorktree).toBe(true)
+    expect(rows[2]!.workspaceKind).toBe('temp')
   })
 })

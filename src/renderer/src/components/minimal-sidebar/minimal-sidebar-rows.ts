@@ -12,6 +12,7 @@ import type { Worktree } from '../../../../shared/worktree/types'
 import { getWorktreeHostIdentity } from '../../../../shared/worktree/host-qualified-identity'
 import {
   folderWorkspaceKey,
+  parseWorkspaceKey,
   workspaceKeyOfRow
 } from '../../../../shared/workspace/identity/workspace-scope'
 import { isActiveSidebarWorkspace } from '../../../../shared/sidebar-list/selection/active-workspace'
@@ -25,7 +26,8 @@ import { resolveDeviceLabel } from './minimal-sidebar-devices'
 import type {
   MinimalSidebarBotSummary,
   MinimalSidebarRow,
-  MinimalSidebarStatus
+  MinimalSidebarStatus,
+  MinimalSidebarWorkspaceKind
 } from './minimal-sidebar-types'
 
 export type MinimalSidebarActiveSelection = {
@@ -41,6 +43,32 @@ export type MinimalSidebarRowLabels = {
   readonly homeChat: string
   readonly untitledChat: string
   readonly botHomeSummary: string
+}
+
+export function classifyWorkspaceRow(
+  worktree: Pick<Worktree, 'id' | 'isMainWorktree' | 'isPinned' | 'botOwner'>,
+  options: { readonly hasBotOwner: boolean; readonly hasParent: boolean }
+): { readonly isTemporaryWorktree: boolean; readonly workspaceKind: MinimalSidebarWorkspaceKind } {
+  const isFolder = parseWorkspaceKey(worktree.id)?.type === 'folder'
+  const botDerived =
+    options.hasBotOwner || Boolean(worktree.botOwner && !worktree.botOwner.released)
+  const isRegularFolder = isFolder && !botDerived && !options.hasParent
+  const isPrimaryCheckout =
+    !isFolder && worktree.isMainWorktree && !botDerived && !options.hasParent
+
+  if (isPrimaryCheckout) {
+    return { isTemporaryWorktree: false, workspaceKind: 'main' }
+  }
+  if (isRegularFolder) {
+    return { isTemporaryWorktree: false, workspaceKind: 'folder' }
+  }
+  if (worktree.isPinned) {
+    return {
+      isTemporaryWorktree: false,
+      workspaceKind: isFolder ? 'folder' : worktree.isMainWorktree ? 'main' : 'workspace'
+    }
+  }
+  return { isTemporaryWorktree: true, workspaceKind: 'temp' }
 }
 
 function summarizeBotItem(item: BotItem): { summary: string; question?: string } {
@@ -87,6 +115,7 @@ export function assembleMinimalSidebarRows(input: {
   readonly chatsByBotKey: ReadonlyMap<string, readonly BotChatTreeChat[]>
   readonly worktrees: readonly Worktree[]
   readonly botByWorktreeIdentity: ReadonlyMap<string, MinimalSidebarBotSummary>
+  readonly childWorktreeIdentities: ReadonlySet<string>
   readonly statusByWorktreeIdentity: ReadonlyMap<string, WorktreeStatus>
   readonly activityAtByWorktreeIdentity: ReadonlyMap<string, number>
   readonly reposById: ReadonlyMap<string, Repo>
@@ -126,6 +155,7 @@ export function assembleMinimalSidebarRows(input: {
       rows.push({
         id: `item:${botKey}:${item.uid}`,
         kind: 'item',
+        isTemporaryWorktree: false,
         itemNumber: item.number,
         botKey,
         botName: bot.name,
@@ -156,6 +186,7 @@ export function assembleMinimalSidebarRows(input: {
         rows.push({
           id: `chat:${botKey}:${chat.chatId}`,
           kind: 'chat',
+          isTemporaryWorktree: false,
           origin: chat.origin,
           botKey,
           botName: bot.name,
@@ -181,6 +212,7 @@ export function assembleMinimalSidebarRows(input: {
       rows.push({
         id: `bot-home:${botKey}`,
         kind: 'bot_home',
+        isTemporaryWorktree: false,
         origin: 'home',
         botKey,
         botName: bot.name,
@@ -207,6 +239,10 @@ export function assembleMinimalSidebarRows(input: {
     const hostId = worktree.hostId ?? LOCAL_EXECUTION_HOST_ID
     const identity = getWorktreeHostIdentity({ id: worktree.id, hostId })
     const owningBot = input.botByWorktreeIdentity.get(identity) ?? null
+    const { isTemporaryWorktree, workspaceKind } = classifyWorkspaceRow(worktree, {
+      hasBotOwner: owningBot !== null,
+      hasParent: input.childWorktreeIdentities.has(identity)
+    })
     const status = mapWorktreeStatusToMinimal(
       input.statusByWorktreeIdentity.get(identity) ?? 'inactive',
       worktree.isUnread
@@ -223,6 +259,8 @@ export function assembleMinimalSidebarRows(input: {
     rows.push({
       id: `wt:${identity}`,
       kind: 'worktree',
+      workspaceKind,
+      isTemporaryWorktree,
       botKey: owningBot?.botKey ?? null,
       botName: owningBot?.name ?? null,
       hostId,

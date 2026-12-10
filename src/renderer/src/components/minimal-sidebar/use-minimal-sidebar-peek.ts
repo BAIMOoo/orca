@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import type { MinimalSidebarPeekState } from './MinimalSidebarHoverPeek'
 import type { MinimalSidebarRow } from './minimal-sidebar-types'
 
@@ -6,13 +6,67 @@ const PEEK_WIDTH_PX = 292
 const PEEK_ESTIMATED_HEIGHT_PX = 160
 const PEEK_HIDE_DELAY_MS = 85
 
-export function useMinimalSidebarPeek(rootRef: React.RefObject<HTMLDivElement | null>): {
+type StoredPeek = MinimalSidebarPeekState & { readonly contextKey: string }
+
+type PeekStore = {
+  readonly subscribe: (listener: () => void) => () => void
+  readonly getSnapshot: () => StoredPeek | null
+  readonly show: (next: StoredPeek) => void
+  readonly hide: () => void
+  readonly clearIfStale: (contextKey: string, visibleRowIds: ReadonlySet<string>) => void
+}
+
+function createPeekStore(): PeekStore {
+  let current: StoredPeek | null = null
+  const listeners = new Set<() => void>()
+  const emit = (): void => listeners.forEach((listener) => listener())
+
+  return {
+    subscribe: (listener) => {
+      listeners.add(listener)
+      return () => {
+        listeners.delete(listener)
+      }
+    },
+    getSnapshot: () => current,
+    show: (next) => {
+      current = next
+      emit()
+    },
+    hide: () => {
+      if (current === null) {
+        return
+      }
+      current = null
+      emit()
+    },
+    clearIfStale: (contextKey, visibleRowIds) => {
+      if (
+        current !== null &&
+        (current.contextKey !== contextKey || !visibleRowIds.has(current.row.id))
+      ) {
+        current = null
+        emit()
+      }
+    }
+  }
+}
+
+export function useMinimalSidebarPeek(
+  rootRef: React.RefObject<HTMLDivElement | null>,
+  options: {
+    readonly contextKey: string
+    readonly visibleRowIds: ReadonlySet<string>
+  }
+): {
   readonly peek: MinimalSidebarPeekState | null
   readonly hidePeekImmediate: () => void
   readonly handleHoverStart: (row: MinimalSidebarRow, element: HTMLElement) => void
   readonly handleHoverEnd: () => void
 } {
-  const [peek, setPeek] = useState<MinimalSidebarPeekState | null>(null)
+  const { contextKey, visibleRowIds } = options
+  const [store] = useState(createPeekStore)
+  const rawPeek = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot)
   const peekTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
 
   const clearPeekTimer = useCallback(() => {
@@ -24,8 +78,8 @@ export function useMinimalSidebarPeek(rootRef: React.RefObject<HTMLDivElement | 
 
   const hidePeekImmediate = useCallback(() => {
     clearPeekTimer()
-    setPeek(null)
-  }, [clearPeekTimer])
+    store.hide()
+  }, [clearPeekTimer, store])
 
   const handleHoverStart = useCallback(
     (row: MinimalSidebarRow, element: HTMLElement) => {
@@ -37,24 +91,42 @@ export function useMinimalSidebarPeek(rootRef: React.RefObject<HTMLDivElement | 
         40,
         Math.min(rowRect.top - 8, window.innerHeight - PEEK_ESTIMATED_HEIGHT_PX - 12)
       )
-      setPeek({ row, top, left })
+      store.show({ row, top, left, contextKey })
     },
-    [clearPeekTimer, rootRef]
+    [clearPeekTimer, contextKey, rootRef, store]
   )
 
   const handleHoverEnd = useCallback(() => {
     clearPeekTimer()
     peekTimerRef.current = setTimeout(() => {
       peekTimerRef.current = null
-      setPeek(null)
+      store.hide()
     }, PEEK_HIDE_DELAY_MS)
-  }, [clearPeekTimer])
+  }, [clearPeekTimer, store])
 
   useEffect(() => {
+    store.clearIfStale(contextKey, visibleRowIds)
+  }, [contextKey, store, visibleRowIds])
+
+  useEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent): void => {
+      if (event.key === 'Escape') {
+        hidePeekImmediate()
+      }
+    }
+    window.addEventListener('keydown', handleKeyDown)
+    window.addEventListener('blur', hidePeekImmediate)
     return () => {
+      window.removeEventListener('keydown', handleKeyDown)
+      window.removeEventListener('blur', hidePeekImmediate)
       clearPeekTimer()
     }
-  }, [clearPeekTimer])
+  }, [clearPeekTimer, hidePeekImmediate])
+
+  const peek =
+    rawPeek !== null && rawPeek.contextKey === contextKey && visibleRowIds.has(rawPeek.row.id)
+      ? rawPeek
+      : null
 
   return { peek, hidePeekImmediate, handleHoverStart, handleHoverEnd }
 }

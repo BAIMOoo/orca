@@ -36,6 +36,7 @@ import { buildDeviceDescriptors, buildDevicePills } from './minimal-sidebar-devi
 import { assembleMinimalSidebarRows } from './minimal-sidebar-rows'
 import {
   useMinimalSidebarActiveSelection,
+  useMinimalSidebarChildWorktreeIdentities,
   useMinimalSidebarHostMeta
 } from './use-minimal-sidebar-hosts'
 import type { MinimalSidebarLiveBotCache } from './MinimalSidebarBotSubscriptions'
@@ -137,6 +138,7 @@ export function useMinimalSidebarData(liveCache: MinimalSidebarLiveBotCache): Mi
     [allWorktrees]
   )
   const statusByWorktreeIdentity = useHostScopedWorktreeActivityStatuses(worktreeRefs)
+  const childWorktreeIdentities = useMinimalSidebarChildWorktreeIdentities(allWorktrees)
   const { hostLabels, offlineHostIds } = useMinimalSidebarHostMeta(
     runtimeEnvironments,
     orderedBots,
@@ -195,6 +197,7 @@ export function useMinimalSidebarData(liveCache: MinimalSidebarLiveBotCache): Mi
         chatsByBotKey: liveBotData.chatsByBotKey,
         worktrees: allWorktrees,
         botByWorktreeIdentity,
+        childWorktreeIdentities,
         statusByWorktreeIdentity,
         activityAtByWorktreeIdentity,
         reposById,
@@ -215,6 +218,7 @@ export function useMinimalSidebarData(liveCache: MinimalSidebarLiveBotCache): Mi
       liveBotData.chatsByBotKey,
       allWorktrees,
       botByWorktreeIdentity,
+      childWorktreeIdentities,
       statusByWorktreeIdentity,
       activityAtByWorktreeIdentity,
       reposById,

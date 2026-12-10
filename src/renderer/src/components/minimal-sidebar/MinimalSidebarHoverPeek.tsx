@@ -39,7 +39,16 @@ function kindCopy(row: MinimalSidebarRow, t: Translate): string {
     }
     return t('minimalSidebar.kindTopicChat', 'Topic chat')
   }
-  return t('minimalSidebar.kindWorktree', 'Workspace')
+  if (row.workspaceKind === 'main') {
+    return t('minimalSidebar.kindMainWorkspace', 'Main workspace')
+  }
+  if (row.workspaceKind === 'folder') {
+    return t('minimalSidebar.kindFolderWorkspace', 'Folder')
+  }
+  if (row.workspaceKind === 'workspace') {
+    return t('minimalSidebar.kindWorkspace', 'Workspace')
+  }
+  return t('minimalSidebar.kindWorktree', 'Temp workspace')
 }
 
 export function MinimalSidebarHoverPeek({

@@ -1,8 +1,12 @@
 import { useMemo } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import { useAppStore } from '@/store/index'
-import { useRuntimeStatusByEnvironmentId } from '@/store/slices/runtime-status/views/use-runtime-status-view'
+import {
+  useAppStoreWithHostStatuses,
+  useRuntimeStatusByEnvironmentId
+} from '@/store/slices/runtime-status/views/use-runtime-status-view'
 import { runtimeHostStatusEntry } from '@/store/slices/runtime-status/views/runtime-host-status-entry'
+import { selectSidebarChildrenByParentIdentity } from '@/store/slices/worktrees/metadata/cross-store-lineage-parents'
 import {
   isDisconnectedRuntimeHostState,
   runtimeHostConnectionStateForEntry
@@ -20,7 +24,11 @@ import {
 import type { Bot } from '../../../../shared/bot-types'
 import type { PublicKnownRuntimeEnvironment } from '../../../../shared/remote-runtime/host-catalog/runtime-environments'
 import type { Worktree } from '../../../../shared/worktree/types'
-import { getActiveSidebarWorkspaceId } from '../../../../shared/workspace/identity/workspace-scope'
+import { getWorktreeHostIdentity } from '../../../../shared/worktree/host-qualified-identity'
+import {
+  getActiveSidebarWorkspaceId,
+  workspaceKeyOfRow
+} from '../../../../shared/workspace/identity/workspace-scope'
 import type { MinimalSidebarActiveSelection } from './minimal-sidebar-rows'
 
 export function useMinimalSidebarActiveSelection(): MinimalSidebarActiveSelection {
@@ -37,6 +45,34 @@ export function useMinimalSidebarActiveSelection(): MinimalSidebarActiveSelectio
       }
     })
   )
+}
+
+export function useMinimalSidebarChildWorktreeIdentities(
+  allWorktrees: readonly Worktree[]
+): ReadonlySet<string> {
+  const childrenByParent = useAppStoreWithHostStatuses(selectSidebarChildrenByParentIdentity)
+  const worktreeLineageById = useAppStore((s) => s.worktreeLineageById)
+  const workspaceLineageByChildKey = useAppStore((s) => s.workspaceLineageByChildKey)
+
+  return useMemo(() => {
+    const identities = new Set<string>()
+    for (const children of childrenByParent.values()) {
+      for (const child of children) {
+        identities.add(getWorktreeHostIdentity(child))
+      }
+    }
+    for (const wt of allWorktrees) {
+      const hasLineageParent =
+        Boolean(worktreeLineageById[wt.id]?.parentWorktreeId) ||
+        Boolean(workspaceLineageByChildKey[workspaceKeyOfRow(wt.id)]?.parentWorkspaceKey)
+      if (hasLineageParent) {
+        identities.add(
+          getWorktreeHostIdentity({ id: wt.id, hostId: wt.hostId ?? LOCAL_EXECUTION_HOST_ID })
+        )
+      }
+    }
+    return identities
+  }, [childrenByParent, worktreeLineageById, workspaceLineageByChildKey, allWorktrees])
 }
 
 export function useMinimalSidebarHostMeta(

@@ -29,7 +29,7 @@ import { MinimalSidebarFooter } from './MinimalSidebarFooter'
 import { MinimalSidebarHoverPeek } from './MinimalSidebarHoverPeek'
 import { useMinimalSidebarData } from './use-minimal-sidebar-data'
 import { useMinimalSidebarPeek } from './use-minimal-sidebar-peek'
-import type { MinimalSidebarRow } from './minimal-sidebar-types'
+import type { MinimalSidebarRow, MinimalSidebarSectionFoldKey } from './minimal-sidebar-types'
 import './minimal-sidebar.css'
 
 function isEditableElement(target: EventTarget | null): boolean {
@@ -51,8 +51,6 @@ export default function MinimalSidebar({
   const [liveCache] = useState(createMinimalSidebarLiveBotCache)
   const rootRef = useRef<HTMLDivElement | null>(null)
   const searchInputRef = useRef<HTMLInputElement | null>(null)
-  const { peek, hidePeekImmediate, handleHoverStart, handleHoverEnd } =
-    useMinimalSidebarPeek(rootRef)
 
   const { bots, rows, devices, now } = useMinimalSidebarData(liveCache)
 
@@ -128,6 +126,38 @@ export default function MinimalSidebar({
     return keys
   }, [botView.groups, prefs.folds, prefs.view, defaultOpenBotKey, query, prefs.onlyAttention])
 
+  const visibleRowIds = useMemo<ReadonlySet<string>>(() => {
+    const ids = new Set<string>()
+    if (prefs.view === 'status') {
+      if (prefs.folds.needs) {
+        statusBuckets.attention.forEach((row) => ids.add(row.id))
+      }
+      if (prefs.folds.done) {
+        statusBuckets.doneUnread.forEach((row) => ids.add(row.id))
+      }
+      if (!prefs.onlyAttention && (prefs.folds.working || query.trim().length > 0)) {
+        statusBuckets.working.forEach((row) => ids.add(row.id))
+      }
+      if (!prefs.onlyAttention && prefs.folds.archive) {
+        statusBuckets.archive.forEach((row) => ids.add(row.id))
+      }
+    } else {
+      for (const group of botView.groups) {
+        if (expandedBotKeys.has(group.bot.botKey)) {
+          group.rows.forEach((row) => ids.add(row.id))
+        }
+      }
+      botView.standaloneRows.forEach((row) => ids.add(row.id))
+    }
+    return ids
+  }, [prefs.view, prefs.folds, prefs.onlyAttention, query, statusBuckets, botView, expandedBotKeys])
+
+  const peekContextKey = `${prefs.view}\u0000${effectiveDevice}\u0000${query}\u0000${prefs.onlyAttention ? '1' : '0'}\u0000${prefs.showTempWorktrees ? '1' : '0'}`
+  const { peek, hidePeekImmediate, handleHoverStart, handleHoverEnd } = useMinimalSidebarPeek(
+    rootRef,
+    { contextKey: peekContextKey, visibleRowIds }
+  )
+
   const botsInDeviceScopeCount = useMemo(
     () =>
       effectiveDevice === 'all'
@@ -164,11 +194,28 @@ export default function MinimalSidebar({
     [hidePeekImmediate, onOpenTarget]
   )
 
+  const handleToggleSection = useCallback(
+    (section: MinimalSidebarSectionFoldKey) => {
+      hidePeekImmediate()
+      toggleMinimalSidebarSectionFold(section)
+    },
+    [hidePeekImmediate]
+  )
+
   const handleToggleBot = useCallback(
     (botKey: string, currentlyOpen: boolean) => {
+      hidePeekImmediate()
       toggleMinimalSidebarBotFold(botKey, currentlyOpen, defaultOpenBotKey)
     },
-    [defaultOpenBotKey]
+    [defaultOpenBotKey, hidePeekImmediate]
+  )
+
+  const handleQueryChange = useCallback(
+    (nextQuery: string) => {
+      hidePeekImmediate()
+      setQuery(nextQuery)
+    },
+    [hidePeekImmediate]
   )
 
   const handleOpenPalette = useCallback(() => {
@@ -197,16 +244,19 @@ export default function MinimalSidebar({
           hidePeekImmediate()
           setMinimalSidebarView(nextView)
         }}
-        onToggleOnlyAttention={toggleMinimalSidebarOnlyAttention}
+        onToggleOnlyAttention={() => {
+          hidePeekImmediate()
+          toggleMinimalSidebarOnlyAttention()
+        }}
         onSelectDevice={(device) => {
           hidePeekImmediate()
           selectMinimalSidebarDevice(device)
         }}
-        onQueryChange={setQuery}
+        onQueryChange={handleQueryChange}
         onOpenPalette={handleOpenPalette}
       />
 
-      <div className="orca-ms-scroll" onMouseLeave={handleHoverEnd}>
+      <div className="orca-ms-scroll" onMouseLeave={handleHoverEnd} onScroll={hidePeekImmediate}>
         {prefs.view === 'status' ? (
           <MinimalSidebarStatusView
             buckets={statusBuckets}
@@ -214,7 +264,7 @@ export default function MinimalSidebar({
             onlyAttention={prefs.onlyAttention}
             query={query}
             now={now}
-            onToggleSection={toggleMinimalSidebarSectionFold}
+            onToggleSection={handleToggleSection}
             onSelectRow={handleSelectRow}
             onHoverStart={handleHoverStart}
             onHoverEnd={handleHoverEnd}
@@ -237,7 +287,10 @@ export default function MinimalSidebar({
       <MinimalSidebarFooter
         counts={scopedCounts}
         showTempWorktrees={prefs.showTempWorktrees}
-        onToggleTempWorktrees={toggleMinimalSidebarTempWorktrees}
+        onToggleTempWorktrees={() => {
+          hidePeekImmediate()
+          toggleMinimalSidebarTempWorktrees()
+        }}
         onExitToClassic={() => {
           hidePeekImmediate()
           setMinimalSidebarEnabled(false)
