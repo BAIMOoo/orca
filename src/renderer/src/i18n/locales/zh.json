@@ -31717,6 +31717,8 @@
     "statusNeedsYou": "等你拍板",
     "statusDoneUnread": "刚完工未看",
     "statusWorking": "后台干活中",
+    "statusPlanned": "待安排",
+    "statusWaiting": "等待外部",
     "statusIdle": "常驻/历史",
     "kindItemNumbered": "待办项 #{{number}}",
     "kindItem": "待办项",
@@ -31729,6 +31731,7 @@
     "kindWorktree": "临时目录",
     "standaloneOwner": "独立工作区",
     "peekDevice": "设备: {{name}}",
+    "peekChat": "对话: {{name}}",
     "peekRepo": "仓: {{name}}",
     "peekBranch": "分支: {{name}}",
     "sectionNeedsYou": "等你拍板与异常",
@@ -31749,6 +31752,7 @@
     "deviceAllTooltip": "全部设备",
     "homeChat": "主对话",
     "untitledChat": "新对话",
-    "botHomeSummary": "Bot 主对话"
+    "botHomeSummary": "Bot 主对话",
+    "searchAllInPalette": "在快速跳转中搜全部历史对话…"
   }
 }

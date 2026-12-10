@@ -1,16 +1,27 @@
 // @vitest-environment happy-dom
 import React, { useMemo, useRef } from 'react'
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { MinimalSidebarRow } from './minimal-sidebar-types'
 import { MinimalSidebarHoverPeek } from './MinimalSidebarHoverPeek'
-import { useMinimalSidebarPeek } from './use-minimal-sidebar-peek'
+import { canHandleMinimalSidebarSlashShortcut } from './MinimalSidebar'
+import { clampPeekTop, useMinimalSidebarPeek } from './use-minimal-sidebar-peek'
 
 vi.mock('@/i18n/use-translate', () => ({
-  useTranslate: () => (_key: string, fallback: string) => fallback
+  useTranslate: () => (_key: string, fallback: string, params?: Record<string, unknown>) =>
+    params
+      ? Object.entries(params).reduce(
+          (text, [name, value]) => text.replaceAll(`{{${name}}}`, String(value)),
+          fallback
+        )
+      : fallback
 }))
 
-function makeRow(id: string, title: string): MinimalSidebarRow {
+function makeRow(
+  id: string,
+  title: string,
+  overrides: Partial<MinimalSidebarRow> = {}
+): MinimalSidebarRow {
   return {
     id,
     kind: 'chat',
@@ -24,11 +35,12 @@ function makeRow(id: string, title: string): MinimalSidebarRow {
     status: 'idle',
     unread: false,
     lastActivityAt: 10_000,
-    repoName: 'orca',
-    branch: 'main',
+    repoName: '',
+    branch: '',
     path: '/repo',
     selected: false,
-    target: { kind: 'worktree', worktreeId: id, hostId: 'local' }
+    target: { kind: 'worktree', worktreeId: id, hostId: 'local' },
+    ...overrides
   }
 }
 
@@ -41,10 +53,14 @@ function PeekHarness({
 }): React.JSX.Element {
   const rootRef = useRef<HTMLDivElement | null>(null)
   const visibleRowIds = useMemo(() => new Set(rows.map((row) => row.id)), [rows])
-  const { peek, hidePeekImmediate, handleHoverStart, handleHoverEnd } = useMinimalSidebarPeek(
-    rootRef,
-    { contextKey, visibleRowIds }
-  )
+  const {
+    peek,
+    hidePeekImmediate,
+    handleHoverStart,
+    handleHoverEnd,
+    handlePeekMouseEnter,
+    handlePeekMouseLeave
+  } = useMinimalSidebarPeek(rootRef, { contextKey, visibleRowIds })
 
   return (
     <div ref={rootRef}>
@@ -61,13 +77,18 @@ function PeekHarness({
           </button>
         ))}
       </div>
-      <MinimalSidebarHoverPeek peek={peek} />
+      <MinimalSidebarHoverPeek
+        peek={peek}
+        onMouseEnter={handlePeekMouseEnter}
+        onMouseLeave={handlePeekMouseLeave}
+      />
     </div>
   )
 }
 
-describe('useMinimalSidebarPeek', () => {
+describe('useMinimalSidebarPeek & MinimalSidebarHoverPeek (B9, B11, B12)', () => {
   afterEach(() => {
+    vi.useRealTimers()
     cleanup()
   })
 
@@ -80,22 +101,18 @@ describe('useMinimalSidebarPeek', () => {
     fireEvent.mouseEnter(screen.getByTestId('row-row-a'))
     expect(screen.getByRole('tooltip').textContent).toContain('Alpha Chat')
 
-    // Filter/search/view switch changes contextKey without firing mouseLeave on the row.
     rerender(<PeekHarness rows={[rowA, rowB]} contextKey="bots|all||0|0" />)
     expect(screen.queryByRole('tooltip')).toBeNull()
 
-    // Returning to the original context must not resurrect the stale hover peek.
     rerender(<PeekHarness rows={[rowA, rowB]} contextKey="status|all||0|0" />)
     expect(screen.queryByRole('tooltip')).toBeNull()
 
-    // Hover again, then drop the hovered row from the visible set (unmount / fold / list update).
     fireEvent.mouseEnter(screen.getByTestId('row-row-a'))
     expect(screen.getByRole('tooltip').textContent).toContain('Alpha Chat')
 
     rerender(<PeekHarness rows={[rowB]} contextKey="status|all||0|0" />)
     expect(screen.queryByRole('tooltip')).toBeNull()
 
-    // Re-appearing later must also not resurrect the old peek.
     rerender(<PeekHarness rows={[rowA, rowB]} contextKey="status|all||0|0" />)
     expect(screen.queryByRole('tooltip')).toBeNull()
   })
@@ -118,5 +135,73 @@ describe('useMinimalSidebarPeek', () => {
     expect(screen.getByRole('tooltip')).not.toBeNull()
     fireEvent.scroll(screen.getByTestId('scroll-list'))
     expect(screen.queryByRole('tooltip')).toBeNull()
+  })
+
+  it('stays open while pointer moves into the peek card and dismisses 150ms after leaving (B11)', () => {
+    vi.useFakeTimers()
+    const rowA = makeRow('row-a', 'Long question item', {
+      kind: 'item',
+      itemStatus: 'waiting',
+      contextLabel: 'Release Chat',
+      botName: 'CTO Bot'
+    })
+    render(<PeekHarness rows={[rowA]} contextKey="status|all||0|0" />)
+
+    const rowButton = screen.getByTestId('row-row-a')
+    fireEvent.mouseEnter(rowButton)
+    const tooltip = screen.getByRole('tooltip')
+    expect(tooltip.textContent).toContain('Waiting')
+    expect(tooltip.textContent).toContain('Chat: Release Chat')
+    expect(tooltip.textContent).not.toContain('Repo:')
+    expect(tooltip.textContent).not.toContain('Branch:')
+
+    // Pointer leaves row, enters tooltip before 150ms delay expires.
+    fireEvent.mouseLeave(rowButton)
+    act(() => {
+      vi.advanceTimersByTime(80)
+    })
+    fireEvent.mouseEnter(tooltip)
+    act(() => {
+      vi.advanceTimersByTime(300)
+    })
+    expect(screen.queryByRole('tooltip')).not.toBeNull()
+
+    // Leaving tooltip starts the 150ms dismiss timer.
+    fireEvent.mouseLeave(tooltip)
+    act(() => {
+      vi.advanceTimersByTime(140)
+    })
+    expect(screen.queryByRole('tooltip')).not.toBeNull()
+    act(() => {
+      vi.advanceTimersByTime(20)
+    })
+    expect(screen.queryByRole('tooltip')).toBeNull()
+  })
+
+  it('clamps tall peek cards inside the viewport height (B11)', () => {
+    expect(clampPeekTop(520, 340, 600)).toBe(248)
+    expect(clampPeekTop(4, 160, 600)).toBe(12)
+    expect(clampPeekTop(200, 700, 600)).toBe(12)
+  })
+
+  it('ignores global / shortcut when sidebar is hidden, on a rail page, or inside an inert ancestor (B9)', () => {
+    const shell = document.createElement('div')
+    const root = document.createElement('div')
+    shell.appendChild(root)
+    document.body.appendChild(shell)
+
+    const slashEvent = new KeyboardEvent('keydown', { key: '/' })
+    expect(canHandleMinimalSidebarSlashShortcut(slashEvent, root, true, false)).toBe(true)
+    expect(canHandleMinimalSidebarSlashShortcut(slashEvent, root, false, false)).toBe(false)
+    expect(canHandleMinimalSidebarSlashShortcut(slashEvent, root, true, true)).toBe(false)
+
+    shell.setAttribute('inert', '')
+    expect(canHandleMinimalSidebarSlashShortcut(slashEvent, root, true, false)).toBe(false)
+    shell.removeAttribute('inert')
+
+    shell.setAttribute('aria-hidden', 'true')
+    expect(canHandleMinimalSidebarSlashShortcut(slashEvent, root, true, false)).toBe(false)
+
+    shell.remove()
   })
 })

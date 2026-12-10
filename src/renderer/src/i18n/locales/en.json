@@ -33984,6 +33984,8 @@
     "statusNeedsYou": "Needs decision",
     "statusDoneUnread": "Finished & unread",
     "statusWorking": "Working",
+    "statusPlanned": "Planned",
+    "statusWaiting": "Waiting",
     "statusIdle": "Recent",
     "kindItemNumbered": "Item #{{number}}",
     "kindItem": "Item",
@@ -33996,6 +33998,7 @@
     "kindWorktree": "Temp workspace",
     "standaloneOwner": "Standalone workspace",
     "peekDevice": "Device: {{name}}",
+    "peekChat": "Chat: {{name}}",
     "peekRepo": "Repo: {{name}}",
     "peekBranch": "Branch: {{name}}",
     "sectionNeedsYou": "Needs decision & errors",
@@ -34016,6 +34019,7 @@
     "deviceAllTooltip": "All devices",
     "homeChat": "Home chat",
     "untitledChat": "New chat",
-    "botHomeSummary": "Bot home conversation"
+    "botHomeSummary": "Bot home conversation",
+    "searchAllInPalette": "Search all chats & history in Quick Jump…"
   }
 }

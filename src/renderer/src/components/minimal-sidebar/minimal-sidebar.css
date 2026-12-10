@@ -10,8 +10,9 @@
   --ms-border-soft: rgba(15, 23, 42, 0.075);
   --ms-ink: #111827;
   --ms-ink-2: #4b5563;
-  --ms-muted: #6b7280;
-  --ms-faint: #9ca3af;
+  /* WCAG AA >= 4.5:1 on #f3f4f6 (6.87:1 / 6.34:1) and #ffffff (7.56:1 / 6.97:1) */
+  --ms-muted: #4b5563;
+  --ms-faint: #525a66;
   --ms-idle-ring: #cbd5e1;
   --ms-scroll-thumb: rgba(15, 23, 42, 0.14);
 
@@ -64,8 +65,9 @@
   --ms-border-soft: rgba(243, 244, 246, 0.08);
   --ms-ink: #ebedf0;
   --ms-ink-2: #b4bcc8;
-  --ms-muted: #8b94a3;
-  --ms-faint: #677080;
+  /* WCAG AA >= 4.5:1 on #1c1f25 (7.88:1 / 7.20:1), #252830 (7.12:1 / 6.43:1), #2a2e38 (6.56:1 / 5.92:1) */
+  --ms-muted: #aeb6c2;
+  --ms-faint: #a3acb9;
   --ms-idle-ring: #4b5463;
   --ms-scroll-thumb: rgba(243, 244, 246, 0.16);
 
@@ -576,6 +578,7 @@
 .orca-ms-dev-pill:focus-visible,
 .orca-ms-sec-hd:focus-visible,
 .orca-ms-running-bar:focus-visible,
+.orca-ms-palette-hint:focus-visible,
 .orca-ms-footer-btn:focus-visible {
   outline: 2px solid var(--mo-blue);
   outline-offset: -1px;
@@ -674,6 +677,25 @@
   text-align: left;
 }
 
+.orca-ms-palette-hint {
+  appearance: none;
+  border: 1px dashed var(--ms-border);
+  background: transparent;
+  width: 100%;
+  margin-top: 8px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  color: var(--ms-muted);
+  font-size: 11px;
+  text-align: center;
+  cursor: pointer;
+}
+
+.orca-ms-palette-hint:hover {
+  background: var(--ms-hover);
+  color: var(--ms-ink);
+}
+
 .orca-ms-footer {
   flex: 0 0 auto;
   border-top: 1px solid var(--ms-border);
@@ -758,12 +780,13 @@
   --ms-border-soft: rgba(15, 23, 42, 0.075);
   --ms-ink: #111827;
   --ms-ink-2: #4b5563;
-  --ms-muted: #6b7280;
+  --ms-muted: #4b5563;
 
   position: fixed;
   z-index: 60;
   width: 292px;
-  pointer-events: none;
+  max-height: min(340px, calc(100vh - 24px));
+  overflow-y: auto;
   background: var(--ms-canvas);
   border: 1px solid var(--ms-border);
   border-radius: 9px;

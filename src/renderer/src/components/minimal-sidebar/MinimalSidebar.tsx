@@ -1,10 +1,12 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useAppStore } from '@/store/index'
+import { useTranslate } from '@/i18n/use-translate'
+import { selectWorkspaceListOpen } from '@/components/app-rail/app-rail-layout'
+import { listHiddenByRailPage } from '@/components/app-rail/app-rail-navigation'
 import {
   buildBotViewGroups,
   buildStatusViewBuckets,
   filterMinimalSidebarRows,
-  resolveDefaultOpenBotKey,
   summarizeStatusCounts
 } from './minimal-sidebar-model'
 import { openMinimalSidebarTarget } from './minimal-sidebar-navigation'
@@ -40,12 +42,39 @@ function isEditableElement(target: EventTarget | null): boolean {
   return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable
 }
 
+export function canHandleMinimalSidebarSlashShortcut(
+  event: KeyboardEvent,
+  root: HTMLElement | null,
+  workspaceListOpen: boolean,
+  hiddenByRailPage = listHiddenByRailPage()
+): boolean {
+  if (
+    !workspaceListOpen ||
+    hiddenByRailPage ||
+    event.defaultPrevented ||
+    event.key !== '/' ||
+    event.metaKey ||
+    event.ctrlKey ||
+    event.altKey ||
+    isEditableElement(event.target)
+  ) {
+    return false
+  }
+  return (
+    root !== null &&
+    root.closest('[inert]') === null &&
+    root.closest('[aria-hidden="true"]') === null
+  )
+}
+
 export default function MinimalSidebar({
   onOpenTarget
 }: {
   onOpenTarget: () => void
 }): React.JSX.Element {
+  const t = useTranslate()
   const openModal = useAppStore((s) => s.openModal)
+  const workspaceListOpen = useAppStore(selectWorkspaceListOpen)
   const prefs = useMinimalSidebarPrefs()
   const [query, setQuery] = useState('')
   const [liveCache] = useState(createMinimalSidebarLiveBotCache)
@@ -60,6 +89,11 @@ export default function MinimalSidebar({
     }
     return devices.some((device) => device.id === prefs.activeDevice) ? prefs.activeDevice : 'all'
   }, [devices, prefs.activeDevice])
+
+  const botsInDeviceScope = useMemo(
+    () => (effectiveDevice === 'all' ? bots : bots.filter((bot) => bot.hostId === effectiveDevice)),
+    [bots, effectiveDevice]
+  )
 
   const scopedAllRows = useMemo(
     () => (effectiveDevice === 'all' ? rows : rows.filter((row) => row.hostId === effectiveDevice)),
@@ -105,26 +139,39 @@ export default function MinimalSidebar({
     ]
   )
 
+  // Stable across search & onlyAttention toggles so typing never churns RPC subscriptions.
   const defaultOpenBotKey = useMemo(
-    () => resolveDefaultOpenBotKey(botView.groups),
-    [botView.groups]
+    () =>
+      botsInDeviceScope.find((bot) => bot.active)?.botKey ?? botsInDeviceScope[0]?.botKey ?? null,
+    [botsInDeviceScope]
   )
 
-  const expandedBotKeys = useMemo<ReadonlySet<string>>(() => {
+  const subscribedBotKeys = useMemo<ReadonlySet<string>>(() => {
     const keys = new Set<string>()
-    const autoExpandMatches =
-      prefs.view === 'bots' && (query.trim().length > 0 || prefs.onlyAttention)
-    for (const group of botView.groups) {
-      const botKey = group.bot.botKey
+    for (const bot of botsInDeviceScope) {
       const explicitOpen = prefs.folds.hasExplicitBotFolds
-        ? prefs.folds.openBotKeys[botKey] === true
-        : botKey === defaultOpenBotKey
-      if (explicitOpen || (autoExpandMatches && group.rows.length > 0)) {
-        keys.add(botKey)
+        ? prefs.folds.openBotKeys[bot.botKey] === true
+        : bot.botKey === defaultOpenBotKey
+      if (explicitOpen) {
+        keys.add(bot.botKey)
       }
     }
     return keys
-  }, [botView.groups, prefs.folds, prefs.view, defaultOpenBotKey, query, prefs.onlyAttention])
+  }, [botsInDeviceScope, prefs.folds, defaultOpenBotKey])
+
+  const expandedBotKeys = useMemo<ReadonlySet<string>>(() => {
+    const keys = new Set(subscribedBotKeys)
+    const autoExpandMatches =
+      prefs.view === 'bots' && (query.trim().length > 0 || prefs.onlyAttention)
+    if (autoExpandMatches) {
+      for (const group of botView.groups) {
+        if (group.rows.length > 0) {
+          keys.add(group.bot.botKey)
+        }
+      }
+    }
+    return keys
+  }, [subscribedBotKeys, botView.groups, prefs.view, query, prefs.onlyAttention])
 
   const visibleRowIds = useMemo<ReadonlySet<string>>(() => {
     const ids = new Set<string>()
@@ -153,28 +200,21 @@ export default function MinimalSidebar({
   }, [prefs.view, prefs.folds, prefs.onlyAttention, query, statusBuckets, botView, expandedBotKeys])
 
   const peekContextKey = `${prefs.view}\u0000${effectiveDevice}\u0000${query}\u0000${prefs.onlyAttention ? '1' : '0'}\u0000${prefs.showTempWorktrees ? '1' : '0'}`
-  const { peek, hidePeekImmediate, handleHoverStart, handleHoverEnd } = useMinimalSidebarPeek(
-    rootRef,
-    { contextKey: peekContextKey, visibleRowIds }
-  )
-
-  const botsInDeviceScopeCount = useMemo(
-    () =>
-      effectiveDevice === 'all'
-        ? bots.length
-        : bots.filter((bot) => bot.hostId === effectiveDevice).length,
-    [bots, effectiveDevice]
-  )
+  const {
+    peek,
+    hidePeekImmediate,
+    handleHoverStart,
+    handleHoverEnd,
+    handlePeekMouseEnter,
+    handlePeekMouseLeave
+  } = useMinimalSidebarPeek(rootRef, { contextKey: peekContextKey, visibleRowIds })
 
   useEffect(() => {
+    if (!workspaceListOpen) {
+      return
+    }
     const handleKeyDown = (event: KeyboardEvent): void => {
-      if (
-        event.key === '/' &&
-        !event.metaKey &&
-        !event.ctrlKey &&
-        !event.altKey &&
-        !isEditableElement(event.target)
-      ) {
+      if (canHandleMinimalSidebarSlashShortcut(event, rootRef.current, workspaceListOpen)) {
         event.preventDefault()
         searchInputRef.current?.focus()
         searchInputRef.current?.select()
@@ -184,7 +224,7 @@ export default function MinimalSidebar({
     return () => {
       window.removeEventListener('keydown', handleKeyDown)
     }
-  }, [])
+  }, [workspaceListOpen])
 
   const handleSelectRow = useCallback(
     (row: MinimalSidebarRow) => {
@@ -223,11 +263,13 @@ export default function MinimalSidebar({
     openModal('worktree-palette')
   }, [hidePeekImmediate, openModal])
 
+  const hasSearchQuery = query.trim().length > 0
+
   return (
     <div ref={rootRef} className="orca-ms-root" data-minimal-sidebar="">
       <MinimalSidebarBotSubscriptions
         bots={bots}
-        expandedBotKeys={expandedBotKeys}
+        subscribedBotKeys={subscribedBotKeys}
         cache={liveCache}
       />
 
@@ -235,7 +277,7 @@ export default function MinimalSidebar({
         view={prefs.view}
         onlyAttention={prefs.onlyAttention}
         urgentCount={scopedCounts.urgent}
-        botCount={botsInDeviceScopeCount}
+        botCount={botsInDeviceScope.length}
         devices={devices}
         activeDevice={effectiveDevice}
         query={query}
@@ -282,6 +324,11 @@ export default function MinimalSidebar({
             onHoverEnd={handleHoverEnd}
           />
         )}
+        {hasSearchQuery ? (
+          <button type="button" className="orca-ms-palette-hint" onClick={handleOpenPalette}>
+            {t('minimalSidebar.searchAllInPalette', 'Search all chats & history in Quick Jump…')}
+          </button>
+        ) : null}
       </div>
 
       <MinimalSidebarFooter
@@ -297,7 +344,11 @@ export default function MinimalSidebar({
         }}
       />
 
-      <MinimalSidebarHoverPeek peek={peek} />
+      <MinimalSidebarHoverPeek
+        peek={peek}
+        onMouseEnter={handlePeekMouseEnter}
+        onMouseLeave={handlePeekMouseLeave}
+      />
     </div>
   )
 }

@@ -12,6 +12,8 @@ import type {
   MinimalUrgentTone
 } from './minimal-sidebar-types'
 
+export { isMinimalBotItemUnread, pickPendingAgentPane } from './minimal-sidebar-row-classification'
+
 export {
   filterMinimalSidebarRows,
   formatCompactRelativeTime,
@@ -52,7 +54,7 @@ export function mapWorktreeStatusToMinimal(
   if (status === 'working' || status === 'monitoring') {
     return 'working'
   }
-  return status === 'done' || isUnread ? 'done_unread' : 'idle'
+  return isUnread ? 'done_unread' : 'idle'
 }
 
 export function mapBotChatToMinimalStatus(chat: BotChatTreeChat): MinimalSidebarStatus {
@@ -75,7 +77,7 @@ export function mapBotItemToMinimalStatus(
   if (item.status === 'needs_you') {
     return 'needs_you'
   }
-  if (item.status === 'working' || item.status === 'waiting' || item.status === 'planned') {
+  if (item.status === 'working') {
     return 'working'
   }
   return item.status === 'done' && markedUnread ? 'done_unread' : 'idle'

@@ -12,13 +12,14 @@ import {
   buildStatusViewBuckets,
   filterMinimalSidebarRows,
   formatCompactRelativeTime,
+  isMinimalBotItemUnread,
   mapBotChatToMinimalStatus,
   mapBotItemToMinimalStatus,
   mapWorktreeStatusToMinimal,
   resolveDefaultOpenBotKey,
   splitHighlightSegments
 } from './minimal-sidebar-model'
-import { buildDevicePills } from './minimal-sidebar-devices'
+import { buildDevicePills, buildMinimalSidebarRepoIndex } from './minimal-sidebar-devices'
 import { assembleMinimalSidebarRows, classifyWorkspaceRow } from './minimal-sidebar-rows'
 import type { MinimalSidebarBotSummary, MinimalSidebarRow } from './minimal-sidebar-types'
 
@@ -94,7 +95,8 @@ describe('minimal-sidebar-model', () => {
     expect(mapWorktreeStatusToMinimal('unconfirmed', false)).toBe('needs_you')
     expect(mapWorktreeStatusToMinimal('working', false)).toBe('working')
     expect(mapWorktreeStatusToMinimal('monitoring', false)).toBe('working')
-    expect(mapWorktreeStatusToMinimal('done', false)).toBe('done_unread')
+    expect(mapWorktreeStatusToMinimal('done', true)).toBe('done_unread')
+    expect(mapWorktreeStatusToMinimal('done', false)).toBe('idle')
     expect(mapWorktreeStatusToMinimal('inactive', true)).toBe('done_unread')
     expect(mapWorktreeStatusToMinimal('inactive', false)).toBe('idle')
 
@@ -120,9 +122,29 @@ describe('minimal-sidebar-model', () => {
 
     expect(mapBotItemToMinimalStatus({ status: 'needs_you', links: [] })).toBe('needs_you')
     expect(mapBotItemToMinimalStatus({ status: 'working', links: [] })).toBe('working')
-    expect(mapBotItemToMinimalStatus({ status: 'waiting', links: [] })).toBe('working')
+    expect(mapBotItemToMinimalStatus({ status: 'waiting', links: [] })).toBe('idle')
+    expect(mapBotItemToMinimalStatus({ status: 'planned', links: [] })).toBe('idle')
     expect(mapBotItemToMinimalStatus({ status: 'done', links: [] }, true)).toBe('done_unread')
     expect(mapBotItemToMinimalStatus({ status: 'done', links: [] }, false)).toBe('idle')
+
+    // B3: item unread honors seenEventId, botSeenCursor, and per-item activity marks.
+    // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: minimal BotItem event-id fixture.
+    const finishedItem = {
+      uid: 'done-1',
+      status: 'done',
+      othersLastEventId: 'e12'
+    } as unknown as BotItem
+    expect(isMinimalBotItemUnread(finishedItem, { seenEventId: 'e10' })).toBe(true)
+    expect(isMinimalBotItemUnread(finishedItem, { seenEventId: 'e12' })).toBe(false)
+    expect(isMinimalBotItemUnread(finishedItem, { seenEventId: 'e10', mark: { seen: 12 } })).toBe(
+      false
+    )
+    expect(
+      isMinimalBotItemUnread(finishedItem, { seenEventId: 'e15', mark: { seen: 12, unread: 12 } })
+    ).toBe(true)
+    expect(
+      isMinimalBotItemUnread(finishedItem, { seenEventId: 'e10', mark: { cleared: 12 } })
+    ).toBe(false)
   })
 
   it('separates identical bot and worktree IDs across hosts with host-qualified keys (Invariant 3)', () => {
@@ -501,11 +523,49 @@ describe('minimal-sidebar-model', () => {
         question: null,
         wait: null,
         links: [],
+        othersLastEventId: 'e2',
         snoozedUntil: 2_000,
         lastActivityAt: 960,
         createdAt: 900,
         updatedAt: 960,
         closedAt: null
+      } as unknown as BotItem,
+      // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: minimal unread finished item fixture (B3).
+      {
+        uid: 'u3',
+        number: 7,
+        title: 'Unseen finished item',
+        description: 'Done and waiting for review',
+        status: 'done',
+        chat: { id: 'c-home', kind: 'home', title: 'Release thread' },
+        owner: { botId: bot.id, name: bot.name },
+        question: null,
+        wait: null,
+        links: [],
+        othersLastEventId: 'e12',
+        snoozedUntil: null,
+        lastActivityAt: 970,
+        createdAt: 900,
+        updatedAt: 970,
+        closedAt: 970
+      } as unknown as BotItem,
+      // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: minimal already-seen finished item fixture (B3).
+      {
+        uid: 'u4',
+        number: 8,
+        title: 'Already read finished item',
+        status: 'done',
+        chat: { id: 'c-home', kind: 'home', title: 'Home' },
+        owner: { botId: bot.id, name: bot.name },
+        question: null,
+        wait: null,
+        links: [],
+        othersLastEventId: 'e9',
+        snoozedUntil: null,
+        lastActivityAt: 910,
+        createdAt: 900,
+        updatedAt: 910,
+        closedAt: 910
       } as unknown as BotItem
     ]
 
@@ -529,7 +589,9 @@ describe('minimal-sidebar-model', () => {
     const rows = assembleMinimalSidebarRows({
       bots: [summary],
       homeByBotKey: new Map([[summary.botKey, home]]),
-      itemsByBotKey: new Map([[summary.botKey, items]]),
+      itemsByBotKey: new Map([[summary.botKey, { items, seenEventId: 'e10' }]]),
+      botSeenCursorByBotKey: new Map([[summary.botKey, 10]]),
+      botItemActivityMarks: {},
       chatsByBotKey: new Map([[summary.botKey, chats]]),
       worktrees,
       botByWorktreeIdentity: new Map([
@@ -539,8 +601,9 @@ describe('minimal-sidebar-model', () => {
       statusByWorktreeIdentity: new Map([
         [getWorktreeHostIdentity({ id: 'repo::wt-live', hostId: 'local' }), 'working']
       ]),
+      pendingAgentPaneByWorktreeIdentity: new Map(),
       activityAtByWorktreeIdentity: new Map(),
-      reposById: new Map(),
+      repoIndex: buildMinimalSidebarRepoIndex([]),
       hostLabels: new Map(),
       active: {
         activeWorktreeId: null,
@@ -560,12 +623,19 @@ describe('minimal-sidebar-model', () => {
 
     expect(rows.map((r) => r.id)).toEqual([
       `item:${summary.botKey}:u1`,
+      `item:${summary.botKey}:u3`,
       `chat:${summary.botKey}:c-home`,
       `wt:${getWorktreeHostIdentity({ id: 'repo::wt-live', hostId: 'local' })}`
     ])
     expect(rows[0]!.question).toBe('Ship A1?')
-    expect(rows[2]!.branch).toBe('feat/sidebar')
-    expect(rows[2]!.isTemporaryWorktree).toBe(true)
-    expect(rows[2]!.workspaceKind).toBe('temp')
+    expect(rows[0]!.repoName).toBe('')
+    expect(rows[0]!.branch).toBe('')
+    expect(rows[0]!.contextLabel).toBe('Home')
+    expect(rows[1]!.status).toBe('done_unread')
+    expect(rows[1]!.contextLabel).toBe('Release thread')
+    expect(rows[2]!.repoName).toBe('')
+    expect(rows[3]!.branch).toBe('feat/sidebar')
+    expect(rows[3]!.isTemporaryWorktree).toBe(true)
+    expect(rows[3]!.workspaceKind).toBe('temp')
   })
 })

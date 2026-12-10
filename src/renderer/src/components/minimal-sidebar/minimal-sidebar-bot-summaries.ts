@@ -4,21 +4,56 @@ import {
   selectWorkspaceLastActivityAt,
   type WorkspaceActivityStampSlots
 } from '@/store/slices/worktrees/session/workspace-activity-stamps'
-import type { BotHomeWorkersEntry } from '@/components/bots/use-bot-sidebar-arrangement'
 import type { Bot } from '../../../../shared/bot-types'
-import type { BotPreviewFacts } from '../../../../shared/bots/bot-collapsed-preview'
 import {
-  LOCAL_EXECUTION_HOST_ID,
-  type ExecutionHostId
-} from '../../../../shared/execution-host/execution-host'
+  botPreviewFacts,
+  type BotPreviewFacts
+} from '../../../../shared/bots/bot-collapsed-preview'
+import type { ExecutionHostId } from '../../../../shared/execution-host/execution-host'
 import type { FolderWorkspace } from '../../../../shared/folder-workspaces/folder-workspace-types'
 import { folderWorkspaceKey } from '../../../../shared/workspace/identity/workspace-scope'
-import { getWorktreeHostIdentity } from '../../../../shared/worktree/host-qualified-identity'
+import { composeWorktreeHostIdentity } from '../../../../shared/worktree/host-qualified-identity'
+import type { WorktreeStatus } from '../../../../shared/worktree/row-display/worktree-status-rollup'
 import type { Worktree } from '../../../../shared/worktree/types'
-import { resolveDeviceLabel } from './minimal-sidebar-devices'
-import { mapWorktreeStatusToMinimal } from './minimal-sidebar-model'
+import {
+  resolveDeviceLabel,
+  resolveWorktreeHostId,
+  type MinimalSidebarRepoIndex
+} from './minimal-sidebar-devices'
+import { mapWorktreeStatusToMinimal, maxMinimalStatus } from './minimal-sidebar-model'
 import type { MinimalSidebarActiveSelection } from './minimal-sidebar-rows'
 import type { MinimalSidebarBotSummary } from './minimal-sidebar-types'
+
+export function buildHostScopedBotPreviewFacts(input: {
+  readonly pairs: readonly { readonly bot: Bot; readonly home: FolderWorkspace }[]
+  readonly statusWorkersByHome: readonly (readonly Worktree[])[]
+  readonly statusByWorktreeIdentity: ReadonlyMap<string, WorktreeStatus>
+  readonly repoIndex: MinimalSidebarRepoIndex
+}): ReadonlyMap<string, BotPreviewFacts> {
+  const map = new Map<string, BotPreviewFacts>()
+  input.pairs.forEach(({ bot, home }, index) => {
+    const homeIdentity = composeWorktreeHostIdentity(bot.hostId, folderWorkspaceKey(home.id))
+    const own = input.statusByWorktreeIdentity.get(homeIdentity) ?? 'inactive'
+    const workers = input.statusWorkersByHome[index] ?? []
+    const workerStatuses = workers.map((worker) => {
+      const hostId = resolveWorktreeHostId(worker, input.repoIndex)
+      return (
+        input.statusByWorktreeIdentity.get(composeWorktreeHostIdentity(hostId, worker.id)) ??
+        'inactive'
+      )
+    })
+    map.set(
+      botRefKey(bot),
+      botPreviewFacts({
+        own,
+        workspaces: workerStatuses,
+        homeUnread: home.isUnread,
+        paused: bot.paused
+      })
+    )
+  })
+  return map
+}
 
 export function buildBotSummaries(input: {
   readonly orderedBots: readonly Bot[]
@@ -32,8 +67,10 @@ export function buildBotSummaries(input: {
   const parsedMeta = input.botMetaSnapshot ? input.botMetaSnapshot.split('|') : []
   return input.orderedBots.map((bot, index) => {
     const botKey = botRefKey(bot)
-    const [downFlag = '0', needsRaw = '0'] = (parsedMeta[index] ?? '').split(':')
+    const [downFlag = '0', needsRaw = '0', askFlag = '0'] = (parsedMeta[index] ?? '').split(':')
     const fact = input.previewByBotKey.get(botKey)
+    const baseStatus = fact ? mapWorktreeStatusToMinimal(fact.status, fact.unread) : 'idle'
+    const fallbackStatus = askFlag === '1' ? maxMinimalStatus(baseStatus, 'needs_you') : baseStatus
     return {
       botKey,
       bot,
@@ -43,7 +80,7 @@ export function buildBotSummaries(input: {
       offline: downFlag === '1' || input.offlineHostIds.has(bot.hostId),
       sidebarIndex: index,
       listedNeedsOwner: Number.parseInt(needsRaw, 10) || 0,
-      fallbackStatus: fact ? mapWorktreeStatusToMinimal(fact.status, fact.unread) : 'idle',
+      fallbackStatus,
       fallbackUnread: fact?.unread ?? false,
       active:
         input.activeSelection.activeWorktreeId === folderWorkspaceKey(bot.folderWorkspaceId) &&
@@ -56,15 +93,17 @@ export function buildBotSummaries(input: {
 export function indexBotsByWorktreeIdentity(
   bots: readonly MinimalSidebarBotSummary[],
   pairs: readonly { bot: Bot; home: FolderWorkspace }[],
-  homeWorkerEntries: readonly BotHomeWorkersEntry[]
+  workersByHome: readonly (readonly Worktree[])[],
+  repoIndex: MinimalSidebarRepoIndex
 ): ReadonlyMap<string, MinimalSidebarBotSummary> {
   const botByKey = new Map(bots.map((entry) => [entry.botKey, entry]))
   const map = new Map<string, MinimalSidebarBotSummary>()
   pairs.forEach(({ bot }, index) => {
     const summary = botByKey.get(botRefKey(bot))
-    homeWorkerEntries[index]?.workers.forEach((worker) => {
+    workersByHome[index]?.forEach((worker) => {
       if (summary) {
-        map.set(getWorktreeHostIdentity(worker), summary)
+        const hostId = resolveWorktreeHostId(worker, repoIndex)
+        map.set(composeWorktreeHostIdentity(hostId, worker.id), summary)
       }
     })
   })
@@ -74,15 +113,17 @@ export function indexBotsByWorktreeIdentity(
 export function buildWorktreeActivityMap(
   allWorktrees: readonly Worktree[],
   pairs: readonly { bot: Bot; home: FolderWorkspace }[],
-  stamps: WorkspaceActivityStampSlots
+  stamps: WorkspaceActivityStampSlots,
+  repoIndex: MinimalSidebarRepoIndex
 ): ReadonlyMap<string, number> {
   const map = new Map<string, number>()
   for (const wt of allWorktrees) {
-    const id = getWorktreeHostIdentity({ id: wt.id, hostId: wt.hostId ?? LOCAL_EXECUTION_HOST_ID })
+    const hostId = resolveWorktreeHostId(wt, repoIndex)
+    const id = composeWorktreeHostIdentity(hostId, wt.id)
     map.set(id, selectWorkspaceLastActivityAt(selectActivityStampsFor(stamps, wt.id), wt, id))
   }
   for (const { bot, home } of pairs) {
-    const id = getWorktreeHostIdentity({ id: folderWorkspaceKey(home.id), hostId: bot.hostId })
+    const id = composeWorktreeHostIdentity(bot.hostId, folderWorkspaceKey(home.id))
     map.set(id, selectWorkspaceLastActivityAt(stamps.folderActivityStamps, home, id))
   }
   return map

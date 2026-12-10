@@ -1,7 +1,8 @@
-import React from 'react'
+import React, { useLayoutEffect, useRef } from 'react'
 import { createPortal } from 'react-dom'
 import { useTranslate, type Translate } from '@/i18n/use-translate'
-import type { MinimalSidebarRow, MinimalSidebarStatus } from './minimal-sidebar-types'
+import { clampPeekTop } from './use-minimal-sidebar-peek'
+import type { MinimalSidebarRow } from './minimal-sidebar-types'
 
 export type MinimalSidebarPeekState = {
   readonly row: MinimalSidebarRow
@@ -9,8 +10,16 @@ export type MinimalSidebarPeekState = {
   readonly left: number
 }
 
-function statusCopy(status: MinimalSidebarStatus, t: Translate): string {
-  switch (status) {
+function statusCopy(row: MinimalSidebarRow, t: Translate): string {
+  if (row.kind === 'item') {
+    if (row.itemStatus === 'planned') {
+      return t('minimalSidebar.statusPlanned', 'Planned')
+    }
+    if (row.itemStatus === 'waiting') {
+      return t('minimalSidebar.statusWaiting', 'Waiting')
+    }
+  }
+  switch (row.status) {
     case 'failed':
       return t('minimalSidebar.statusFailed', 'Error')
     case 'needs_you':
@@ -52,11 +61,28 @@ function kindCopy(row: MinimalSidebarRow, t: Translate): string {
 }
 
 export function MinimalSidebarHoverPeek({
-  peek
+  peek,
+  onMouseEnter,
+  onMouseLeave
 }: {
   peek: MinimalSidebarPeekState | null
+  onMouseEnter?: () => void
+  onMouseLeave?: () => void
 }): React.JSX.Element | null {
   const t = useTranslate()
+  const cardRef = useRef<HTMLDivElement | null>(null)
+
+  useLayoutEffect(() => {
+    const card = cardRef.current
+    if (!peek || !card) {
+      return
+    }
+    const measuredHeight = card.getBoundingClientRect().height || card.offsetHeight
+    if (measuredHeight > 0) {
+      card.style.top = `${clampPeekTop(peek.top, measuredHeight, window.innerHeight)}px`
+    }
+  }, [peek])
+
   if (!peek || typeof document === 'undefined') {
     return null
   }
@@ -65,17 +91,29 @@ export function MinimalSidebarHoverPeek({
   const detailText = row.question || row.summary
 
   return createPortal(
-    <div role="tooltip" className="orca-ms-peek" style={{ top, left }}>
+    <div
+      ref={cardRef}
+      role="tooltip"
+      className="orca-ms-peek"
+      style={{ top, left }}
+      onMouseEnter={onMouseEnter}
+      onMouseLeave={onMouseLeave}
+    >
       <div className="orca-ms-peek-top">
         <span>
           {ownerLabel} · {kindCopy(row, t)}
         </span>
-        <span>{statusCopy(row.status, t)}</span>
+        <span>{statusCopy(row, t)}</span>
       </div>
       <div className="orca-ms-peek-title">{row.title}</div>
       {detailText ? <div className="orca-ms-peek-summary">{detailText}</div> : null}
       <div className="orca-ms-peek-kv">
         <span>{t('minimalSidebar.peekDevice', 'Device: {{name}}', { name: row.hostLabel })}</span>
+        {row.contextLabel ? (
+          <span>
+            · {t('minimalSidebar.peekChat', 'Chat: {{name}}', { name: row.contextLabel })}
+          </span>
+        ) : null}
         {row.repoName ? (
           <span>· {t('minimalSidebar.peekRepo', 'Repo: {{name}}', { name: row.repoName })}</span>
         ) : null}

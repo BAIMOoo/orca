@@ -19,7 +19,10 @@ import {
 import { useShortcutLabel } from '../../lib/keyboard/useShortcutLabel'
 import { useAppStore } from '../../store/index'
 import { showWorkspaceListThen } from '../../components/app-rail/app-rail-navigation'
-import { selectAppRailVisible } from '../../components/app-rail/app-rail-layout'
+import {
+  selectAppRailVisible,
+  selectWorkspaceListOpen
+} from '../../components/app-rail/app-rail-layout'
 import { hasCustomTitleBar, hasMacTrafficLights } from './app-window-chrome'
 import type { AppChromeLayout } from './use-app-chrome-layout'
 import {
@@ -219,7 +222,10 @@ export function TitlebarLeftControls({ layout }: { layout: AppChromeLayout }): R
         {showSidebar && (
           <MinimalSidebarTitlebarToggle
             onEnsureSidebarOpen={() => {
-              if (!useAppStore.getState().sidebarOpen && !showWorkspaceListThen(useAppStore)) {
+              if (
+                !selectWorkspaceListOpen(useAppStore.getState()) &&
+                !showWorkspaceListThen(useAppStore)
+              ) {
                 toggleSidebar()
               }
             }}

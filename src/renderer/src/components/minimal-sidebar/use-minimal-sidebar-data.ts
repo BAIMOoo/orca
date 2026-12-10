@@ -7,37 +7,34 @@ import {
 } from '@/store/workspaces/catalog/workspace-record-fields'
 import { getIndexedAllWorktrees } from '@/store/slices/worktrees/listing/worktree-catalog-index'
 import { useBots, useBotsEnabled, useBotHomeWorkspaces } from '@/lib/bot-catalog'
-import { botRefKey } from '@/lib/bot-hosts'
-import {
-  readBotHostState,
-  readBotItemsNeedingOwner,
-  subscribeToBotChanges
-} from '@/lib/bot-catalog-snapshot'
-import { isBotHostDown } from '@/lib/bot-host-views'
 import { useNow } from '@/lib/window-activity/use-now'
-import { useBotHomeWorkers } from '@/components/bots/use-bot-sidebar-arrangement'
-import { useBotPreviewFacts } from '@/components/bots/BotCollapsedPreview'
 import { useHostScopedWorktreeActivityStatuses } from '@/components/sidebar/workspace-card/activity/use-worktree-activity-statuses'
-import { LOCAL_EXECUTION_HOST_ID } from '../../../../shared/execution-host/execution-host'
-import { isBotHome, isHome, sortBotsBySidebarOrder } from '../../../../shared/bots/bot-homes'
+import { isHome, sortBotsBySidebarOrder } from '../../../../shared/bots/bot-homes'
 import type { BotGroup } from '../../../../shared/bots/bot-group'
-import type { FolderWorkspace } from '../../../../shared/folder-workspaces/folder-workspace-types'
-import {
-  getFolderWorkspaceHostIdentity,
-  getFolderWorkspaceWorktree
-} from '../../../../shared/folder-workspaces/folder-workspace-worktree'
+import { getFolderWorkspaceWorktree } from '../../../../shared/folder-workspaces/folder-workspace-worktree'
 import type { LineageChildRef } from '../../../../shared/sidebar-list/row-types'
+import { folderWorkspaceKey } from '../../../../shared/workspace/identity/workspace-scope'
+import { composeWorktreeHostIdentity } from '../../../../shared/worktree/host-qualified-identity'
+import type { WorktreeStatus } from '../../../../shared/worktree/row-display/worktree-status-rollup'
 import {
   buildBotSummaries,
+  buildHostScopedBotPreviewFacts,
   buildWorktreeActivityMap,
   indexBotsByWorktreeIdentity
 } from './minimal-sidebar-bot-summaries'
-import { buildDeviceDescriptors, buildDevicePills } from './minimal-sidebar-devices'
+import {
+  buildDeviceDescriptors,
+  buildDevicePills,
+  buildMinimalSidebarRepoIndex,
+  resolveWorktreeHostId
+} from './minimal-sidebar-devices'
 import { assembleMinimalSidebarRows } from './minimal-sidebar-rows'
+import { useMinimalSidebarBotWorkers } from './use-minimal-sidebar-bot-workers'
 import {
   useMinimalSidebarActiveSelection,
   useMinimalSidebarChildWorktreeIdentities,
-  useMinimalSidebarHostMeta
+  useMinimalSidebarHostMeta,
+  usePendingAgentPanesByWorktreeIdentity
 } from './use-minimal-sidebar-hosts'
 import type { MinimalSidebarLiveBotCache } from './MinimalSidebarBotSubscriptions'
 import type {
@@ -47,6 +44,15 @@ import type {
 } from './minimal-sidebar-types'
 
 const EMPTY_GROUPS: readonly BotGroup[] = []
+
+function needsPendingAgentPane(status: WorktreeStatus | undefined): boolean {
+  return (
+    status === 'permission' ||
+    status === 'failed' ||
+    status === 'interrupted' ||
+    status === 'unconfirmed'
+  )
+}
 
 export type MinimalSidebarData = {
   readonly bots: readonly MinimalSidebarBotSummary[]
@@ -69,6 +75,7 @@ export function useMinimalSidebarData(liveCache: MinimalSidebarLiveBotCache): Mi
   const runtimeEnvironments = useAppStore((s) => s.runtimeEnvironments)
   const worktreeActivityStamps = useAppStore((s) => s.worktreeActivityStamps)
   const folderActivityStamps = useAppStore((s) => s.folderActivityStamps)
+  const botItemActivityMarks = useAppStore((s) => s.botItemActivityMarks)
   const activeSelection = useMinimalSidebarActiveSelection()
   const liveBotData = useSyncExternalStore(
     liveCache.subscribe,
@@ -76,48 +83,8 @@ export function useMinimalSidebarData(liveCache: MinimalSidebarLiveBotCache): Mi
     liveCache.getSnapshot
   )
 
-  const botWithHome = useMemo(() => {
-    const homeByBotKey = new Map<string, FolderWorkspace>()
-    const pairs: { bot: (typeof orderedBots)[number]; home: FolderWorkspace }[] = []
-    for (const bot of orderedBots) {
-      const home = botHomes.find((workspace) => isBotHome(workspace, bot))
-      if (home) {
-        homeByBotKey.set(botRefKey(bot), home)
-        pairs.push({ bot, home })
-      }
-    }
-    return { homeByBotKey, pairs }
-  }, [orderedBots, botHomes])
-
-  const homeWorkerEntries = useBotHomeWorkers(botWithHome.pairs)
-  const homeWorkersByHostIdentity = useMemo(
-    () =>
-      new Map(
-        botWithHome.pairs.map(({ home }, index) => [
-          getFolderWorkspaceHostIdentity(home),
-          homeWorkerEntries[index]!
-        ])
-      ),
-    [botWithHome.pairs, homeWorkerEntries]
-  )
-  const previewFacts = useBotPreviewFacts(botWithHome.pairs, homeWorkersByHostIdentity)
-  const previewByBotKey = useMemo(
-    () => new Map(previewFacts.map((fact) => [botRefKey(fact.bot), fact])),
-    [previewFacts]
-  )
-
-  const botMetaSnapshot = useSyncExternalStore(
-    subscribeToBotChanges,
-    () =>
-      orderedBots
-        .map((bot) => {
-          const down = isBotHostDown(bot.hostId) || readBotHostState(bot.hostId) !== 'live'
-          const needs = down || bot.paused ? 0 : (readBotItemsNeedingOwner(bot) ?? 0)
-          return `${down ? '1' : '0'}:${needs}`
-        })
-        .join('|'),
-    () => ''
-  )
+  const repoIndex = useMemo(() => buildMinimalSidebarRepoIndex(repos), [repos])
+  const botWorkers = useMinimalSidebarBotWorkers(orderedBots, botHomes, liveBotData.itemsByBotKey)
 
   const allWorktrees = useMemo(() => {
     const gitWorktrees = getIndexedAllWorktrees(worktreesByRepo)
@@ -127,22 +94,68 @@ export function useMinimalSidebarData(liveCache: MinimalSidebarLiveBotCache): Mi
     return [...gitWorktrees, ...nonHomeFolders]
   }, [worktreesByRepo, folderWorkspaces, orderedBots])
 
-  const worktreeRefs = useMemo<readonly LineageChildRef[]>(
+  const statusRefs = useMemo<readonly LineageChildRef[]>(() => {
+    const refs: LineageChildRef[] = []
+    const seen = new Set<string>()
+    const add = (id: string, hostId: LineageChildRef['hostId']): void => {
+      const key = composeWorktreeHostIdentity(hostId, id)
+      if (!seen.has(key)) {
+        seen.add(key)
+        refs.push({ id, hostId })
+      }
+    }
+    for (const worktree of allWorktrees) {
+      if (!worktree.isArchived) {
+        add(worktree.id, resolveWorktreeHostId(worktree, repoIndex))
+      }
+    }
+    for (const { bot, home } of botWorkers.pairs) {
+      add(folderWorkspaceKey(home.id), bot.hostId)
+    }
+    for (const workers of botWorkers.statusWorkersByHome) {
+      for (const worker of workers) {
+        add(worker.id, resolveWorktreeHostId(worker, repoIndex))
+      }
+    }
+    return refs
+  }, [allWorktrees, botWorkers.pairs, botWorkers.statusWorkersByHome, repoIndex])
+
+  const statusByWorktreeIdentity = useHostScopedWorktreeActivityStatuses(statusRefs)
+
+  const urgentWorktreeRefs = useMemo<readonly LineageChildRef[]>(() => {
+    const refs: LineageChildRef[] = []
+    for (const worktree of allWorktrees) {
+      if (worktree.isArchived) {
+        continue
+      }
+      const hostId = resolveWorktreeHostId(worktree, repoIndex)
+      const identity = composeWorktreeHostIdentity(hostId, worktree.id)
+      if (needsPendingAgentPane(statusByWorktreeIdentity.get(identity))) {
+        refs.push({ id: worktree.id, hostId })
+      }
+    }
+    return refs
+  }, [allWorktrees, repoIndex, statusByWorktreeIdentity])
+  const pendingAgentPaneByWorktreeIdentity =
+    usePendingAgentPanesByWorktreeIdentity(urgentWorktreeRefs)
+
+  const previewByBotKey = useMemo(
     () =>
-      allWorktrees
-        .filter((worktree) => !worktree.isArchived)
-        .map((worktree) => ({
-          id: worktree.id,
-          hostId: worktree.hostId ?? LOCAL_EXECUTION_HOST_ID
-        })),
-    [allWorktrees]
+      buildHostScopedBotPreviewFacts({
+        pairs: botWorkers.pairs,
+        statusWorkersByHome: botWorkers.statusWorkersByHome,
+        statusByWorktreeIdentity,
+        repoIndex
+      }),
+    [botWorkers.pairs, botWorkers.statusWorkersByHome, statusByWorktreeIdentity, repoIndex]
   )
-  const statusByWorktreeIdentity = useHostScopedWorktreeActivityStatuses(worktreeRefs)
-  const childWorktreeIdentities = useMinimalSidebarChildWorktreeIdentities(allWorktrees)
-  const { hostLabels, offlineHostIds } = useMinimalSidebarHostMeta(
+
+  const childWorktreeIdentities = useMinimalSidebarChildWorktreeIdentities(allWorktrees, repoIndex)
+  const { hostLabels, offlineHostIds, sshTargetLabels } = useMinimalSidebarHostMeta(
     runtimeEnvironments,
     orderedBots,
-    allWorktrees
+    allWorktrees,
+    repoIndex
   )
 
   const localDeviceLabel = t('minimalSidebar.deviceLocal', 'Local')
@@ -156,7 +169,7 @@ export function useMinimalSidebarData(liveCache: MinimalSidebarLiveBotCache): Mi
     () =>
       buildBotSummaries({
         orderedBots,
-        botMetaSnapshot,
+        botMetaSnapshot: botWorkers.botMetaSnapshot,
         previewByBotKey,
         activeSelection,
         hostLabels,
@@ -165,7 +178,7 @@ export function useMinimalSidebarData(liveCache: MinimalSidebarLiveBotCache): Mi
       }),
     [
       orderedBots,
-      botMetaSnapshot,
+      botWorkers.botMetaSnapshot,
       previewByBotKey,
       activeSelection,
       hostLabels,
@@ -175,32 +188,36 @@ export function useMinimalSidebarData(liveCache: MinimalSidebarLiveBotCache): Mi
   )
 
   const botByWorktreeIdentity = useMemo(
-    () => indexBotsByWorktreeIdentity(bots, botWithHome.pairs, homeWorkerEntries),
-    [bots, botWithHome.pairs, homeWorkerEntries]
+    () => indexBotsByWorktreeIdentity(bots, botWorkers.pairs, botWorkers.workersByHome, repoIndex),
+    [bots, botWorkers.pairs, botWorkers.workersByHome, repoIndex]
   )
   const activityAtByWorktreeIdentity = useMemo(
     () =>
-      buildWorktreeActivityMap(allWorktrees, botWithHome.pairs, {
-        worktreeActivityStamps,
-        folderActivityStamps
-      }),
-    [allWorktrees, botWithHome.pairs, worktreeActivityStamps, folderActivityStamps]
+      buildWorktreeActivityMap(
+        allWorktrees,
+        botWorkers.pairs,
+        { worktreeActivityStamps, folderActivityStamps },
+        repoIndex
+      ),
+    [allWorktrees, botWorkers.pairs, worktreeActivityStamps, folderActivityStamps, repoIndex]
   )
-  const reposById = useMemo(() => new Map(repos.map((repo) => [repo.id, repo])), [repos])
 
   const rows = useMemo(
     () =>
       assembleMinimalSidebarRows({
         bots,
-        homeByBotKey: botWithHome.homeByBotKey,
-        itemsByBotKey: liveBotData.itemsByBotKey,
+        homeByBotKey: botWorkers.homeByBotKey,
+        itemsByBotKey: botWorkers.itemsByBotKey,
+        botSeenCursorByBotKey: botWorkers.botSeenCursorByBotKey,
+        botItemActivityMarks,
         chatsByBotKey: liveBotData.chatsByBotKey,
         worktrees: allWorktrees,
         botByWorktreeIdentity,
         childWorktreeIdentities,
         statusByWorktreeIdentity,
+        pendingAgentPaneByWorktreeIdentity,
         activityAtByWorktreeIdentity,
-        reposById,
+        repoIndex,
         hostLabels,
         active: activeSelection,
         labels: {
@@ -213,15 +230,18 @@ export function useMinimalSidebarData(liveCache: MinimalSidebarLiveBotCache): Mi
       }),
     [
       bots,
-      botWithHome.homeByBotKey,
-      liveBotData.itemsByBotKey,
+      botWorkers.homeByBotKey,
+      botWorkers.itemsByBotKey,
+      botWorkers.botSeenCursorByBotKey,
+      botItemActivityMarks,
       liveBotData.chatsByBotKey,
       allWorktrees,
       botByWorktreeIdentity,
       childWorktreeIdentities,
       statusByWorktreeIdentity,
+      pendingAgentPaneByWorktreeIdentity,
       activityAtByWorktreeIdentity,
-      reposById,
+      repoIndex,
       hostLabels,
       activeSelection,
       localDeviceLabel,
@@ -237,8 +257,10 @@ export function useMinimalSidebarData(liveCache: MinimalSidebarLiveBotCache): Mi
       buildDevicePills(
         buildDeviceDescriptors({
           environments: runtimeEnvironments,
+          sshTargetLabels,
           bots,
           worktrees: allWorktrees,
+          repoIndex,
           hostLabels,
           offlineHostIds,
           localDeviceLabel
@@ -249,8 +271,10 @@ export function useMinimalSidebarData(liveCache: MinimalSidebarLiveBotCache): Mi
       ),
     [
       runtimeEnvironments,
+      sshTargetLabels,
       bots,
       allWorktrees,
+      repoIndex,
       hostLabels,
       offlineHostIds,
       localDeviceLabel,

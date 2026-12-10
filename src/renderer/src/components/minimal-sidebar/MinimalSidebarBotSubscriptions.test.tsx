@@ -3,11 +3,17 @@ import { cleanup, render } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { botRefKey } from '@/lib/bot-hosts'
 import type { Bot } from '../../../../shared/bot-types'
+import type { BotChatTreeChat } from '../../../../shared/bots/bot-chat-tree'
+import type { BotItem } from '../../../../shared/bots/bot-items'
 import type { ExecutionHostId } from '../../../../shared/execution-host/execution-host'
 import type { MinimalSidebarBotSummary } from './minimal-sidebar-types'
 
-const useBotItemsSpy = vi.fn<(bot: Bot | null) => { read: null }>(() => ({ read: null }))
-const useBotOwnChatTreeSpy = vi.fn<(bot: Bot | null) => { state: string; chats: never[] }>(() => ({
+const useBotItemsSpy = vi.fn<
+  (bot: Bot | null) => { read: { items: readonly BotItem[]; seenEventId: string } | null }
+>(() => ({ read: null }))
+const useBotOwnChatTreeSpy = vi.fn<
+  (bot: Bot | null) => { state: string; chats: readonly BotChatTreeChat[] }
+>(() => ({
   state: 'ready',
   chats: []
 }))
@@ -47,11 +53,13 @@ function makeSummary(
   }
 }
 
-describe('MinimalSidebarBotSubscriptions (Invariant 2: zero RPC storm)', () => {
+describe('MinimalSidebarBotSubscriptions (Invariant 2 + B1/B2)', () => {
   afterEach(() => {
     cleanup()
-    useBotItemsSpy.mockClear()
-    useBotOwnChatTreeSpy.mockClear()
+    useBotItemsSpy.mockReset()
+    useBotItemsSpy.mockReturnValue({ read: null })
+    useBotOwnChatTreeSpy.mockReset()
+    useBotOwnChatTreeSpy.mockReturnValue({ state: 'ready', chats: [] })
   })
 
   it('never mounts useBotOwnChatTree or useBotItems for collapsed bots with zero listedNeedsOwner', () => {
@@ -63,7 +71,7 @@ describe('MinimalSidebarBotSubscriptions (Invariant 2: zero RPC storm)', () => {
     render(
       <MinimalSidebarBotSubscriptions
         bots={[expandedBot, needsOwnerBot, collapsedIdleBot]}
-        expandedBotKeys={new Set([expandedBot.botKey])}
+        subscribedBotKeys={new Set([expandedBot.botKey])}
         cache={cache}
       />
     )
@@ -76,5 +84,80 @@ describe('MinimalSidebarBotSubscriptions (Invariant 2: zero RPC storm)', () => {
     expect(itemBotIds).not.toContain('bot-idle-collapsed')
     expect(chatBotIds).not.toContain('bot-idle-collapsed')
     expect(chatBotIds).not.toContain('bot-needs-owner')
+  })
+
+  it('retains already-read chats and items in cache after a bot folds instead of wiping them (B2)', () => {
+    const expandedBot = makeSummary('bot-foldable', 'local', 0)
+    // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: minimal item fixture verifying cache retention.
+    const item = {
+      uid: 'item-1',
+      number: 1,
+      title: 'Review PR',
+      status: 'needs_you'
+    } as unknown as BotItem
+    const chat: BotChatTreeChat = {
+      chatId: 'topic-1',
+      title: 'Release checklist',
+      origin: 'side',
+      live: 'idle',
+      lastActiveAt: 1000,
+      unread: false,
+      closed: false,
+      running: [],
+      runningTotal: 0,
+      finished: [],
+      finishedTotal: 0,
+      failedTotal: 0
+    }
+    useBotItemsSpy.mockReturnValue({ read: { items: [item], seenEventId: 'e10' } })
+    useBotOwnChatTreeSpy.mockReturnValue({ state: 'ready', chats: [chat] })
+
+    const cache = createMinimalSidebarLiveBotCache()
+    const { rerender } = render(
+      <MinimalSidebarBotSubscriptions
+        bots={[expandedBot]}
+        subscribedBotKeys={new Set([expandedBot.botKey])}
+        cache={cache}
+      />
+    )
+
+    expect(cache.getSnapshot().itemsByBotKey.get(expandedBot.botKey)).toEqual({
+      items: [item],
+      seenEventId: 'e10'
+    })
+    expect(cache.getSnapshot().chatsByBotKey.get(expandedBot.botKey)).toEqual([chat])
+
+    // Folding the bot unmounts its subscribers, but previously read data stays cached for instant search & re-expand.
+    rerender(
+      <MinimalSidebarBotSubscriptions
+        bots={[expandedBot]}
+        subscribedBotKeys={new Set()}
+        cache={cache}
+      />
+    )
+
+    expect(cache.getSnapshot().itemsByBotKey.get(expandedBot.botKey)).toEqual({
+      items: [item],
+      seenEventId: 'e10'
+    })
+    expect(cache.getSnapshot().chatsByBotKey.get(expandedBot.botKey)).toEqual([chat])
+  })
+
+  it('bounds subscriptions across 12 bots strictly to subscribedBotKeys plus listedNeedsOwner > 0 (B1)', () => {
+    const bots = Array.from({ length: 12 }, (_, index) =>
+      makeSummary(`bot-${index}`, index % 2 === 0 ? 'local' : 'runtime:mac-mini', 0)
+    )
+    const cache = createMinimalSidebarLiveBotCache()
+
+    render(
+      <MinimalSidebarBotSubscriptions
+        bots={bots}
+        subscribedBotKeys={new Set([bots[0]!.botKey])}
+        cache={cache}
+      />
+    )
+
+    expect(useBotItemsSpy).toHaveBeenCalledTimes(1)
+    expect(useBotOwnChatTreeSpy).toHaveBeenCalledTimes(1)
   })
 })

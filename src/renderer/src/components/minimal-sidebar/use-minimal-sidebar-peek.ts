@@ -4,7 +4,20 @@ import type { MinimalSidebarRow } from './minimal-sidebar-types'
 
 const PEEK_WIDTH_PX = 292
 const PEEK_ESTIMATED_HEIGHT_PX = 160
-const PEEK_HIDE_DELAY_MS = 85
+const PEEK_HIDE_DELAY_MS = 150
+const PEEK_VIEWPORT_MARGIN_PX = 12
+
+export function clampPeekTop(
+  preferredTop: number,
+  cardHeight: number,
+  viewportHeight: number
+): number {
+  const maxTop = Math.max(
+    PEEK_VIEWPORT_MARGIN_PX,
+    viewportHeight - cardHeight - PEEK_VIEWPORT_MARGIN_PX
+  )
+  return Math.max(PEEK_VIEWPORT_MARGIN_PX, Math.min(preferredTop, maxTop))
+}
 
 type StoredPeek = MinimalSidebarPeekState & { readonly contextKey: string }
 
@@ -63,6 +76,8 @@ export function useMinimalSidebarPeek(
   readonly hidePeekImmediate: () => void
   readonly handleHoverStart: (row: MinimalSidebarRow, element: HTMLElement) => void
   readonly handleHoverEnd: () => void
+  readonly handlePeekMouseEnter: () => void
+  readonly handlePeekMouseLeave: () => void
 } {
   const { contextKey, visibleRowIds } = options
   const [store] = useState(createPeekStore)
@@ -86,11 +101,11 @@ export function useMinimalSidebarPeek(
       clearPeekTimer()
       const rowRect = element.getBoundingClientRect()
       const sidebarRight = rootRef.current?.getBoundingClientRect().right ?? rowRect.right
-      const left = Math.max(8, Math.min(sidebarRight + 10, window.innerWidth - PEEK_WIDTH_PX - 12))
-      const top = Math.max(
-        40,
-        Math.min(rowRect.top - 8, window.innerHeight - PEEK_ESTIMATED_HEIGHT_PX - 12)
+      const left = Math.max(
+        8,
+        Math.min(sidebarRight + 10, window.innerWidth - PEEK_WIDTH_PX - PEEK_VIEWPORT_MARGIN_PX)
       )
+      const top = clampPeekTop(rowRect.top - 8, PEEK_ESTIMATED_HEIGHT_PX, window.innerHeight)
       store.show({ row, top, left, contextKey })
     },
     [clearPeekTimer, contextKey, rootRef, store]
@@ -103,6 +118,10 @@ export function useMinimalSidebarPeek(
       store.hide()
     }, PEEK_HIDE_DELAY_MS)
   }, [clearPeekTimer, store])
+
+  const handlePeekMouseEnter = useCallback(() => {
+    clearPeekTimer()
+  }, [clearPeekTimer])
 
   useEffect(() => {
     store.clearIfStale(contextKey, visibleRowIds)
@@ -128,5 +147,12 @@ export function useMinimalSidebarPeek(
       ? rawPeek
       : null
 
-  return { peek, hidePeekImmediate, handleHoverStart, handleHoverEnd }
+  return {
+    peek,
+    hidePeekImmediate,
+    handleHoverStart,
+    handleHoverEnd,
+    handlePeekMouseEnter,
+    handlePeekMouseLeave: handleHoverEnd
+  }
 }

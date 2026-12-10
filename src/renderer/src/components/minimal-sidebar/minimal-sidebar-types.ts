@@ -1,5 +1,6 @@
 import type { Bot } from '../../../../shared/bot-types'
 import type { BotChatOrigin, BotChatTreeChat } from '../../../../shared/bots/bot-chat-tree'
+import type { BotItemStatus } from '../../../../shared/bots/bot-items'
 import type { ExecutionHostId } from '../../../../shared/execution-host/execution-host'
 
 export type MinimalSidebarView = 'status' | 'bots'
@@ -44,11 +45,21 @@ export type MinimalSidebarDevice = {
   readonly countTone: MinimalUrgentTone | null
 }
 
+export type MinimalSidebarAgentPaneRef = {
+  readonly tabId: string
+  readonly paneKey: string
+}
+
 export type MinimalSidebarTarget =
   | { readonly kind: 'item'; readonly bot: Bot; readonly uid: string }
   | { readonly kind: 'chat'; readonly bot: Bot; readonly chat: BotChatTreeChat }
   | { readonly kind: 'bot_home'; readonly bot: Bot }
-  | { readonly kind: 'worktree'; readonly worktreeId: string; readonly hostId: ExecutionHostId }
+  | {
+      readonly kind: 'worktree'
+      readonly worktreeId: string
+      readonly hostId: ExecutionHostId
+      readonly agentPane?: MinimalSidebarAgentPaneRef
+    }
 
 export type MinimalSidebarRow = {
   readonly id: string
@@ -57,6 +68,8 @@ export type MinimalSidebarRow = {
   readonly isTemporaryWorktree: boolean
   readonly origin?: BotChatOrigin
   readonly itemNumber?: number
+  readonly itemStatus?: BotItemStatus
+  readonly contextLabel?: string
   readonly botKey: string | null
   readonly botName: string | null
   readonly hostId: ExecutionHostId

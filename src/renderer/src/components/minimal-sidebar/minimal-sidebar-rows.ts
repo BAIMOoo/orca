@@ -1,34 +1,46 @@
 import {
-  LOCAL_EXECUTION_HOST_ID,
-  type ExecutionHostId
-} from '../../../../shared/execution-host/execution-host'
-import type { Bot } from '../../../../shared/bot-types'
+  readBotItemMark,
+  type BotItemActivityMarks
+} from '@/components/activity/inbox/activity-inbox-bot-item-marks'
+import type { ExecutionHostId } from '../../../../shared/execution-host/execution-host'
 import type { BotChatTreeChat } from '../../../../shared/bots/bot-chat-tree'
-import type { BotItem } from '../../../../shared/bots/bot-items'
 import type { FolderWorkspace } from '../../../../shared/folder-workspaces/folder-workspace-types'
-import type { Repo } from '../../../../shared/repository/repo-types'
 import type { WorktreeStatus } from '../../../../shared/worktree/row-display/worktree-status-rollup'
 import type { Worktree } from '../../../../shared/worktree/types'
-import { getWorktreeHostIdentity } from '../../../../shared/worktree/host-qualified-identity'
+import { composeWorktreeHostIdentity } from '../../../../shared/worktree/host-qualified-identity'
 import {
   folderWorkspaceKey,
-  parseWorkspaceKey,
   workspaceKeyOfRow
 } from '../../../../shared/workspace/identity/workspace-scope'
 import { isActiveSidebarWorkspace } from '../../../../shared/sidebar-list/selection/active-workspace'
+import {
+  classifyWorkspaceRow,
+  isBotHomeSelected,
+  isChatSelected,
+  isMinimalBotItemUnread,
+  summarizeBotItem
+} from './minimal-sidebar-row-classification'
 import {
   mapBotChatToMinimalStatus,
   mapBotItemToMinimalStatus,
   mapWorktreeStatusToMinimal,
   maxMinimalStatus
 } from './minimal-sidebar-model'
-import { resolveDeviceLabel } from './minimal-sidebar-devices'
+import {
+  lookupWorktreeRepo,
+  resolveDeviceLabel,
+  resolveWorktreeHostId,
+  type MinimalSidebarRepoIndex
+} from './minimal-sidebar-devices'
+import type { MinimalSidebarBotItemsEntry } from './MinimalSidebarBotSubscriptions'
 import type {
+  MinimalSidebarAgentPaneRef,
   MinimalSidebarBotSummary,
   MinimalSidebarRow,
-  MinimalSidebarStatus,
-  MinimalSidebarWorkspaceKind
+  MinimalSidebarStatus
 } from './minimal-sidebar-types'
+
+export { classifyWorkspaceRow } from './minimal-sidebar-row-classification'
 
 export type MinimalSidebarActiveSelection = {
   readonly activeWorktreeId: string | null
@@ -45,80 +57,20 @@ export type MinimalSidebarRowLabels = {
   readonly botHomeSummary: string
 }
 
-export function classifyWorkspaceRow(
-  worktree: Pick<Worktree, 'id' | 'isMainWorktree' | 'isPinned' | 'botOwner'>,
-  options: { readonly hasBotOwner: boolean; readonly hasParent: boolean }
-): { readonly isTemporaryWorktree: boolean; readonly workspaceKind: MinimalSidebarWorkspaceKind } {
-  const isFolder = parseWorkspaceKey(worktree.id)?.type === 'folder'
-  const botDerived =
-    options.hasBotOwner || Boolean(worktree.botOwner && !worktree.botOwner.released)
-  const isRegularFolder = isFolder && !botDerived && !options.hasParent
-  const isPrimaryCheckout =
-    !isFolder && worktree.isMainWorktree && !botDerived && !options.hasParent
-
-  if (isPrimaryCheckout) {
-    return { isTemporaryWorktree: false, workspaceKind: 'main' }
-  }
-  if (isRegularFolder) {
-    return { isTemporaryWorktree: false, workspaceKind: 'folder' }
-  }
-  if (worktree.isPinned) {
-    return {
-      isTemporaryWorktree: false,
-      workspaceKind: isFolder ? 'folder' : worktree.isMainWorktree ? 'main' : 'workspace'
-    }
-  }
-  return { isTemporaryWorktree: true, workspaceKind: 'temp' }
-}
-
-function summarizeBotItem(item: BotItem): { summary: string; question?: string } {
-  const questionGist = item.question?.gist?.trim() || item.question?.text?.trim()
-  if (questionGist) {
-    return { summary: questionGist, question: questionGist }
-  }
-  const waitText = item.wait?.text?.trim()
-  if (waitText) {
-    return { summary: waitText }
-  }
-  return { summary: item.description?.trim() || item.chat.title || '' }
-}
-
-function isBotHomeSelected(bot: Bot, active: MinimalSidebarActiveSelection): boolean {
-  const homeId = folderWorkspaceKey(bot.folderWorkspaceId)
-  return (
-    active.activeWorktreeId === homeId &&
-    (active.activeWorkspaceExecutionHostId === null ||
-      active.activeWorkspaceExecutionHostId === bot.hostId)
-  )
-}
-
-function isChatSelected(
-  bot: Bot,
-  chat: BotChatTreeChat,
-  active: MinimalSidebarActiveSelection
-): boolean {
-  const homeId = folderWorkspaceKey(bot.folderWorkspaceId)
-  if (
-    active.activeSessionId &&
-    active.activeSessionWorkspaceId === homeId &&
-    active.activeSessionHostId === bot.hostId
-  ) {
-    return active.activeSessionId === chat.chatId || active.activeSessionId === chat.liveSessionId
-  }
-  return chat.origin === 'home' && !chat.closed && isBotHomeSelected(bot, active)
-}
-
 export function assembleMinimalSidebarRows(input: {
   readonly bots: readonly MinimalSidebarBotSummary[]
   readonly homeByBotKey: ReadonlyMap<string, FolderWorkspace>
-  readonly itemsByBotKey: ReadonlyMap<string, readonly BotItem[]>
+  readonly itemsByBotKey: ReadonlyMap<string, MinimalSidebarBotItemsEntry>
+  readonly botSeenCursorByBotKey: ReadonlyMap<string, number>
+  readonly botItemActivityMarks: BotItemActivityMarks
   readonly chatsByBotKey: ReadonlyMap<string, readonly BotChatTreeChat[]>
   readonly worktrees: readonly Worktree[]
   readonly botByWorktreeIdentity: ReadonlyMap<string, MinimalSidebarBotSummary>
   readonly childWorktreeIdentities: ReadonlySet<string>
   readonly statusByWorktreeIdentity: ReadonlyMap<string, WorktreeStatus>
+  readonly pendingAgentPaneByWorktreeIdentity: ReadonlyMap<string, MinimalSidebarAgentPaneRef>
   readonly activityAtByWorktreeIdentity: ReadonlyMap<string, number>
-  readonly reposById: ReadonlyMap<string, Repo>
+  readonly repoIndex: MinimalSidebarRepoIndex
   readonly hostLabels: ReadonlyMap<ExecutionHostId, string>
   readonly active: MinimalSidebarActiveSelection
   readonly labels: MinimalSidebarRowLabels
@@ -132,19 +84,27 @@ export function assembleMinimalSidebarRows(input: {
     const homePath = home?.folderPath ?? ''
     const homeActivityAt = home
       ? (input.activityAtByWorktreeIdentity.get(
-          getWorktreeHostIdentity({ id: folderWorkspaceKey(home.id), hostId })
+          composeWorktreeHostIdentity(hostId, folderWorkspaceKey(home.id))
         ) ?? home.lastActivityAt)
       : (bot.createdAt ?? 0)
 
     let hasLoadedNeedsYou = false
-    for (const item of input.itemsByBotKey.get(botKey) ?? []) {
+    const itemEntry = input.itemsByBotKey.get(botKey)
+    const botSeenCursor = input.botSeenCursorByBotKey.get(botKey)
+    for (const item of itemEntry?.items ?? []) {
       if (item.status === 'canceled') {
         continue
       }
       if (item.snoozedUntil !== null && item.snoozedUntil > input.now) {
         continue
       }
-      const status = mapBotItemToMinimalStatus(item)
+      const mark = readBotItemMark(input.botItemActivityMarks, bot, item)
+      const itemUnread = isMinimalBotItemUnread(item, {
+        seenEventId: itemEntry?.seenEventId,
+        botSeenCursor,
+        mark
+      })
+      const status = mapBotItemToMinimalStatus(item, itemUnread)
       if (item.status === 'done' && status === 'idle') {
         continue
       }
@@ -152,11 +112,14 @@ export function assembleMinimalSidebarRows(input: {
         hasLoadedNeedsYou = true
       }
       const { summary, question } = summarizeBotItem(item)
+      const contextLabel = item.chat.title?.trim() || undefined
       rows.push({
         id: `item:${botKey}:${item.uid}`,
         kind: 'item',
         isTemporaryWorktree: false,
         itemNumber: item.number,
+        itemStatus: item.status,
+        ...(contextLabel ? { contextLabel } : {}),
         botKey,
         botName: bot.name,
         hostId,
@@ -167,8 +130,8 @@ export function assembleMinimalSidebarRows(input: {
         status,
         unread: status === 'needs_you' || status === 'done_unread',
         lastActivityAt: item.lastActivityAt || item.updatedAt || item.createdAt,
-        repoName: bot.name,
-        branch: item.chat.title ?? '',
+        repoName: '',
+        branch: '',
         path: homePath,
         selected: false,
         target: { kind: 'item', bot, uid: item.uid }
@@ -183,11 +146,13 @@ export function assembleMinimalSidebarRows(input: {
           (chat.origin === 'home'
             ? `${bot.name} · ${input.labels.homeChat}`
             : input.labels.untitledChat)
+        const contextLabel = chat.originLabel?.trim() || undefined
         rows.push({
           id: `chat:${botKey}:${chat.chatId}`,
           kind: 'chat',
           isTemporaryWorktree: false,
           origin: chat.origin,
+          ...(contextLabel ? { contextLabel } : {}),
           botKey,
           botName: bot.name,
           hostId,
@@ -197,8 +162,8 @@ export function assembleMinimalSidebarRows(input: {
           status: mapBotChatToMinimalStatus(chat),
           unread: chat.unread || Boolean(chat.unseen),
           lastActivityAt: chat.lastActiveAt || homeActivityAt,
-          repoName: bot.name,
-          branch: chat.originLabel ?? '',
+          repoName: '',
+          branch: '',
           path: homePath,
           selected: isChatSelected(bot, chat, input.active),
           target: { kind: 'chat', bot, chat }
@@ -223,7 +188,7 @@ export function assembleMinimalSidebarRows(input: {
         status,
         unread: botSummary.fallbackUnread || status === 'needs_you' || status === 'failed',
         lastActivityAt: homeActivityAt,
-        repoName: bot.name,
+        repoName: '',
         branch: '',
         path: homePath,
         selected: isBotHomeSelected(bot, input.active),
@@ -236,8 +201,8 @@ export function assembleMinimalSidebarRows(input: {
     if (worktree.isArchived) {
       continue
     }
-    const hostId = worktree.hostId ?? LOCAL_EXECUTION_HOST_ID
-    const identity = getWorktreeHostIdentity({ id: worktree.id, hostId })
+    const hostId = resolveWorktreeHostId(worktree, input.repoIndex)
+    const identity = composeWorktreeHostIdentity(hostId, worktree.id)
     const owningBot = input.botByWorktreeIdentity.get(identity) ?? null
     const { isTemporaryWorktree, workspaceKind } = classifyWorkspaceRow(worktree, {
       hasBotOwner: owningBot !== null,
@@ -247,12 +212,16 @@ export function assembleMinimalSidebarRows(input: {
       input.statusByWorktreeIdentity.get(identity) ?? 'inactive',
       worktree.isUnread
     )
-    const repo = input.reposById.get(worktree.repoId)
+    const repo = lookupWorktreeRepo(worktree, hostId, input.repoIndex)
+    const agentPane = input.pendingAgentPaneByWorktreeIdentity.get(identity)
     const selected =
-      isActiveSidebarWorkspace(worktree, {
-        worktreeId: input.active.activeWorktreeId,
-        hostId: input.active.activeWorkspaceExecutionHostId
-      }) ||
+      isActiveSidebarWorkspace(
+        { id: worktree.id, hostId },
+        {
+          worktreeId: input.active.activeWorktreeId,
+          hostId: input.active.activeWorkspaceExecutionHostId
+        }
+      ) ||
       (input.active.activeWorktreeId === workspaceKeyOfRow(worktree.id) &&
         (input.active.activeWorkspaceExecutionHostId === null ||
           input.active.activeWorkspaceExecutionHostId === hostId))
@@ -270,11 +239,16 @@ export function assembleMinimalSidebarRows(input: {
       status,
       unread: worktree.isUnread || status === 'done_unread',
       lastActivityAt: input.activityAtByWorktreeIdentity.get(identity) ?? worktree.lastActivityAt,
-      repoName: repo?.displayName ?? owningBot?.name ?? '',
+      repoName: repo?.displayName ?? '',
       branch: worktree.branch.replace(/^refs\/heads\//, ''),
       path: worktree.path,
       selected,
-      target: { kind: 'worktree', worktreeId: worktree.id, hostId }
+      target: {
+        kind: 'worktree',
+        worktreeId: worktree.id,
+        hostId,
+        ...(agentPane ? { agentPane } : {})
+      }
     })
   }
 

@@ -1,8 +1,10 @@
 import { openBotHomeTab } from '@/lib/bot-catalog'
-import { openBotHomePanelFromSidebar } from '@/components/bots/BotRow'
+import { openBotFromSidebar, openBotHomePanelFromSidebar } from '@/components/bots/BotRow'
 import { openBotItem } from '@/components/bots/items/bot-item-open'
 import { openBotSession, openWorkspaceChatRow } from '@/components/bots/bot-session-open'
+import { activateWorktreeAgentPane } from '@/components/sidebar/workspace-card/activity/use-worktree-agent-activation'
 import { activateWorktreeFromSidebar } from '@/lib/workspace/activation/sidebar-worktree-activation'
+import { LOCAL_EXECUTION_HOST_ID } from '../../../../shared/execution-host/execution-host'
 import type { MinimalSidebarTarget } from './minimal-sidebar-types'
 
 export function openMinimalSidebarTarget(
@@ -18,7 +20,14 @@ export function openMinimalSidebarTarget(
       return
     }
     case 'chat': {
-      if (target.chat.run || target.chat.closed) {
+      if (target.chat.closed || target.chat.run) {
+        if (target.bot.hostId !== LOCAL_EXECUTION_HOST_ID) {
+          openBotFromSidebar(target.bot, () => {
+            openWorkspaceChatRow(target.bot, target.chat)
+            onAfterOpen()
+          })
+          return
+        }
         openWorkspaceChatRow(target.bot, target.chat)
       } else if (target.chat.origin === 'home') {
         void openBotHomeTab(target.bot)
@@ -34,7 +43,17 @@ export function openMinimalSidebarTarget(
       return
     }
     case 'worktree': {
-      void activateWorktreeFromSidebar(target.worktreeId, target.hostId)
+      if (target.agentPane) {
+        activateWorktreeAgentPane(
+          target.worktreeId,
+          target.agentPane.tabId,
+          target.agentPane.paneKey,
+          target.hostId,
+          { revealInSidebar: false }
+        )
+      } else {
+        void activateWorktreeFromSidebar(target.worktreeId, target.hostId)
+      }
       onAfterOpen()
     }
   }

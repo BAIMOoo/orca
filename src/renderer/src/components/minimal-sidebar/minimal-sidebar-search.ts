@@ -23,6 +23,7 @@ export function matchesMinimalSidebarQuery(row: MinimalSidebarRow, query: string
     row.hostId,
     row.repoName,
     row.branch,
+    row.contextLabel ?? '',
     row.itemNumber !== undefined ? `#${row.itemNumber}` : ''
   ]
     .join(' ')

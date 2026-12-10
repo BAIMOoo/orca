@@ -6,24 +6,25 @@ import type { BotChatTreeChat } from '../../../../shared/bots/bot-chat-tree'
 import type { BotItem } from '../../../../shared/bots/bot-items'
 import type { MinimalSidebarBotSummary } from './minimal-sidebar-types'
 
+export type MinimalSidebarBotItemsEntry = {
+  readonly items: readonly BotItem[]
+  readonly seenEventId?: string
+}
+
 export type MinimalSidebarLiveBotSnapshot = {
-  readonly itemsByBotKey: ReadonlyMap<string, readonly BotItem[]>
+  readonly itemsByBotKey: ReadonlyMap<string, MinimalSidebarBotItemsEntry>
   readonly chatsByBotKey: ReadonlyMap<string, readonly BotChatTreeChat[]>
 }
 
 export type MinimalSidebarLiveBotCache = {
   readonly subscribe: (listener: () => void) => () => void
   readonly getSnapshot: () => MinimalSidebarLiveBotSnapshot
-  readonly setItems: (botKey: string, items: readonly BotItem[]) => void
-  readonly deleteItems: (botKey: string) => void
+  readonly setItems: (botKey: string, entry: MinimalSidebarBotItemsEntry) => void
   readonly setChats: (botKey: string, chats: readonly BotChatTreeChat[]) => void
-  readonly deleteChats: (botKey: string) => void
 }
 
-const EMPTY_ITEMS: readonly BotItem[] = []
-
 export function createMinimalSidebarLiveBotCache(): MinimalSidebarLiveBotCache {
-  const itemsByBotKey = new Map<string, readonly BotItem[]>()
+  const itemsByBotKey = new Map<string, MinimalSidebarBotItemsEntry>()
   const chatsByBotKey = new Map<string, readonly BotChatTreeChat[]>()
   const listeners = new Set<() => void>()
   let snapshot: MinimalSidebarLiveBotSnapshot = {
@@ -47,17 +48,12 @@ export function createMinimalSidebarLiveBotCache(): MinimalSidebarLiveBotCache {
       }
     },
     getSnapshot: () => snapshot,
-    setItems: (botKey, items) => {
-      if (itemsByBotKey.get(botKey) === items) {
+    setItems: (botKey, entry) => {
+      const prev = itemsByBotKey.get(botKey)
+      if (prev && prev.items === entry.items && prev.seenEventId === entry.seenEventId) {
         return
       }
-      itemsByBotKey.set(botKey, items)
-      emit()
-    },
-    deleteItems: (botKey) => {
-      if (!itemsByBotKey.delete(botKey)) {
-        return
-      }
+      itemsByBotKey.set(botKey, entry)
       emit()
     },
     setChats: (botKey, chats) => {
@@ -65,12 +61,6 @@ export function createMinimalSidebarLiveBotCache(): MinimalSidebarLiveBotCache {
         return
       }
       chatsByBotKey.set(botKey, chats)
-      emit()
-    },
-    deleteChats: (botKey) => {
-      if (!chatsByBotKey.delete(botKey)) {
-        return
-      }
       emit()
     }
   }
@@ -86,13 +76,11 @@ function BotItemsSubscriber({
   cache: MinimalSidebarLiveBotCache
 }): null {
   const { read } = useBotItems(bot)
-  const items = read?.items ?? EMPTY_ITEMS
   useEffect(() => {
-    cache.setItems(botKey, items)
-    return () => {
-      cache.deleteItems(botKey)
+    if (read !== null) {
+      cache.setItems(botKey, { items: read.items, seenEventId: read.seenEventId })
     }
-  }, [botKey, cache, items])
+  }, [botKey, cache, read])
   return null
 }
 
@@ -110,37 +98,32 @@ function BotChatsSubscriber({
     if (tree.state !== 'loading') {
       cache.setChats(botKey, tree.chats)
     }
-    return () => {
-      cache.deleteChats(botKey)
-    }
   }, [botKey, cache, tree.chats, tree.state])
   return null
 }
 
-/** Lazily mounts per-bot RPC subscribers only for expanded bots or bots with listed needs-owner items. */
+/** Lazily mounts per-bot RPC subscribers only for explicitly expanded bots or bots with listed needs-owner items. */
 export const MinimalSidebarBotSubscriptions = React.memo(function MinimalSidebarBotSubscriptions({
   bots,
-  expandedBotKeys,
+  subscribedBotKeys,
   cache
 }: {
   bots: readonly MinimalSidebarBotSummary[]
-  expandedBotKeys: ReadonlySet<string>
+  subscribedBotKeys: ReadonlySet<string>
   cache: MinimalSidebarLiveBotCache
 }): React.JSX.Element {
   return (
     <>
       {bots.map((entry) => {
-        const isExpanded = expandedBotKeys.has(entry.botKey)
-        const needsItems = isExpanded || entry.listedNeedsOwner > 0
-        if (!needsItems && !isExpanded) {
+        const isSubscribed = subscribedBotKeys.has(entry.botKey)
+        const needsItems = isSubscribed || entry.listedNeedsOwner > 0
+        if (!needsItems) {
           return null
         }
         return (
           <React.Fragment key={entry.botKey}>
-            {needsItems ? (
-              <BotItemsSubscriber bot={entry.bot} botKey={entry.botKey} cache={cache} />
-            ) : null}
-            {isExpanded ? (
+            <BotItemsSubscriber bot={entry.bot} botKey={entry.botKey} cache={cache} />
+            {isSubscribed ? (
               <BotChatsSubscriber bot={entry.bot} botKey={entry.botKey} cache={cache} />
             ) : null}
           </React.Fragment>
