@@ -11,17 +11,18 @@ import { useNow } from '@/lib/window-activity/use-now'
 import { isHome, sortBotsBySidebarOrder } from '../../../../shared/bots/bot-homes'
 import type { BotGroup } from '../../../../shared/bots/bot-group'
 import type { ExecutionHostId } from '../../../../shared/execution-host/execution-host'
+import { getFolderWorkspaceHostId } from '../../../../shared/folder-workspaces/folder-workspace-host-id'
 import { getFolderWorkspaceWorktree } from '../../../../shared/folder-workspaces/folder-workspace-worktree'
-import type { LineageChildRef } from '../../../../shared/sidebar-list/row-types'
 import { composeWorktreeHostIdentity } from '../../../../shared/worktree/host-qualified-identity'
 import {
   buildDeviceDescriptors,
   buildDevicePills,
-  buildMinimalSidebarRepoIndex,
-  resolveWorktreeHostId
+  buildMinimalSidebarRepoIndex
 } from './minimal-sidebar-devices'
+import { buildWorktreeLineageRefs } from './minimal-sidebar-repo-index'
 import {
   buildProjectCatalog,
+  type MinimalSidebarBotProjectBinding,
   type MinimalSidebarProjectDescriptor
 } from './minimal-sidebar-project-catalog'
 import { assembleWorkspaceSessionRows } from './minimal-sidebar-rows'
@@ -34,6 +35,7 @@ import { useMinimalSidebarMergedClosedSessions } from './use-minimal-sidebar-clo
 import { useMinimalSidebarWorkspaceSessions } from './use-minimal-sidebar-workspace-sessions'
 import type { MinimalSidebarLiveBotCache } from './MinimalSidebarBotSubscriptions'
 import type {
+  MinimalSidebarAttributedItem,
   MinimalSidebarBotSummary,
   MinimalSidebarClosedSession,
   MinimalSidebarDevice,
@@ -47,9 +49,11 @@ const EMPTY_GROUPS: readonly BotGroup[] = []
 export type MinimalSidebarData = {
   readonly bots: readonly MinimalSidebarBotSummary[]
   readonly botRows: readonly MinimalSidebarRow[]
+  readonly unassignedItemsByBotKey: ReadonlyMap<string, readonly MinimalSidebarAttributedItem[]>
   readonly sessionRows: readonly MinimalSidebarRow[]
   readonly catalog: readonly MinimalSidebarProjectDescriptor[]
   readonly boundProjectKeysByBotKey: ReadonlyMap<string, readonly string[]>
+  readonly botProjectBindingsByBotKey: ReadonlyMap<string, MinimalSidebarBotProjectBinding>
   readonly closedSessions: readonly MinimalSidebarClosedSession[]
   readonly devices: readonly MinimalSidebarDevice[]
   readonly hiddenDevices: readonly MinimalSidebarDeviceDescriptor[]
@@ -95,25 +99,20 @@ export function useMinimalSidebarData(input: {
   )
   const allWorktrees = useMemo(() => {
     const gitWorktrees = getIndexedAllWorktrees(worktreesByRepo)
-    return [...gitWorktrees, ...nonHomeFolders.map((folder) => getFolderWorkspaceWorktree(folder))]
-  }, [worktreesByRepo, nonHomeFolders])
+    // Propagate project-group-resolved hostId onto synthetic FolderWorkspace worktrees (B12).
+    const folderWorktrees = nonHomeFolders.map((folder) =>
+      getFolderWorkspaceWorktree(folder, {
+        hostId: getFolderWorkspaceHostId(folder, projectGroups),
+        connectionId: folder.connectionId ?? null
+      })
+    )
+    return [...gitWorktrees, ...folderWorktrees]
+  }, [worktreesByRepo, nonHomeFolders, projectGroups])
 
-  const workspaceRefs = useMemo<readonly LineageChildRef[]>(() => {
-    const refs: LineageChildRef[] = []
-    const seen = new Set<string>()
-    for (const worktree of allWorktrees) {
-      if (worktree.isArchived) {
-        continue
-      }
-      const hostId = resolveWorktreeHostId(worktree, repoIndex)
-      const key = composeWorktreeHostIdentity(hostId, worktree.id)
-      if (!seen.has(key)) {
-        seen.add(key)
-        refs.push({ id: worktree.id, hostId })
-      }
-    }
-    return refs
-  }, [allWorktrees, repoIndex])
+  const workspaceRefs = useMemo(
+    () => buildWorktreeLineageRefs(allWorktrees, repoIndex),
+    [allWorktrees, repoIndex]
+  )
 
   const labels = useMemo(
     () => ({
@@ -177,11 +176,19 @@ export function useMinimalSidebarData(input: {
     ]
   )
 
-  const { bots, botRows, boundProjectKeysByBotKey } = useMinimalSidebarBotData({
+  const {
+    bots,
+    botRows,
+    unassignedItemsByBotKey,
+    boundProjectKeysByBotKey,
+    botProjectBindingsByBotKey,
+    botWorkerWorktreeIdentities
+  } = useMinimalSidebarBotData({
     orderedBots,
     botHomes,
     allWorktrees,
     catalog,
+    projectInfoByWorktreeIdentity,
     liveBotData,
     repoIndex,
     hostLabels,
@@ -196,6 +203,7 @@ export function useMinimalSidebarData(input: {
     () =>
       assembleWorkspaceSessionRows({
         worktrees: allWorktrees,
+        excludedWorktreeIdentities: botWorkerWorktreeIdentities,
         workspaceTabsByIdentity,
         projectInfoByWorktreeIdentity,
         repoIndex,
@@ -206,6 +214,7 @@ export function useMinimalSidebarData(input: {
       }),
     [
       allWorktrees,
+      botWorkerWorktreeIdentities,
       workspaceTabsByIdentity,
       projectInfoByWorktreeIdentity,
       repoIndex,
@@ -223,7 +232,9 @@ export function useMinimalSidebarData(input: {
     deletedSessionKeys: input.deletedSessionKeys,
     storedClosedSessions: input.storedClosedSessions,
     loadAiVaultClosed: input.loadAiVaultClosed,
-    catalog
+    catalog,
+    worktrees: allWorktrees,
+    repoIndex
   })
 
   const allLiveRows = useMemo(() => [...sessionRows, ...botRows], [sessionRows, botRows])
@@ -285,9 +296,11 @@ export function useMinimalSidebarData(input: {
   return {
     bots,
     botRows,
+    unassignedItemsByBotKey,
     sessionRows,
     catalog,
     boundProjectKeysByBotKey,
+    botProjectBindingsByBotKey,
     closedSessions,
     devices,
     hiddenDevices,

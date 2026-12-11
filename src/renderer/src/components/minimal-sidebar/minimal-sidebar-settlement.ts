@@ -5,7 +5,8 @@ import type {
 } from './minimal-sidebar-types'
 import { minimalSidebarRowSettlementKey } from './minimal-sidebar-row-classification'
 
-/** True when a row was explicitly settled and no newer activity arrived after `settledAt`. */
+/** True when a row was explicitly settled and no newer activity arrived after `settledAt`.
+ *  Only active live states (`needs_you`, `working`) block settling; terminated `failed` turns can be settled (B20). */
 export function isMinimalRowSettled(
   row: Pick<
     MinimalSidebarRow,
@@ -13,7 +14,7 @@ export function isMinimalRowSettled(
   >,
   settledRows?: Readonly<Record<string, number>>
 ): boolean {
-  if (row.status === 'needs_you' || row.status === 'failed' || row.status === 'working') {
+  if (row.status === 'needs_you' || row.status === 'working') {
     return false
   }
   if (
@@ -29,20 +30,32 @@ export function isMinimalRowSettled(
   return settledAt !== undefined && row.lastActivityAt <= settledAt
 }
 
-/** True when an idle row is held as ready_to_settle (viewed) because the user opened or restored it. */
+/** True when an idle row is held as ready_to_settle (viewed) because the user opened or restored it.
+ *  A newer manual Stop (`endedWithoutCompletion`) or newer non-completed activity clears old hold protection (B13). */
 export function isMinimalRowHeldUnsettled(
   row: Pick<
     MinimalSidebarRow,
-    'id' | 'settlementKey' | 'kind' | 'botKey' | 'origin' | 'target' | 'status' | 'lastActivityAt'
+    | 'id'
+    | 'settlementKey'
+    | 'kind'
+    | 'botKey'
+    | 'origin'
+    | 'target'
+    | 'status'
+    | 'lastActivityAt'
+    | 'endedWithoutCompletion'
   >,
   settlement?: MinimalSidebarSettlementMaps
 ): boolean {
-  if (row.status !== 'idle') {
+  if (row.status !== 'idle' || row.endedWithoutCompletion) {
     return false
   }
   const key = minimalSidebarRowSettlementKey(row)
   const unsettledAt = settlement?.unsettledRows?.[key]
   if (unsettledAt === undefined) {
+    return false
+  }
+  if (row.lastActivityAt > unsettledAt) {
     return false
   }
   const settledAt = settlement?.settledRows?.[key]
@@ -61,7 +74,7 @@ export function applyRowSettlementState(
   if (row.kind === 'closed_session') {
     return { ...row, status: 'idle', unread: false, settledState: 'settled' }
   }
-  if (row.status === 'needs_you' || row.status === 'failed' || row.status === 'working') {
+  if (row.status === 'needs_you' || row.status === 'working') {
     return row
   }
   if (isMinimalRowSettled(row, settlement?.settledRows)) {
@@ -73,8 +86,11 @@ export function applyRowSettlementState(
       ...(settledAt !== undefined ? { settledAt } : {})
     }
   }
+  if (row.status === 'failed') {
+    return row
+  }
   if (row.status === 'done_unread') {
-    const isViewed = unsettledAt !== undefined && unsettledAt >= row.lastActivityAt
+    const isViewed = !row.unread || (unsettledAt !== undefined && unsettledAt >= row.lastActivityAt)
     return { ...row, settledState: isViewed ? 'viewed' : 'unread' }
   }
   if (isMinimalRowHeldUnsettled(row, settlement)) {
@@ -89,7 +105,7 @@ export type ResurfacedSettlementEntry = {
   readonly promoteToUnsettled: boolean
 }
 
-/** Collects settled rows that observed fresh active work or newer completion so stale settledRows entries are evicted. */
+/** Collects settled rows that observed fresh active work or newer completion/failure so stale settledRows entries are evicted. */
 export function collectResurfacedSettlementKeys(
   rows: readonly MinimalSidebarRow[],
   settledRows: Readonly<Record<string, number>>,
@@ -103,13 +119,13 @@ export function collectResurfacedSettlementKeys(
     if (settledAt === undefined || seen.has(key)) {
       continue
     }
-    const isActiveWork =
-      row.status === 'needs_you' || row.status === 'failed' || row.status === 'working'
-    const isNewDoneUnread = row.status === 'done_unread' && row.lastActivityAt > settledAt
-    if (isActiveWork || isNewDoneUnread) {
+    const isLiveWork = row.status === 'needs_you' || row.status === 'working'
+    const isNewTerminalAlert =
+      (row.status === 'done_unread' || row.status === 'failed') && row.lastActivityAt > settledAt
+    if (isLiveWork || isNewTerminalAlert) {
       seen.add(key)
       const timestamp = Math.max(1, row.lastActivityAt, now ?? 0)
-      resurfaced.push({ key, timestamp, promoteToUnsettled: isActiveWork })
+      resurfaced.push({ key, timestamp, promoteToUnsettled: isLiveWork })
     }
   }
   return resurfaced
@@ -124,13 +140,19 @@ export function summarizeStatusCounts(
   let working = 0
   let doneUnread = 0
   for (const row of rows) {
-    if (row.kind === 'closed_session') {
+    if (
+      row.kind === 'closed_session' ||
+      row.settledState === 'settled' ||
+      (row.target.kind === 'chat' && row.target.chat.closed && row.settledState !== 'viewed')
+    ) {
       continue
     }
     if (row.status === 'needs_you') {
       needsYou += 1
     } else if (row.status === 'failed') {
-      failed += 1
+      if (!isMinimalRowSettled(row, settlement?.settledRows)) {
+        failed += 1
+      }
     } else if (row.status === 'working') {
       working += 1
     } else if (row.status === 'done_unread') {

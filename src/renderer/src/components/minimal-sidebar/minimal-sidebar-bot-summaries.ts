@@ -4,6 +4,8 @@ import {
   selectWorkspaceLastActivityAt,
   type WorkspaceActivityStampSlots
 } from '@/store/slices/worktrees/session/workspace-activity-stamps'
+import { chatPaneKey } from '../../../../shared/agent-session/view/structured-agent-session-projection'
+import type { AgentStatusEntry } from '../../../../shared/agent-status/contracts/agent-status-types'
 import type { Bot } from '../../../../shared/bot-types'
 import {
   botPreviewFacts,
@@ -20,12 +22,18 @@ import {
   resolveWorktreeHostId,
   type MinimalSidebarRepoIndex
 } from './minimal-sidebar-devices'
-import { mapWorktreeStatusToMinimal, maxMinimalStatus } from './minimal-sidebar-model'
+import {
+  highestStatus,
+  mapAgentEntryToMinimalStatus,
+  mapWorktreeStatusToMinimal,
+  maxMinimalStatus
+} from './minimal-sidebar-model'
 import type { MinimalSidebarActiveSelection } from './minimal-sidebar-rows'
-import type { MinimalSidebarBotSummary } from './minimal-sidebar-types'
+import type { MinimalSidebarBotSummary, MinimalSidebarStatus } from './minimal-sidebar-types'
 
 export type MinimalSidebarBotPreviewFacts = BotPreviewFacts & {
   readonly ownStatus: WorktreeStatus
+  readonly rollupMinimalStatus: MinimalSidebarStatus
 }
 
 export function buildHostScopedBotPreviewFacts(input: {
@@ -46,14 +54,23 @@ export function buildHostScopedBotPreviewFacts(input: {
         'inactive'
       )
     })
+    const preview = botPreviewFacts({
+      own,
+      workspaces: workerStatuses,
+      homeUnread: home.isUnread,
+      paused: bot.paused
+    })
+    // Compute Bot-level fallback across Home + every worker with the unified 5-state comparator so worker `failed` is never dropped (B17).
+    const rollupMinimalStatus: MinimalSidebarStatus = bot.paused
+      ? 'idle'
+      : highestStatus([
+          mapWorktreeStatusToMinimal(own, preview.unread),
+          ...workerStatuses.map((status) => mapWorktreeStatusToMinimal(status, false))
+        ])
     map.set(botRefKey(bot), {
-      ...botPreviewFacts({
-        own,
-        workspaces: workerStatuses,
-        homeUnread: home.isUnread,
-        paused: bot.paused
-      }),
-      ownStatus: own
+      ...preview,
+      ownStatus: own,
+      rollupMinimalStatus
     })
   })
   return map
@@ -70,6 +87,9 @@ export function buildBotSummaries(input: {
   readonly offlineHostIds: ReadonlySet<ExecutionHostId>
   readonly homeByBotKey?: ReadonlyMap<string, FolderWorkspace>
   readonly activityAtByWorktreeIdentity?: ReadonlyMap<string, number>
+  readonly agentEntryByPaneKey?: ReadonlyMap<string, AgentStatusEntry>
+  readonly siblingChatHomeKeys?: ReadonlySet<string>
+  readonly now?: number
 }): readonly MinimalSidebarBotSummary[] {
   const parsedMeta = input.botMetaSnapshot ? input.botMetaSnapshot.split('|') : []
   return input.orderedBots.map((bot, index) => {
@@ -77,14 +97,26 @@ export function buildBotSummaries(input: {
     const [downFlag = '0', needsRaw = '0', askFlag = '0'] = (parsedMeta[index] ?? '').split(':')
     const paused = Boolean(bot.paused)
     const fact = input.previewByBotKey.get(botKey)
-    const baseStatus = fact ? mapWorktreeStatusToMinimal(fact.status, fact.unread) : 'idle'
+    const baseStatus = fact
+      ? (fact.rollupMinimalStatus ?? mapWorktreeStatusToMinimal(fact.status, fact.unread))
+      : 'idle'
     const fallbackStatus = paused
       ? 'idle'
       : askFlag === '1'
         ? maxMinimalStatus(baseStatus, 'needs_you')
         : baseStatus
-    // Keep Bot Home row scoped to the bot's own Home session so child worker prompts are not double-counted.
-    const ownBaseStatus = fact ? mapWorktreeStatusToMinimal(fact.ownStatus, fact.unread) : 'idle'
+    // Scope folded Home Chat status to Home's own pane when available (or avoid folder rollup bleed when sibling Topics are open — B14).
+    const homeEntry = bot.chatSessionId
+      ? input.agentEntryByPaneKey?.get(chatPaneKey(bot.chatSessionId))
+      : undefined
+    const hasSiblingChats = Boolean(input.siblingChatHomeKeys?.has(botKey))
+    const ownBaseStatus: MinimalSidebarStatus = homeEntry
+      ? mapAgentEntryToMinimalStatus(homeEntry, Boolean(fact?.unread), input.now)
+      : hasSiblingChats
+        ? 'idle'
+        : fact
+          ? mapWorktreeStatusToMinimal(fact.ownStatus, fact.unread)
+          : 'idle'
     const homeStatus = paused
       ? 'idle'
       : askFlag === '1'
@@ -107,6 +139,7 @@ export function buildBotSummaries(input: {
         input.localDeviceLabel,
         input.deviceAliases
       ),
+      ...(home?.folderPath ? { homePath: home.folderPath } : {}),
       offline: downFlag === '1' || input.offlineHostIds.has(bot.hostId),
       paused,
       lastActivityAt: homeActivityAt,

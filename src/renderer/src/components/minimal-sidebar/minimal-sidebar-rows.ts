@@ -1,4 +1,7 @@
 import type { BotItemActivityMarks } from '@/components/activity/inbox/activity-inbox-bot-item-marks'
+import { chatPaneKey } from '../../../../shared/agent-session/view/structured-agent-session-projection'
+import type { AgentStatusEntry } from '../../../../shared/agent-status/contracts/agent-status-types'
+import { agentVerdictDisplayMark } from '../../../../shared/agent-status/lifecycle/agent-main-agent-verdict'
 import type { BotChatTreeChat } from '../../../../shared/bots/bot-chat-tree'
 import type { ExecutionHostId } from '../../../../shared/execution-host/execution-host'
 import type { FolderWorkspace } from '../../../../shared/folder-workspaces/folder-workspace-types'
@@ -68,10 +71,24 @@ function foldAttributedItemStatus(
   return { status, unread, lastActivityAt, ...(question ? { question } : {}) }
 }
 
+function lookupChatRootEntry(
+  chat: BotChatTreeChat,
+  agentEntryByPaneKey?: ReadonlyMap<string, AgentStatusEntry>
+): AgentStatusEntry | undefined {
+  if (!agentEntryByPaneKey || agentEntryByPaneKey.size === 0) {
+    return undefined
+  }
+  return (
+    (chat.turnDone?.paneKey ? agentEntryByPaneKey.get(chat.turnDone.paneKey) : undefined) ??
+    (chat.liveSessionId ? agentEntryByPaneKey.get(chatPaneKey(chat.liveSessionId)) : undefined) ??
+    agentEntryByPaneKey.get(chatPaneKey(chat.chatId))
+  )
+}
+
 /**
  * Assembles Bot conversation rows ONLY (Home Chat + Topic Chats).
- * Every BotItem is attributed to its owning conversation via `item.chat.id` (falling back to Home Chat);
- * zero sibling `item` rows are ever emitted (Invariant 4).
+ * Every BotItem is attributed to its owning conversation via `item.chat.id`; unloaded/gone items stay at Bot level (B16).
+ * Zero sibling `item` rows are ever emitted (Invariant 4).
  */
 export function assembleBotConversationRows(input: {
   readonly bots: readonly MinimalSidebarBotSummary[]
@@ -82,6 +99,8 @@ export function assembleBotConversationRows(input: {
   readonly botItemActivityMarks: BotItemActivityMarks
   readonly chatsByBotKey: ReadonlyMap<string, readonly BotChatTreeChat[]>
   readonly liveChatBotKeys: ReadonlySet<string>
+  readonly agentEntryByPaneKey?: ReadonlyMap<string, AgentStatusEntry>
+  readonly unassignedItemsOut?: Map<string, readonly MinimalSidebarAttributedItem[]>
   readonly active: MinimalSidebarActiveSelection
   readonly labels: MinimalSidebarRowLabels
   readonly now: number
@@ -99,7 +118,7 @@ export function assembleBotConversationRows(input: {
     const loadedChats = input.chatsByBotKey.get(botKey)
     const itemEntry = input.itemsByBotKey.get(botKey)
 
-    const { homeItems, byChatId } = attributeBotItemsToChats({
+    const { homeItems, byChatId, unassignedItems } = attributeBotItemsToChats({
       bot,
       items: itemEntry?.items ?? [],
       seenEventId: itemEntry?.seenEventId,
@@ -110,6 +129,9 @@ export function assembleBotConversationRows(input: {
       isItemsLiveSubscribed,
       now: input.now
     })
+    if (input.unassignedItemsOut && unassignedItems.length > 0) {
+      input.unassignedItemsOut.set(botKey, unassignedItems)
+    }
 
     const homeItemFold = foldAttributedItemStatus('idle', homeItems)
     // Keep Home Chat scoped strictly to its own status + Home-attributed items; never forge unassigned Bot-level listedNeedsOwner onto Home (A4).
@@ -161,8 +183,21 @@ export function assembleBotConversationRows(input: {
         const isTopic = !isLiveHome
         const attachedItems = isLiveHome ? homeItems : (byChatId.get(chat.chatId) ?? [])
         const itemFold = foldAttributedItemStatus('idle', attachedItems)
+        const rootEntry = isChatTreeLiveSubscribed
+          ? lookupChatRootEntry(chat, input.agentEntryByPaneKey)
+          : undefined
+        const rootVerdict =
+          rootEntry && !rootEntry.restoredUnconfirmed && !rootEntry.sessionBoundary
+            ? agentVerdictDisplayMark(rootEntry)
+            : null
+        const endedWithoutCompletion = Boolean(
+          rootEntry &&
+          !rootEntry.restoredUnconfirmed &&
+          rootEntry.state === 'done' &&
+          (rootVerdict === 'interrupted' || rootVerdict === 'unconfirmed')
+        )
         const rawChatStatus: MinimalSidebarStatus = isChatTreeLiveSubscribed
-          ? mapBotChatToMinimalStatus(chat)
+          ? mapBotChatToMinimalStatus(chat, rootEntry, input.now)
           : isLiveHome
             ? liveHomeStatus
             : 'idle'
@@ -171,8 +206,9 @@ export function assembleBotConversationRows(input: {
           : maxMinimalStatus(rawChatStatus, itemFold.status)
         const unread =
           !isBotPaused &&
+          !endedWithoutCompletion &&
           ((isChatTreeLiveSubscribed
-            ? chat.unread || Boolean(chat.unseen)
+            ? chat.unread || (Boolean(chat.unseen) && Boolean(chat.turnDone))
             : isLiveHome && liveHomeUnread) ||
             itemFold.unread)
         const title =
@@ -196,6 +232,7 @@ export function assembleBotConversationRows(input: {
           summary: itemFold.question || chat.preview?.trim() || chat.originLabel || '',
           ...(itemFold.question ? { question: itemFold.question } : {}),
           status,
+          ...(endedWithoutCompletion ? { endedWithoutCompletion: true } : {}),
           unread,
           lastActivityAt: Math.max(
             chat.lastActiveAt || 0,

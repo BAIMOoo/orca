@@ -286,7 +286,7 @@ describe('minimal-sidebar-model (Invariant 3 unified 5-state + Invariant 2 settl
     expect(mapBotItemToMinimalStatus({ status: 'done', links: [] }, true)).toBe('done_unread')
     expect(mapBotItemToMinimalStatus({ status: 'done', links: [] }, false)).toBe('idle')
 
-    // Urgent tone strictly prefers yellow (needs_you) over red (failed) over green (done_unread).
+    // Urgent tone strictly obeys the single 5-state priority: yellow > red > blue > green (B17).
     expect(
       urgentToneFromCounts({ needsYou: 1, failed: 2, working: 3, doneUnread: 4, urgent: 7 })
     ).toBe('yellow')
@@ -295,10 +295,41 @@ describe('minimal-sidebar-model (Invariant 3 unified 5-state + Invariant 2 settl
     ).toBe('red')
     expect(
       urgentToneFromCounts({ needsYou: 0, failed: 0, working: 3, doneUnread: 4, urgent: 4 })
-    ).toBe('green')
+    ).toBe('blue')
     expect(
       urgentToneFromCounts({ needsYou: 0, failed: 0, working: 3, doneUnread: 0, urgent: 0 })
+    ).toBe('blue')
+    expect(
+      urgentToneFromCounts({ needsYou: 0, failed: 0, working: 0, doneUnread: 2, urgent: 2 })
+    ).toBe('green')
+    expect(
+      urgentToneFromCounts({ needsYou: 0, failed: 0, working: 0, doneUnread: 0, urgent: 0 })
     ).toBeNull()
+
+    // B10: stale unseen-only idle Bot Topic without turnDone maps to idle, not done_unread.
+    expect(mapBotChatToMinimalStatus({ ...baseChat, unseen: true, unread: false })).toBe('idle')
+    expect(
+      mapBotChatToMinimalStatus({
+        ...baseChat,
+        unseen: true,
+        unread: false,
+        turnDone: { paneKey: 'chat:c-1', at: 500 }
+      })
+    ).toBe('done_unread')
+
+    // B13: foreground-read done + success stays done_unread (ready_to_settle), and B15 restoredUnconfirmed working maps to idle.
+    expect(
+      mapAgentEntryToMinimalStatus(
+        {
+          state: 'done',
+          mainAgent: { state: 'done', stateStartedAt: 100, outcome: 'success' }
+        },
+        false
+      )
+    ).toBe('done_unread')
+    expect(
+      mapAgentEntryToMinimalStatus({ state: 'working', restoredUnconfirmed: true }, false)
+    ).toBe('idle')
 
     // Item unread honors seenEventId, botSeenCursor, and per-item activity marks.
     // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: minimal BotItem event-id fixture.

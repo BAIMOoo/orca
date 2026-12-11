@@ -1,11 +1,29 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { boundedAiVaultScopeArgs } from '../../../../shared/ai-vault/contracts/ai-vault-types'
 import { composeWorktreeHostIdentity } from '../../../../shared/worktree/host-qualified-identity'
+import type { Worktree } from '../../../../shared/worktree/types'
 import {
   recordMinimalSidebarClosedSessions,
   removeMinimalSidebarClosedSessions
 } from './minimal-sidebar-prefs'
+import type { MinimalSidebarRepoIndex } from './minimal-sidebar-devices'
 import type { MinimalSidebarProjectDescriptor } from './minimal-sidebar-project-catalog'
 import type { MinimalSidebarClosedSession, MinimalSidebarRow } from './minimal-sidebar-types'
+import {
+  buildVaultProjectLookup,
+  findExternallyDeletedClosedSessionKeys,
+  mapAiVaultResultToClosedSessions
+} from './minimal-sidebar-vault-history'
+
+export {
+  buildVaultProjectLookup,
+  findExternallyDeletedClosedSessionKeys,
+  mapAiVaultResultToClosedSessions
+} from './minimal-sidebar-vault-history'
+
+const AI_VAULT_LIST_LIMIT = 200
+const EMPTY_CLOSED_RECORD: Readonly<Record<string, MinimalSidebarClosedSession>> = {}
+const EMPTY_WORKTREES: readonly Worktree[] = []
 
 export function useMinimalSidebarMergedClosedSessions(input: {
   readonly sessionRows: readonly MinimalSidebarRow[]
@@ -15,11 +33,13 @@ export function useMinimalSidebarMergedClosedSessions(input: {
   readonly storedClosedSessions: Readonly<Record<string, MinimalSidebarClosedSession>>
   readonly loadAiVaultClosed: boolean
   readonly catalog: readonly MinimalSidebarProjectDescriptor[]
+  readonly worktrees: readonly Worktree[]
+  readonly repoIndex: MinimalSidebarRepoIndex
 }): readonly MinimalSidebarClosedSession[] {
   const openSessionSnapshots = useMemo(() => {
     const map = new Map<string, MinimalSidebarClosedSession>()
     for (const row of input.sessionRows) {
-      if (row.target.kind === 'session' && row.target.isStructuredChat && row.target.sessionId) {
+      if (row.target.kind === 'session' && row.target.sessionId) {
         const key = `session:${row.hostId}\u0000${row.target.sessionId}`
         map.set(key, {
           sessionId: row.target.sessionId,
@@ -30,6 +50,7 @@ export function useMinimalSidebarMergedClosedSessions(input: {
           ...(row.branchBadge ? { branchBadge: row.branchBadge } : {}),
           title: row.title,
           ...(row.target.agent ? { agent: row.target.agent } : {}),
+          isStructuredChat: row.target.isStructuredChat,
           path: row.path,
           closedAt: row.lastActivityAt
         })
@@ -44,33 +65,32 @@ export function useMinimalSidebarMergedClosedSessions(input: {
     deletedSessionKeysRef: input.deletedSessionKeysRef
   })
 
-  const vaultClosedSessions = useMinimalSidebarAiVaultClosedSessions({
+  const { vaultSessions, reconciledDropKeys } = useMinimalSidebarAiVaultClosedSessions({
     enabled: input.loadAiVaultClosed,
     projects: input.catalog,
-    deletedSessionKeys: input.deletedSessionKeys
+    worktrees: input.worktrees,
+    repoIndex: input.repoIndex,
+    deletedSessionKeys: input.deletedSessionKeys,
+    storedClosedSessions: input.storedClosedSessions
   })
 
   return useMemo<readonly MinimalSidebarClosedSession[]>(() => {
     const merged = new Map<string, MinimalSidebarClosedSession>()
-    for (const [key, session] of Object.entries(input.storedClosedSessions)) {
+    for (const session of vaultSessions) {
+      const key = `session:${session.hostId}\u0000${session.sessionId}`
       if (!input.deletedSessionKeys.has(key)) {
         merged.set(key, session)
       }
     }
-    for (const session of vaultClosedSessions) {
-      const key = `session:${session.hostId}\u0000${session.sessionId}`
-      if (!merged.has(key) && !input.deletedSessionKeys.has(key)) {
+    for (const [key, session] of Object.entries(input.storedClosedSessions)) {
+      if (!merged.has(key) && !input.deletedSessionKeys.has(key) && !reconciledDropKeys.has(key)) {
         merged.set(key, session)
       }
     }
     return [...merged.values()]
-  }, [input.deletedSessionKeys, input.storedClosedSessions, vaultClosedSessions])
+  }, [input.deletedSessionKeys, input.storedClosedSessions, reconciledDropKeys, vaultSessions])
 }
 
-/**
- * Observes closed structured chat tabs (when closed via top tab `x` or menu) and records them
- * into persisted `closedSessions` so they move to Settled immediately and restore via AI Vault.
- */
 export function useMinimalSidebarClosedTabTracker(input: {
   readonly openSessionSnapshots: ReadonlyMap<string, MinimalSidebarClosedSession>
   readonly activeWorktreeIdentities: ReadonlySet<string>
@@ -113,86 +133,81 @@ export function useMinimalSidebarClosedTabTracker(input: {
   }, [input.activeWorktreeIdentities, input.deletedSessionKeysRef, input.openSessionSnapshots])
 }
 
-/** Lazily loads recent structured AI Vault sessions when the Settled drawer or search is active. */
+/** Lazily loads recent local + remote AI Vault sessions (with cancellation retry & external-delete reconciliation — B6/B7). */
 export function useMinimalSidebarAiVaultClosedSessions(input: {
   readonly enabled: boolean
   readonly projects: readonly MinimalSidebarProjectDescriptor[]
+  readonly worktrees?: readonly Worktree[]
+  readonly repoIndex?: MinimalSidebarRepoIndex
   readonly deletedSessionKeys: ReadonlySet<string>
-}): readonly MinimalSidebarClosedSession[] {
+  readonly storedClosedSessions?: Readonly<Record<string, MinimalSidebarClosedSession>>
+}): {
+  readonly vaultSessions: readonly MinimalSidebarClosedSession[]
+  readonly reconciledDropKeys: ReadonlySet<string>
+} {
   const [vaultSessions, setVaultSessions] = useState<readonly MinimalSidebarClosedSession[]>([])
-  const loadedRef = useRef(false)
+  const [reconciledDropKeys, setReconciledDropKeys] = useState<ReadonlySet<string>>(() => new Set())
+  const storedClosedSessions = input.storedClosedSessions ?? EMPTY_CLOSED_RECORD
+  const storedRef = useRef(storedClosedSessions)
+  const worktrees = input.worktrees ?? EMPTY_WORKTREES
 
   useEffect(() => {
-    if (!input.enabled || loadedRef.current) {
+    storedRef.current = storedClosedSessions
+  }, [storedClosedSessions])
+
+  useEffect(() => {
+    if (!input.enabled) {
       return
     }
     if (typeof window === 'undefined' || typeof window.api?.aiVault?.listSessions !== 'function') {
       return
     }
-    const scopePaths = input.projects
-      .map((project) => project.path)
-      .filter(Boolean)
-      .slice(0, 32)
+    const { scopePaths } = buildVaultProjectLookup({
+      projects: input.projects,
+      worktrees,
+      repoIndex: input.repoIndex
+    })
     if (scopePaths.length === 0) {
       return
     }
-    loadedRef.current = true
     let cancelled = false
     void window.api.aiVault
-      .listSessions({ scopePaths, scopeOnly: true, limit: 40 })
+      .listSessions({
+        executionHostScope: 'all',
+        ...boundedAiVaultScopeArgs(scopePaths, true),
+        limit: AI_VAULT_LIST_LIMIT
+      })
       .then((result) => {
-        if (cancelled) {
+        if (cancelled || result.cancelled) {
           return
         }
-        const projectByWorktreeId = new Map<string, MinimalSidebarProjectDescriptor>()
-        for (const project of input.projects) {
-          projectByWorktreeId.set(project.primaryWorktreeId, project)
-        }
-        const mapped: MinimalSidebarClosedSession[] = []
-        for (const session of result.sessions) {
-          if (!session.structuredSession) {
-            continue
-          }
-          const { sessionId, workspaceId } = session.structuredSession
-          const key = `session:${session.executionHostId}\u0000${sessionId}`
-          if (input.deletedSessionKeys.has(key)) {
-            continue
-          }
-          const project =
-            projectByWorktreeId.get(workspaceId) ??
-            input.projects.find(
-              (candidate) =>
-                candidate.hostId === session.executionHostId &&
-                (candidate.repo ? workspaceId.startsWith(`${candidate.repo.id}::`) : false)
-            )
-          if (!project) {
-            continue
-          }
-          const timestamp = Date.parse(session.updatedAt || session.modifiedAt || '') || Date.now()
-          mapped.push({
-            sessionId,
-            workspaceId,
-            hostId: session.executionHostId,
-            projectKey: project.projectKey,
-            projectName: project.name,
-            ...(session.branch && workspaceId !== project.primaryWorktreeId
-              ? { branchBadge: session.branch }
-              : {}),
-            title: session.title.trim() || sessionId.slice(0, 8),
-            agent: session.agent,
-            path: session.cwd || project.path,
-            closedAt: timestamp
-          })
+        const mapped = mapAiVaultResultToClosedSessions({
+          sessions: result.sessions,
+          projects: input.projects,
+          worktrees,
+          repoIndex: input.repoIndex,
+          deletedSessionKeys: input.deletedSessionKeys
+        })
+        const staleKeys = findExternallyDeletedClosedSessionKeys({
+          storedClosedSessions: storedRef.current,
+          authoritativeResult: result,
+          limit: AI_VAULT_LIST_LIMIT
+        })
+        if (staleKeys.length > 0) {
+          removeMinimalSidebarClosedSessions(staleKeys)
+          setReconciledDropKeys(new Set(staleKeys))
+        } else {
+          setReconciledDropKeys(new Set())
         }
         setVaultSessions(mapped)
       })
       .catch(() => {
-        loadedRef.current = false
+        // Keep retryable on next open or dependency change without locking out future reads (B7).
       })
     return () => {
       cancelled = true
     }
-  }, [input.deletedSessionKeys, input.enabled, input.projects])
+  }, [input.deletedSessionKeys, input.enabled, input.projects, input.repoIndex, worktrees])
 
-  return vaultSessions
+  return { vaultSessions, reconciledDropKeys }
 }

@@ -10,7 +10,12 @@ import {
   type MinimalSidebarBotMenuHandlers
 } from './MinimalSidebarBotMenus'
 import { MinimalSidebarPixelAvatar } from './MinimalSidebarPixelAvatar'
-import { HighlightedText, MinimalSidebarRowItem, statusDotClassName } from './MinimalSidebarRow'
+import {
+  HighlightedText,
+  minimalSidebarStatusAccessibleLabel,
+  MinimalSidebarRowItem,
+  statusDotClassName
+} from './MinimalSidebarRow'
 import type {
   MinimalSidebarBotGroup,
   MinimalSidebarRow,
@@ -46,16 +51,18 @@ function botStatusTag(
 }
 
 function buildBotPeekRow(group: MinimalSidebarBotGroup, t: Translate): MinimalSidebarRow {
-  const { bot, rows, dotStatus, lastActivityAt } = group
+  const { bot, rows, unassignedItems = [], dotStatus, lastActivityAt } = group
   const lead = rows[0]
   const isPaused = Boolean(bot.paused ?? bot.bot.paused)
-  const latest = lead?.question || lead?.summary || lead?.title || ''
+  const unassignedQuestion = unassignedItems.find((item) => item.status === 'needs_you')?.question
+  const latest = unassignedQuestion || lead?.question || lead?.summary || lead?.title || ''
   const note = isPaused
     ? t('minimalSidebar.botPaused', 'Paused')
     : bot.offline
       ? t('minimalSidebar.botOffline', 'Offline')
       : ''
-  const attributedItemCount = rows.reduce((sum, row) => sum + (row.attributedItems?.length ?? 0), 0)
+  const attributedItemCount =
+    rows.reduce((sum, row) => sum + (row.attributedItems?.length ?? 0), 0) + unassignedItems.length
   const countsParts = [
     t('minimalSidebar.botChatCount', '{{amount}} chats', { amount: rows.length })
   ]
@@ -73,16 +80,18 @@ function buildBotPeekRow(group: MinimalSidebarBotGroup, t: Translate): MinimalSi
     botKey: bot.botKey,
     botId: bot.bot.id,
     botName: bot.name,
+    ...(unassignedItems.length > 0 ? { attributedItems: unassignedItems } : {}),
     hostId: bot.hostId,
     hostLabel: bot.hostLabel,
     title: bot.name,
     summary: [note, latest].filter(Boolean).join(' · '),
+    ...(unassignedQuestion ? { question: unassignedQuestion } : {}),
     status: dotStatus,
     unread: group.counts.urgent > 0,
     lastActivityAt,
     repoName: '',
     branch: '',
-    path: lead?.path ?? '',
+    path: bot.homePath ?? lead?.path ?? '',
     selected: bot.active,
     target: { kind: 'bot_home', bot: bot.bot }
   }
@@ -100,6 +109,8 @@ export const MinimalSidebarBotGroupList = React.memo(function MinimalSidebarBotG
   onSettleRow,
   onHoverStart,
   onHoverEnd,
+  pinnedPeekRowId,
+  onInspectAttributedItems,
   botMenuHandlers,
   botChatMenuHandlers
 }: {
@@ -114,6 +125,12 @@ export const MinimalSidebarBotGroupList = React.memo(function MinimalSidebarBotG
   onSettleRow?: (row: MinimalSidebarRow) => void
   onHoverStart: (row: MinimalSidebarRow, element: HTMLElement) => void
   onHoverEnd: () => void
+  pinnedPeekRowId?: string | null
+  onInspectAttributedItems?: (
+    row: MinimalSidebarRow,
+    rowElement: HTMLElement,
+    triggerElement: HTMLElement
+  ) => void
   botMenuHandlers: MinimalSidebarBotMenuHandlers
   botChatMenuHandlers: MinimalSidebarBotChatMenuHandlers
 }): React.JSX.Element {
@@ -199,6 +216,9 @@ export const MinimalSidebarBotGroupList = React.memo(function MinimalSidebarBotG
                   </span>
 
                   <span className="orca-ms-row-title">
+                    <span className="sr-only">
+                      {minimalSidebarStatusAccessibleLabel({ status: dotStatus }, t)}:{' '}
+                    </span>
                     <HighlightedText text={bot.name} query={query} />
                   </span>
 
@@ -237,9 +257,11 @@ export const MinimalSidebarBotGroupList = React.memo(function MinimalSidebarBotG
                             row={homeRow}
                             query={query}
                             now={now}
+                            pinnedPeekRowId={pinnedPeekRowId}
                             onSelect={onSelectRow}
                             onHoverStart={onHoverStart}
                             onHoverEnd={onHoverEnd}
+                            onInspectAttributedItems={onInspectAttributedItems}
                           />
                         </div>
                       </MinimalSidebarBotChatContextMenu>
@@ -259,10 +281,12 @@ export const MinimalSidebarBotGroupList = React.memo(function MinimalSidebarBotG
                                 query={query}
                                 now={now}
                                 action="settle"
+                                pinnedPeekRowId={pinnedPeekRowId}
                                 onSelect={onSelectRow}
                                 onSettle={onSettleRow}
                                 onHoverStart={onHoverStart}
                                 onHoverEnd={onHoverEnd}
+                                onInspectAttributedItems={onInspectAttributedItems}
                               />
                             </div>
                           </MinimalSidebarBotChatContextMenu>
@@ -296,6 +320,8 @@ export const MinimalSidebarBotsView = React.memo(function MinimalSidebarBotsView
   onSettleRow,
   onHoverStart,
   onHoverEnd,
+  pinnedPeekRowId,
+  onInspectAttributedItems,
   botMenuHandlers,
   botChatMenuHandlers
 }: {
@@ -310,6 +336,12 @@ export const MinimalSidebarBotsView = React.memo(function MinimalSidebarBotsView
   onSettleRow?: (row: MinimalSidebarRow) => void
   onHoverStart: (row: MinimalSidebarRow, element: HTMLElement) => void
   onHoverEnd: () => void
+  pinnedPeekRowId?: string | null
+  onInspectAttributedItems?: (
+    row: MinimalSidebarRow,
+    rowElement: HTMLElement,
+    triggerElement: HTMLElement
+  ) => void
   botMenuHandlers: MinimalSidebarBotMenuHandlers
   botChatMenuHandlers: MinimalSidebarBotChatMenuHandlers
 }): React.JSX.Element {
@@ -337,6 +369,8 @@ export const MinimalSidebarBotsView = React.memo(function MinimalSidebarBotsView
       onSettleRow={onSettleRow}
       onHoverStart={onHoverStart}
       onHoverEnd={onHoverEnd}
+      pinnedPeekRowId={pinnedPeekRowId}
+      onInspectAttributedItems={onInspectAttributedItems}
       botMenuHandlers={botMenuHandlers}
       botChatMenuHandlers={botChatMenuHandlers}
     />

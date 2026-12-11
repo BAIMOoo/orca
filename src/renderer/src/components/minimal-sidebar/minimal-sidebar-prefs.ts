@@ -162,12 +162,19 @@ export function restoreMinimalSidebarRowSettlement(
   })
 }
 
-export function settleMinimalSidebarRow(rowId: string, settledAt: number): void {
+export function settleMinimalSidebarRow(
+  rowId: string,
+  settledAt: number,
+  protectedOpenKeys?: ReadonlySet<string>
+): void {
   const stamped = Math.max(1, settledAt)
   updateMinimalSidebarPrefs((current) => ({
     ...current,
     unsettledRows: omitPrefsRecordKey(current.unsettledRows, rowId),
-    settledRows: capSettlementMap(Object.entries({ ...current.settledRows, [rowId]: stamped }))
+    settledRows: capSettlementMap(
+      Object.entries({ ...current.settledRows, [rowId]: stamped }),
+      protectedOpenKeys
+    )
   }))
 }
 

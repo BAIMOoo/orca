@@ -28,29 +28,30 @@
     var(--ms-ink)
   );
 
-  --mo-yellow: #dfc284;
-  --mo-yellow-text: #7d5f24;
-  --mo-yellow-bg: color-mix(in srgb, var(--mo-yellow) 18%, var(--ms-sidebar));
-  --mo-yellow-border: color-mix(in srgb, var(--mo-yellow) 42%, var(--ms-sidebar));
-  --mo-yellow-glow: color-mix(in srgb, var(--mo-yellow) 36%, transparent);
+  /* Non-text status dots meet WCAG 2.1 SC 1.4.11 >= 3.0:1 across Light #ffffff/#f5f5f5/#eaeaea; text tokens >= 4.5:1 (B26). */
+  --mo-yellow: #9a6b10;
+  --mo-yellow-text: #6e4d0c;
+  --mo-yellow-bg: color-mix(in srgb, var(--mo-yellow) 12%, var(--ms-sidebar));
+  --mo-yellow-border: color-mix(in srgb, var(--mo-yellow) 34%, var(--ms-sidebar));
+  --mo-yellow-glow: color-mix(in srgb, var(--mo-yellow) 26%, transparent);
 
-  --mo-green: #8ac4a6;
-  --mo-green-text: #286448;
-  --mo-green-bg: color-mix(in srgb, var(--mo-green) 18%, var(--ms-sidebar));
-  --mo-green-border: color-mix(in srgb, var(--mo-green) 42%, var(--ms-sidebar));
-  --mo-green-glow: color-mix(in srgb, var(--mo-green) 34%, transparent);
+  --mo-green: #267350;
+  --mo-green-text: #1f593f;
+  --mo-green-bg: color-mix(in srgb, var(--mo-green) 12%, var(--ms-sidebar));
+  --mo-green-border: color-mix(in srgb, var(--mo-green) 34%, var(--ms-sidebar));
+  --mo-green-glow: color-mix(in srgb, var(--mo-green) 26%, transparent);
 
-  --mo-blue: #8fb4db;
-  --mo-blue-text: #295480;
-  --mo-blue-bg: color-mix(in srgb, var(--mo-blue) 18%, var(--ms-sidebar));
-  --mo-blue-border: color-mix(in srgb, var(--mo-blue) 42%, var(--ms-sidebar));
-  --mo-blue-glow: color-mix(in srgb, var(--mo-blue) 38%, transparent);
+  --mo-blue: #2b67a8;
+  --mo-blue-text: #204a78;
+  --mo-blue-bg: color-mix(in srgb, var(--mo-blue) 12%, var(--ms-sidebar));
+  --mo-blue-border: color-mix(in srgb, var(--mo-blue) 34%, var(--ms-sidebar));
+  --mo-blue-glow: color-mix(in srgb, var(--mo-blue) 28%, transparent);
 
-  --mo-red: #df9da3;
-  --mo-red-text: #8c3a42;
-  --mo-red-bg: color-mix(in srgb, var(--mo-red) 18%, var(--ms-sidebar));
-  --mo-red-border: color-mix(in srgb, var(--mo-red) 42%, var(--ms-sidebar));
-  --mo-red-glow: color-mix(in srgb, var(--mo-red) 36%, transparent);
+  --mo-red: #b63a45;
+  --mo-red-text: #842630;
+  --mo-red-bg: color-mix(in srgb, var(--mo-red) 12%, var(--ms-sidebar));
+  --mo-red-border: color-mix(in srgb, var(--mo-red) 34%, var(--ms-sidebar));
+  --mo-red-glow: color-mix(in srgb, var(--mo-red) 26%, transparent);
 
   display: flex;
   flex-direction: column;
@@ -186,11 +187,6 @@
   font-variant-numeric: tabular-nums;
 }
 
-.orca-ms-view-btn.is-active .orca-ms-view-cnt.is-alert {
-  background: var(--mo-yellow-bg);
-  color: var(--mo-yellow-text);
-}
-
 .orca-ms-view-cnt.is-yellow {
   background: var(--mo-yellow-bg);
   color: var(--mo-yellow-text);
@@ -199,6 +195,11 @@
 .orca-ms-view-cnt.is-red {
   background: var(--mo-red-bg);
   color: var(--mo-red-text);
+}
+
+.orca-ms-view-cnt.is-blue {
+  background: var(--mo-blue-bg);
+  color: var(--mo-blue-text);
 }
 
 .orca-ms-view-cnt.is-green {
@@ -324,6 +325,11 @@
 .orca-ms-dev-cnt.is-yellow {
   background: var(--mo-yellow-bg);
   color: var(--mo-yellow-text);
+}
+
+.orca-ms-dev-cnt.is-blue {
+  background: var(--mo-blue-bg);
+  color: var(--mo-blue-text);
 }
 
 .orca-ms-dev-cnt.is-green {
@@ -703,9 +709,13 @@
   opacity: 1;
 }
 
-.orca-ms-row.is-actionable:hover .orca-ms-row-time,
-.orca-ms-row.is-actionable:focus-within .orca-ms-row-time {
+.orca-ms-row.is-actionable:not(.is-badge-only):hover .orca-ms-row-time,
+.orca-ms-row.is-actionable:not(.is-badge-only):focus-within .orca-ms-row-time {
   opacity: 0;
+}
+
+.orca-ms-row-time-pad {
+  padding-right: 4px;
 }
 
 .orca-ms-row-action:hover {
@@ -740,6 +750,7 @@
 .orca-ms-row:focus-visible,
 .orca-ms-row-main:focus-visible,
 .orca-ms-row-action:focus-visible,
+.orca-ms-item-badge:focus-visible,
 .orca-ms-chev-btn:focus-visible,
 .orca-ms-bot-main:focus-visible,
 .orca-ms-proj-main:focus-visible,
@@ -942,9 +953,10 @@
   border-left: 1px solid var(--ms-border);
 }
 
+/* Topic micro-indent: 5px margin + 1px guide border + 6px padding = 12px net offset relative to Home Chat (B24). */
 .orca-ms-bot-topics {
-  margin: 1px 0 2px 11px;
-  padding-left: 9px;
+  margin: 1px 0 2px 5px;
+  padding-left: 6px;
   border-left: 1px solid var(--ms-border-soft);
 }
 
@@ -1119,14 +1131,28 @@
 }
 
 .orca-ms-item-badge {
+  appearance: none;
+  border: 1px solid transparent;
   font-size: 10px;
   font-weight: 600;
   padding: 0 4.5px;
+  min-height: 18px;
   border-radius: 999px;
   background: var(--ms-surface-2);
   color: var(--ms-muted);
   font-variant-numeric: tabular-nums;
   flex: 0 0 auto;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition:
+    background 85ms ease,
+    border-color 85ms ease;
+}
+
+.orca-ms-item-badge:hover {
+  border-color: var(--ms-selected-border);
 }
 
 .orca-ms-item-badge.is-yellow {
@@ -1204,6 +1230,11 @@
 .orca-ms-quiet-cnt.is-yellow {
   color: var(--mo-yellow-text);
   background: var(--mo-yellow-bg);
+}
+
+.orca-ms-quiet-cnt.is-blue {
+  color: var(--mo-blue-text);
+  background: var(--mo-blue-bg);
 }
 
 .orca-ms-quiet-cnt.is-green {
@@ -1395,6 +1426,22 @@
   --ms-ink-2: color-mix(in srgb, var(--ms-ink) 78%, var(--popover, var(--card, #ffffff)));
   --ms-muted: color-mix(in srgb, var(--ms-ink) 70%, var(--popover, var(--card, #ffffff)));
   --ms-border-soft: color-mix(in srgb, var(--ms-ink) 10%, transparent);
+  --ms-hover: color-mix(in srgb, var(--ms-ink) 6%, transparent);
+  --ms-idle-ring: color-mix(in srgb, var(--ms-ink) 32%, var(--popover, #ffffff));
+  --ms-focus-ring: color-mix(
+    in srgb,
+    var(--worktree-sidebar-ring, var(--ring, #2b6cb0)) 55%,
+    var(--ms-ink)
+  );
+  /* Self-contained status tokens for body-portaled peek cards rendered outside .orca-ms-root (B26). */
+  --mo-yellow: #9a6b10;
+  --mo-yellow-glow: color-mix(in srgb, var(--mo-yellow) 26%, transparent);
+  --mo-green: #267350;
+  --mo-green-glow: color-mix(in srgb, var(--mo-green) 26%, transparent);
+  --mo-blue: #2b67a8;
+  --mo-blue-glow: color-mix(in srgb, var(--mo-blue) 28%, transparent);
+  --mo-red: #b63a45;
+  --mo-red-glow: color-mix(in srgb, var(--mo-red) 26%, transparent);
 
   position: fixed;
   z-index: 60;
@@ -1420,6 +1467,21 @@
   --ms-ink-2: color-mix(in srgb, var(--ms-ink) 80%, var(--popover, var(--card, #171717)));
   --ms-muted: color-mix(in srgb, var(--ms-ink) 72%, var(--popover, var(--card, #171717)));
   --ms-border-soft: color-mix(in srgb, var(--ms-ink) 12%, transparent);
+  --ms-hover: color-mix(in srgb, var(--ms-ink) 8%, transparent);
+  --ms-idle-ring: color-mix(in srgb, var(--ms-ink) 34%, var(--popover, #171717));
+  --ms-focus-ring: color-mix(
+    in srgb,
+    var(--worktree-sidebar-ring, var(--ring, #759cf0)) 55%,
+    var(--ms-ink)
+  );
+  --mo-yellow: #cfb379;
+  --mo-yellow-glow: color-mix(in srgb, var(--mo-yellow) 30%, transparent);
+  --mo-green: #7eb598;
+  --mo-green-glow: color-mix(in srgb, var(--mo-green) 30%, transparent);
+  --mo-blue: #83a8cf;
+  --mo-blue-glow: color-mix(in srgb, var(--mo-blue) 32%, transparent);
+  --mo-red: #cf9097;
+  --mo-red-glow: color-mix(in srgb, var(--mo-red) 30%, transparent);
 }
 
 :root[data-reduce-effects] .orca-ms-peek {
@@ -1538,6 +1600,11 @@
   padding: 0 8px;
   height: 32px;
   background: var(--background);
+}
+
+.orca-ms-hidden-dev-search:focus-within {
+  border-color: var(--ring, #2b6cb0);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--ring, #2b6cb0) 40%, transparent);
 }
 
 .orca-ms-hidden-dev-input {

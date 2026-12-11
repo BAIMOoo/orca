@@ -4,6 +4,9 @@ import { useTranslate } from '@/i18n/use-translate'
 import { useOptionalShortcutLabel } from '@/lib/keyboard/useShortcutLabel'
 import { LazyNewBotDialog } from '@/components/bots/lazy-bot-dialogs'
 import { BotTeamShareDialogHost } from '@/components/bots/team-share/BotTeamShareDialogHost'
+import { HostRemoveDialog } from '@/components/sidebar/host-lifecycle/HostRemoveDialog'
+import { SshManagedHostRemoveDialog } from '@/components/settings/ssh/targets/SshManagedHostRemoveDialog'
+import { toSshExecutionHostId } from '../../../../shared/execution-host/execution-host'
 import { urgentToneFromCounts } from './minimal-sidebar-model'
 import { openMinimalSidebarAttributedItem } from './minimal-sidebar-navigation'
 import { canHandleMinimalSidebarSlashShortcut } from './minimal-sidebar-search'
@@ -47,9 +50,13 @@ export default function MinimalSidebar({
     hidePeekImmediate,
     handleHoverStart,
     handleHoverEnd,
+    handleTogglePinnedPeek,
     handlePeekMouseEnter,
-    handlePeekMouseLeave
+    handlePeekMouseLeave,
+    handlePeekFocusIn,
+    handlePeekFocusOut
   } = ctrl.peekControls
+  const pinnedPeekRowId = peek?.pinned ? peek.row.id : null
   const { menuActions } = ctrl
 
   const deviceMenuHandlers = useMemo<MinimalSidebarDeviceMenuHandlers>(
@@ -115,6 +122,7 @@ export default function MinimalSidebar({
     [ctrl.handleRestoreRow, ctrl.handleSettleRow, menuActions]
   )
 
+  const sessionUrgentTone = urgentToneFromCounts(ctrl.scopedSessionCounts)
   const botUrgentTone = urgentToneFromCounts(ctrl.scopedBotCounts)
 
   return (
@@ -130,6 +138,7 @@ export default function MinimalSidebar({
         view={ctrl.prefs.view}
         fuseProjectBots={ctrl.prefs.fuseProjectBots}
         sessionUrgentCount={ctrl.scopedSessionCounts.urgent}
+        sessionUrgentTone={sessionUrgentTone}
         botCount={ctrl.botsInDeviceScope.length}
         botUrgentCount={ctrl.scopedBotCounts.urgent}
         botUrgentTone={botUrgentTone}
@@ -166,6 +175,8 @@ export default function MinimalSidebar({
             onSettleRow={ctrl.handleSettleRow}
             onHoverStart={handleHoverStart}
             onHoverEnd={handleHoverEnd}
+            pinnedPeekRowId={pinnedPeekRowId}
+            onInspectAttributedItems={handleTogglePinnedPeek}
             projectMenuHandlers={projectMenuHandlers}
             sessionMenuHandlers={sessionMenuHandlers}
             botChatMenuHandlers={botChatMenuHandlers}
@@ -183,6 +194,8 @@ export default function MinimalSidebar({
             onSettleRow={ctrl.handleSettleRow}
             onHoverStart={handleHoverStart}
             onHoverEnd={handleHoverEnd}
+            pinnedPeekRowId={pinnedPeekRowId}
+            onInspectAttributedItems={handleTogglePinnedPeek}
             botMenuHandlers={botMenuHandlers}
             botChatMenuHandlers={botChatMenuHandlers}
           />
@@ -295,34 +308,34 @@ export default function MinimalSidebar({
             ))}
           </MinimalSidebarBottomDrawer>
 
-          {ctrl.botView.inactiveGroups.length > 0 ? (
-            <MinimalSidebarBottomDrawer
-              title={t('minimalSidebar.sectionInactiveBots', 'Inactive bots')}
-              count={ctrl.botView.inactiveGroups.length}
-              open={ctrl.inactiveDrawerOpen}
-              icon={<Moon className="size-[13px]" />}
-              emptyText={t('minimalSidebar.emptyInactiveBots', 'No inactive bots')}
-              onToggle={() => ctrl.handleToggleSection('inactiveBots')}
-              onScroll={hidePeekImmediate}
-              onMouseLeave={handleHoverEnd}
-            >
-              <MinimalSidebarBotGroupList
-                groups={ctrl.botView.inactiveGroups}
-                variant="inactive"
-                expandedBotKeys={ctrl.expandedBotKeys}
-                query={ctrl.query}
-                now={ctrl.now}
-                onToggleBot={ctrl.handleToggleBot}
-                onSelectBot={ctrl.handleSelectBot}
-                onSelectRow={ctrl.handleSelectRow}
-                onSettleRow={ctrl.handleSettleRow}
-                onHoverStart={handleHoverStart}
-                onHoverEnd={handleHoverEnd}
-                botMenuHandlers={botMenuHandlers}
-                botChatMenuHandlers={botChatMenuHandlers}
-              />
-            </MinimalSidebarBottomDrawer>
-          ) : null}
+          <MinimalSidebarBottomDrawer
+            title={t('minimalSidebar.sectionInactiveBots', 'Inactive bots')}
+            count={ctrl.botView.inactiveGroups.length}
+            open={ctrl.inactiveDrawerOpen}
+            icon={<Moon className="size-[13px]" />}
+            emptyText={t('minimalSidebar.emptyInactiveBots', 'No inactive bots')}
+            onToggle={() => ctrl.handleToggleSection('inactiveBots')}
+            onScroll={hidePeekImmediate}
+            onMouseLeave={handleHoverEnd}
+          >
+            <MinimalSidebarBotGroupList
+              groups={ctrl.botView.inactiveGroups}
+              variant="inactive"
+              expandedBotKeys={ctrl.expandedBotKeys}
+              query={ctrl.query}
+              now={ctrl.now}
+              onToggleBot={ctrl.handleToggleBot}
+              onSelectBot={ctrl.handleSelectBot}
+              onSelectRow={ctrl.handleSelectRow}
+              onSettleRow={ctrl.handleSettleRow}
+              onHoverStart={handleHoverStart}
+              onHoverEnd={handleHoverEnd}
+              pinnedPeekRowId={pinnedPeekRowId}
+              onInspectAttributedItems={handleTogglePinnedPeek}
+              botMenuHandlers={botMenuHandlers}
+              botChatMenuHandlers={botChatMenuHandlers}
+            />
+          </MinimalSidebarBottomDrawer>
         </>
       ) : null}
 
@@ -336,6 +349,8 @@ export default function MinimalSidebar({
         }}
         onMouseEnter={handlePeekMouseEnter}
         onMouseLeave={handlePeekMouseLeave}
+        onFocusIn={handlePeekFocusIn}
+        onFocusOut={handlePeekFocusOut}
       />
 
       {ctrl.newBotOpen ? (
@@ -352,6 +367,25 @@ export default function MinimalSidebar({
 
       {ctrl.sharingBot ? (
         <BotTeamShareDialogHost bot={ctrl.sharingBot} onClose={() => ctrl.setSharingBot(null)} />
+      ) : null}
+
+      <SshManagedHostRemoveDialog
+        label={ctrl.managedSshRemoveLabel}
+        onClose={() => ctrl.setManagedSshRemoveLabel(null)}
+      />
+
+      {ctrl.sshRemoveTarget ? (
+        <HostRemoveDialog
+          open
+          onOpenChange={(open) => {
+            if (!open) {
+              ctrl.setSshRemoveTarget(null)
+            }
+          }}
+          hostId={toSshExecutionHostId(ctrl.sshRemoveTarget.targetId)}
+          label={ctrl.sshRemoveTarget.label}
+          target={{ kind: 'ssh', targetId: ctrl.sshRemoveTarget.targetId }}
+        />
       ) : null}
     </div>
   )

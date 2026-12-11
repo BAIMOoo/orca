@@ -1,13 +1,11 @@
 import {
   getRepoExecutionHostId,
-  toRuntimeExecutionHostId,
   type ExecutionHostId
 } from '../../../../shared/execution-host/execution-host'
 import { normalizeRuntimePathForComparison } from '../../../../shared/file-access/cross-platform-path'
 import { getFolderWorkspaceHostId } from '../../../../shared/folder-workspaces/folder-workspace-host-id'
 import type { FolderWorkspace } from '../../../../shared/folder-workspaces/folder-workspace-types'
 import type { ProjectGroup } from '../../../../shared/project/groups/project-group-types'
-import type { Project, ProjectHostSetup } from '../../../../shared/project/project-types'
 import type { Repo } from '../../../../shared/repository/repo-types'
 import { folderWorkspaceKey } from '../../../../shared/workspace/identity/workspace-scope'
 import { composeWorktreeHostIdentity } from '../../../../shared/worktree/host-qualified-identity'
@@ -19,12 +17,26 @@ import {
   resolveWorktreeHostId,
   type MinimalSidebarRepoIndex
 } from './minimal-sidebar-devices'
-import type { MinimalSidebarBotSummary, MinimalSidebarProject } from './minimal-sidebar-types'
+import type { MinimalSidebarProject } from './minimal-sidebar-types'
+
+export {
+  resolveBotBoundProjectKeys,
+  resolveBotProjectBindings,
+  type MinimalSidebarBotProjectBinding
+} from './minimal-sidebar-bot-project-bindings'
 
 export type MinimalSidebarProjectDescriptor = Omit<
   MinimalSidebarProject,
   'sessions' | 'highestStatus' | 'counts'
 >
+
+export type MinimalSidebarWorktreeProjectInfo = {
+  readonly projectKey: string
+  readonly projectName: string
+  /** Canonical device-scope hostId of the owning Project (aligns paired-HUB SSH worktrees to `runtime:<hub>` — B11). */
+  readonly hostId: ExecutionHostId
+  readonly isFolder: boolean
+}
 
 export function repoProjectKey(hostId: ExecutionHostId, repoId: string): string {
   return `repo:${hostId}\u0000${repoId}`
@@ -46,20 +58,14 @@ export function buildProjectCatalog(input: {
   readonly localDeviceLabel: string
 }): {
   readonly projects: readonly MinimalSidebarProjectDescriptor[]
-  readonly projectInfoByWorktreeIdentity: ReadonlyMap<
-    string,
-    { readonly projectKey: string; readonly projectName: string; readonly isFolder: boolean }
-  >
+  readonly projectInfoByWorktreeIdentity: ReadonlyMap<string, MinimalSidebarWorktreeProjectInfo>
 } {
   const projects: MinimalSidebarProjectDescriptor[] = []
   const projectByKey = new Map<string, MinimalSidebarProjectDescriptor>()
-  const projectInfoByWorktreeIdentity = new Map<
-    string,
-    { readonly projectKey: string; readonly projectName: string; readonly isFolder: boolean }
-  >()
+  const projectInfoByWorktreeIdentity = new Map<string, MinimalSidebarWorktreeProjectInfo>()
   const emptyChildrenByProject = new Map<string, Worktree[]>()
   const mainWorktreeByProject = new Map<string, Worktree>()
-  const repoPathsByHost = new Set<string>()
+  const repoProjectByHostPath = new Map<string, MinimalSidebarProjectDescriptor>()
 
   for (const repo of input.repos) {
     if (repo.hiddenAt) {
@@ -71,7 +77,6 @@ export function buildProjectCatalog(input: {
       continue
     }
     const name = repo.displayName.trim() || repo.path.split(/[\\/]/).findLast(Boolean) || repo.id
-    repoPathsByHost.add(`${hostId}\u0000${normalizeRuntimePathForComparison(repo.path)}`)
     const descriptor: MinimalSidebarProjectDescriptor = {
       projectKey: key,
       sourceKind: 'repo',
@@ -91,6 +96,10 @@ export function buildProjectCatalog(input: {
     }
     projectByKey.set(key, descriptor)
     projects.push(descriptor)
+    repoProjectByHostPath.set(
+      `${hostId}\u0000${normalizeRuntimePathForComparison(repo.path)}`,
+      descriptor
+    )
   }
 
   for (const folder of input.folders) {
@@ -98,8 +107,18 @@ export function buildProjectCatalog(input: {
       continue
     }
     const hostId = getFolderWorkspaceHostId(folder, input.projectGroups)
+    const primaryWorktreeId = folderWorkspaceKey(folder.id)
+    const folderIdentity = composeWorktreeHostIdentity(hostId, primaryWorktreeId)
     const normalizedPath = `${hostId}\u0000${normalizeRuntimePathForComparison(folder.folderPath)}`
-    if (repoPathsByHost.has(normalizedPath)) {
+    const matchingRepoProject = repoProjectByHostPath.get(normalizedPath)
+    if (matchingRepoProject) {
+      // Register deduped FolderWorkspace identity alias onto the matching Repo project so open folder chats stay visible (B12).
+      projectInfoByWorktreeIdentity.set(folderIdentity, {
+        projectKey: matchingRepoProject.projectKey,
+        projectName: matchingRepoProject.name,
+        hostId: matchingRepoProject.hostId,
+        isFolder: true
+      })
       continue
     }
     const key = folderProjectKey(hostId, folder.id)
@@ -108,7 +127,6 @@ export function buildProjectCatalog(input: {
     }
     const name =
       folder.name.trim() || folder.folderPath.split(/[\\/]/).findLast(Boolean) || folder.id
-    const primaryWorktreeId = folderWorkspaceKey(folder.id)
     const descriptor: MinimalSidebarProjectDescriptor = {
       projectKey: key,
       sourceKind: 'folder',
@@ -128,9 +146,10 @@ export function buildProjectCatalog(input: {
     }
     projectByKey.set(key, descriptor)
     projects.push(descriptor)
-    projectInfoByWorktreeIdentity.set(composeWorktreeHostIdentity(hostId, primaryWorktreeId), {
+    projectInfoByWorktreeIdentity.set(folderIdentity, {
       projectKey: key,
       projectName: name,
+      hostId,
       isFolder: true
     })
   }
@@ -154,11 +173,15 @@ export function buildProjectCatalog(input: {
     projectInfoByWorktreeIdentity.set(identity, {
       projectKey: key,
       projectName: project.name,
+      hostId: project.hostId,
       isFolder: project.sourceKind === 'folder'
     })
     if (wt.isMainWorktree) {
       mainWorktreeByProject.set(key, wt)
-    } else if (!input.activeWorktreeIdentities.has(identity)) {
+    } else if (
+      !(wt.botOwner && !wt.botOwner.released) &&
+      !input.activeWorktreeIdentities.has(identity)
+    ) {
       const list = emptyChildrenByProject.get(key)
       if (list) {
         list.push(wt)
@@ -180,84 +203,4 @@ export function buildProjectCatalog(input: {
     }),
     projectInfoByWorktreeIdentity
   }
-}
-
-/**
- * Resolves concrete Project keys bound to a Bot via explicit `projectId`, matching home path,
- * or active worker worktrees / handed paired workspaces. Personal standalone bots return `[]`.
- */
-export function resolveBotBoundProjectKeys(input: {
-  readonly bot: MinimalSidebarBotSummary
-  readonly home?: FolderWorkspace
-  readonly workerWorktrees: readonly Worktree[]
-  readonly catalog: readonly MinimalSidebarProjectDescriptor[]
-  readonly storeProjects: readonly Project[]
-  readonly projectHostSetups: readonly ProjectHostSetup[]
-  readonly repoIndex: MinimalSidebarRepoIndex
-}): readonly string[] {
-  const { bot, home, workerWorktrees, catalog, storeProjects, projectHostSetups, repoIndex } = input
-  const catalogKeySet = new Set(catalog.map((project) => project.projectKey))
-  const matched = new Set<string>()
-
-  const boundProjectId = bot.bot.projectId ?? home?.projectId
-  if (boundProjectId) {
-    const directKey = repoProjectKey(bot.hostId, boundProjectId)
-    if (catalogKeySet.has(directKey)) {
-      matched.add(directKey)
-    }
-    for (const setup of projectHostSetups) {
-      if (setup.projectId === boundProjectId && setup.hostId === bot.hostId && setup.repoId) {
-        const key = repoProjectKey(bot.hostId, setup.repoId)
-        if (catalogKeySet.has(key)) {
-          matched.add(key)
-        }
-      }
-    }
-    const storeProject = storeProjects.find((entry) => entry.id === boundProjectId)
-    for (const repoId of storeProject?.sourceRepoIds ?? []) {
-      const key = repoProjectKey(bot.hostId, repoId)
-      if (catalogKeySet.has(key)) {
-        matched.add(key)
-      }
-    }
-  }
-
-  if (home?.folderPath) {
-    const normHome = normalizeRuntimePathForComparison(home.folderPath)
-    for (const project of catalog) {
-      if (
-        project.hostId === bot.hostId &&
-        normalizeRuntimePathForComparison(project.path) === normHome
-      ) {
-        matched.add(project.projectKey)
-      }
-    }
-  }
-
-  for (const worker of workerWorktrees) {
-    if (worker.isArchived) {
-      continue
-    }
-    const workerHostId = resolveWorktreeHostId(worker, repoIndex)
-    const repo = lookupWorktreeRepo(worker, workerHostId, repoIndex)
-    const key = repoProjectKey(repo ? getRepoExecutionHostId(repo) : workerHostId, worker.repoId)
-    if (catalogKeySet.has(key)) {
-      matched.add(key)
-    }
-  }
-
-  for (const handed of bot.bot.handedPairedWorkspaces ?? []) {
-    const handedHost = toRuntimeExecutionHostId(handed.environmentId)
-    for (const project of catalog) {
-      if (
-        project.hostId === handedHost &&
-        project.repo &&
-        handed.worktreeId.startsWith(`${project.repo.id}::`)
-      ) {
-        matched.add(project.projectKey)
-      }
-    }
-  }
-
-  return [...matched]
 }

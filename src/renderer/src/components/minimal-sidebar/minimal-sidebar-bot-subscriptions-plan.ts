@@ -5,8 +5,25 @@ import type {
   MinimalSidebarFolds,
   MinimalSidebarProject,
   MinimalSidebarRow,
-  MinimalSidebarView
+  MinimalSidebarView,
+  MinimalStatusCounts
 } from './minimal-sidebar-types'
+
+export function sumBotGroupStatusCounts(
+  groups: readonly MinimalSidebarBotGroup[]
+): MinimalStatusCounts {
+  let needsYou = 0
+  let failed = 0
+  let working = 0
+  let doneUnread = 0
+  for (const group of groups) {
+    needsYou += group.counts.needsYou
+    failed += group.counts.failed
+    working += group.counts.working
+    doneUnread += group.counts.doneUnread
+  }
+  return { needsYou, failed, working, doneUnread, urgent: needsYou + failed + doneUnread }
+}
 
 /**
  * Selects up to `maxCount` online, non-paused bots in device scope for lightweight `['items']` subscriptions.

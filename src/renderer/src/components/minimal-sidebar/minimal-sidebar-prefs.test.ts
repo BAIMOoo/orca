@@ -268,4 +268,36 @@ describe('minimal-sidebar-prefs (v3 schema, fusion toggle, closed sessions, devi
     expect(readMinimalSidebarPrefs().settledRows['resurface-target']).toBeUndefined()
     expect(readMinimalSidebarPrefs().unsettledRows['resurface-target']).toBe(50_000)
   })
+
+  it('B27: protects still-open settled tabs from 200-entry settledRows LRU eviction and cleans settledRows when tabs close', () => {
+    const openKey = 'session:local\u0000keep-open-settled'
+    const openSet = new Set([openKey])
+    settleMinimalSidebarRow(openKey, 10, openSet)
+
+    for (let i = 0; i < MAX_MINIMAL_SIDEBAR_SETTLEMENT_ROWS + 10; i += 1) {
+      settleMinimalSidebarRow(`session:local\u0000other-${i}`, 1_000 + i, openSet)
+    }
+    expect(readMinimalSidebarPrefs().settledRows[openKey]).toBe(10)
+
+    const closingKey = 'session:local\u0000closing-now'
+    settleMinimalSidebarRow(closingKey, 5_000, new Set([openKey, closingKey]))
+    expect(readMinimalSidebarPrefs().settledRows[closingKey]).toBe(5_000)
+    recordMinimalSidebarClosedSessions([
+      [
+        closingKey,
+        {
+          sessionId: 'closing-now',
+          workspaceId: 'w1',
+          hostId: 'local',
+          projectKey: 'p1',
+          projectName: 'P1',
+          title: 'Closed',
+          path: '/p1',
+          closedAt: 6_000
+        }
+      ]
+    ])
+    expect(readMinimalSidebarPrefs().settledRows[closingKey]).toBeUndefined()
+    expect(readMinimalSidebarPrefs().closedSessions[closingKey]).toBeDefined()
+  })
 })

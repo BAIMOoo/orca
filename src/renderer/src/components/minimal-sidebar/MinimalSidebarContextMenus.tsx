@@ -24,6 +24,7 @@ import {
   ContextMenuTrigger
 } from '@/components/ui/context-menu'
 import { useTranslate } from '@/i18n/use-translate'
+import { parseWorkspaceKey } from '../../../../shared/workspace/identity/workspace-scope'
 import type { Worktree } from '../../../../shared/worktree/types'
 import type { MinimalSidebarProject, MinimalSidebarRow } from './minimal-sidebar-types'
 
@@ -166,13 +167,12 @@ export const MinimalSidebarSessionContextMenu = React.memo(
     const t = useTranslate()
     const isOpenSession = row.target.kind === 'session'
     const isSettled = settled || row.settledState === 'settled' || row.kind === 'closed_session'
-    const canSettle =
-      !isSettled &&
-      row.status !== 'needs_you' &&
-      row.status !== 'failed' &&
-      row.status !== 'working'
+    const canSettle = !isSettled && row.status !== 'needs_you' && row.status !== 'working'
     const childWorktree =
-      row.target.kind === 'session' && row.target.worktree && !row.target.worktree.isMainWorktree
+      row.target.kind === 'session' &&
+      parseWorkspaceKey(row.target.worktreeId)?.type !== 'folder' &&
+      row.target.worktree &&
+      !row.target.worktree.isMainWorktree
         ? row.target.worktree
         : null
 

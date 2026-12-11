@@ -38,13 +38,17 @@ export function recordMinimalSidebarClosedSessions(
   updateMinimalSidebarPrefs((current) => {
     const merged: Record<string, MinimalSidebarClosedSession> = { ...current.closedSessions }
     let nextUnsettled = current.unsettledRows
+    let nextSettled = current.settledRows
     for (const [key, session] of entries) {
       merged[key] = session
       nextUnsettled = omitPrefsRecordKey(nextUnsettled, key)
+      // Once a tab closes into closedSessions, drop its settledRows entry so closed tabs never consume LRU slots of open settled tabs (B27).
+      nextSettled = omitPrefsRecordKey(nextSettled, key)
     }
     return {
       ...current,
       unsettledRows: nextUnsettled,
+      settledRows: nextSettled,
       closedSessions: capClosedSessionsMap(Object.entries(merged))
     }
   })

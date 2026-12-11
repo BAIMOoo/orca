@@ -27,6 +27,8 @@ export const MinimalSidebarProjectsView = React.memo(function MinimalSidebarProj
   onSettleRow,
   onHoverStart,
   onHoverEnd,
+  pinnedPeekRowId,
+  onInspectAttributedItems,
   projectMenuHandlers,
   sessionMenuHandlers,
   botChatMenuHandlers
@@ -42,6 +44,12 @@ export const MinimalSidebarProjectsView = React.memo(function MinimalSidebarProj
   onSettleRow: (row: MinimalSidebarRow) => void
   onHoverStart: (row: MinimalSidebarRow, element: HTMLElement) => void
   onHoverEnd: () => void
+  pinnedPeekRowId?: string | null
+  onInspectAttributedItems?: (
+    row: MinimalSidebarRow,
+    rowElement: HTMLElement,
+    triggerElement: HTMLElement
+  ) => void
   projectMenuHandlers: MinimalSidebarProjectMenuHandlers
   sessionMenuHandlers: MinimalSidebarSessionMenuHandlers
   botChatMenuHandlers: MinimalSidebarBotChatMenuHandlers
@@ -149,10 +157,12 @@ export const MinimalSidebarProjectsView = React.memo(function MinimalSidebarProj
                           query={query}
                           now={now}
                           action={row.isHomeChat || row.kind === 'bot_home' ? undefined : 'settle'}
+                          pinnedPeekRowId={pinnedPeekRowId}
                           onSelect={onSelectRow}
                           onSettle={onSettleRow}
                           onHoverStart={onHoverStart}
                           onHoverEnd={onHoverEnd}
+                          onInspectAttributedItems={onInspectAttributedItems}
                         />
                       </div>
                     </MinimalSidebarBotChatContextMenu>
@@ -168,10 +178,12 @@ export const MinimalSidebarProjectsView = React.memo(function MinimalSidebarProj
                           query={query}
                           now={now}
                           action="settle"
+                          pinnedPeekRowId={pinnedPeekRowId}
                           onSelect={onSelectRow}
                           onSettle={onSettleRow}
                           onHoverStart={onHoverStart}
                           onHoverEnd={onHoverEnd}
+                          onInspectAttributedItems={onInspectAttributedItems}
                         />
                       </div>
                     </MinimalSidebarSessionContextMenu>

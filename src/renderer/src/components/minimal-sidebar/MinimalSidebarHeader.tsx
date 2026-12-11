@@ -44,6 +44,8 @@ function urgentToneClass(tone: MinimalUrgentTone | null): string {
       return 'is-red'
     case 'yellow':
       return 'is-yellow'
+    case 'blue':
+      return 'is-blue'
     case 'green':
       return 'is-green'
     case null:
@@ -55,6 +57,7 @@ export const MinimalSidebarHeader = React.memo(function MinimalSidebarHeader({
   view,
   fuseProjectBots,
   sessionUrgentCount,
+  sessionUrgentTone = null,
   botCount,
   botUrgentCount,
   botUrgentTone,
@@ -75,6 +78,7 @@ export const MinimalSidebarHeader = React.memo(function MinimalSidebarHeader({
   view: MinimalSidebarView
   fuseProjectBots: boolean
   sessionUrgentCount: number
+  sessionUrgentTone?: MinimalUrgentTone | null
   botCount: number
   botUrgentCount: number
   botUrgentTone: MinimalUrgentTone | null
@@ -126,7 +130,12 @@ export const MinimalSidebarHeader = React.memo(function MinimalSidebarHeader({
             onClick={() => onSelectView('status')}
           >
             <span>{t('minimalSidebar.viewTodos', 'Sessions')}</span>
-            <span className={cn('orca-ms-view-cnt', sessionUrgentCount > 0 && 'is-alert')}>
+            <span
+              className={cn(
+                'orca-ms-view-cnt',
+                sessionUrgentCount > 0 && urgentToneClass(sessionUrgentTone)
+              )}
+            >
               {sessionUrgentCount}
             </span>
           </button>

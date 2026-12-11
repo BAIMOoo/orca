@@ -112,7 +112,7 @@ const HOME_BUCKET_KEY = '__home__'
 
 /**
  * Attributes BotItems to their owning conversation (Home Chat or Topic Chat) by `item.chat.id`.
- * Items with `chat.kind === 'home'`, `chat.gone === true`, or unknown/unloaded chats fall back to Home Chat.
+ * Items for unloaded Topics or `chat.gone === true` go to `unassignedItems` (Bot-level) so they NEVER stain Home Chat (B16).
  * Never produces standalone sibling rows (Invariant 4).
  */
 export function attributeBotItemsToChats(input: {
@@ -128,10 +128,12 @@ export function attributeBotItemsToChats(input: {
 }): {
   readonly homeItems: readonly MinimalSidebarAttributedItem[]
   readonly byChatId: ReadonlyMap<string, readonly MinimalSidebarAttributedItem[]>
+  readonly unassignedItems: readonly MinimalSidebarAttributedItem[]
   readonly hasLoadedNeedsYou: boolean
 } {
   const homeItems: MinimalSidebarAttributedItem[] = []
   const byChatId = new Map<string, MinimalSidebarAttributedItem[]>()
+  const unassignedItems: MinimalSidebarAttributedItem[] = []
   let hasLoadedNeedsYou = false
 
   const chatIdByRef = new Map<string, string>()
@@ -197,24 +199,31 @@ export function attributeBotItemsToChats(input: {
       item
     }
 
+    if (item.chat.gone === true) {
+      unassignedItems.push(attributed)
+      continue
+    }
     const mappedTarget =
-      item.chat.kind === 'home' || item.chat.gone === true || !item.chat.id
+      item.chat.kind === 'home' || !item.chat.id
         ? HOME_BUCKET_KEY
-        : (chatIdByRef.get(item.chat.id) ?? HOME_BUCKET_KEY)
+        : (chatIdByRef.get(item.chat.id) ?? null)
 
     if (mappedTarget === HOME_BUCKET_KEY) {
       homeItems.push(attributed)
-    } else {
+    } else if (mappedTarget !== null) {
       const list = byChatId.get(mappedTarget)
       if (list) {
         list.push(attributed)
       } else {
         byChatId.set(mappedTarget, [attributed])
       }
+    } else {
+      // Unloaded Topic T stays at Bot level until T's chat tree loads; never stain Home Chat (B16).
+      unassignedItems.push(attributed)
     }
   }
 
-  return { homeItems, byChatId, hasLoadedNeedsYou }
+  return { homeItems, byChatId, unassignedItems, hasLoadedNeedsYou }
 }
 
 export function isBotHomeSelected(bot: Bot, active: MinimalSidebarActiveSelection): boolean {

@@ -6,17 +6,30 @@ import { canHandleMinimalSidebarSlashShortcut } from './minimal-sidebar-search'
 
 const EMPTY_STRING_SET: ReadonlySet<string> = new Set()
 
+export type MinimalSidebarSshRemoveRequest = {
+  readonly targetId: string
+  readonly label: string
+}
+
 export function useMinimalSidebarModalState() {
   const [newBotOpen, setNewBotOpen] = useState(false)
   const [hiddenDevicesOpen, setHiddenDevicesOpen] = useState(false)
   const [sharingBot, setSharingBot] = useState<Bot | null>(null)
+  const [sshRemoveTarget, setSshRemoveTarget] = useState<MinimalSidebarSshRemoveRequest | null>(
+    null
+  )
+  const [managedSshRemoveLabel, setManagedSshRemoveLabel] = useState<string | null>(null)
   return {
     newBotOpen,
     setNewBotOpen,
     hiddenDevicesOpen,
     setHiddenDevicesOpen,
     sharingBot,
-    setSharingBot
+    setSharingBot,
+    sshRemoveTarget,
+    setSshRemoveTarget,
+    managedSshRemoveLabel,
+    setManagedSshRemoveLabel
   }
 }
 

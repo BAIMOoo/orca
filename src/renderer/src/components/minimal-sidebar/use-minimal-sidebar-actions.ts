@@ -69,6 +69,7 @@ export function useMinimalSidebarActions(input: {
   readonly onOpenTarget: () => void
   readonly hidePeekImmediate: () => void
   readonly liveCache: MinimalSidebarLiveBotCache
+  readonly openRowSettlementKeys?: ReadonlySet<string>
   readonly scopedBotRows: readonly MinimalSidebarRow[]
   readonly inactiveBotKeys: ReadonlySet<string>
   readonly inactiveBotsFoldOpen: boolean
@@ -82,6 +83,7 @@ export function useMinimalSidebarActions(input: {
     onOpenTarget,
     hidePeekImmediate,
     liveCache,
+    openRowSettlementKeys,
     scopedBotRows,
     inactiveBotKeys,
     inactiveBotsFoldOpen,
@@ -109,7 +111,8 @@ export function useMinimalSidebarActions(input: {
   const handleSettleRow = useCallback(
     (row: MinimalSidebarRow) => {
       hidePeekImmediate()
-      if (row.status === 'needs_you' || row.status === 'failed' || row.status === 'working') {
+      // Allow settling terminated `failed` sessions/Topics; block only live active states (`needs_you`, `working`) (B20).
+      if (row.status === 'needs_you' || row.status === 'working') {
         return
       }
       if (row.isHomeChat || row.kind === 'bot_home') {
@@ -117,7 +120,8 @@ export function useMinimalSidebarActions(input: {
       }
       settleMinimalSidebarRow(
         minimalSidebarRowSettlementKey(row),
-        Math.max(row.lastActivityAt, Date.now())
+        Math.max(row.lastActivityAt, Date.now()),
+        openRowSettlementKeys
       )
       clearMinimalSidebarTargetUnread(row.target, {
         status: row.status,
@@ -126,7 +130,7 @@ export function useMinimalSidebarActions(input: {
         liveCache
       })
     },
-    [hidePeekImmediate, liveCache]
+    [hidePeekImmediate, liveCache, openRowSettlementKeys]
   )
 
   const handleRestoreRow = useCallback(
@@ -140,10 +144,22 @@ export function useMinimalSidebarActions(input: {
         })
         return
       }
-      markMinimalSidebarRowUnsettled(key, Math.max(row.lastActivityAt, Date.now()))
       if (row.target.kind === 'chat' && row.target.chat.closed) {
-        openMinimalSidebarTarget(row.target, onOpenTarget)
+        // Reopen closed Bot Topic as an actual chat tab and record restore timestamp > closedAt (B19).
+        const closedAt = row.target.chat.closedAt ?? row.lastActivityAt
+        const restoreStamp = Math.max(closedAt + 1, row.lastActivityAt + 1, Date.now())
+        const current = readMinimalSidebarPrefs()
+        const previous = {
+          unsettledAt: current.unsettledRows[key],
+          settledAt: current.settledRows[key]
+        }
+        markMinimalSidebarRowUnsettled(key, restoreStamp)
+        openMinimalSidebarTarget(row.target, onOpenTarget, undefined, () => {
+          restoreMinimalSidebarRowSettlement(key, previous)
+        })
+        return
       }
+      markMinimalSidebarRowUnsettled(key, Math.max(row.lastActivityAt, Date.now()))
     },
     [hidePeekImmediate, onOpenTarget]
   )

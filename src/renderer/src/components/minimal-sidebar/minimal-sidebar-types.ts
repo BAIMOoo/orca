@@ -33,7 +33,7 @@ export type MinimalTone = 'yellow' | 'red' | 'blue' | 'green'
 
 export type MinimalDeviceDotTone = MinimalTone | 'online' | 'off'
 
-export type MinimalUrgentTone = 'yellow' | 'red' | 'green'
+export type MinimalUrgentTone = MinimalTone
 
 export type MinimalSidebarDeviceDescriptor = {
   readonly id: ExecutionHostId
@@ -43,6 +43,7 @@ export type MinimalSidebarDeviceDescriptor = {
   readonly fullName: string
   readonly hasAlias: boolean
   readonly online: boolean
+  readonly targetRemoved?: boolean
   readonly sshTargetId?: string
   readonly runtimeEnvironmentId?: string
   readonly hiddenReason?: MinimalSidebarDeviceHiddenReason
@@ -56,6 +57,7 @@ export type MinimalSidebarDevice = {
   readonly fullName: string
   readonly hasAlias: boolean
   readonly online: boolean
+  readonly targetRemoved?: boolean
   readonly sshTargetId?: string
   readonly runtimeEnvironmentId?: string
   readonly hiddenReason?: MinimalSidebarDeviceHiddenReason
@@ -92,6 +94,10 @@ export type MinimalSidebarClosedSession = {
   readonly branchBadge?: string
   readonly title: string
   readonly agent?: string
+  readonly isStructuredChat?: boolean
+  readonly filePath?: string
+  readonly resumeCommand?: string
+  readonly hostPairingRevision?: number
   readonly path: string
   readonly closedAt: number
 }
@@ -114,6 +120,11 @@ export type MinimalSidebarTarget =
       readonly workspaceId: string
       readonly hostId: ExecutionHostId
       readonly agent?: string
+      readonly isStructuredChat?: boolean
+      readonly filePath?: string
+      readonly resumeCommand?: string
+      readonly cwd?: string
+      readonly hostPairingRevision?: number
     }
   | { readonly kind: 'chat'; readonly bot: Bot; readonly chat: BotChatTreeChat }
   | { readonly kind: 'bot_home'; readonly bot: Bot }
@@ -142,6 +153,7 @@ export type MinimalSidebarRow = {
   readonly summary: string
   readonly question?: string
   readonly status: MinimalSidebarStatus
+  readonly endedWithoutCompletion?: boolean
   readonly settledState?: MinimalSidebarRowSettledState
   readonly settledAt?: number
   readonly unread: boolean
@@ -176,6 +188,7 @@ export type MinimalSidebarBotSummary = {
   readonly name: string
   readonly hostId: ExecutionHostId
   readonly hostLabel: string
+  readonly homePath?: string
   readonly offline: boolean
   readonly paused?: boolean
   readonly lastActivityAt?: number
@@ -192,6 +205,7 @@ export type MinimalSidebarBotGroup = {
   readonly homeRow: MinimalSidebarRow | null
   readonly topicRows: readonly MinimalSidebarRow[]
   readonly rows: readonly MinimalSidebarRow[]
+  readonly unassignedItems?: readonly MinimalSidebarAttributedItem[]
   readonly counts: MinimalStatusCounts
   readonly dotStatus: MinimalSidebarStatus
   readonly countTone: MinimalUrgentTone | null

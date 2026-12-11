@@ -1,3 +1,4 @@
+import { isAgentStatusFresh } from '../../../../shared/agent-status/contracts/agent-status-freshness'
 import type { AgentStatusEntry } from '../../../../shared/agent-status/contracts/agent-status-types'
 import { agentVerdictDisplayMark } from '../../../../shared/agent-status/lifecycle/agent-main-agent-verdict'
 import {
@@ -133,16 +134,36 @@ export function mapWorktreeStatusToMinimal(
  * - Manual Stop (cancellation/superseded), unconfirmed, empty sessionBoundary, or missing entry -> idle
  * - Genuine completed turn (`state === 'done'`) + unread -> done_unread (green)
  */
+export type MinimalSidebarAgentStatusInput = Pick<
+  AgentStatusEntry,
+  'state' | 'workingMode' | 'interrupted' | 'mainAgent' | 'sessionBoundary'
+> &
+  Partial<
+    Pick<
+      AgentStatusEntry,
+      | 'restoredUnconfirmed'
+      | 'structuredHostOwned'
+      | 'updatedAt'
+      | 'evidenceObservedAt'
+      | 'mirroredEvidenceReceivedAt'
+    >
+  >
+
 export function mapAgentEntryToMinimalStatus(
-  entry:
-    | Pick<
-        AgentStatusEntry,
-        'state' | 'workingMode' | 'interrupted' | 'mainAgent' | 'sessionBoundary'
-      >
-    | undefined,
-  isUnread: boolean
+  entry: MinimalSidebarAgentStatusInput | undefined,
+  isUnread: boolean,
+  now?: number
 ): MinimalSidebarStatus {
-  if (!entry || entry.sessionBoundary) {
+  if (!entry || entry.sessionBoundary || entry.restoredUnconfirmed === true) {
+    return 'idle'
+  }
+  if (
+    now !== undefined &&
+    entry.state !== 'done' &&
+    typeof entry.updatedAt === 'number' &&
+    entry.updatedAt > 0 &&
+    !isAgentStatusFresh({ ...entry, updatedAt: entry.updatedAt }, now)
+  ) {
     return 'idle'
   }
   if (entry.state === 'blocked' || entry.state === 'waiting') {
@@ -158,7 +179,10 @@ export function mapAgentEntryToMinimalStatus(
   if (verdict === 'interrupted' || verdict === 'unconfirmed') {
     return 'idle'
   }
-  return entry.state === 'done' && isUnread ? 'done_unread' : 'idle'
+  if (entry.state === 'done' && (isUnread || entry.mainAgent?.outcome === 'success')) {
+    return 'done_unread'
+  }
+  return 'idle'
 }
 
 function hasActiveWorkingBotWorker(chat: BotChatTreeChat): boolean {
@@ -185,13 +209,15 @@ function hasActiveWorkingBotWorker(chat: BotChatTreeChat): boolean {
  */
 export function mapBotChatToMinimalStatus(
   chat: BotChatTreeChat,
-  rootEntry?: Pick<
-    AgentStatusEntry,
-    'state' | 'workingMode' | 'interrupted' | 'mainAgent' | 'sessionBoundary'
-  >
+  rootEntry?: MinimalSidebarAgentStatusInput,
+  now?: number
 ): MinimalSidebarStatus {
-  const rootStatus = rootEntry ? mapAgentEntryToMinimalStatus(rootEntry, false) : 'idle'
-  const rootVerdict = rootEntry ? agentVerdictDisplayMark(rootEntry) : null
+  const usableRoot =
+    rootEntry && !rootEntry.sessionBoundary && rootEntry.restoredUnconfirmed !== true
+      ? rootEntry
+      : undefined
+  const rootStatus = usableRoot ? mapAgentEntryToMinimalStatus(usableRoot, false, now) : 'idle'
+  const rootVerdict = usableRoot ? agentVerdictDisplayMark(usableRoot) : null
 
   if (
     chat.live === 'needs-you' ||
@@ -209,7 +235,15 @@ export function mapBotChatToMinimalStatus(
   if (rootVerdict === 'interrupted' || rootVerdict === 'unconfirmed') {
     return 'idle'
   }
-  return chat.unread || chat.unseen ? 'done_unread' : 'idle'
+  // Never treat stale `unseen`-only idle threads without completion evidence (`turnDone`) as ready_to_settle (B10).
+  if (
+    chat.unread ||
+    (Boolean(chat.unseen) && Boolean(chat.turnDone)) ||
+    rootStatus === 'done_unread'
+  ) {
+    return 'done_unread'
+  }
+  return 'idle'
 }
 
 /** Maps a BotItem into the unified 5-state model; BotItem.waiting and planned map strictly to idle (A1). */
@@ -229,13 +263,17 @@ export function mapBotItemToMinimalStatus(
   return item.status === 'done' && markedUnread ? 'done_unread' : 'idle'
 }
 
+/** Maps status counts to a badge tone using the single 5-state priority comparator: yellow > red > blue > green (B17). */
 export function urgentToneFromCounts(counts: MinimalStatusCounts): MinimalUrgentTone | null {
-  const top = highestStatusFromCounts({ ...counts, working: 0 })
+  const top = highestStatusFromCounts(counts)
   if (top === 'needs_you') {
     return 'yellow'
   }
   if (top === 'failed') {
     return 'red'
+  }
+  if (top === 'working') {
+    return 'blue'
   }
   return top === 'done_unread' ? 'green' : null
 }

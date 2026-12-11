@@ -76,13 +76,21 @@ export function useMinimalSidebarPeek(
   readonly hidePeekImmediate: () => void
   readonly handleHoverStart: (row: MinimalSidebarRow, element: HTMLElement) => void
   readonly handleHoverEnd: () => void
+  readonly handleTogglePinnedPeek: (
+    row: MinimalSidebarRow,
+    element: HTMLElement,
+    triggerElement?: HTMLElement | null
+  ) => void
   readonly handlePeekMouseEnter: () => void
   readonly handlePeekMouseLeave: () => void
+  readonly handlePeekFocusIn: () => void
+  readonly handlePeekFocusOut: (event: React.FocusEvent<HTMLDivElement>) => void
 } {
   const { contextKey, visibleRowIds } = options
   const [store] = useState(createPeekStore)
   const rawPeek = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot)
   const peekTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const triggerRef = useRef<HTMLElement | null>(null)
 
   const clearPeekTimer = useCallback(() => {
     if (peekTimerRef.current !== null) {
@@ -91,14 +99,25 @@ export function useMinimalSidebarPeek(
     }
   }, [])
 
-  const hidePeekImmediate = useCallback(() => {
-    clearPeekTimer()
-    store.hide()
-  }, [clearPeekTimer, store])
-
-  const handleHoverStart = useCallback(
-    (row: MinimalSidebarRow, element: HTMLElement) => {
+  const dismissPeek = useCallback(
+    (restoreFocus: boolean) => {
       clearPeekTimer()
+      const trigger = triggerRef.current
+      triggerRef.current = null
+      store.hide()
+      if (restoreFocus && trigger && trigger.isConnected) {
+        trigger.focus()
+      }
+    },
+    [clearPeekTimer, store]
+  )
+
+  const hidePeekImmediate = useCallback(() => {
+    dismissPeek(false)
+  }, [dismissPeek])
+
+  const computeCoords = useCallback(
+    (element: HTMLElement): { readonly top: number; readonly left: number } => {
       const rowRect = element.getBoundingClientRect()
       const sidebarRight = rootRef.current?.getBoundingClientRect().right ?? rowRect.right
       const left = Math.max(
@@ -106,22 +125,73 @@ export function useMinimalSidebarPeek(
         Math.min(sidebarRight + 10, window.innerWidth - PEEK_WIDTH_PX - PEEK_VIEWPORT_MARGIN_PX)
       )
       const top = clampPeekTop(rowRect.top - 8, PEEK_ESTIMATED_HEIGHT_PX, window.innerHeight)
-      store.show({ row, top, left, contextKey })
+      return { top, left }
     },
-    [clearPeekTimer, contextKey, rootRef, store]
+    [rootRef]
+  )
+
+  const handleHoverStart = useCallback(
+    (row: MinimalSidebarRow, element: HTMLElement) => {
+      if (store.getSnapshot()?.pinned) {
+        return
+      }
+      clearPeekTimer()
+      const { top, left } = computeCoords(element)
+      store.show({ row, top, left, pinned: false, contextKey })
+    },
+    [clearPeekTimer, computeCoords, contextKey, store]
   )
 
   const handleHoverEnd = useCallback(() => {
+    if (store.getSnapshot()?.pinned) {
+      return
+    }
     clearPeekTimer()
     peekTimerRef.current = setTimeout(() => {
       peekTimerRef.current = null
-      store.hide()
+      if (!store.getSnapshot()?.pinned) {
+        store.hide()
+      }
     }, PEEK_HIDE_DELAY_MS)
   }, [clearPeekTimer, store])
+
+  const handleTogglePinnedPeek = useCallback(
+    (row: MinimalSidebarRow, element: HTMLElement, triggerElement?: HTMLElement | null) => {
+      const current = store.getSnapshot()
+      if (current?.pinned && current.row.id === row.id) {
+        dismissPeek(true)
+        return
+      }
+      clearPeekTimer()
+      triggerRef.current = triggerElement ?? null
+      const { top, left } = computeCoords(element)
+      store.show({ row, top, left, pinned: true, contextKey })
+    },
+    [clearPeekTimer, computeCoords, contextKey, dismissPeek, store]
+  )
 
   const handlePeekMouseEnter = useCallback(() => {
     clearPeekTimer()
   }, [clearPeekTimer])
+
+  const handlePeekFocusIn = useCallback(() => {
+    clearPeekTimer()
+  }, [clearPeekTimer])
+
+  const handlePeekFocusOut = useCallback(
+    (event: React.FocusEvent<HTMLDivElement>) => {
+      const next = event.relatedTarget
+      if (next instanceof Node && event.currentTarget.contains(next)) {
+        return
+      }
+      if (store.getSnapshot()?.pinned) {
+        dismissPeek(false)
+      } else {
+        handleHoverEnd()
+      }
+    },
+    [dismissPeek, handleHoverEnd, store]
+  )
 
   useEffect(() => {
     store.clearIfStale(contextKey, visibleRowIds)
@@ -130,17 +200,37 @@ export function useMinimalSidebarPeek(
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent): void => {
       if (event.key === 'Escape') {
-        hidePeekImmediate()
+        const wasPinned = Boolean(store.getSnapshot()?.pinned)
+        dismissPeek(wasPinned)
       }
     }
+    const handlePointerDown = (event: MouseEvent): void => {
+      const current = store.getSnapshot()
+      if (!current?.pinned) {
+        return
+      }
+      const target = event.target
+      if (
+        target instanceof Element &&
+        (target.closest('.orca-ms-peek') || target.closest('[data-attributed-items]'))
+      ) {
+        return
+      }
+      dismissPeek(false)
+    }
+    const handleWindowBlur = (): void => {
+      dismissPeek(false)
+    }
     window.addEventListener('keydown', handleKeyDown)
-    window.addEventListener('blur', hidePeekImmediate)
+    window.addEventListener('mousedown', handlePointerDown)
+    window.addEventListener('blur', handleWindowBlur)
     return () => {
       window.removeEventListener('keydown', handleKeyDown)
-      window.removeEventListener('blur', hidePeekImmediate)
+      window.removeEventListener('mousedown', handlePointerDown)
+      window.removeEventListener('blur', handleWindowBlur)
       clearPeekTimer()
     }
-  }, [clearPeekTimer, hidePeekImmediate])
+  }, [clearPeekTimer, dismissPeek, store])
 
   const peek =
     rawPeek !== null && rawPeek.contextKey === contextKey && visibleRowIds.has(rawPeek.row.id)
@@ -152,7 +242,10 @@ export function useMinimalSidebarPeek(
     hidePeekImmediate,
     handleHoverStart,
     handleHoverEnd,
+    handleTogglePinnedPeek,
     handlePeekMouseEnter,
-    handlePeekMouseLeave: handleHoverEnd
+    handlePeekMouseLeave: handleHoverEnd,
+    handlePeekFocusIn,
+    handlePeekFocusOut
   }
 }

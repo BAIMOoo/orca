@@ -9,6 +9,8 @@ import {
   type ExecutionHostId
 } from '../../../../shared/execution-host/execution-host'
 import type { Repo } from '../../../../shared/repository/repo-types'
+import type { LineageChildRef } from '../../../../shared/sidebar-list/row-types'
+import { composeWorktreeHostIdentity } from '../../../../shared/worktree/host-qualified-identity'
 import type { Worktree } from '../../../../shared/worktree/types'
 
 export type MinimalSidebarRepoIndex = {
@@ -109,4 +111,24 @@ export function lookupWorktreeRepo(
     )
   }
   return undefined
+}
+
+export function buildWorktreeLineageRefs(
+  worktrees: readonly Worktree[],
+  repoIndex: MinimalSidebarRepoIndex
+): readonly LineageChildRef[] {
+  const refs: LineageChildRef[] = []
+  const seen = new Set<string>()
+  for (const worktree of worktrees) {
+    if (worktree.isArchived) {
+      continue
+    }
+    const hostId = resolveWorktreeHostId(worktree, repoIndex)
+    const key = composeWorktreeHostIdentity(hostId, worktree.id)
+    if (!seen.has(key)) {
+      seen.add(key)
+      refs.push({ id: worktree.id, hostId })
+    }
+  }
+  return refs
 }

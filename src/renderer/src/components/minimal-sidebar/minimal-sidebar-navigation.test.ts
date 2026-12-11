@@ -17,16 +17,32 @@ const openBotFromSidebarSpy = vi.fn((_bot: Bot, onOpened: () => void) => {
   return true
 })
 const openBotItemSpy = vi.fn()
-const openBotSessionSpy = vi.fn()
+const openBotChatTabSpy = vi.fn<(_bot: Bot, _chatId: string) => Promise<boolean>>(() =>
+  Promise.resolve(true)
+)
 const openWorkspaceChatRowSpy = vi.fn()
 const activateWorktreeAgentPaneSpy = vi.fn()
+const activateAndRevealWorkspaceSpy = vi.fn<(...args: unknown[]) => boolean>(() => true)
+const activateTabSpy = vi.fn()
 const activateAiVaultStructuredSessionSpy = vi.fn<(...args: unknown[]) => Promise<boolean>>(() =>
   Promise.resolve(true)
 )
-const launchAgentInNewTabWithOutcomeSpy = vi.fn<(...args: unknown[]) => unknown>(() => ({
-  surface: { kind: 'local-chat', tabId: 'tab-new' },
-  pasteDraftAfterLaunch: false
-}))
+const launchAgentInNewTabWithOutcomeSpy = vi.fn<(...args: unknown[]) => unknown>(
+  (args: unknown) => {
+    if (
+      typeof args === 'object' &&
+      args !== null &&
+      'beforeSurfaceOpen' in args &&
+      typeof args.beforeSurfaceOpen === 'function'
+    ) {
+      args.beforeSurfaceOpen({ kind: 'host-published' })
+    }
+    return {
+      surface: { kind: 'local-chat', tabId: 'tab-new' },
+      pasteDraftAfterLaunch: false
+    }
+  }
+)
 const callBotRpcSpy = vi.fn<(...args: unknown[]) => Promise<unknown>>(() => Promise.resolve({}))
 const setWorkspaceUnreadByUserSpy = vi.fn()
 const acknowledgeAgentsSpy = vi.fn()
@@ -34,8 +50,14 @@ const acknowledgeAgentsSpy = vi.fn()
 vi.mock('@/store/index', () => ({
   useAppStore: {
     getState: () => ({
+      activeView: 'terminal',
+      activeWorktreeId: 'other-wt',
+      activeWorkspaceExecutionHostId: 'local',
       settings: { defaultTuiAgent: 'claude' },
       agentLaunchPreferencesByWorktree: {},
+      activateTab: (...args: unknown[]) => {
+        activateTabSpy(...args)
+      },
       setWorkspaceUnreadByUser: (...args: unknown[]) => {
         setWorkspaceUnreadByUserSpy(...args)
       },
@@ -62,11 +84,14 @@ vi.mock('@/components/bots/items/bot-item-open', () => ({
   openBotItem: (bot: Bot, uid: string) => openBotItemSpy(bot, uid)
 }))
 vi.mock('@/components/bots/bot-session-open', () => ({
-  openBotSession: (bot: Bot, chatId: string) => openBotSessionSpy(bot, chatId),
+  openBotChatTab: (bot: Bot, chatId: string) => openBotChatTabSpy(bot, chatId),
   openWorkspaceChatRow: (bot: Bot, chat: BotChatTreeChat) => openWorkspaceChatRowSpy(bot, chat)
 }))
 vi.mock('@/components/sidebar/workspace-card/activity/use-worktree-agent-activation', () => ({
   activateWorktreeAgentPane: (...args: unknown[]) => activateWorktreeAgentPaneSpy(...args)
+}))
+vi.mock('@/lib/workspace/activation/worktree-activation', () => ({
+  activateAndRevealWorkspace: (...args: unknown[]) => activateAndRevealWorkspaceSpy(...args)
 }))
 vi.mock('@/lib/agent-session/open/activate-ai-vault-structured-session', () => ({
   activateAiVaultStructuredSession: (...args: unknown[]) =>
@@ -279,12 +304,19 @@ describe('minimal-sidebar navigation, device bar auto-hide & WCAG AA contrast (I
     expect(onOpened).toHaveBeenCalledTimes(1)
     expect(onAfterOpen).toHaveBeenCalledTimes(1)
 
-    // 3. Project header hover '+' launches new chat directly in Project primary directory (supports remote paired folders).
+    // 3. Project header hover '+' switches active workspace cleanly (B4) and launches new chat directly in Project primary directory.
     onAfterOpen.mockClear()
+    activateAndRevealWorkspaceSpy.mockClear()
+    activateTabSpy.mockClear()
     launchNewProjectSession(
       { primaryWorktreeId: 'folder:dm', hostId: 'runtime:sih-d-2114' },
       onAfterOpen
     )
+    expect(activateAndRevealWorkspaceSpy).toHaveBeenCalledWith('folder:dm', {
+      executionHostId: 'runtime:sih-d-2114',
+      providesInitialSurface: true,
+      revealInSidebar: false
+    })
     expect(launchAgentInNewTabWithOutcomeSpy).toHaveBeenCalledWith(
       expect.objectContaining({
         agent: 'claude',
@@ -295,6 +327,7 @@ describe('minimal-sidebar navigation, device bar auto-hide & WCAG AA contrast (I
         requestId: expect.any(String)
       })
     )
+    expect(activateTabSpy).toHaveBeenCalledWith('tab-new', { worktreeId: 'folder:dm' })
     expect(onAfterOpen).toHaveBeenCalledTimes(1)
 
     // 4. Clicking an attributed BotItem in HoverPeek admits Bot home then opens item detail.
@@ -306,7 +339,7 @@ describe('minimal-sidebar navigation, device bar auto-hide & WCAG AA contrast (I
     expect(onAfterOpen).toHaveBeenCalledTimes(1)
   })
 
-  it('admits target Bot Home before opening closed/run chats and fires onCancelled when openBotHomeTab resolves false', async () => {
+  it('reopens closed/live Bot Topics via openBotChatTab with rollback on failure (B13/B19) and routes terminal runs via openWorkspaceChatRow', async () => {
     const remoteBot = makeBot('cto', 'runtime:mac-mini', 'fw-shared')
     const closedChat: BotChatTreeChat = {
       chatId: 'c-old',
@@ -322,9 +355,42 @@ describe('minimal-sidebar navigation, device bar auto-hide & WCAG AA contrast (I
       finishedTotal: 0,
       failedTotal: 0
     }
-    openMinimalSidebarTarget({ kind: 'chat', bot: remoteBot, chat: closedChat }, vi.fn())
+    const onTopicOpened = vi.fn()
+    const onTopicAfter = vi.fn()
+    openBotChatTabSpy.mockResolvedValueOnce(true)
+    openMinimalSidebarTarget(
+      { kind: 'chat', bot: remoteBot, chat: closedChat },
+      onTopicAfter,
+      onTopicOpened
+    )
+    await Promise.resolve()
+    expect(openBotChatTabSpy).toHaveBeenCalledWith(remoteBot, 'c-old')
+    expect(openWorkspaceChatRowSpy).not.toHaveBeenCalled()
+    expect(onTopicOpened).toHaveBeenCalledTimes(1)
+    expect(onTopicAfter).toHaveBeenCalledTimes(1)
+
+    // Failed async Topic open fires onCancelled so viewed protection rolls back (B13).
+    const onTopicCancelled = vi.fn()
+    openBotChatTabSpy.mockResolvedValueOnce(false)
+    openMinimalSidebarTarget(
+      { kind: 'chat', bot: remoteBot, chat: { ...closedChat, closed: false } },
+      vi.fn(),
+      vi.fn(),
+      onTopicCancelled
+    )
+    await Promise.resolve()
+    expect(onTopicCancelled).toHaveBeenCalledTimes(1)
+
+    // Terminal run chat without structured conversation still routes through openWorkspaceChatRow.
+    const runChat: BotChatTreeChat = {
+      ...closedChat,
+      chatId: 'c-run',
+      closed: false,
+      run: { automationId: 'auto-1', runId: 'run-1' }
+    }
+    openMinimalSidebarTarget({ kind: 'chat', bot: remoteBot, chat: runChat }, vi.fn())
     expect(openBotFromSidebarSpy).toHaveBeenCalledWith(remoteBot, expect.any(Function))
-    expect(openWorkspaceChatRowSpy).toHaveBeenCalledWith(remoteBot, closedChat)
+    expect(openWorkspaceChatRowSpy).toHaveBeenCalledWith(remoteBot, runChat)
 
     const onCancelled = vi.fn()
     const onAfterOpen = vi.fn()
@@ -542,8 +608,32 @@ describe('minimal-sidebar navigation, device bar auto-hide & WCAG AA contrast (I
     const lightRootBlock = /\.orca-ms-root\s*\{([^}]*)\}/.exec(css)?.[1]
     const darkRootBlock = /\.dark \.orca-ms-root\s*\{([^}]*)\}/.exec(css)?.[1]
     const peekBlock = /\.orca-ms-peek\s*\{([^}]*)\}/.exec(css)?.[1]
-    if (!lightRootBlock || !darkRootBlock || !peekBlock) {
-      throw new Error('Expected .orca-ms-root, .dark .orca-ms-root, and .orca-ms-peek blocks')
+    const darkPeekBlock = /\.dark \.orca-ms-peek\s*\{([^}]*)\}/.exec(css)?.[1]
+    const topicIndentBlock = /\.orca-ms-bot-topics\s*\{([^}]*)\}/.exec(css)?.[1]
+    const hiddenSearchFocusBlock = /\.orca-ms-hidden-dev-search:focus-within\s*\{([^}]*)\}/.exec(
+      css
+    )?.[1]
+    if (!lightRootBlock || !darkRootBlock || !peekBlock || !darkPeekBlock || !topicIndentBlock) {
+      throw new Error('Expected core CSS blocks in minimal-sidebar.css')
+    }
+
+    // B24: Topic net left indent relative to Home Chat = margin-left + border-left + padding-left strictly within 10-12px.
+    const marginLeftPx = Number(/margin:\s*[^;]*\s(\d+)px;/.exec(topicIndentBlock)?.[1] ?? 0)
+    const paddingLeftPx = Number(/padding-left:\s*(\d+)px;/.exec(topicIndentBlock)?.[1] ?? 0)
+    const borderLeftPx = Number(/border-left:\s*(\d+)px/.exec(topicIndentBlock)?.[1] ?? 0)
+    const netTopicIndentPx = marginLeftPx + paddingLeftPx + borderLeftPx
+    expect(netTopicIndentPx).toBeGreaterThanOrEqual(10)
+    expect(netTopicIndentPx).toBeLessThanOrEqual(12)
+
+    // B26: Portal .orca-ms-peek defines self-contained --mo-* & --ms-focus-ring outside .orca-ms-root, and hidden search defines :focus-within ring.
+    expect(hiddenSearchFocusBlock).toBeTruthy()
+    expect(hiddenSearchFocusBlock).toContain('border-color')
+    for (const block of [peekBlock, darkPeekBlock]) {
+      expect(block).toContain('--ms-focus-ring')
+      expect(block).toContain('--mo-yellow')
+      expect(block).toContain('--mo-red')
+      expect(block).toContain('--mo-blue')
+      expect(block).toContain('--mo-green')
     }
 
     const compactLightRoot = lightRootBlock.replace(/\s+/g, '')
@@ -620,6 +710,14 @@ describe('minimal-sidebar navigation, device bar auto-hide & WCAG AA contrast (I
           contrastRatioRgb(textRgb, bgRgb),
           `${label} --mo-${tone}-text on --mo-${tone}-bg`
         ).toBeGreaterThanOrEqual(4.5)
+        // B26: Non-text status dots MUST meet WCAG 2.1 SC 1.4.11 >= 3.0:1 against EVERY sidebar surface in Light, Dark, and Dark-Blue.
+        const dotRgb = resolveCssRgb(merged[`--mo-${tone}`]!, merged)
+        for (const [surfaceName, surfaceRgb] of surfaces) {
+          expect(
+            contrastRatioRgb(dotRgb, surfaceRgb),
+            `${label} --mo-${tone} dot on ${surfaceName}`
+          ).toBeGreaterThanOrEqual(3)
+        }
       }
     }
   })

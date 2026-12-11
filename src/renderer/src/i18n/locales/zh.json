@@ -31731,6 +31731,8 @@
     "deleteConversation": "删除对话…",
     "deleteSessionBranch": "删除分支 {{branch}}…",
     "deleteSessionDescription": "关闭并移除该会话。",
+    "deleteSessionFailed": "无法删除该会话",
+    "deleteSessionIrreversibleDescription": "永久删除此对话及其历史记录，操作不可撤销。",
     "deleteSessionPermanently": "彻底删除会话…",
     "deleteSessionTitle": "彻底删除此会话？",
     "deleteSshDescription": "从 Orca 移除此 SSH 主机配置。",

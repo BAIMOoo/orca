@@ -6,6 +6,7 @@ import type { MinimalSidebarLiveBotCache } from './MinimalSidebarBotSubscription
 import { useMinimalSidebarBotActions } from './use-minimal-sidebar-bot-actions'
 import { useMinimalSidebarDeviceActions } from './use-minimal-sidebar-device-actions'
 import { useMinimalSidebarEntityActions } from './use-minimal-sidebar-entity-actions'
+import type { MinimalSidebarSshRemoveRequest } from './use-minimal-sidebar-keyboard'
 
 export function useMinimalSidebarMenuActions(input: {
   readonly liveCache: MinimalSidebarLiveBotCache
@@ -14,6 +15,8 @@ export function useMinimalSidebarMenuActions(input: {
   readonly onOpenNewBotDialog: () => void
   readonly onOpenHiddenDevicesDialog: () => void
   readonly onShareBot: (bot: Bot) => void
+  readonly onOpenSshRemoveDialog: (request: MinimalSidebarSshRemoveRequest) => void
+  readonly onOpenManagedSshRemoveDialog: (label: string) => void
 }) {
   const t = useTranslate()
   const confirm = useConfirmationDialog()
@@ -40,6 +43,8 @@ export function useMinimalSidebarMenuActions(input: {
     hidePeekImmediate: input.hidePeekImmediate,
     onOpenNewBotDialog: input.onOpenNewBotDialog,
     onOpenHiddenDevicesDialog: input.onOpenHiddenDevicesDialog,
+    onOpenSshRemoveDialog: input.onOpenSshRemoveDialog,
+    onOpenManagedSshRemoveDialog: input.onOpenManagedSshRemoveDialog,
     promptRename
   })
 

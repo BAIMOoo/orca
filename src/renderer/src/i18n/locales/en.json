@@ -33998,6 +33998,8 @@
     "deleteConversation": "Delete conversation…",
     "deleteSessionBranch": "Delete branch {{branch}}…",
     "deleteSessionDescription": "Closes and removes this session.",
+    "deleteSessionFailed": "Couldn't delete the session",
+    "deleteSessionIrreversibleDescription": "Permanently deletes this conversation and its history. This cannot be undone.",
     "deleteSessionPermanently": "Delete session…",
     "deleteSessionTitle": "Delete this session?",
     "deleteSshDescription": "Removes this SSH host entry from Orca.",

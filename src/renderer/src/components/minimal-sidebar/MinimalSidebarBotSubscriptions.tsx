@@ -19,6 +19,7 @@ export type MinimalSidebarBotItemsEntry = {
 export type MinimalSidebarLiveBotSnapshot = {
   readonly itemsByBotKey: ReadonlyMap<string, MinimalSidebarBotItemsEntry>
   readonly chatsByBotKey: ReadonlyMap<string, readonly BotChatTreeChat[]>
+  readonly workspaceChatsByBotKey: ReadonlyMap<string, Readonly<Record<string, string>>>
   readonly liveChatBotKeys: ReadonlySet<string>
   readonly freshChatBotKeys: ReadonlySet<string>
   readonly liveItemBotKeys: ReadonlySet<string>
@@ -28,8 +29,14 @@ export type MinimalSidebarLiveBotCache = {
   readonly subscribe: (listener: () => void) => () => void
   readonly getSnapshot: () => MinimalSidebarLiveBotSnapshot
   readonly setItems: (botKey: string, entry: MinimalSidebarBotItemsEntry) => void
+  readonly markItemsUnfresh: (botKey: string) => void
   readonly markItemsFolded: (botKey: string) => void
-  readonly setChats: (botKey: string, chats: readonly BotChatTreeChat[], fresh?: boolean) => void
+  readonly setChats: (
+    botKey: string,
+    chats: readonly BotChatTreeChat[],
+    fresh?: boolean,
+    workspaceChats?: Readonly<Record<string, string>>
+  ) => void
   readonly markChatsUnfresh: (botKey: string) => void
   readonly markChatsFolded: (botKey: string) => void
   readonly markChatSeenOptimistic: (botKey: string, chatId: string) => void
@@ -73,6 +80,7 @@ function sanitizeFoldedChats(chats: readonly BotChatTreeChat[]): readonly BotCha
 export function createMinimalSidebarLiveBotCache(): MinimalSidebarLiveBotCache {
   const itemsByBotKey = new Map<string, MinimalSidebarBotItemsEntry>()
   const chatsByBotKey = new Map<string, readonly BotChatTreeChat[]>()
+  const workspaceChatsByBotKey = new Map<string, Readonly<Record<string, string>>>()
   const liveChatBotKeys = new Set<string>()
   const freshChatBotKeys = new Set<string>()
   const liveItemBotKeys = new Set<string>()
@@ -80,6 +88,7 @@ export function createMinimalSidebarLiveBotCache(): MinimalSidebarLiveBotCache {
   let snapshot: MinimalSidebarLiveBotSnapshot = {
     itemsByBotKey: new Map(),
     chatsByBotKey: new Map(),
+    workspaceChatsByBotKey: new Map(),
     liveChatBotKeys: new Set(),
     freshChatBotKeys: new Set(),
     liveItemBotKeys: new Set()
@@ -89,6 +98,7 @@ export function createMinimalSidebarLiveBotCache(): MinimalSidebarLiveBotCache {
     snapshot = {
       itemsByBotKey: new Map(itemsByBotKey),
       chatsByBotKey: new Map(chatsByBotKey),
+      workspaceChatsByBotKey: new Map(workspaceChatsByBotKey),
       liveChatBotKeys: new Set(liveChatBotKeys),
       freshChatBotKeys: new Set(freshChatBotKeys),
       liveItemBotKeys: new Set(liveItemBotKeys)
@@ -120,15 +130,26 @@ export function createMinimalSidebarLiveBotCache(): MinimalSidebarLiveBotCache {
       itemsByBotKey.set(botKey, entry)
       emit()
     },
+    markItemsUnfresh: (botKey) => {
+      if (liveItemBotKeys.delete(botKey)) {
+        emit()
+      }
+    },
     markItemsFolded: (botKey) => {
       if (liveItemBotKeys.delete(botKey)) {
         emit()
       }
     },
-    setChats: (botKey, chats, fresh = true) => {
+    setChats: (botKey, chats, fresh = true, workspaceChats) => {
       const alreadyLive = liveChatBotKeys.has(botKey)
       const alreadyFresh = freshChatBotKeys.has(botKey)
-      if (alreadyLive && alreadyFresh === fresh && chatsByBotKey.get(botKey) === chats) {
+      const prevWorkspaceChats = workspaceChatsByBotKey.get(botKey)
+      if (
+        alreadyLive &&
+        alreadyFresh === fresh &&
+        chatsByBotKey.get(botKey) === chats &&
+        prevWorkspaceChats === workspaceChats
+      ) {
         return
       }
       liveChatBotKeys.add(botKey)
@@ -138,6 +159,9 @@ export function createMinimalSidebarLiveBotCache(): MinimalSidebarLiveBotCache {
         freshChatBotKeys.delete(botKey)
       }
       chatsByBotKey.set(botKey, chats)
+      if (workspaceChats) {
+        workspaceChatsByBotKey.set(botKey, workspaceChats)
+      }
       emit()
     },
     markChatsUnfresh: (botKey) => {
@@ -198,16 +222,19 @@ function BotItemsSubscriber({
   botKey: string
   cache: MinimalSidebarLiveBotCache
 }): null {
-  const { read } = useBotItems(bot, MINIMAL_SIDEBAR_ITEMS_KINDS)
+  const { read, landed, refreshFailed } = useBotItems(bot, MINIMAL_SIDEBAR_ITEMS_KINDS)
   useEffect(() => {
-    if (read !== null) {
+    // Isolate stale last-good items when refresh fails or read has not yet landed (B15/A4).
+    if (read !== null && landed && !refreshFailed) {
       cache.setItems(botKey, {
         items: read.items,
         seenEventId: read.seenEventId,
         source: read
       })
+    } else {
+      cache.markItemsUnfresh(botKey)
     }
-  }, [botKey, cache, read])
+  }, [botKey, cache, landed, read, refreshFailed])
   useLayoutEffect(
     () => () => {
       cache.markItemsFolded(botKey)
@@ -230,11 +257,20 @@ function BotChatsSubscriber({
   useEffect(() => {
     // Wait for a fresh landed read after re-expand before marking chatTree live/fresh (never trust kept pre-fold chats).
     if (tree.state === 'ready' && tree.landed && !tree.refreshFailed) {
-      cache.setChats(botKey, tree.chats, !tree.changeUnread)
+      cache.setChats(botKey, tree.chats, !tree.changeUnread, tree.workspaceChats)
     } else {
       cache.markChatsUnfresh(botKey)
     }
-  }, [botKey, cache, tree.changeUnread, tree.chats, tree.landed, tree.refreshFailed, tree.state])
+  }, [
+    botKey,
+    cache,
+    tree.changeUnread,
+    tree.chats,
+    tree.landed,
+    tree.refreshFailed,
+    tree.state,
+    tree.workspaceChats
+  ])
   useLayoutEffect(
     () => () => {
       cache.markChatsFolded(botKey)

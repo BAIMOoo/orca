@@ -1,13 +1,38 @@
 import { useCallback } from 'react'
 import { toast } from 'sonner'
+import { useAppStore } from '@/store/index'
 import { useTranslate } from '@/i18n/use-translate'
-import { updateBot } from '@/lib/bot-catalog'
+import { openBotHome, updateBot } from '@/lib/bot-catalog'
+import { botRefKey, callBotRpc } from '@/lib/bot-hosts'
 import { botErrorMessage } from '@/components/bots/bot-presentation'
-import { openBotSettings } from '@/components/bots/bot-settings-open'
+import { openBotSettingsPage, type BotSettingsPlace } from '@/components/bots/bot-settings-open'
+import { setBotSettingsPlace } from '@/components/bots/settings-view/bot-settings-place'
+import { chatPaneKey } from '../../../../shared/agent-session/view/structured-agent-session-projection'
 import type { Bot } from '../../../../shared/bot-types'
-import { clearMinimalSidebarTargetUnread } from './minimal-sidebar-settle-unread'
+import type { BotItem } from '../../../../shared/bots/bot-items'
+import {
+  clearMinimalSidebarTargetUnread,
+  markDoneBotItemsRead
+} from './minimal-sidebar-settle-unread'
 import type { MinimalSidebarLiveBotCache } from './MinimalSidebarBotSubscriptions'
 import type { MinimalSidebarBotGroup, MinimalSidebarRow } from './minimal-sidebar-types'
+
+/** Opens settings for the exact clicked Bot entity (preserving `bot.hostId` when two hosts share a bot ID — B22). */
+export function openBotSettingsForEntity(bot: Bot, place?: BotSettingsPlace): void {
+  const state = useAppStore.getState()
+  if (state.activeView !== 'settings' && openBotHome(bot)) {
+    setBotSettingsPlace(
+      'panel',
+      place === 'memory-history'
+        ? { botId: bot.id, page: 'memory', memoryTab: 'history' }
+        : { botId: bot.id, page: place ?? null }
+    )
+    state.setRightSidebarTab('bot-activity')
+    state.setRightSidebarOpen(true)
+    return
+  }
+  openBotSettingsPage(bot.id, place)
+}
 
 export function useMinimalSidebarBotActions(input: {
   readonly liveCache: MinimalSidebarLiveBotCache
@@ -50,16 +75,70 @@ export function useMinimalSidebarBotActions(input: {
 
   const handleMarkBotRead = useCallback(
     (group: MinimalSidebarBotGroup) => {
-      const targetRow = group.homeRow
-      clearMinimalSidebarTargetUnread(
-        targetRow?.target ?? { kind: 'bot_home', bot: group.bot.bot },
-        {
-          status: targetRow?.status === 'done_unread' ? 'done_unread' : 'idle',
-          unread: true,
-          attributedItems: targetRow?.attributedItems,
-          liveCache
+      const { bot } = group.bot
+      const botKey = botRefKey(bot)
+      const sessionIds = new Set<string>()
+      const paneKeys = new Set<string>()
+      const doneItems: BotItem[] = []
+
+      // Collect every conversation (Home + all Topics + cached unread chats) and all attributed/unassigned items (B22).
+      const rowsToClear: MinimalSidebarRow[] = [
+        ...(group.homeRow ? [group.homeRow] : []),
+        ...group.topicRows
+      ]
+      for (const row of rowsToClear) {
+        if (row.attributedItems) {
+          for (const entry of row.attributedItems) {
+            doneItems.push(entry.item)
+          }
         }
-      )
+        if (row.target.kind === 'chat') {
+          if (row.target.chat.unread || row.target.chat.unseen || row.unread) {
+            sessionIds.add(row.target.chat.chatId)
+            const paneKey =
+              row.target.chat.turnDone?.paneKey ??
+              (!row.target.chat.run ? chatPaneKey(row.target.chat.chatId) : undefined)
+            if (paneKey) {
+              paneKeys.add(paneKey)
+            }
+          }
+        }
+      }
+      for (const entry of group.unassignedItems ?? []) {
+        doneItems.push(entry.item)
+      }
+      const cachedChats = liveCache.getSnapshot().chatsByBotKey.get(botKey) ?? []
+      for (const chat of cachedChats) {
+        if (chat.unread || chat.unseen) {
+          sessionIds.add(chat.chatId)
+          const paneKey =
+            chat.turnDone?.paneKey ?? (!chat.run ? chatPaneKey(chat.chatId) : undefined)
+          if (paneKey) {
+            paneKeys.add(paneKey)
+          }
+        }
+      }
+
+      if (doneItems.length > 0) {
+        markDoneBotItemsRead(bot, doneItems, liveCache)
+      }
+      if (paneKeys.size > 0) {
+        useAppStore.getState().acknowledgeAgents([...paneKeys], undefined, 'explicit')
+      }
+      for (const sessionId of sessionIds) {
+        liveCache.markChatSeenOptimistic(botKey, sessionId)
+      }
+      if (sessionIds.size > 0) {
+        void callBotRpc(bot, 'bots.chats.seen', { sessionIds: [...sessionIds] }).catch(
+          () => undefined
+        )
+      }
+      const targetRow = group.homeRow
+      clearMinimalSidebarTargetUnread(targetRow?.target ?? { kind: 'bot_home', bot }, {
+        status: targetRow?.status === 'done_unread' ? 'done_unread' : 'idle',
+        unread: true,
+        liveCache
+      })
     },
     [liveCache]
   )
@@ -77,7 +156,7 @@ export function useMinimalSidebarBotActions(input: {
   )
 
   const handleOpenBotSettings = useCallback((bot: Bot) => {
-    openBotSettings(bot.id)
+    openBotSettingsForEntity(bot)
   }, [])
 
   return {

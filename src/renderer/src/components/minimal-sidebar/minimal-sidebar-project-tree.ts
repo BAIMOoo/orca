@@ -1,17 +1,21 @@
-import {
-  parseExecutionHostId,
-  type ExecutionHostId
-} from '../../../../shared/execution-host/execution-host'
-import { resolveDeviceLabel } from './minimal-sidebar-devices'
+import type { ExecutionHostId } from '../../../../shared/execution-host/execution-host'
 import { INACTIVE_BOT_THRESHOLD_MS } from './minimal-sidebar-bot-groups'
 import {
   applyRowSettlementState,
   compareMinimalStatus,
   isMinimalRowSettled,
   maxMinimalStatus,
+  minimalSidebarRowSettlementKey,
   summarizeStatusCounts
 } from './minimal-sidebar-model'
-import type { MinimalSidebarProjectDescriptor } from './minimal-sidebar-project-catalog'
+import type {
+  MinimalSidebarBotProjectBinding,
+  MinimalSidebarProjectDescriptor
+} from './minimal-sidebar-project-catalog'
+import {
+  buildClosedSessionRow,
+  resolveFusedRowProjectKeys
+} from './minimal-sidebar-project-tree-rows'
 import { matchesMinimalSidebarQuery } from './minimal-sidebar-search'
 import type {
   MinimalSidebarBotSummary,
@@ -28,6 +32,8 @@ export {
   folderProjectKey,
   repoProjectKey,
   resolveBotBoundProjectKeys,
+  resolveBotProjectBindings,
+  type MinimalSidebarBotProjectBinding,
   type MinimalSidebarProjectDescriptor
 } from './minimal-sidebar-project-catalog'
 
@@ -66,6 +72,7 @@ export function buildProjectTreeView(input: {
   readonly botRows: readonly MinimalSidebarRow[]
   readonly bots: readonly MinimalSidebarBotSummary[]
   readonly boundProjectKeysByBotKey: ReadonlyMap<string, readonly string[]>
+  readonly botProjectBindingsByBotKey?: ReadonlyMap<string, MinimalSidebarBotProjectBinding>
   readonly closedSessions: readonly MinimalSidebarClosedSession[]
   readonly hostLabels: ReadonlyMap<ExecutionHostId, string>
   readonly deviceAliases?: Readonly<Record<string, string>>
@@ -89,7 +96,9 @@ export function buildProjectTreeView(input: {
   const sessionsByProject = new Map<string, MinimalSidebarRow[]>()
   const openSessionKeys = new Set<string>()
   const settledRows: MinimalSidebarRow[] = []
+  const seenSettledKeys = new Set<string>()
   const allScopedActiveRows: MinimalSidebarRow[] = []
+  const seenScopedActiveKeys = new Set<string>()
 
   const pushSession = (projectKey: string, row: MinimalSidebarRow): void => {
     const list = sessionsByProject.get(projectKey)
@@ -109,12 +118,15 @@ export function buildProjectTreeView(input: {
     }
     const row = applyRowSettlementState(rawRow, input.settlement)
     if (row.settledState === 'settled') {
-      if (matchesMinimalSidebarQuery(row, queryTrimmed)) {
+      const key = minimalSidebarRowSettlementKey(row)
+      if (!seenSettledKeys.has(key) && matchesMinimalSidebarQuery(row, queryTrimmed)) {
+        seenSettledKeys.add(key)
         settledRows.push(row)
       }
       continue
     }
     allScopedActiveRows.push(row)
+    seenScopedActiveKeys.add(minimalSidebarRowSettlementKey(row))
     if (row.projectKey && catalogByKey.has(row.projectKey)) {
       pushSession(row.projectKey, row)
     }
@@ -130,20 +142,48 @@ export function buildProjectTreeView(input: {
       if (!botSummary || botSummary.paused || botSummary.bot.paused) {
         continue
       }
-      if (rawBotRow.target.kind === 'chat' && rawBotRow.target.chat.closed) {
-        continue
-      }
-      const boundKeys = (input.boundProjectKeysByBotKey.get(rawBotRow.botKey) ?? []).filter((key) =>
-        catalogByKey.has(key)
+      const boundKeys = resolveFusedRowProjectKeys(
+        rawBotRow,
+        input.botProjectBindingsByBotKey?.get(rawBotRow.botKey),
+        input.boundProjectKeysByBotKey.get(rawBotRow.botKey),
+        catalogByKey
       )
       if (boundKeys.length === 0) {
         continue
       }
       const row = applyRowSettlementState(rawBotRow, input.settlement)
-      if (
-        row.settledState === 'settled' ||
-        isMinimalRowSettled(rawBotRow, input.settlement?.settledRows)
-      ) {
+      const isClosedTopic =
+        !rawBotRow.isHomeChat && rawBotRow.target.kind === 'chat' && rawBotRow.target.chat.closed
+      const isSettledTopic =
+        !rawBotRow.isHomeChat &&
+        (isClosedTopic ||
+          row.settledState === 'settled' ||
+          isMinimalRowSettled(rawBotRow, input.settlement?.settledRows))
+      if (isSettledTopic) {
+        const key = minimalSidebarRowSettlementKey(rawBotRow)
+        const primaryProject = catalogByKey.get(boundKeys[0]!)!
+        const closedAt =
+          rawBotRow.target.kind === 'chat' ? rawBotRow.target.chat.closedAt : undefined
+        const settledFused: MinimalSidebarRow = {
+          ...row,
+          id: `fused-settled:${primaryProject.projectKey}:${row.id}`,
+          settlementKey: key,
+          isFusedBot: true,
+          botId: botSummary.bot.id,
+          projectKey: primaryProject.projectKey,
+          projectName: primaryProject.name,
+          status: 'idle',
+          unread: false,
+          settledState: 'settled',
+          settledAt: row.settledAt ?? closedAt ?? row.lastActivityAt
+        }
+        if (!seenSettledKeys.has(key) && matchesMinimalSidebarQuery(settledFused, queryTrimmed)) {
+          seenSettledKeys.add(key)
+          settledRows.push(settledFused)
+        }
+        continue
+      }
+      if (rawBotRow.target.kind === 'chat' && rawBotRow.target.chat.closed) {
         continue
       }
       const hasOpenTab = rawBotRow.target.kind === 'chat' && rawBotRow.target.chat.tab === true
@@ -161,18 +201,24 @@ export function buildProjectTreeView(input: {
       if (!isPendingOrActive) {
         continue
       }
+      const dedupeKey = minimalSidebarRowSettlementKey(rawBotRow)
       for (const projectKey of boundKeys) {
         const project = catalogByKey.get(projectKey)!
-        pushSession(projectKey, {
+        const fusedRow: MinimalSidebarRow = {
           ...row,
           id: `fused:${projectKey}:${row.id}`,
-          settlementKey: row.settlementKey ?? row.id,
+          settlementKey: dedupeKey,
           isFusedBot: true,
           botId: botSummary.bot.id,
           projectKey,
           projectName: project.name,
           title: row.isHomeChat ? `${botSummary.name} · ${row.title}` : row.title
-        })
+        }
+        pushSession(projectKey, fusedRow)
+        if (!seenScopedActiveKeys.has(dedupeKey)) {
+          seenScopedActiveKeys.add(dedupeKey)
+          allScopedActiveRows.push(fusedRow)
+        }
       }
     }
   }
@@ -184,48 +230,15 @@ export function buildProjectTreeView(input: {
     if (openSessionKeys.has(`${closed.hostId}\u0000${closed.sessionId}`)) {
       continue
     }
-    const parsedHost = parseExecutionHostId(closed.hostId)
-    const hostLabel = resolveDeviceLabel(
-      parsedHost?.id ?? closed.hostId,
-      input.hostLabels,
-      input.localDeviceLabel,
-      input.deviceAliases
-    )
-    const closedKey = `session:${closed.hostId}\u0000${closed.sessionId}`
-    const closedRow: MinimalSidebarRow = {
-      id: `closed:${closed.hostId}\u0000${closed.sessionId}`,
-      settlementKey: closedKey,
-      kind: 'closed_session',
-      projectKey: closed.projectKey,
-      projectName: closed.projectName,
-      ...(closed.branchBadge ? { branchBadge: closed.branchBadge } : {}),
-      sessionId: closed.sessionId,
-      botKey: null,
-      botId: null,
-      botName: null,
-      hostId: closed.hostId,
-      hostLabel,
-      title: closed.title,
-      summary: closed.path,
-      status: 'idle',
-      settledState: 'settled',
-      settledAt: closed.closedAt,
-      unread: false,
-      lastActivityAt: closed.closedAt,
-      repoName: closed.projectName,
-      branch: closed.branchBadge ?? '',
-      path: closed.path,
-      selected: false,
-      target: {
-        kind: 'closed_session',
-        sessionId: closed.sessionId,
-        workspaceId: closed.workspaceId,
-        hostId: closed.hostId,
-        ...(closed.agent ? { agent: closed.agent } : {})
-      }
-    }
-    if (matchesMinimalSidebarQuery(closedRow, queryTrimmed)) {
-      settledRows.push(closedRow)
+    const { closedKey, row } = buildClosedSessionRow({
+      closed,
+      hostLabels: input.hostLabels,
+      deviceAliases: input.deviceAliases,
+      localDeviceLabel: input.localDeviceLabel
+    })
+    if (!seenSettledKeys.has(closedKey) && matchesMinimalSidebarQuery(row, queryTrimmed)) {
+      seenSettledKeys.add(closedKey)
+      settledRows.push(row)
     }
   }
 

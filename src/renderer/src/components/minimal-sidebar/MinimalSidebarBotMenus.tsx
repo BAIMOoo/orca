@@ -24,11 +24,11 @@ import { useAppStore } from '@/store/index'
 import { selectFolderWorkspaceOnHost } from '@/store/folder-workspaces/folder-workspace-record-index'
 import { useBotNewChatLaunch } from '@/components/bots/use-bot-new-chat-launch'
 import { useDeleteBot } from '@/components/bots/use-delete-bot'
-import { openBotSettings } from '@/components/bots/bot-settings-open'
 import { useTeamSharingOffered } from '@/runtime/hosts/shared-bot-hosts/shared-bot-host-catalog'
 import type { Bot } from '../../../../shared/bot-types'
 import { botChatOffersDelete } from '../../../../shared/bots/bot-chat-tree'
 import type { MinimalSidebarBotGroup, MinimalSidebarRow } from './minimal-sidebar-types'
+import { openBotSettingsForEntity } from './use-minimal-sidebar-bot-actions'
 
 export type MinimalSidebarBotMenuHandlers = {
   readonly onRenameBot: (bot: Bot) => void
@@ -63,13 +63,16 @@ function BotMenuBody({
   const handleDeleteBot = useDeleteBot(bot)
   const sharingOffered = useTeamSharingOffered()
 
+  const storeFolderPath = useAppStore(
+    (s) => selectFolderWorkspaceOnHost(s, bot.folderWorkspaceId, bot.hostId)?.folderPath ?? ''
+  )
+  const resolvedFolderPath = group.bot.homePath || group.homeRow?.path || storeFolderPath
+
   const handleCopyPath = (): void => {
-    const home = selectFolderWorkspaceOnHost(
-      useAppStore.getState(),
-      bot.folderWorkspaceId,
-      bot.hostId
-    )
-    handlers.onCopyText(home?.folderPath ?? bot.folder)
+    if (!resolvedFolderPath) {
+      return
+    }
+    handlers.onCopyText(resolvedFolderPath)
   }
 
   return (
@@ -93,7 +96,7 @@ function BotMenuBody({
         {t('minimalSidebar.markRead', 'Mark as read')}
       </ContextMenuItem>
       <ContextMenuSeparator />
-      <ContextMenuItem onSelect={handleCopyPath}>
+      <ContextMenuItem disabled={!resolvedFolderPath} onSelect={handleCopyPath}>
         <Copy className="size-3.5" />
         {t('minimalSidebar.copyFolderPath', 'Copy folder path')}
       </ContextMenuItem>
@@ -103,7 +106,7 @@ function BotMenuBody({
           if (sharingOffered) {
             handlers.onShareBot(bot)
           } else {
-            openBotSettings(bot.id, 'sharing')
+            openBotSettingsForEntity(bot, 'sharing')
           }
         }}
       >
@@ -162,11 +165,7 @@ export const MinimalSidebarBotChatContextMenu = React.memo(
     const isLiveHome = Boolean(row.isHomeChat || row.kind === 'bot_home')
     const isSettled = settled || row.settledState === 'settled'
     const canSettle =
-      !isLiveHome &&
-      !isSettled &&
-      row.status !== 'needs_you' &&
-      row.status !== 'failed' &&
-      row.status !== 'working'
+      !isLiveHome && !isSettled && row.status !== 'needs_you' && row.status !== 'working'
     const canDelete =
       !isLiveHome && row.target.kind === 'chat' && botChatOffersDelete(row.target.chat)
 

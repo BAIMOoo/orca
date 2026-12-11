@@ -550,12 +550,16 @@ describe('MinimalSidebar v3 views, project tree, Bots micro-indent & device gove
       }
     })
 
+    const onOpenSshRemoveDialog = vi.fn()
+    const onOpenManagedSshRemoveDialog = vi.fn()
     const promptRename = vi.fn<(_t: string, _l: string, _c: string) => Promise<string | null>>()
     const { result } = renderHook(() =>
       useMinimalSidebarDeviceActions({
         hidePeekImmediate: vi.fn(),
         onOpenNewBotDialog: vi.fn(),
         onOpenHiddenDevicesDialog: vi.fn(),
+        onOpenSshRemoveDialog,
+        onOpenManagedSshRemoveDialog,
         promptRename
       })
     )

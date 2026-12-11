@@ -393,6 +393,7 @@ describe('minimal-sidebar v3 project tree, zero ghost worktrees, Bot fusion & Bo
       } as unknown as BotItem
     ]
 
+    const unassignedOut = new Map()
     const botRows = assembleBotConversationRows({
       bots: [summary],
       homeByBotKey: new Map([[summary.botKey, home]]),
@@ -402,12 +403,13 @@ describe('minimal-sidebar v3 project tree, zero ghost worktrees, Bot fusion & Bo
       botItemActivityMarks: {},
       chatsByBotKey: new Map([[summary.botKey, chats]]),
       liveChatBotKeys: new Set([summary.botKey]),
+      unassignedItemsOut: unassignedOut,
       active: EMPTY_ACTIVE,
       labels: ROW_LABELS,
       now: 1_000
     })
 
-    // Invariant 4: ZERO sibling item rows — ONLY Home Chat + Topic Chat rows.
+    // Invariant 4 + B16: ZERO sibling item rows; gone/unloaded items stay at Bot level (`unassignedOut`), never staining Home Chat.
     expect(botRows).toHaveLength(2)
     expect(botRows.every((r) => r.kind === 'chat' || r.kind === 'bot_home')).toBe(true)
 
@@ -418,9 +420,11 @@ describe('minimal-sidebar v3 project tree, zero ghost worktrees, Bot fusion & Bo
     expect(topicRow.status).toBe('needs_you')
     expect(topicRow.question).toBe('Merge?')
 
-    expect(homeRow.attributedItems?.map((i) => i.uid)).toEqual(['item-gone', 'item-home'])
-    // Home has working (2) + done_unread (1) -> working wins!
-    expect(homeRow.status).toBe('working')
+    expect(homeRow.attributedItems?.map((i) => i.uid)).toEqual(['item-home'])
+    expect(homeRow.status).toBe('done_unread')
+    expect(unassignedOut.get(summary.botKey)?.map((i: { uid: string }) => i.uid)).toEqual([
+      'item-gone'
+    ])
   })
 
   it('fuses project-bound Bots in Mode C (fuseProjectBots=true), keeps standalone personal Bots out of Sessions, and separates all Bots in Mode A (Q2/Q8)', () => {

@@ -103,27 +103,43 @@ export const MinimalSidebarDeviceMenu = React.memo(function MinimalSidebarDevice
         ) : null}
 
         {device.kind === 'ssh' ? (
-          <>
-            <ContextMenuItem onSelect={() => handlers.onRenameDevice(device)}>
-              <Pencil className="size-3.5" />
-              {t('minimalSidebar.rename', 'Rename…')}
-            </ContextMenuItem>
-            <ContextMenuItem onSelect={() => handlers.onToggleDeviceConnection(device)}>
-              {device.online ? <Unplug className="size-3.5" /> : <Plug className="size-3.5" />}
-              {device.online
-                ? t('minimalSidebar.disconnectDevice', 'Disconnect')
-                : t('minimalSidebar.connectDevice', 'Connect')}
-            </ContextMenuItem>
-            <ContextMenuItem onSelect={() => handlers.onHideDevice(device)}>
-              <EyeOff className="size-3.5" />
-              {t('minimalSidebar.hideDevice', 'Hide from bar')}
-            </ContextMenuItem>
-            <ContextMenuSeparator />
-            <ContextMenuItem variant="destructive" onSelect={() => handlers.onRemoveDevice(device)}>
-              <Trash2 className="size-3.5" />
-              {t('minimalSidebar.deleteSshDevice', 'Delete host…')}
-            </ContextMenuItem>
-          </>
+          device.targetRemoved ? (
+            <>
+              <ContextMenuItem onSelect={() => handlers.onHideDevice(device)}>
+                <EyeOff className="size-3.5" />
+                {t('minimalSidebar.hideDevice', 'Hide from bar')}
+              </ContextMenuItem>
+              <ContextMenuItem onSelect={handlers.onOpenRemoteSettings}>
+                <Settings className="size-3.5" />
+                {t('minimalSidebar.openRemoteDeviceSettings', 'Remote device settings…')}
+              </ContextMenuItem>
+            </>
+          ) : (
+            <>
+              <ContextMenuItem onSelect={() => handlers.onRenameDevice(device)}>
+                <Pencil className="size-3.5" />
+                {t('minimalSidebar.rename', 'Rename…')}
+              </ContextMenuItem>
+              <ContextMenuItem onSelect={() => handlers.onToggleDeviceConnection(device)}>
+                {device.online ? <Unplug className="size-3.5" /> : <Plug className="size-3.5" />}
+                {device.online
+                  ? t('minimalSidebar.disconnectDevice', 'Disconnect')
+                  : t('minimalSidebar.connectDevice', 'Connect')}
+              </ContextMenuItem>
+              <ContextMenuItem onSelect={() => handlers.onHideDevice(device)}>
+                <EyeOff className="size-3.5" />
+                {t('minimalSidebar.hideDevice', 'Hide from bar')}
+              </ContextMenuItem>
+              <ContextMenuSeparator />
+              <ContextMenuItem
+                variant="destructive"
+                onSelect={() => handlers.onRemoveDevice(device)}
+              >
+                <Trash2 className="size-3.5" />
+                {t('minimalSidebar.deleteSshDevice', 'Delete host…')}
+              </ContextMenuItem>
+            </>
+          )
         ) : null}
       </ContextMenuContent>
     </ContextMenu>

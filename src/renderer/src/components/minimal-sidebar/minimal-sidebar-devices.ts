@@ -19,7 +19,11 @@ import {
   summarizeStatusCounts,
   urgentToneFromCounts
 } from './minimal-sidebar-model'
-import { resolveWorktreeHostId, type MinimalSidebarRepoIndex } from './minimal-sidebar-repo-index'
+import {
+  lookupWorktreeRepo,
+  resolveWorktreeHostId,
+  type MinimalSidebarRepoIndex
+} from './minimal-sidebar-repo-index'
 import type {
   MinimalDeviceDotTone,
   MinimalSidebarBotSummary,
@@ -117,7 +121,9 @@ export function buildDeviceDescriptors(input: {
   }
   for (const wt of input.worktrees) {
     if (!wt.isArchived) {
-      activeHostIds.add(resolveWorktreeHostId(wt, input.repoIndex))
+      const wtHost = resolveWorktreeHostId(wt, input.repoIndex)
+      const repo = lookupWorktreeRepo(wt, wtHost, input.repoIndex)
+      activeHostIds.add(repo ? getRepoExecutionHostId(repo) : wtHost)
     }
   }
   for (const bot of input.bots) {
@@ -137,8 +143,12 @@ export function buildDeviceDescriptors(input: {
     if (seen.has(hostId)) {
       return
     }
-    seen.add(hostId)
     const parsed = parseExecutionHostId(hostId)
+    // Paired-HUB internal SSH targets belong to their owning runtime host, never as standalone SSH device pills (B11).
+    if (parsed?.kind === 'ssh' && isOwnedSshTargetId(parsed.targetId)) {
+      return
+    }
+    seen.add(hostId)
     const kind = parsed?.kind ?? 'local'
     const defaultLabel =
       hostId === LOCAL_EXECUTION_HOST_ID
@@ -147,6 +157,8 @@ export function buildDeviceDescriptors(input: {
     const customAlias = kind !== 'ssh' ? input.deviceAliases?.[hostId]?.trim() : undefined
     const label = customAlias || defaultLabel
     const online = hostId === LOCAL_EXECUTION_HOST_ID ? true : !input.offlineHostIds.has(hostId)
+    const targetRemoved =
+      parsed?.kind === 'ssh' && !input.sshTargetLabels.has(parsed.targetId) && !online
 
     let hiddenReason: MinimalSidebarDeviceHiddenReason | undefined
     if (hostId !== LOCAL_EXECUTION_HOST_ID) {
@@ -171,6 +183,7 @@ export function buildDeviceDescriptors(input: {
       fullName: customAlias ? `${label} (${defaultLabel})` : label,
       hasAlias: Boolean(customAlias),
       online,
+      ...(targetRemoved ? { targetRemoved: true } : {}),
       ...(parsed?.kind === 'ssh' ? { sshTargetId: parsed.targetId } : {}),
       ...(parsed?.kind === 'runtime' ? { runtimeEnvironmentId: parsed.environmentId } : {}),
       ...(hiddenReason ? { hiddenReason } : {})
@@ -205,7 +218,9 @@ export function buildDeviceDescriptors(input: {
     add(bot.hostId, bot.hostLabel)
   }
   for (const worktree of input.worktrees) {
-    add(resolveWorktreeHostId(worktree, input.repoIndex))
+    const wtHost = resolveWorktreeHostId(worktree, input.repoIndex)
+    const repo = lookupWorktreeRepo(worktree, wtHost, input.repoIndex)
+    add(repo ? getRepoExecutionHostId(repo) : wtHost)
   }
   return { visible, hidden }
 }

@@ -1,12 +1,16 @@
 import { openBotHomeTab } from '@/lib/bot-catalog'
 import { openBotFromSidebar } from '@/components/bots/BotRow'
-import { openBotSession, openWorkspaceChatRow } from '@/components/bots/bot-session-open'
+import { openBotChatTab, openWorkspaceChatRow } from '@/components/bots/bot-session-open'
 import { openBotItem } from '@/components/bots/items/bot-item-open'
+import { callBotRpc } from '@/lib/bot-hosts'
 import { activateWorktreeAgentPane } from '@/components/sidebar/workspace-card/activity/use-worktree-agent-activation'
+import { activateAndRevealWorkspace } from '@/lib/workspace/activation/worktree-activation'
 import { activateAiVaultStructuredSession } from '@/lib/agent-session/open/activate-ai-vault-structured-session'
+import { launchAiVaultSessionAndReveal } from '@/lib/agent-session/resume/history/launch-ai-vault-session-and-reveal'
 import { launchAgentInNewTabWithOutcome } from '@/lib/agent-session/launch/new-tab/launch-agent-in-new-tab'
 import { readAgentLaunchPreferencesForWorktree } from '@/runtime/agent-launch-settings/use-host-agent-launch-preferences'
 import { useAppStore } from '@/store/index'
+import { isAiVaultAgent } from '../../../../shared/ai-vault/contracts/ai-vault-types'
 import { isTuiAgent } from '../../../../shared/agent-launch/catalog/tui-agent-config'
 import type { TuiAgent } from '../../../../shared/agent-launch/catalog/tui-agent'
 import type { Bot } from '../../../../shared/bot-types'
@@ -38,6 +42,32 @@ export function openMinimalSidebarTarget(
       return
     }
     case 'closed_session': {
+      if (
+        target.isStructuredChat === false &&
+        target.resumeCommand &&
+        target.agent &&
+        isAiVaultAgent(target.agent)
+      ) {
+        void launchAiVaultSessionAndReveal({
+          agent: target.agent,
+          worktreeId: target.workspaceId,
+          command: target.resumeCommand,
+          ...(target.cwd ? { cwd: target.cwd } : {})
+        }).then(
+          (tabId) => {
+            if (tabId !== null) {
+              onOpened?.()
+              onAfterOpen()
+            } else {
+              onCancelled?.()
+            }
+          },
+          () => {
+            onCancelled?.()
+          }
+        )
+        return
+      }
       void activateAiVaultStructuredSession({
         structuredSession: {
           workspaceId: target.workspaceId,
@@ -61,8 +91,7 @@ export function openMinimalSidebarTarget(
       return
     }
     case 'chat': {
-      if (target.chat.closed || target.chat.run) {
-        // Admit target Bot Home on every host (local or remote) so history/run lookup targets the right host.
+      if (target.chat.run) {
         openBotFromSidebar(target.bot, () => {
           openWorkspaceChatRow(target.bot, target.chat)
           onOpened?.()
@@ -70,7 +99,7 @@ export function openMinimalSidebarTarget(
         })
         return
       }
-      if (target.chat.origin === 'home') {
+      if (target.chat.origin === 'home' && !target.chat.closed) {
         void openBotHomeTab(target.bot).then(
           (opened) => {
             if (opened) {
@@ -86,9 +115,23 @@ export function openMinimalSidebarTarget(
         )
         return
       }
-      openBotSession(target.bot, target.chat.chatId)
-      onOpened?.()
-      onAfterOpen()
+      // Open both live and closed Bot Topics via `openBotChatTab` so closed Topics reopen as live tabs (B19) and failed opens roll back viewed protection (B13).
+      void openBotChatTab(target.bot, target.chat.chatId).then(
+        (opened) => {
+          if (opened) {
+            void callBotRpc(target.bot, 'bots.chats.seen', {
+              sessionIds: [target.chat.chatId]
+            }).catch(() => undefined)
+            onOpened?.()
+            onAfterOpen()
+          } else {
+            onCancelled?.()
+          }
+        },
+        () => {
+          onCancelled?.()
+        }
+      )
       return
     }
     case 'bot_home': {
@@ -116,21 +159,42 @@ export function resolveDefaultProjectChatAgent(worktreeId: string): TuiAgent {
   return preferred && isTuiAgent(preferred) ? preferred : 'claude'
 }
 
-/** One-click new chat directly inside a Project's primary directory (zero modal, no extra worktree). */
+/** One-click new chat directly inside a Project's primary directory (zero modal, switches focus cleanly — B4). */
 export function launchNewProjectSession(
   project: Pick<MinimalSidebarProject, 'primaryWorktreeId' | 'hostId'>,
   onAfterOpen?: () => void
 ): void {
   const agent = resolveDefaultProjectChatAgent(project.primaryWorktreeId)
+  const activateTargetWorkspace = (): boolean =>
+    activateAndRevealWorkspace(project.primaryWorktreeId, {
+      executionHostId: project.hostId,
+      providesInitialSurface: true,
+      revealInSidebar: false
+    }) !== false
   const outcome = launchAgentInNewTabWithOutcome({
     requestId: createNonSecureContextUuid(),
     agent,
     worktreeId: project.primaryWorktreeId,
     requestedSurface: 'chat',
     selectedExecutionHostId: project.hostId,
-    workspaceExecutionHostId: project.hostId
+    workspaceExecutionHostId: project.hostId,
+    beforeSurfaceOpen: () => activateTargetWorkspace()
   })
   if (outcome && !('refused' in outcome)) {
+    const state = useAppStore.getState()
+    if (
+      state.activeWorktreeId !== project.primaryWorktreeId ||
+      state.activeView !== 'terminal' ||
+      (state.activeWorkspaceExecutionHostId !== null &&
+        state.activeWorkspaceExecutionHostId !== project.hostId)
+    ) {
+      activateTargetWorkspace()
+    }
+    if (outcome.surface.kind === 'local-chat' || outcome.surface.kind === 'local-terminal') {
+      useAppStore
+        .getState()
+        .activateTab(outcome.surface.tabId, { worktreeId: project.primaryWorktreeId })
+    }
     onAfterOpen?.()
   }
 }

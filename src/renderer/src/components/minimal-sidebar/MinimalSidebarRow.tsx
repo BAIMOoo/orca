@@ -1,6 +1,6 @@
 import React from 'react'
 import { Check, Pin, RotateCcw } from 'lucide-react'
-import { useTranslate } from '@/i18n/use-translate'
+import { useTranslate, type Translate } from '@/i18n/use-translate'
 import { cn } from '@/lib/class-names'
 import {
   formatCompactRelativeTime,
@@ -37,6 +37,30 @@ export function rowDotClassName(row: Pick<MinimalSidebarRow, 'status' | 'settled
     return 'is-idle'
   }
   return statusDotClassName(row.status)
+}
+
+export function minimalSidebarStatusAccessibleLabel(
+  row: Pick<MinimalSidebarRow, 'status' | 'settledState'>,
+  t: Translate
+): string {
+  if (row.settledState === 'viewed') {
+    return t('minimalSidebar.statusDoneViewed', 'Viewed · to settle')
+  }
+  if (row.settledState === 'settled') {
+    return t('minimalSidebar.sectionRecent', 'Settled')
+  }
+  switch (row.status) {
+    case 'needs_you':
+      return t('minimalSidebar.statusNeedsYou', 'Needs you')
+    case 'failed':
+      return t('minimalSidebar.statusFailed', 'Error')
+    case 'working':
+      return t('minimalSidebar.statusWorking', 'Working')
+    case 'done_unread':
+      return t('minimalSidebar.statusDoneUnread', 'Ready to settle')
+    case 'idle':
+      return t('minimalSidebar.statusIdle', 'Idle')
+  }
 }
 
 function attributedBadgeToneClass(items: readonly MinimalSidebarAttributedItem[]): string {
@@ -89,11 +113,13 @@ export const MinimalSidebarRowItem = React.memo(function MinimalSidebarRowItem({
   indented = false,
   trailingTag,
   action,
+  pinnedPeekRowId,
   onSelect,
   onSettle,
   onRestore,
   onHoverStart,
-  onHoverEnd
+  onHoverEnd,
+  onInspectAttributedItems
 }: {
   row: MinimalSidebarRow
   query: string
@@ -101,40 +127,55 @@ export const MinimalSidebarRowItem = React.memo(function MinimalSidebarRowItem({
   indented?: boolean
   trailingTag?: string
   action?: 'settle' | 'restore'
+  pinnedPeekRowId?: string | null
   onSelect: (row: MinimalSidebarRow) => void
   onSettle?: (row: MinimalSidebarRow) => void
   onRestore?: (row: MinimalSidebarRow) => void
   onHoverStart: (row: MinimalSidebarRow, element: HTMLElement) => void
   onHoverEnd: () => void
+  onInspectAttributedItems?: (
+    row: MinimalSidebarRow,
+    rowElement: HTMLElement,
+    triggerElement: HTMLElement
+  ) => void
 }): React.JSX.Element {
   const t = useTranslate()
   const timeLabel = formatCompactRelativeTime(row.lastActivityAt, now)
   const isLiveHome = Boolean(row.isHomeChat || row.kind === 'bot_home')
+  // Allow settling terminated `failed` turns; block only active live states (`needs_you`, `working`) (B20).
   const canSettle =
     action === 'settle' &&
     !isLiveHome &&
     Boolean(onSettle) &&
-    row.status !== 'failed' &&
     row.status !== 'needs_you' &&
     row.status !== 'working'
   const canRestore = action === 'restore' && Boolean(onRestore)
   const hasAction = canSettle || canRestore
+  const attributedItems = row.attributedItems ?? []
+  const hasInteractiveBadge = attributedItems.length > 0
+  const useSplitLayout = hasAction || hasInteractiveBadge
   const isUnreadBold = row.settledState ? row.settledState === 'unread' : row.unread
   const isMuted = row.settledState === 'settled' || (!row.settledState && row.status === 'idle')
-  const attributedItems = row.attributedItems ?? []
+  const statusAccessibleLabel = minimalSidebarStatusAccessibleLabel(row, t)
   const rowClassName = cn(
     'orca-ms-row',
-    hasAction && 'is-actionable',
+    useSplitLayout && 'is-actionable',
+    !hasAction && hasInteractiveBadge && 'is-badge-only',
     row.selected && 'is-selected',
     isUnreadBold && 'is-unread',
     isMuted && 'is-muted',
     indented && 'is-indent'
   )
   const dotClass = cn('orca-ms-dot', rowDotClassName(row))
+  const attributedItemsLabel = t('minimalSidebar.attributedItemsCount', '{{count}} linked items', {
+    count: attributedItems.length
+  })
+  const isBadgeExpanded = pinnedPeekRowId === row.id
 
   const rowLeadAndMeta = (
     <>
       <span aria-hidden="true" className={dotClass} />
+      <span className="sr-only">{statusAccessibleLabel}: </span>
       {row.isFusedBot && row.botId ? (
         <span className="orca-ms-fused-avatar" data-fused-bot-avatar={row.botId}>
           <MinimalSidebarPixelAvatar botId={row.botId} size={16} />
@@ -154,21 +195,10 @@ export const MinimalSidebarRowItem = React.memo(function MinimalSidebarRowItem({
           {trailingTag}
         </span>
       ) : null}
-      {attributedItems.length > 0 ? (
-        <span
-          className={cn('orca-ms-item-badge', attributedBadgeToneClass(attributedItems))}
-          data-attributed-items={attributedItems.length}
-          title={t('minimalSidebar.attributedItemsCount', '{{count}} linked items', {
-            count: attributedItems.length
-          })}
-        >
-          {attributedItems.length}
-        </span>
-      ) : null}
     </>
   )
 
-  if (!hasAction) {
+  if (!useSplitLayout) {
     return (
       <button
         type="button"
@@ -215,29 +245,53 @@ export const MinimalSidebarRowItem = React.memo(function MinimalSidebarRowItem({
         {rowLeadAndMeta}
       </button>
 
-      <span className="orca-ms-row-trail">
-        {timeLabel ? <span className="orca-ms-row-time">{timeLabel}</span> : null}
+      {hasInteractiveBadge ? (
         <button
           type="button"
-          className={cn('orca-ms-row-action', canSettle ? 'is-settle' : 'is-restore')}
-          aria-label={actionLabel}
-          title={actionTitle}
+          className={cn('orca-ms-item-badge', attributedBadgeToneClass(attributedItems))}
+          data-attributed-items={attributedItems.length}
+          aria-label={attributedItemsLabel}
+          aria-haspopup="dialog"
+          aria-expanded={isBadgeExpanded}
+          title={attributedItemsLabel}
           onClick={(event) => {
             event.stopPropagation()
-            if (canSettle) {
-              onSettle?.(row)
-            } else {
-              onRestore?.(row)
-            }
+            const rowEl =
+              event.currentTarget.closest<HTMLElement>('.orca-ms-row') ?? event.currentTarget
+            onInspectAttributedItems?.(row, rowEl, event.currentTarget)
           }}
         >
-          {canSettle ? (
-            <Check aria-hidden="true" className="size-3.5" />
-          ) : (
-            <RotateCcw aria-hidden="true" className="size-3" />
-          )}
+          {attributedItems.length}
         </button>
-      </span>
+      ) : null}
+
+      {hasAction ? (
+        <span className="orca-ms-row-trail">
+          {timeLabel ? <span className="orca-ms-row-time">{timeLabel}</span> : null}
+          <button
+            type="button"
+            className={cn('orca-ms-row-action', canSettle ? 'is-settle' : 'is-restore')}
+            aria-label={actionLabel}
+            title={actionTitle}
+            onClick={(event) => {
+              event.stopPropagation()
+              if (canSettle) {
+                onSettle?.(row)
+              } else {
+                onRestore?.(row)
+              }
+            }}
+          >
+            {canSettle ? (
+              <Check aria-hidden="true" className="size-3.5" />
+            ) : (
+              <RotateCcw aria-hidden="true" className="size-3" />
+            )}
+          </button>
+        </span>
+      ) : timeLabel ? (
+        <span className="orca-ms-row-time orca-ms-row-time-pad">{timeLabel}</span>
+      ) : null}
     </div>
   )
 })

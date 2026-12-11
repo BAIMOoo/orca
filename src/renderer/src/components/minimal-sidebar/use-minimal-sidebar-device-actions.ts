@@ -3,6 +3,10 @@ import { toast } from 'sonner'
 import { useAppStore } from '@/store/index'
 import { useTranslate } from '@/i18n/use-translate'
 import { useConfirmationDialog } from '@/components/dismiss/confirmation/confirmation-dialog-context'
+import { getIndexedAllWorktrees } from '@/store/slices/worktrees/listing/worktree-catalog-index'
+import { selectWorktreesByRepo } from '@/store/workspaces/catalog/workspace-record-fields'
+import { resolveSshHostRemoval } from '@/components/sidebar/host-lifecycle/ssh-host-remove-resolution'
+import { refusesManagedSshHostRemoval } from '@/components/settings/ssh/targets/SshManagedHostRemoveDialog'
 import type { ExecutionHostId } from '../../../../shared/execution-host/execution-host'
 import {
   clearMinimalSidebarDeviceAlias,
@@ -10,6 +14,7 @@ import {
   setMinimalSidebarDeviceAlias,
   unhideMinimalSidebarDevice
 } from './minimal-sidebar-prefs'
+import type { MinimalSidebarSshRemoveRequest } from './use-minimal-sidebar-keyboard'
 import type { MinimalSidebarDevice } from './minimal-sidebar-types'
 
 function formatError(error: unknown, fallback: string): string {
@@ -20,6 +25,8 @@ export function useMinimalSidebarDeviceActions(input: {
   readonly hidePeekImmediate: () => void
   readonly onOpenNewBotDialog: () => void
   readonly onOpenHiddenDevicesDialog: () => void
+  readonly onOpenSshRemoveDialog: (request: MinimalSidebarSshRemoveRequest) => void
+  readonly onOpenManagedSshRemoveDialog: (label: string) => void
   readonly promptRename: (
     title: string,
     label: string,
@@ -28,7 +35,14 @@ export function useMinimalSidebarDeviceActions(input: {
 }) {
   const t = useTranslate()
   const confirm = useConfirmationDialog()
-  const { hidePeekImmediate, onOpenNewBotDialog, onOpenHiddenDevicesDialog, promptRename } = input
+  const {
+    hidePeekImmediate,
+    onOpenNewBotDialog,
+    onOpenHiddenDevicesDialog,
+    onOpenSshRemoveDialog,
+    onOpenManagedSshRemoveDialog,
+    promptRename
+  } = input
 
   const handleOpenAddProject = useCallback(() => {
     hidePeekImmediate()
@@ -141,6 +155,28 @@ export function useMinimalSidebarDeviceActions(input: {
         return
       }
       if (device.kind === 'ssh' && device.sshTargetId) {
+        const state = useAppStore.getState()
+        const worktreesByRepo = selectWorktreesByRepo(state)
+        const resolution = resolveSshHostRemoval({
+          targetId: device.sshTargetId,
+          repos: state.repos ?? [],
+          worktrees: worktreesByRepo ? getIndexedAllWorktrees(worktreesByRepo) : []
+        })
+        try {
+          const targets = (await window.api?.ssh?.listTargets?.()) ?? []
+          const stored = targets.find((candidate) => candidate.id === device.sshTargetId)
+          if (stored && refusesManagedSshHostRemoval(stored, resolution.workspaceCount > 0)) {
+            onOpenManagedSshRemoveDialog(device.label)
+            return
+          }
+        } catch {
+          // Fall through to authoritative checkRemoveTarget below if listTargets is unavailable.
+        }
+        if (resolution.workspaceCount > 0) {
+          // Use Orca's native workspace-aware HostRemoveDialog so associated repos/worktrees are cleaned up consistently (B21).
+          onOpenSshRemoveDialog({ targetId: device.sshTargetId, label: device.label })
+          return
+        }
         try {
           await window.api.ssh.checkRemoveTarget({ id: device.sshTargetId })
         } catch (error) {
@@ -168,7 +204,7 @@ export function useMinimalSidebarDeviceActions(input: {
         }
       }
     },
-    [confirm, t]
+    [confirm, onOpenManagedSshRemoveDialog, onOpenSshRemoveDialog, t]
   )
 
   const handleOpenRemoteSettings = useCallback(() => {

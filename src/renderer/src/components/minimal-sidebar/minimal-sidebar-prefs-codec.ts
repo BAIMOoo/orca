@@ -66,15 +66,33 @@ function parseBooleanMap(value: unknown): Readonly<Record<string, boolean>> {
 }
 
 export function capSettlementMap(
-  entries: readonly (readonly [string, number])[]
+  entries: readonly (readonly [string, number])[],
+  protectedKeys?: ReadonlySet<string>
 ): Record<string, number> {
-  if (entries.length <= MAX_MINIMAL_SIDEBAR_SETTLEMENT_ROWS) {
-    return Object.fromEntries(entries)
+  if (!protectedKeys || protectedKeys.size === 0) {
+    if (entries.length <= MAX_MINIMAL_SIDEBAR_SETTLEMENT_ROWS) {
+      return Object.fromEntries(entries)
+    }
+    const sorted = [...entries].sort(
+      (left, right) => right[1] - left[1] || left[0].localeCompare(right[0])
+    )
+    return Object.fromEntries(sorted.slice(0, MAX_MINIMAL_SIDEBAR_SETTLEMENT_ROWS))
   }
-  const sorted = [...entries].sort(
-    (left, right) => right[1] - left[1] || left[0].localeCompare(right[0])
-  )
-  return Object.fromEntries(sorted.slice(0, MAX_MINIMAL_SIDEBAR_SETTLEMENT_ROWS))
+  // Keep every currently open/live row exempt from historical settledRows LRU eviction (B27).
+  const retained: (readonly [string, number])[] = []
+  const historical: (readonly [string, number])[] = []
+  for (const entry of entries) {
+    if (protectedKeys.has(entry[0])) {
+      retained.push(entry)
+    } else {
+      historical.push(entry)
+    }
+  }
+  if (historical.length > MAX_MINIMAL_SIDEBAR_SETTLEMENT_ROWS) {
+    historical.sort((left, right) => right[1] - left[1] || left[0].localeCompare(right[0]))
+    historical.length = MAX_MINIMAL_SIDEBAR_SETTLEMENT_ROWS
+  }
+  return Object.fromEntries([...retained, ...historical])
 }
 
 export function capClosedSessionsMap(
@@ -142,6 +160,15 @@ function parseClosedSessionsMap(
           : {}),
         title: raw.title,
         ...(typeof raw.agent === 'string' && raw.agent ? { agent: raw.agent } : {}),
+        isStructuredChat:
+          typeof raw.isStructuredChat === 'boolean' ? raw.isStructuredChat : undefined,
+        ...(typeof raw.filePath === 'string' && raw.filePath ? { filePath: raw.filePath } : {}),
+        ...(typeof raw.resumeCommand === 'string' && raw.resumeCommand
+          ? { resumeCommand: raw.resumeCommand }
+          : {}),
+        ...(typeof raw.hostPairingRevision === 'number' && Number.isFinite(raw.hostPairingRevision)
+          ? { hostPairingRevision: raw.hostPairingRevision }
+          : {}),
         path: raw.path,
         closedAt: raw.closedAt
       }
