@@ -8,23 +8,19 @@ import {
   type OrcaChatDeleteTarget
 } from '@/lib/agent-session/chat-deletion/orca-chat-delete'
 import { createWorkspaceTabCloseCommands } from '@/lib/workspace/tabs/close/workspace-tab-close-commands'
-import { renameStructuredChatTab } from '@/runtime/native-chat/naming/structured-chat-rename'
-import { callRuntimeRpc } from '@/runtime/rpc/calls/runtime-rpc-call'
-import { botTarget } from '@/lib/bot-hosts'
 import { botChatOffersDelete } from '../../../../shared/bots/bot-chat-tree'
-import {
-  folderWorkspaceKey,
-  parseWorkspaceKey
-} from '../../../../shared/workspace/identity/workspace-scope'
+import { parseWorkspaceKey } from '../../../../shared/workspace/identity/workspace-scope'
 import { forgetMinimalSidebarSession } from './minimal-sidebar-prefs'
 import { minimalSidebarRowSettlementKey } from './minimal-sidebar-row-classification'
+import {
+  closeMinimalSidebarTerminalSessionPane,
+  isPinnedRuntimePairingStillValid,
+  pinRuntimePairingRevision,
+  renameMinimalSidebarSessionTarget
+} from './minimal-sidebar-terminal-pane-close'
 import type { MinimalSidebarRow } from './minimal-sidebar-types'
 import { deleteTerminalAiVaultRecord } from './minimal-sidebar-vault-history'
 import { requestConfirmedWorktreeDelete } from './use-minimal-sidebar-project-actions'
-
-function formatError(error: unknown, fallback: string): string {
-  return error instanceof Error && error.message.trim() ? error.message : fallback
-}
 
 export function useMinimalSidebarSessionActions(input: {
   readonly onMarkSessionDeleted: (sessionKey: string) => void
@@ -39,26 +35,66 @@ export function useMinimalSidebarSessionActions(input: {
   const deleteOrcaChat = useDeleteOrcaChat()
   const { onMarkSessionDeleted, promptRename } = input
 
-  // Enforce confirmation even when the global `skipDeleteChatConfirm` preference is enabled (B2).
+  const confirmDestructiveSession = useCallback(
+    async (
+      description: string,
+      pinned?: ReturnType<typeof pinRuntimePairingRevision>,
+      enforcePinned = false
+    ): Promise<boolean> => {
+      const confirmed = await confirm({
+        title: t('minimalSidebar.deleteSessionTitle', 'Delete this session?'),
+        description,
+        confirmLabel: t('minimalSidebar.deleteConfirm', 'Delete'),
+        confirmVariant: 'destructive'
+      })
+      if (!confirmed) {
+        return false
+      }
+      if (
+        pinned &&
+        (enforcePinned || pinned.revision !== undefined) &&
+        !isPinnedRuntimePairingStillValid(pinned)
+      ) {
+        toast.error(
+          t(
+            'minimalSidebar.deleteHostChanged',
+            'The connected device changed before deletion was confirmed.'
+          )
+        )
+        return false
+      }
+      return true
+    },
+    [confirm, t]
+  )
+
+  // Pin pairing revision BEFORE confirmation so a re-pair while the modal is open cannot redirect deletion (B2/N6).
   const confirmAndDeleteOrcaChat = useCallback(
     async (target: OrcaChatDeleteTarget): Promise<boolean> => {
+      const pinned = pinRuntimePairingRevision(target.hostId, target.pairingRevision)
+      if (pinned.environmentId && pinned.revision === undefined) {
+        toast.error(t('minimalSidebar.deleteSessionFailed', "Couldn't delete the session"))
+        return false
+      }
       if (useAppStore.getState().settings?.skipDeleteChatConfirm) {
-        const confirmed = await confirm({
-          title: t('minimalSidebar.deleteSessionTitle', 'Delete this session?'),
-          description: t(
+        const ok = await confirmDestructiveSession(
+          t(
             'minimalSidebar.deleteSessionIrreversibleDescription',
             'Permanently deletes this conversation and its history. This cannot be undone.'
           ),
-          confirmLabel: t('minimalSidebar.deleteConfirm', 'Delete'),
-          confirmVariant: 'destructive'
-        })
-        if (!confirmed) {
+          pinned,
+          true
+        )
+        if (!ok) {
           return false
         }
       }
-      return deleteOrcaChat(target)
+      return deleteOrcaChat({
+        ...target,
+        ...(pinned.revision !== undefined ? { pairingRevision: pinned.revision } : {})
+      })
     },
-    [confirm, deleteOrcaChat, t]
+    [confirmDestructiveSession, deleteOrcaChat, t]
   )
 
   const handleRenameSession = useCallback(
@@ -71,46 +107,11 @@ export function useMinimalSidebarSessionActions(input: {
       if (!nextName || nextName === row.title) {
         return
       }
-      const state = useAppStore.getState()
-      const { target } = row
-      if (target.kind === 'session') {
-        const tab = (state.unifiedTabsByWorktree[target.worktreeId] ?? []).find(
-          (entry) => entry.id === target.tabId
-        )
-        if (!tab) {
-          return
-        }
-        if (target.isStructuredChat) {
-          await renameStructuredChatTab(useAppStore.getState, tab, nextName, undefined, () => {
-            useAppStore.getState().setTabCustomLabel(tab.id, nextName)
-            return true
-          })
-        } else {
-          state.setTabCustomLabel(tab.id, nextName)
-        }
-        return
-      }
-      if (target.kind === 'chat') {
-        const homeId = folderWorkspaceKey(target.bot.folderWorkspaceId)
-        const openTab = (state.unifiedTabsByWorktree[homeId] ?? []).find(
-          (entry) => entry.contentType === 'agent-session' && entry.entityId === target.chat.chatId
-        )
-        if (openTab) {
-          await renameStructuredChatTab(useAppStore.getState, openTab, nextName, undefined, () => {
-            useAppStore.getState().setTabCustomLabel(openTab.id, nextName)
-            return true
-          })
-          return
-        }
-        try {
-          await callRuntimeRpc(botTarget(target.bot), 'agentSession.rename', {
-            sessionId: target.chat.chatId,
-            name: nextName
-          })
-        } catch (error) {
-          toast.error(formatError(error, t('minimalSidebar.renameFailed', 'Rename failed')))
-        }
-      }
+      await renameMinimalSidebarSessionTarget(
+        row,
+        nextName,
+        t('minimalSidebar.renameFailed', 'Rename failed')
+      )
     },
     [promptRename, t]
   )
@@ -156,25 +157,27 @@ export function useMinimalSidebarSessionActions(input: {
           }
           return
         }
-        const confirmed = await confirm({
-          title: t('minimalSidebar.deleteSessionTitle', 'Delete this session?'),
-          description: t(
-            'minimalSidebar.deleteSessionDescription',
-            'Closes and removes this session.'
-          ),
-          confirmLabel: t('minimalSidebar.deleteConfirm', 'Delete'),
-          confirmVariant: 'destructive'
-        })
-        if (!confirmed) {
+        const pinned = pinRuntimePairingRevision(row.hostId)
+        const ok = await confirmDestructiveSession(
+          t('minimalSidebar.deleteSessionDescription', 'Closes and removes this session.'),
+          pinned
+        )
+        if (!ok) {
           return
         }
+        const vaultLookupId = target.providerSessionId?.trim() || target.sessionId
         const closedKey = target.sessionId ? `session:${row.hostId}\u0000${target.sessionId}` : null
-        if (target.sessionId) {
+        const providerClosedKey = target.providerSessionId?.trim()
+          ? `session:${row.hostId}\u0000${target.providerSessionId.trim()}`
+          : null
+        if (vaultLookupId) {
           const deletedVault = await deleteTerminalAiVaultRecord({
-            sessionId: target.sessionId,
+            sessionId: target.sessionId ?? vaultLookupId,
+            providerSessionId: target.providerSessionId,
             hostId: row.hostId,
             path: row.path,
-            agent: target.agent
+            agent: target.agent,
+            ...(pinned.revision !== undefined ? { hostPairingRevision: pinned.revision } : {})
           })
           if (!deletedVault) {
             toast.error(t('minimalSidebar.deleteSessionFailed', "Couldn't delete the session"))
@@ -184,38 +187,47 @@ export function useMinimalSidebarSessionActions(input: {
         if (closedKey) {
           onMarkSessionDeleted(closedKey)
         }
-        useAppStore.getState().closeUnifiedTab(target.tabId)
-        forgetMinimalSidebarSession(settlementKey, closedKey ?? undefined)
+        if (providerClosedKey && providerClosedKey !== closedKey) {
+          onMarkSessionDeleted(providerClosedKey)
+        }
+        closeMinimalSidebarTerminalSessionPane(target)
+        forgetMinimalSidebarSession(settlementKey, providerClosedKey ?? closedKey ?? undefined)
         return
       }
       if (target.kind === 'closed_session') {
         const closedKey = `session:${target.hostId}\u0000${target.sessionId}`
+        const providerClosedKey = target.providerSessionId
+          ? `session:${target.hostId}\u0000${target.providerSessionId}`
+          : null
         if (target.isStructuredChat === false) {
-          const confirmed = await confirm({
-            title: t('minimalSidebar.deleteSessionTitle', 'Delete this session?'),
-            description: t(
+          const pinned = pinRuntimePairingRevision(target.hostId, target.hostPairingRevision)
+          const ok = await confirmDestructiveSession(
+            t(
               'minimalSidebar.deleteSessionIrreversibleDescription',
               'Permanently deletes this conversation and its history. This cannot be undone.'
             ),
-            confirmLabel: t('minimalSidebar.deleteConfirm', 'Delete'),
-            confirmVariant: 'destructive'
-          })
-          if (!confirmed) {
+            pinned
+          )
+          if (!ok) {
             return
           }
           const deletedVault = await deleteTerminalAiVaultRecord({
             sessionId: target.sessionId,
+            providerSessionId: target.providerSessionId,
             hostId: target.hostId,
             path: target.cwd ?? row.path,
             agent: target.agent,
             filePath: target.filePath,
-            hostPairingRevision: target.hostPairingRevision
+            ...(pinned.revision !== undefined ? { hostPairingRevision: pinned.revision } : {})
           })
           if (!deletedVault) {
             toast.error(t('minimalSidebar.deleteSessionFailed', "Couldn't delete the session"))
             return
           }
           onMarkSessionDeleted(closedKey)
+          if (providerClosedKey && providerClosedKey !== closedKey) {
+            onMarkSessionDeleted(providerClosedKey)
+          }
           forgetMinimalSidebarSession(settlementKey, closedKey)
           return
         }
@@ -242,7 +254,7 @@ export function useMinimalSidebarSessionActions(input: {
         }
       }
     },
-    [confirm, confirmAndDeleteOrcaChat, onMarkSessionDeleted, t]
+    [confirmAndDeleteOrcaChat, confirmDestructiveSession, onMarkSessionDeleted, t]
   )
 
   const handleDeleteSessionBranch = useCallback((row: MinimalSidebarRow) => {
@@ -252,7 +264,11 @@ export function useMinimalSidebarSessionActions(input: {
       row.target.worktree &&
       !row.target.worktree.isMainWorktree
     ) {
-      requestConfirmedWorktreeDelete(row.target.worktree, row.hostId)
+      // Use the worktree's physical host rather than the display scope host so paired-HUB SSH branches resolve (N3).
+      requestConfirmedWorktreeDelete(
+        row.target.worktree,
+        row.target.worktree.hostId ?? row.target.hostId
+      )
     }
   }, [])
 

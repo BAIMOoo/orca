@@ -143,6 +143,9 @@ export type MinimalSidebarAgentStatusInput = Pick<
       AgentStatusEntry,
       | 'restoredUnconfirmed'
       | 'structuredHostOwned'
+      | 'stateStartedAt'
+      | 'turnStartedAt'
+      | 'turnEndedAt'
       | 'updatedAt'
       | 'evidenceObservedAt'
       | 'mirroredEvidenceReceivedAt'
@@ -202,20 +205,41 @@ function hasActiveWorkingBotWorker(chat: BotChatTreeChat): boolean {
 }
 
 /**
- * Maps a BotChatTreeChat into the unified 5-state model (A3):
+ * True only when a local `AgentStatusEntry` belongs to the Bot chat's current idle turn (B14):
+ * - When the Bot tree already moved to `replying` or `needs-you`, never let an older local verdict override it.
+ * - When the Bot tree has a newer `turnDone.at`, ignore any local entry whose `stateStartedAt` precedes it.
+ */
+export function isLocalRootEntryCurrentForBotChat(
+  chat: Pick<BotChatTreeChat, 'live' | 'turnDone'>,
+  rootEntry?: MinimalSidebarAgentStatusInput
+): boolean {
+  if (!rootEntry || rootEntry.sessionBoundary || rootEntry.restoredUnconfirmed === true) {
+    return false
+  }
+  if (chat.live !== 'idle') {
+    return false
+  }
+  if (chat.turnDone?.at !== undefined) {
+    const rootStamp = rootEntry.stateStartedAt ?? rootEntry.turnEndedAt ?? rootEntry.updatedAt
+    if (rootStamp !== undefined && rootStamp < chat.turnDone.at) {
+      return false
+    }
+  }
+  return true
+}
+
+/**
+ * Maps a BotChatTreeChat into the unified 5-state model (A3/B14):
  * - NEVER uses historical cumulative `failedTotal > 0` to paint current turns red.
  * - NEVER uses raw `runningTotal > 0` (which counts `unreachable`/`idle`/`asking-bot`) to paint blue.
- * - Decides strictly from current live chat/workers (plus optional authoritative root pane status).
+ * - Decides strictly from current live chat/workers (plus current-turn authoritative root pane status).
  */
 export function mapBotChatToMinimalStatus(
   chat: BotChatTreeChat,
   rootEntry?: MinimalSidebarAgentStatusInput,
   now?: number
 ): MinimalSidebarStatus {
-  const usableRoot =
-    rootEntry && !rootEntry.sessionBoundary && rootEntry.restoredUnconfirmed !== true
-      ? rootEntry
-      : undefined
+  const usableRoot = isLocalRootEntryCurrentForBotChat(chat, rootEntry) ? rootEntry : undefined
   const rootStatus = usableRoot ? mapAgentEntryToMinimalStatus(usableRoot, false, now) : 'idle'
   const rootVerdict = usableRoot ? agentVerdictDisplayMark(usableRoot) : null
 

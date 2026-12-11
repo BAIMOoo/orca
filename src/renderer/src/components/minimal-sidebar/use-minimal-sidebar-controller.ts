@@ -3,7 +3,13 @@ import {
   collectResurfacedSettlementKeys,
   minimalSidebarRowSettlementKey
 } from './minimal-sidebar-model'
-import { resurfaceMinimalSidebarRows, useMinimalSidebarPrefs } from './minimal-sidebar-prefs'
+import {
+  buildSettledBotChatMetaEntry,
+  recordMinimalSidebarSettledBotChats,
+  resurfaceMinimalSidebarRows,
+  syncMinimalSidebarOpenSettledKeys,
+  useMinimalSidebarPrefs
+} from './minimal-sidebar-prefs'
 import { createMinimalSidebarLiveBotCache } from './MinimalSidebarBotSubscriptions'
 import { useMinimalSidebarActions } from './use-minimal-sidebar-actions'
 import { useMinimalSidebarData } from './use-minimal-sidebar-data'
@@ -42,6 +48,7 @@ export function useMinimalSidebarController(
   const data = useMinimalSidebarData({
     liveCache,
     settlement,
+    activeDevice: prefs.activeDevice,
     deviceAliases: prefs.deviceAliases,
     hiddenHostIds: prefs.hiddenHostIds,
     unhiddenHostIds: prefs.unhiddenHostIds,
@@ -68,6 +75,11 @@ export function useMinimalSidebarController(
       resurfaceMinimalSidebarRows(resurfacedRows, Date.now())
     }
   }, [resurfacedRows])
+  useEffect(() => {
+    if (prefs.openSettledKeys.length > 0) {
+      syncMinimalSidebarOpenSettledKeys(openRowSettlementKeys)
+    }
+  }, [openRowSettlementKeys, prefs.openSettledKeys.length])
 
   const view = useMinimalSidebarProjections({
     data,
@@ -77,6 +89,15 @@ export function useMinimalSidebarController(
     hasSearchQuery,
     activeFilterCollapsedKeys
   })
+
+  useEffect(() => {
+    const entries = view.botView.settledTopicChats
+      .map((row) => buildSettledBotChatMetaEntry(row))
+      .filter((entry): entry is NonNullable<typeof entry> => entry !== null)
+    if (entries.length > 0) {
+      recordMinimalSidebarSettledBotChats(entries)
+    }
+  }, [view.botView.settledTopicChats])
 
   const peekContextKey = `${prefs.view}\u0000${view.effectiveDevice}\u0000${query}\u0000${prefs.fuseProjectBots ? '1' : '0'}`
   const peekControls = useMinimalSidebarPeek(rootRef, {
@@ -115,6 +136,7 @@ export function useMinimalSidebarController(
     query,
     hasSearchQuery,
     botsInDeviceScope: view.botsInDeviceScope,
+    subscriptionBots: view.subscriptionBots,
     devices: data.devices,
     hiddenDevices: data.hiddenDevices,
     now: data.now,

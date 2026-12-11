@@ -5,16 +5,14 @@ import { openBotItem } from '@/components/bots/items/bot-item-open'
 import { callBotRpc } from '@/lib/bot-hosts'
 import { activateWorktreeAgentPane } from '@/components/sidebar/workspace-card/activity/use-worktree-agent-activation'
 import { activateAndRevealWorkspace } from '@/lib/workspace/activation/worktree-activation'
-import { activateAiVaultStructuredSession } from '@/lib/agent-session/open/activate-ai-vault-structured-session'
-import { launchAiVaultSessionAndReveal } from '@/lib/agent-session/resume/history/launch-ai-vault-session-and-reveal'
 import { launchAgentInNewTabWithOutcome } from '@/lib/agent-session/launch/new-tab/launch-agent-in-new-tab'
 import { readAgentLaunchPreferencesForWorktree } from '@/runtime/agent-launch-settings/use-host-agent-launch-preferences'
 import { useAppStore } from '@/store/index'
-import { isAiVaultAgent } from '../../../../shared/ai-vault/contracts/ai-vault-types'
 import { isTuiAgent } from '../../../../shared/agent-launch/catalog/tui-agent-config'
 import type { TuiAgent } from '../../../../shared/agent-launch/catalog/tui-agent'
 import type { Bot } from '../../../../shared/bot-types'
 import { createNonSecureContextUuid } from '../../../../shared/identifiers/non-secure-context-uuid'
+import { openMinimalSidebarClosedSession } from './minimal-sidebar-closed-session-resume'
 import type { MinimalSidebarProject, MinimalSidebarTarget } from './minimal-sidebar-types'
 
 export {
@@ -42,52 +40,7 @@ export function openMinimalSidebarTarget(
       return
     }
     case 'closed_session': {
-      if (
-        target.isStructuredChat === false &&
-        target.resumeCommand &&
-        target.agent &&
-        isAiVaultAgent(target.agent)
-      ) {
-        void launchAiVaultSessionAndReveal({
-          agent: target.agent,
-          worktreeId: target.workspaceId,
-          command: target.resumeCommand,
-          ...(target.cwd ? { cwd: target.cwd } : {})
-        }).then(
-          (tabId) => {
-            if (tabId !== null) {
-              onOpened?.()
-              onAfterOpen()
-            } else {
-              onCancelled?.()
-            }
-          },
-          () => {
-            onCancelled?.()
-          }
-        )
-        return
-      }
-      void activateAiVaultStructuredSession({
-        structuredSession: {
-          workspaceId: target.workspaceId,
-          sessionId: target.sessionId
-        },
-        ...(target.agent ? { agent: target.agent } : {}),
-        executionHostId: target.hostId
-      }).then(
-        (opened) => {
-          if (opened) {
-            onOpened?.()
-            onAfterOpen()
-          } else {
-            onCancelled?.()
-          }
-        },
-        () => {
-          onCancelled?.()
-        }
-      )
+      openMinimalSidebarClosedSession(target, onAfterOpen, onOpened, onCancelled)
       return
     }
     case 'chat': {

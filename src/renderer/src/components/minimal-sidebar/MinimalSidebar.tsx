@@ -128,7 +128,7 @@ export default function MinimalSidebar({
   return (
     <div ref={rootRef} className="orca-ms-root" data-minimal-sidebar="">
       <MinimalSidebarBotSubscriptions
-        bots={ctrl.botsInDeviceScope}
+        bots={ctrl.subscriptionBots}
         itemsSubscribedBotKeys={ctrl.itemsSubscribedBotKeys}
         chatSubscribedBotKeys={ctrl.chatSubscribedBotKeys}
         cache={ctrl.liveCache}
@@ -138,9 +138,11 @@ export default function MinimalSidebar({
         view={ctrl.prefs.view}
         fuseProjectBots={ctrl.prefs.fuseProjectBots}
         sessionUrgentCount={ctrl.scopedSessionCounts.urgent}
+        sessionWorkingCount={ctrl.scopedSessionCounts.working}
         sessionUrgentTone={sessionUrgentTone}
         botCount={ctrl.botsInDeviceScope.length}
         botUrgentCount={ctrl.scopedBotCounts.urgent}
+        botWorkingCount={ctrl.scopedBotCounts.working}
         botUrgentTone={botUrgentTone}
         devices={ctrl.devices}
         activeDevice={ctrl.effectiveDevice}
@@ -239,10 +241,12 @@ export default function MinimalSidebar({
                     now={ctrl.now}
                     trailingTag={row.projectName || row.botName || undefined}
                     action="restore"
+                    pinnedPeekRowId={pinnedPeekRowId}
                     onSelect={ctrl.handleSelectRow}
                     onRestore={ctrl.handleRestoreRow}
                     onHoverStart={handleHoverStart}
                     onHoverEnd={handleHoverEnd}
+                    onInspectAttributedItems={handleTogglePinnedPeek}
                   />
                 </div>
               </MinimalSidebarBotChatContextMenu>
@@ -260,10 +264,12 @@ export default function MinimalSidebar({
                     now={ctrl.now}
                     trailingTag={row.projectName}
                     action="restore"
+                    pinnedPeekRowId={pinnedPeekRowId}
                     onSelect={ctrl.handleSelectRow}
                     onRestore={ctrl.handleRestoreRow}
                     onHoverStart={handleHoverStart}
                     onHoverEnd={handleHoverEnd}
+                    onInspectAttributedItems={handleTogglePinnedPeek}
                   />
                 </div>
               </MinimalSidebarSessionContextMenu>
@@ -298,10 +304,12 @@ export default function MinimalSidebar({
                     now={ctrl.now}
                     trailingTag={row.botName ?? undefined}
                     action="restore"
+                    pinnedPeekRowId={pinnedPeekRowId}
                     onSelect={ctrl.handleSelectRow}
                     onRestore={ctrl.handleRestoreRow}
                     onHoverStart={handleHoverStart}
                     onHoverEnd={handleHoverEnd}
+                    onInspectAttributedItems={handleTogglePinnedPeek}
                   />
                 </div>
               </MinimalSidebarBotChatContextMenu>

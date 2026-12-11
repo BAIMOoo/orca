@@ -57,9 +57,11 @@ export const MinimalSidebarHeader = React.memo(function MinimalSidebarHeader({
   view,
   fuseProjectBots,
   sessionUrgentCount,
+  sessionWorkingCount = 0,
   sessionUrgentTone = null,
   botCount,
   botUrgentCount,
+  botWorkingCount = 0,
   botUrgentTone,
   devices,
   activeDevice,
@@ -78,9 +80,11 @@ export const MinimalSidebarHeader = React.memo(function MinimalSidebarHeader({
   view: MinimalSidebarView
   fuseProjectBots: boolean
   sessionUrgentCount: number
+  sessionWorkingCount?: number
   sessionUrgentTone?: MinimalUrgentTone | null
   botCount: number
   botUrgentCount: number
+  botWorkingCount?: number
   botUrgentTone: MinimalUrgentTone | null
   devices: readonly MinimalSidebarDevice[]
   activeDevice: MinimalSidebarDeviceScope
@@ -114,6 +118,17 @@ export const MinimalSidebarHeader = React.memo(function MinimalSidebarHeader({
     }
   }
 
+  // Reflect working activity in header tab badges when urgent === 0 && working > 0 (B17).
+  const sessionBadgeCount = sessionUrgentCount > 0 ? sessionUrgentCount : sessionWorkingCount
+  const sessionBadgeTone =
+    sessionBadgeCount > 0 ? (sessionUrgentTone ?? (sessionWorkingCount > 0 ? 'blue' : null)) : null
+  const botBadgeCount =
+    botUrgentCount > 0 ? botUrgentCount : botWorkingCount > 0 ? botWorkingCount : botCount
+  const botBadgeTone =
+    botUrgentCount > 0 || botWorkingCount > 0
+      ? (botUrgentTone ?? (botWorkingCount > 0 ? 'blue' : null))
+      : null
+
   return (
     <div className="orca-ms-top">
       <div className="orca-ms-view-bar">
@@ -130,13 +145,8 @@ export const MinimalSidebarHeader = React.memo(function MinimalSidebarHeader({
             onClick={() => onSelectView('status')}
           >
             <span>{t('minimalSidebar.viewTodos', 'Sessions')}</span>
-            <span
-              className={cn(
-                'orca-ms-view-cnt',
-                sessionUrgentCount > 0 && urgentToneClass(sessionUrgentTone)
-              )}
-            >
-              {sessionUrgentCount}
+            <span className={cn('orca-ms-view-cnt', urgentToneClass(sessionBadgeTone))}>
+              {sessionBadgeCount}
             </span>
           </button>
           <button
@@ -147,13 +157,8 @@ export const MinimalSidebarHeader = React.memo(function MinimalSidebarHeader({
             onClick={() => onSelectView('bots')}
           >
             <span>{t('minimalSidebar.viewBots', 'Bots')}</span>
-            <span
-              className={cn(
-                'orca-ms-view-cnt',
-                botUrgentCount > 0 && urgentToneClass(botUrgentTone)
-              )}
-            >
-              {botUrgentCount > 0 ? botUrgentCount : botCount}
+            <span className={cn('orca-ms-view-cnt', urgentToneClass(botBadgeTone))}>
+              {botBadgeCount}
             </span>
           </button>
         </div>

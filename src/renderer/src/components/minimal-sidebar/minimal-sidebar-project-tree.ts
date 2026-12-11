@@ -14,6 +14,7 @@ import type {
 } from './minimal-sidebar-project-catalog'
 import {
   buildClosedSessionRow,
+  isClosedSessionExcludedOrOpen,
   resolveFusedRowProjectKeys
 } from './minimal-sidebar-project-tree-rows'
 import { matchesMinimalSidebarQuery } from './minimal-sidebar-search'
@@ -74,6 +75,8 @@ export function buildProjectTreeView(input: {
   readonly boundProjectKeysByBotKey: ReadonlyMap<string, readonly string[]>
   readonly botProjectBindingsByBotKey?: ReadonlyMap<string, MinimalSidebarBotProjectBinding>
   readonly closedSessions: readonly MinimalSidebarClosedSession[]
+  readonly allOpenSessionKeys?: ReadonlySet<string>
+  readonly excludedWorktreeIdentities?: ReadonlySet<string>
   readonly hostLabels: ReadonlyMap<ExecutionHostId, string>
   readonly deviceAliases?: Readonly<Record<string, string>>
   readonly localDeviceLabel: string
@@ -115,6 +118,9 @@ export function buildProjectTreeView(input: {
     }
     if (rawRow.sessionId) {
       openSessionKeys.add(`${rawRow.hostId}\u0000${rawRow.sessionId}`)
+    }
+    if (rawRow.target.kind === 'session' && rawRow.target.providerSessionId) {
+      openSessionKeys.add(`${rawRow.hostId}\u0000${rawRow.target.providerSessionId}`)
     }
     const row = applyRowSettlementState(rawRow, input.settlement)
     if (row.settledState === 'settled') {
@@ -227,7 +233,14 @@ export function buildProjectTreeView(input: {
     if (input.activeDevice !== 'all' && closed.hostId !== input.activeDevice) {
       continue
     }
-    if (openSessionKeys.has(`${closed.hostId}\u0000${closed.sessionId}`)) {
+    if (
+      isClosedSessionExcludedOrOpen(
+        closed,
+        openSessionKeys,
+        input.allOpenSessionKeys,
+        input.excludedWorktreeIdentities
+      )
+    ) {
       continue
     }
     const { closedKey, row } = buildClosedSessionRow({

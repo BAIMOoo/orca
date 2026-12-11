@@ -1,109 +1,55 @@
 import {
-  isAiVaultAgent,
   isAiVaultSessionResumableContent,
-  type AiVaultListResult,
   type AiVaultSession
 } from '../../../../shared/ai-vault/contracts/ai-vault-types'
-import type { ExecutionHostId } from '../../../../shared/execution-host/execution-host'
 import { normalizeRuntimePathForComparison } from '../../../../shared/file-access/cross-platform-path'
 import { composeWorktreeHostIdentity } from '../../../../shared/worktree/host-qualified-identity'
 import type { Worktree } from '../../../../shared/worktree/types'
 import { resolveWorktreeHostId, type MinimalSidebarRepoIndex } from './minimal-sidebar-devices'
-import type { MinimalSidebarProjectDescriptor } from './minimal-sidebar-project-catalog'
+import type {
+  MinimalSidebarProjectDescriptor,
+  MinimalSidebarWorktreeProjectInfo
+} from './minimal-sidebar-project-catalog'
 import type { MinimalSidebarClosedSession } from './minimal-sidebar-types'
+import { buildVaultProjectLookup, type VaultProjectMatch } from './minimal-sidebar-vault-lookup'
 
-export type VaultProjectMatch = {
-  readonly project: MinimalSidebarProjectDescriptor
-  readonly workspaceId: string
-  readonly branchBadge?: string
-}
-
-export function buildVaultProjectLookup(input: {
-  readonly projects: readonly MinimalSidebarProjectDescriptor[]
-  readonly worktrees: readonly Worktree[]
-  readonly repoIndex?: MinimalSidebarRepoIndex
-}): {
-  readonly byWorktreeIdentity: ReadonlyMap<string, VaultProjectMatch>
-  readonly byHostPath: ReadonlyMap<string, VaultProjectMatch>
-  readonly scopePaths: readonly string[]
-} {
-  const byWorktreeIdentity = new Map<string, VaultProjectMatch>()
-  const byHostPath = new Map<string, VaultProjectMatch>()
-  const pathSet = new Set<string>()
-
-  for (const project of input.projects) {
-    const primaryMatch: VaultProjectMatch = {
-      project,
-      workspaceId: project.primaryWorktreeId
-    }
-    byWorktreeIdentity.set(
-      composeWorktreeHostIdentity(project.hostId, project.primaryWorktreeId),
-      primaryMatch
-    )
-    if (project.path) {
-      pathSet.add(project.path)
-      byHostPath.set(
-        `${project.hostId}\u0000${normalizeRuntimePathForComparison(project.path)}`,
-        primaryMatch
-      )
-    }
-  }
-
-  for (const wt of input.worktrees) {
-    if (wt.isArchived) {
-      continue
-    }
-    const wtHost = input.repoIndex
-      ? resolveWorktreeHostId(wt, input.repoIndex)
-      : (wt.hostId ?? 'local')
-    const identity = composeWorktreeHostIdentity(wtHost, wt.id)
-    const project =
-      byWorktreeIdentity.get(identity)?.project ??
-      input.projects.find(
-        (candidate) =>
-          candidate.hostId === wtHost && candidate.repo && candidate.repo.id === wt.repoId
-      ) ??
-      input.projects.find(
-        (candidate) =>
-          candidate.repo &&
-          candidate.repo.id === wt.repoId &&
-          wt.runtimeOwnerEnvironmentId &&
-          candidate.hostId === `runtime:${wt.runtimeOwnerEnvironmentId}`
-      )
-    if (!project) {
-      continue
-    }
-    const cleanBranch = wt.branch.replace(/^refs\/heads\//, '').trim()
-    const branchBadge =
-      project.sourceKind === 'repo' && !wt.isMainWorktree
-        ? cleanBranch || wt.displayName.trim() || undefined
-        : undefined
-    const match: VaultProjectMatch = {
-      project,
-      workspaceId: wt.id,
-      ...(branchBadge ? { branchBadge } : {})
-    }
-    byWorktreeIdentity.set(composeWorktreeHostIdentity(project.hostId, wt.id), match)
-    byWorktreeIdentity.set(identity, match)
-    if (wt.path) {
-      pathSet.add(wt.path)
-      const normPath = normalizeRuntimePathForComparison(wt.path)
-      byHostPath.set(`${project.hostId}\u0000${normPath}`, match)
-      byHostPath.set(`${wtHost}\u0000${normPath}`, match)
-    }
-  }
-
-  return { byWorktreeIdentity, byHostPath, scopePaths: [...pathSet] }
-}
+export {
+  buildVaultProjectLookup,
+  chunkAiVaultScopePaths,
+  type VaultProjectMatch
+} from './minimal-sidebar-vault-lookup'
+export {
+  deleteTerminalAiVaultRecord,
+  findExternallyDeletedClosedSessionKeys,
+  mergeBatchedVaultResults,
+  type MinimalSidebarVaultReconcileHostInfo
+} from './minimal-sidebar-vault-reconciliation'
 
 export function mapAiVaultResultToClosedSessions(input: {
   readonly sessions: readonly AiVaultSession[]
   readonly projects: readonly MinimalSidebarProjectDescriptor[]
   readonly worktrees: readonly Worktree[]
   readonly repoIndex?: MinimalSidebarRepoIndex
+  readonly projectInfoByWorktreeIdentity?: ReadonlyMap<string, MinimalSidebarWorktreeProjectInfo>
+  readonly excludedWorktreeIdentities?: ReadonlySet<string>
   readonly deletedSessionKeys: ReadonlySet<string>
 }): readonly MinimalSidebarClosedSession[] {
-  const { byWorktreeIdentity, byHostPath } = buildVaultProjectLookup(input)
+  const { byWorktreeIdentity, byHostPath, hostPathMatchers, excludedHostPathMatchers } =
+    buildVaultProjectLookup(input)
+  const botOwnedWorktreeIdentities = new Set<string>(input.excludedWorktreeIdentities ?? [])
+  for (const wt of input.worktrees) {
+    if (wt.botOwner && !wt.botOwner.released) {
+      const wtHost = input.repoIndex
+        ? resolveWorktreeHostId(wt, input.repoIndex)
+        : (wt.hostId ?? 'local')
+      botOwnedWorktreeIdentities.add(composeWorktreeHostIdentity(wtHost, wt.id))
+      if (wt.runtimeOwnerEnvironmentId) {
+        botOwnedWorktreeIdentities.add(
+          composeWorktreeHostIdentity(`runtime:${wt.runtimeOwnerEnvironmentId}`, wt.id)
+        )
+      }
+    }
+  }
   const mapped: MinimalSidebarClosedSession[] = []
 
   for (const session of input.sessions) {
@@ -123,8 +69,13 @@ export function mapAiVaultResultToClosedSessions(input: {
     let match: VaultProjectMatch | undefined
     if (session.structuredSession) {
       const { workspaceId } = session.structuredSession
+      const hostIdentity = composeWorktreeHostIdentity(session.executionHostId, workspaceId)
+      // Exclude Bot worker worktrees before fallback prefix matching so active/closed workers never leak into Sessions (N5).
+      if (botOwnedWorktreeIdentities.has(hostIdentity)) {
+        continue
+      }
       match =
-        byWorktreeIdentity.get(composeWorktreeHostIdentity(session.executionHostId, workspaceId)) ??
+        byWorktreeIdentity.get(hostIdentity) ??
         (() => {
           const fallbackProject = input.projects.find(
             (candidate) =>
@@ -137,13 +88,27 @@ export function mapAiVaultResultToClosedSessions(input: {
       const candidatePaths = [session.cwd, ...(session.cwdAliases ?? [])].filter(
         (value): value is string => Boolean(value)
       )
+      const excludedMatchers = excludedHostPathMatchers.get(session.executionHostId) ?? []
+      const hostMatchers = hostPathMatchers.get(session.executionHostId) ?? []
+      let isInsideExcludedWorker = false
       for (const candidatePath of candidatePaths) {
-        match = byHostPath.get(
-          `${session.executionHostId}\u0000${normalizeRuntimePathForComparison(candidatePath)}`
-        )
+        const normPath = normalizeRuntimePathForComparison(candidatePath)
+        if (!normPath) {
+          continue
+        }
+        if (excludedMatchers.some((matchesExcluded) => matchesExcluded(normPath))) {
+          isInsideExcludedWorker = true
+          break
+        }
+        match =
+          byHostPath.get(`${session.executionHostId}\u0000${normPath}`) ??
+          hostMatchers.find((entry) => entry.matches(normPath))?.match
         if (match) {
           break
         }
+      }
+      if (isInsideExcludedWorker) {
+        continue
       }
     }
     if (!match) {
@@ -158,8 +123,10 @@ export function mapAiVaultResultToClosedSessions(input: {
         : undefined)
     mapped.push({
       sessionId,
+      ...(!isStructured ? { providerSessionId: session.sessionId } : {}),
       workspaceId: match.workspaceId,
       hostId: match.project.hostId,
+      ...(match.physicalHostId ? { physicalHostId: match.physicalHostId } : {}),
       projectKey: match.project.projectKey,
       projectName: match.project.name,
       ...(branchBadge ? { branchBadge } : {}),
@@ -172,99 +139,9 @@ export function mapAiVaultResultToClosedSessions(input: {
         ? { hostPairingRevision: session.hostPairingRevision }
         : {}),
       path: session.cwd || match.project.path,
+      lastActivityAt: timestamp,
       closedAt: timestamp
     })
   }
   return mapped
-}
-
-/** Reconciles persisted local closedSessions against a clean authoritative AI Vault scan so externally deleted sessions vanish (B7). */
-export function findExternallyDeletedClosedSessionKeys(input: {
-  readonly storedClosedSessions: Readonly<Record<string, MinimalSidebarClosedSession>>
-  readonly authoritativeResult: AiVaultListResult
-  readonly limit: number
-}): readonly string[] {
-  if (
-    input.authoritativeResult.cancelled ||
-    input.authoritativeResult.wslReaderPreparing ||
-    input.authoritativeResult.sessions.length >= input.limit
-  ) {
-    return []
-  }
-  const failedHosts = new Set<string>()
-  for (const issue of input.authoritativeResult.issues) {
-    if (issue.kind !== 'notice' && issue.executionHostId) {
-      failedHosts.add(issue.executionHostId)
-    }
-  }
-  const liveVaultKeys = new Set<string>()
-  for (const session of input.authoritativeResult.sessions) {
-    const sid = session.structuredSession?.sessionId ?? session.sessionId
-    if (sid) {
-      liveVaultKeys.add(`session:${session.executionHostId}\u0000${sid}`)
-    }
-  }
-  const stale: string[] = []
-  for (const [key, stored] of Object.entries(input.storedClosedSessions)) {
-    if (failedHosts.has(stored.hostId)) {
-      continue
-    }
-    if (!liveVaultKeys.has(key)) {
-      stale.push(key)
-    }
-  }
-  return stale
-}
-
-/** Deletes a non-structured CLI session's persisted AI Vault record (looking it up first when `filePath` is not yet cached — B5). */
-export async function deleteTerminalAiVaultRecord(args: {
-  readonly sessionId: string
-  readonly hostId: ExecutionHostId
-  readonly path: string
-  readonly agent?: string
-  readonly filePath?: string
-  readonly hostPairingRevision?: number
-}): Promise<boolean> {
-  if (typeof window === 'undefined' || typeof window.api?.aiVault?.deleteSession !== 'function') {
-    return true
-  }
-  let agent = args.agent && isAiVaultAgent(args.agent) ? args.agent : undefined
-  let filePath = args.filePath
-  let pairingRevision = args.hostPairingRevision
-
-  if ((!agent || !filePath) && typeof window.api.aiVault.listSessions === 'function') {
-    try {
-      const listed = await window.api.aiVault.listSessions({
-        executionHostScope: args.hostId,
-        ...(args.path ? { scopePaths: [args.path], scopeOnly: true } : {}),
-        limit: 100
-      })
-      const match = listed.sessions.find((candidate) => candidate.sessionId === args.sessionId)
-      if (!match) {
-        return true
-      }
-      agent = match.agent
-      filePath = match.filePath
-      pairingRevision = match.hostPairingRevision
-    } catch {
-      return true
-    }
-  }
-  if (!agent || !filePath) {
-    return true
-  }
-  try {
-    const result = await window.api.aiVault.deleteSession({
-      agent,
-      sessionId: args.sessionId,
-      filePath,
-      executionHostId: args.hostId,
-      ...(pairingRevision !== undefined
-        ? { expectedEnvironmentPairingRevision: pairingRevision }
-        : {})
-    })
-    return result.outcome === 'deleted'
-  } catch {
-    return false
-  }
 }

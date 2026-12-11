@@ -34,6 +34,11 @@ import type { MinimalSidebarBotSummary, MinimalSidebarStatus } from './minimal-s
 export type MinimalSidebarBotPreviewFacts = BotPreviewFacts & {
   readonly ownStatus: WorktreeStatus
   readonly rollupMinimalStatus: MinimalSidebarStatus
+  readonly workerCounts?: {
+    readonly needsYou: number
+    readonly failed: number
+    readonly working: number
+  }
 }
 
 export function buildHostScopedBotPreviewFacts(input: {
@@ -61,16 +66,35 @@ export function buildHostScopedBotPreviewFacts(input: {
       paused: bot.paused
     })
     // Compute Bot-level fallback across Home + every worker with the unified 5-state comparator so worker `failed` is never dropped (B17).
+    const mappedWorkerStatuses = workerStatuses.map((status) =>
+      mapWorktreeStatusToMinimal(status, false)
+    )
+    let workerNeedsYou = 0
+    let workerFailed = 0
+    let workerWorking = 0
+    if (!bot.paused) {
+      for (const status of mappedWorkerStatuses) {
+        if (status === 'needs_you') {
+          workerNeedsYou += 1
+        } else if (status === 'failed') {
+          workerFailed += 1
+        } else if (status === 'working') {
+          workerWorking += 1
+        }
+      }
+    }
     const rollupMinimalStatus: MinimalSidebarStatus = bot.paused
       ? 'idle'
-      : highestStatus([
-          mapWorktreeStatusToMinimal(own, preview.unread),
-          ...workerStatuses.map((status) => mapWorktreeStatusToMinimal(status, false))
-        ])
+      : highestStatus([mapWorktreeStatusToMinimal(own, preview.unread), ...mappedWorkerStatuses])
     map.set(botRefKey(bot), {
       ...preview,
       ownStatus: own,
-      rollupMinimalStatus
+      rollupMinimalStatus,
+      workerCounts: {
+        needsYou: workerNeedsYou,
+        failed: workerFailed,
+        working: workerWorking
+      }
     })
   })
   return map
@@ -147,6 +171,7 @@ export function buildBotSummaries(input: {
       listedNeedsOwner: paused ? 0 : Number.parseInt(needsRaw, 10) || 0,
       fallbackStatus,
       homeStatus,
+      ...(fact?.workerCounts && !paused ? { fallbackWorkerCounts: fact.workerCounts } : {}),
       // Only treat Home unread as a completion signal when a turn actually completed (no fake green on inactive — A2).
       fallbackUnread: paused
         ? false

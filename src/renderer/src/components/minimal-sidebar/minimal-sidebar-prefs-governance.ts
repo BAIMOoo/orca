@@ -2,20 +2,60 @@ import {
   LOCAL_EXECUTION_HOST_ID,
   type ExecutionHostId
 } from '../../../../shared/execution-host/execution-host'
-import { capClosedSessionsMap } from './minimal-sidebar-prefs-codec'
+import {
+  capClosedSessionsMap,
+  capSettledBotChatsMap,
+  capSettlementMap
+} from './minimal-sidebar-prefs-codec'
 import { omitPrefsRecordKey, updateMinimalSidebarPrefs } from './minimal-sidebar-prefs-store'
-import type { MinimalSidebarClosedSession } from './minimal-sidebar-types'
+import type {
+  MinimalSidebarClosedSession,
+  MinimalSidebarRow,
+  MinimalSidebarSettledBotChatMeta
+} from './minimal-sidebar-types'
+import { minimalSidebarRowSettlementKey } from './minimal-sidebar-row-classification'
+
+export function buildSettledBotChatMetaEntry(
+  row: MinimalSidebarRow,
+  settledAt?: number
+): readonly [string, MinimalSidebarSettledBotChatMeta] | null {
+  if (row.target.kind !== 'chat' || !row.botKey) {
+    return null
+  }
+  const key = minimalSidebarRowSettlementKey(row)
+  return [
+    key,
+    {
+      chatId: row.target.chat.chatId,
+      botKey: row.botKey,
+      botId: row.target.bot.id,
+      botName: row.botName ?? row.target.bot.name,
+      hostId: row.target.bot.hostId,
+      title: row.title,
+      origin: row.target.chat.origin,
+      ...(row.target.chat.originLabel ? { originLabel: row.target.chat.originLabel } : {}),
+      ...(row.path ? { path: row.path } : {}),
+      settledAt: settledAt ?? row.settledAt ?? row.lastActivityAt
+    }
+  ]
+}
 
 export function forgetMinimalSidebarSession(rowId: string, closedSessionKey?: string): void {
   updateMinimalSidebarPrefs((current) => {
     const nextUnsettled = omitPrefsRecordKey(current.unsettledRows, rowId)
     const nextSettled = omitPrefsRecordKey(current.settledRows, rowId)
+    const nextSettledBotChats = omitPrefsRecordKey(current.settledBotChats, rowId)
+    const nextOpenSettledKeys = current.openSettledKeys.filter(
+      (key) => key !== rowId && key !== closedSessionKey
+    )
     const nextClosed = closedSessionKey
       ? omitPrefsRecordKey(current.closedSessions, closedSessionKey)
       : omitPrefsRecordKey(current.closedSessions, rowId)
     if (
       nextUnsettled === current.unsettledRows &&
       nextSettled === current.settledRows &&
+      nextSettledBotChats === current.settledBotChats &&
+      nextOpenSettledKeys.length === current.openSettledKeys.length &&
       nextClosed === current.closedSessions
     ) {
       return current
@@ -24,6 +64,8 @@ export function forgetMinimalSidebarSession(rowId: string, closedSessionKey?: st
       ...current,
       unsettledRows: nextUnsettled,
       settledRows: nextSettled,
+      openSettledKeys: nextOpenSettledKeys,
+      settledBotChats: nextSettledBotChats,
       closedSessions: nextClosed
     }
   })
@@ -37,10 +79,12 @@ export function recordMinimalSidebarClosedSessions(
   }
   updateMinimalSidebarPrefs((current) => {
     const merged: Record<string, MinimalSidebarClosedSession> = { ...current.closedSessions }
+    const closingKeys = new Set<string>()
     let nextUnsettled = current.unsettledRows
     let nextSettled = current.settledRows
     for (const [key, session] of entries) {
       merged[key] = session
+      closingKeys.add(key)
       nextUnsettled = omitPrefsRecordKey(nextUnsettled, key)
       // Once a tab closes into closedSessions, drop its settledRows entry so closed tabs never consume LRU slots of open settled tabs (B27).
       nextSettled = omitPrefsRecordKey(nextSettled, key)
@@ -49,7 +93,64 @@ export function recordMinimalSidebarClosedSessions(
       ...current,
       unsettledRows: nextUnsettled,
       settledRows: nextSettled,
+      openSettledKeys: current.openSettledKeys.filter((key) => !closingKeys.has(key)),
       closedSessions: capClosedSessionsMap(Object.entries(merged))
+    }
+  })
+}
+
+/** Keeps open-settled exemption keys in sync when open tabs close without creating closedSessions entries (B27). */
+export function syncMinimalSidebarOpenSettledKeys(openKeys: ReadonlySet<string>): void {
+  updateMinimalSidebarPrefs((current) => {
+    if (current.openSettledKeys.length === 0) {
+      return current
+    }
+    const retained = current.openSettledKeys.filter(
+      (key) => openKeys.has(key) && Object.hasOwn(current.settledRows, key)
+    )
+    if (retained.length === current.openSettledKeys.length) {
+      return current
+    }
+    return {
+      ...current,
+      openSettledKeys: retained,
+      settledRows: capSettlementMap(Object.entries(current.settledRows), new Set(retained))
+    }
+  })
+}
+
+/** Persists lightweight settled Bot Topic metadata so global Settled chats survives collapse/pause/20-cap (B18). */
+export function recordMinimalSidebarSettledBotChats(
+  entries: readonly (readonly [string, MinimalSidebarSettledBotChatMeta])[]
+): void {
+  if (entries.length === 0) {
+    return
+  }
+  updateMinimalSidebarPrefs((current) => {
+    let changed = false
+    const merged: Record<string, MinimalSidebarSettledBotChatMeta> = { ...current.settledBotChats }
+    for (const [key, meta] of entries) {
+      const prev = merged[key]
+      if (
+        prev &&
+        prev.title === meta.title &&
+        prev.botName === meta.botName &&
+        prev.settledAt === meta.settledAt &&
+        prev.origin === meta.origin &&
+        prev.originLabel === meta.originLabel &&
+        prev.path === meta.path
+      ) {
+        continue
+      }
+      merged[key] = meta
+      changed = true
+    }
+    if (!changed) {
+      return current
+    }
+    return {
+      ...current,
+      settledBotChats: capSettledBotChatsMap(Object.entries(merged))
     }
   })
 }

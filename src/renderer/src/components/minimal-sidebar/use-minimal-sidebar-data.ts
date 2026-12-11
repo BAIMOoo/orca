@@ -14,11 +14,7 @@ import type { ExecutionHostId } from '../../../../shared/execution-host/executio
 import { getFolderWorkspaceHostId } from '../../../../shared/folder-workspaces/folder-workspace-host-id'
 import { getFolderWorkspaceWorktree } from '../../../../shared/folder-workspaces/folder-workspace-worktree'
 import { composeWorktreeHostIdentity } from '../../../../shared/worktree/host-qualified-identity'
-import {
-  buildDeviceDescriptors,
-  buildDevicePills,
-  buildMinimalSidebarRepoIndex
-} from './minimal-sidebar-devices'
+import { buildMinimalSidebarRepoIndex } from './minimal-sidebar-devices'
 import { buildWorktreeLineageRefs } from './minimal-sidebar-repo-index'
 import {
   buildProjectCatalog,
@@ -26,11 +22,13 @@ import {
   type MinimalSidebarProjectDescriptor
 } from './minimal-sidebar-project-catalog'
 import { assembleWorkspaceSessionRows } from './minimal-sidebar-rows'
+import { collectAllOpenSessionKeys } from './minimal-sidebar-session-rows'
 import { useMinimalSidebarBotData } from './use-minimal-sidebar-bot-data'
 import {
   useMinimalSidebarActiveSelection,
   useMinimalSidebarHostMeta
 } from './use-minimal-sidebar-hosts'
+import { useMinimalSidebarDeviceState } from './use-minimal-sidebar-device-state'
 import { useMinimalSidebarMergedClosedSessions } from './use-minimal-sidebar-closed-sessions'
 import { useMinimalSidebarWorkspaceSessions } from './use-minimal-sidebar-workspace-sessions'
 import type { MinimalSidebarLiveBotCache } from './MinimalSidebarBotSubscriptions'
@@ -40,6 +38,7 @@ import type {
   MinimalSidebarClosedSession,
   MinimalSidebarDevice,
   MinimalSidebarDeviceDescriptor,
+  MinimalSidebarDeviceScope,
   MinimalSidebarRow,
   MinimalSidebarSettlementMaps
 } from './minimal-sidebar-types'
@@ -54,6 +53,8 @@ export type MinimalSidebarData = {
   readonly catalog: readonly MinimalSidebarProjectDescriptor[]
   readonly boundProjectKeysByBotKey: ReadonlyMap<string, readonly string[]>
   readonly botProjectBindingsByBotKey: ReadonlyMap<string, MinimalSidebarBotProjectBinding>
+  readonly botWorkerWorktreeIdentities: ReadonlySet<string>
+  readonly allOpenSessionKeys: ReadonlySet<string>
   readonly closedSessions: readonly MinimalSidebarClosedSession[]
   readonly devices: readonly MinimalSidebarDevice[]
   readonly hiddenDevices: readonly MinimalSidebarDeviceDescriptor[]
@@ -65,6 +66,7 @@ export type MinimalSidebarData = {
 export function useMinimalSidebarData(input: {
   readonly liveCache: MinimalSidebarLiveBotCache
   readonly settlement: MinimalSidebarSettlementMaps
+  readonly activeDevice: MinimalSidebarDeviceScope
   readonly deviceAliases: Readonly<Record<string, string>>
   readonly hiddenHostIds: readonly ExecutionHostId[]
   readonly unhiddenHostIds: readonly ExecutionHostId[]
@@ -225,54 +227,30 @@ export function useMinimalSidebarData(input: {
     ]
   )
 
+  // Collect EVERY open tab's session keys (including excluded Bot workers) so live workers never leak as closed_session (N5).
+  const allOpenSessionKeys = useMemo(
+    () => collectAllOpenSessionKeys(workspaceTabsByIdentity, projectInfoByWorktreeIdentity),
+    [projectInfoByWorktreeIdentity, workspaceTabsByIdentity]
+  )
+
   const closedSessions = useMinimalSidebarMergedClosedSessions({
     sessionRows,
     activeWorktreeIdentities: liveWorktreeIdentities,
+    excludedWorktreeIdentities: botWorkerWorktreeIdentities,
+    allOpenSessionKeys,
     deletedSessionKeysRef: input.deletedSessionKeysRef,
     deletedSessionKeys: input.deletedSessionKeys,
     storedClosedSessions: input.storedClosedSessions,
     loadAiVaultClosed: input.loadAiVaultClosed,
+    activeDevice: input.activeDevice,
+    offlineHostIds,
     catalog,
+    projectInfoByWorktreeIdentity,
     worktrees: allWorktrees,
     repoIndex
   })
 
-  const allLiveRows = useMemo(() => [...sessionRows, ...botRows], [sessionRows, botRows])
-  const sessionHostIds = useMemo(
-    () => new Set<ExecutionHostId>(sessionRows.map((row) => row.hostId)),
-    [sessionRows]
-  )
-
-  const { devices, hiddenDevices } = useMemo(() => {
-    const { visible, hidden } = buildDeviceDescriptors({
-      environments: runtimeEnvironments,
-      sshTargetLabels,
-      sshConfigTargetIds,
-      repos,
-      folders: nonHomeFolders,
-      projectGroups,
-      bots,
-      worktrees: allWorktrees,
-      sessionHostIds,
-      repoIndex,
-      hostLabels,
-      offlineHostIds,
-      localDeviceLabel: labels.localDevice,
-      deviceAliases: input.deviceAliases,
-      hiddenHostIds: input.hiddenHostIds,
-      unhiddenHostIds: input.unhiddenHostIds
-    })
-    return {
-      devices: buildDevicePills(
-        visible,
-        allLiveRows,
-        labels.allDevices,
-        labels.allDevicesFull,
-        input.settlement
-      ),
-      hiddenDevices: hidden
-    }
-  }, [
+  const { devices, hiddenDevices } = useMinimalSidebarDeviceState({
     runtimeEnvironments,
     sshTargetLabels,
     sshConfigTargetIds,
@@ -280,18 +258,20 @@ export function useMinimalSidebarData(input: {
     nonHomeFolders,
     projectGroups,
     bots,
+    botRows,
+    unassignedItemsByBotKey,
     allWorktrees,
-    sessionHostIds,
+    sessionRows,
     repoIndex,
     hostLabels,
     offlineHostIds,
     labels,
-    input.deviceAliases,
-    input.hiddenHostIds,
-    input.unhiddenHostIds,
-    allLiveRows,
-    input.settlement
-  ])
+    deviceAliases: input.deviceAliases,
+    hiddenHostIds: input.hiddenHostIds,
+    unhiddenHostIds: input.unhiddenHostIds,
+    settlement: input.settlement,
+    now
+  })
 
   return {
     bots,
@@ -301,6 +281,8 @@ export function useMinimalSidebarData(input: {
     catalog,
     boundProjectKeysByBotKey,
     botProjectBindingsByBotKey,
+    botWorkerWorktreeIdentities,
+    allOpenSessionKeys,
     closedSessions,
     devices,
     hiddenDevices,

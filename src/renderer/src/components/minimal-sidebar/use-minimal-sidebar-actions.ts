@@ -6,8 +6,10 @@ import {
   openMinimalSidebarTarget
 } from './minimal-sidebar-navigation'
 import {
+  buildSettledBotChatMetaEntry,
   markMinimalSidebarRowUnsettled,
   readMinimalSidebarPrefs,
+  recordMinimalSidebarSettledBotChats,
   removeMinimalSidebarClosedSessions,
   restoreMinimalSidebarRowSettlement,
   selectMinimalSidebarDevice,
@@ -118,11 +120,13 @@ export function useMinimalSidebarActions(input: {
       if (row.isHomeChat || row.kind === 'bot_home') {
         return
       }
-      settleMinimalSidebarRow(
-        minimalSidebarRowSettlementKey(row),
-        Math.max(row.lastActivityAt, Date.now()),
-        openRowSettlementKeys
-      )
+      const key = minimalSidebarRowSettlementKey(row)
+      const stamped = Math.max(row.lastActivityAt, Date.now())
+      settleMinimalSidebarRow(key, stamped, openRowSettlementKeys)
+      const settledBotEntry = buildSettledBotChatMetaEntry(row, stamped)
+      if (settledBotEntry) {
+        recordMinimalSidebarSettledBotChats([settledBotEntry])
+      }
       clearMinimalSidebarTargetUnread(row.target, {
         status: row.status,
         unread: row.unread,

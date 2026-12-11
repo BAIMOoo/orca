@@ -97,8 +97,8 @@ export function resolveBotProjectBindings(input: {
       allBound.add(directKey)
     }
     for (const setup of projectHostSetups) {
-      if (setup.projectId === boundProjectId && setup.hostId === bot.hostId && setup.repoId) {
-        const key = repoKey(bot.hostId, setup.repoId)
+      if (setup.projectId === boundProjectId && setup.repoId) {
+        const key = repoKey(setup.hostId, setup.repoId)
         if (catalogKeySet.has(key)) {
           botLevel.add(key)
           allBound.add(key)

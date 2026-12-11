@@ -26,12 +26,14 @@ import {
 } from './minimal-sidebar-repo-index'
 import type {
   MinimalDeviceDotTone,
+  MinimalSidebarBotGroup,
   MinimalSidebarBotSummary,
   MinimalSidebarDevice,
   MinimalSidebarDeviceDescriptor,
   MinimalSidebarDeviceHiddenReason,
   MinimalSidebarRow,
-  MinimalSidebarSettlementMaps
+  MinimalSidebarSettlementMaps,
+  MinimalStatusCounts
 } from './minimal-sidebar-types'
 
 export {
@@ -225,14 +227,33 @@ export function buildDeviceDescriptors(input: {
   return { visible, hidden }
 }
 
+function combineDeviceCounts(
+  rowCounts: MinimalStatusCounts,
+  botGroups: readonly MinimalSidebarBotGroup[]
+): MinimalStatusCounts {
+  if (botGroups.length === 0) {
+    return rowCounts
+  }
+  let { needsYou, failed, working, doneUnread } = rowCounts
+  for (const group of botGroups) {
+    needsYou += group.counts.needsYou
+    failed += group.counts.failed
+    working += group.counts.working
+    doneUnread += group.counts.doneUnread
+  }
+  return { needsYou, failed, working, doneUnread, urgent: needsYou + failed + doneUnread }
+}
+
 export function buildDevicePills(
   descriptors: readonly MinimalSidebarDeviceDescriptor[],
   rows: readonly MinimalSidebarRow[],
   allLabel: string,
   allFullName: string,
-  settlement?: MinimalSidebarSettlementMaps
+  settlement?: MinimalSidebarSettlementMaps,
+  botGroups?: readonly MinimalSidebarBotGroup[]
 ): readonly MinimalSidebarDevice[] {
-  const allCounts = summarizeStatusCounts(rows, settlement)
+  const allBotGroups = botGroups ?? []
+  const allCounts = combineDeviceCounts(summarizeStatusCounts(rows, settlement), allBotGroups)
   const allPill: MinimalSidebarDevice = {
     id: 'all',
     kind: 'all',
@@ -250,9 +271,12 @@ export function buildDevicePills(
   return [
     allPill,
     ...descriptors.map((descriptor): MinimalSidebarDevice => {
-      const counts = summarizeStatusCounts(
-        rows.filter((row) => row.hostId === descriptor.id),
-        settlement
+      const counts = combineDeviceCounts(
+        summarizeStatusCounts(
+          rows.filter((row) => row.hostId === descriptor.id),
+          settlement
+        ),
+        allBotGroups.filter((group) => group.bot.hostId === descriptor.id)
       )
       const topStatus = highestStatusFromCounts(counts)
       const dotTone: MinimalDeviceDotTone =

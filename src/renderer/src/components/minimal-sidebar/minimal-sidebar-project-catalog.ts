@@ -35,6 +35,7 @@ export type MinimalSidebarWorktreeProjectInfo = {
   readonly projectName: string
   /** Canonical device-scope hostId of the owning Project (aligns paired-HUB SSH worktrees to `runtime:<hub>` — B11). */
   readonly hostId: ExecutionHostId
+  readonly workspaceId?: string
   readonly isFolder: boolean
 }
 
@@ -112,11 +113,12 @@ export function buildProjectCatalog(input: {
     const normalizedPath = `${hostId}\u0000${normalizeRuntimePathForComparison(folder.folderPath)}`
     const matchingRepoProject = repoProjectByHostPath.get(normalizedPath)
     if (matchingRepoProject) {
-      // Register deduped FolderWorkspace identity alias onto the matching Repo project so open folder chats stay visible (B12).
+      // Register deduped FolderWorkspace identity alias onto the matching Repo project so open folder chats stay visible (B12/B6).
       projectInfoByWorktreeIdentity.set(folderIdentity, {
         projectKey: matchingRepoProject.projectKey,
         projectName: matchingRepoProject.name,
         hostId: matchingRepoProject.hostId,
+        workspaceId: primaryWorktreeId,
         isFolder: true
       })
       continue
@@ -150,6 +152,7 @@ export function buildProjectCatalog(input: {
       projectKey: key,
       projectName: name,
       hostId,
+      workspaceId: primaryWorktreeId,
       isFolder: true
     })
   }
@@ -174,6 +177,7 @@ export function buildProjectCatalog(input: {
       projectKey: key,
       projectName: project.name,
       hostId: project.hostId,
+      workspaceId: wt.id,
       isFolder: project.sourceKind === 'folder'
     })
     if (wt.isMainWorktree) {

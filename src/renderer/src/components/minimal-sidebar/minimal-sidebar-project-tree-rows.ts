@@ -2,6 +2,7 @@ import {
   parseExecutionHostId,
   type ExecutionHostId
 } from '../../../../shared/execution-host/execution-host'
+import { composeWorktreeHostIdentity } from '../../../../shared/worktree/host-qualified-identity'
 import { resolveDeviceLabel } from './minimal-sidebar-devices'
 import type {
   MinimalSidebarBotProjectBinding,
@@ -36,6 +37,34 @@ export function resolveFusedRowProjectKeys(
     return binding.allBoundProjectKeys.filter((key) => catalogByKey.has(key))
   }
   return []
+}
+
+export function isClosedSessionExcludedOrOpen(
+  closed: MinimalSidebarClosedSession,
+  openSessionKeys: ReadonlySet<string>,
+  allOpenSessionKeys?: ReadonlySet<string>,
+  excludedWorktreeIdentities?: ReadonlySet<string>
+): boolean {
+  const closedPhysicalIdentity = composeWorktreeHostIdentity(
+    closed.physicalHostId ?? closed.hostId,
+    closed.workspaceId
+  )
+  const closedScopeIdentity = composeWorktreeHostIdentity(closed.hostId, closed.workspaceId)
+  if (
+    excludedWorktreeIdentities?.has(closedPhysicalIdentity) ||
+    excludedWorktreeIdentities?.has(closedScopeIdentity)
+  ) {
+    return true
+  }
+  const primaryOpenKey = `${closed.hostId}\u0000${closed.sessionId}`
+  if (openSessionKeys.has(primaryOpenKey) || allOpenSessionKeys?.has(primaryOpenKey)) {
+    return true
+  }
+  if (closed.providerSessionId) {
+    const providerOpenKey = `${closed.hostId}\u0000${closed.providerSessionId}`
+    return Boolean(openSessionKeys.has(providerOpenKey) || allOpenSessionKeys?.has(providerOpenKey))
+  }
+  return false
 }
 
 export function buildClosedSessionRow(input: {
@@ -82,8 +111,10 @@ export function buildClosedSessionRow(input: {
       target: {
         kind: 'closed_session',
         sessionId: closed.sessionId,
+        ...(closed.providerSessionId ? { providerSessionId: closed.providerSessionId } : {}),
         workspaceId: closed.workspaceId,
         hostId: closed.hostId,
+        ...(closed.physicalHostId ? { physicalHostId: closed.physicalHostId } : {}),
         ...(closed.agent ? { agent: closed.agent } : {}),
         ...(closed.isStructuredChat !== undefined
           ? { isStructuredChat: closed.isStructuredChat }

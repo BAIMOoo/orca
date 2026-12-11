@@ -30,12 +30,15 @@ export {
 } from './minimal-sidebar-prefs-store'
 
 export {
+  buildSettledBotChatMetaEntry,
   clearMinimalSidebarDeviceAlias,
   forgetMinimalSidebarSession,
   hideMinimalSidebarDevice,
   recordMinimalSidebarClosedSessions,
+  recordMinimalSidebarSettledBotChats,
   removeMinimalSidebarClosedSessions,
   setMinimalSidebarDeviceAlias,
+  syncMinimalSidebarOpenSettledKeys,
   unhideMinimalSidebarDevice
 } from './minimal-sidebar-prefs-governance'
 
@@ -141,7 +144,9 @@ export function markMinimalSidebarRowUnsettled(rowId: string, timestamp = Date.n
     ...current,
     // Exempt active unsettledRows from 200-entry LRU eviction so ready-to-settle items never vanish (A5).
     unsettledRows: { ...current.unsettledRows, [rowId]: stamped },
-    settledRows: omitPrefsRecordKey(current.settledRows, rowId)
+    settledRows: omitPrefsRecordKey(current.settledRows, rowId),
+    openSettledKeys: current.openSettledKeys.filter((key) => key !== rowId),
+    settledBotChats: omitPrefsRecordKey(current.settledBotChats, rowId)
   }))
 }
 
@@ -154,11 +159,20 @@ export function restoreMinimalSidebarRowSettlement(
       previous.unsettledAt !== undefined
         ? { ...current.unsettledRows, [rowId]: previous.unsettledAt }
         : omitPrefsRecordKey(current.unsettledRows, rowId)
+    const protectedSet = new Set(current.openSettledKeys)
     const nextSettled =
       previous.settledAt !== undefined
-        ? capSettlementMap(Object.entries({ ...current.settledRows, [rowId]: previous.settledAt }))
+        ? capSettlementMap(
+            Object.entries({ ...current.settledRows, [rowId]: previous.settledAt }),
+            protectedSet
+          )
         : omitPrefsRecordKey(current.settledRows, rowId)
-    return { ...current, unsettledRows: nextUnsettled, settledRows: nextSettled }
+    return {
+      ...current,
+      unsettledRows: nextUnsettled,
+      settledRows: nextSettled,
+      openSettledKeys: current.openSettledKeys.filter((key) => Object.hasOwn(nextSettled, key))
+    }
   })
 }
 
@@ -168,14 +182,33 @@ export function settleMinimalSidebarRow(
   protectedOpenKeys?: ReadonlySet<string>
 ): void {
   const stamped = Math.max(1, settledAt)
-  updateMinimalSidebarPrefs((current) => ({
-    ...current,
-    unsettledRows: omitPrefsRecordKey(current.unsettledRows, rowId),
-    settledRows: capSettlementMap(
+  updateMinimalSidebarPrefs((current) => {
+    const nextProtected = new Set<string>()
+    if (protectedOpenKeys) {
+      for (const key of protectedOpenKeys) {
+        if (key === rowId || Object.hasOwn(current.settledRows, key)) {
+          nextProtected.add(key)
+        }
+      }
+    } else {
+      for (const key of current.openSettledKeys) {
+        if (Object.hasOwn(current.settledRows, key)) {
+          nextProtected.add(key)
+        }
+      }
+    }
+    const nextSettled = capSettlementMap(
       Object.entries({ ...current.settledRows, [rowId]: stamped }),
-      protectedOpenKeys
+      nextProtected
     )
-  }))
+    const openSettledKeys = [...nextProtected].filter((key) => Object.hasOwn(nextSettled, key))
+    return {
+      ...current,
+      unsettledRows: omitPrefsRecordKey(current.unsettledRows, rowId),
+      settledRows: nextSettled,
+      openSettledKeys
+    }
+  })
 }
 
 export function resurfaceMinimalSidebarRows(
@@ -194,6 +227,10 @@ export function resurfaceMinimalSidebarRows(
     const nextSettled = Object.fromEntries(
       Object.entries(current.settledRows).filter(([key]) => !evictKeys.has(key))
     )
+    const nextSettledBotChats = Object.fromEntries(
+      Object.entries(current.settledBotChats).filter(([key]) => !evictKeys.has(key))
+    )
+    const nextOpenSettledKeys = current.openSettledKeys.filter((key) => !evictKeys.has(key))
     let nextUnsettled: Record<string, number> | null = null
     for (const entry of entries) {
       if (entry.promoteToUnsettled === false) {
@@ -207,7 +244,9 @@ export function resurfaceMinimalSidebarRows(
     return {
       ...current,
       unsettledRows: nextUnsettled ?? current.unsettledRows,
-      settledRows: nextSettled
+      settledRows: nextSettled,
+      openSettledKeys: nextOpenSettledKeys,
+      settledBotChats: nextSettledBotChats
     }
   })
 }

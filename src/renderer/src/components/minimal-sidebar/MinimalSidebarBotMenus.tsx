@@ -106,7 +106,7 @@ function BotMenuBody({
           if (sharingOffered) {
             handlers.onShareBot(bot)
           } else {
-            openBotSettingsForEntity(bot, 'sharing')
+            void openBotSettingsForEntity(bot, 'sharing')
           }
         }}
       >

@@ -17,6 +17,7 @@ export type MinimalSidebarWorkspaceTabSnapshot = {
   readonly hostId: ExecutionHostId
   readonly paneKey: string
   readonly sessionId: string | null
+  readonly providerSessionId?: string | null
   readonly isStructuredChat: boolean
   readonly agent?: string
   readonly title: string
@@ -26,6 +27,31 @@ export type MinimalSidebarWorkspaceTabSnapshot = {
   readonly endedWithoutCompletion?: boolean
   readonly unread: boolean
   readonly lastActivityAt: number
+}
+
+export function collectAllOpenSessionKeys(
+  workspaceTabsByIdentity: ReadonlyMap<string, readonly MinimalSidebarWorkspaceTabSnapshot[]>,
+  projectInfoByWorktreeIdentity: ReadonlyMap<string, MinimalSidebarWorktreeProjectInfo>
+): ReadonlySet<string> {
+  const keys = new Set<string>()
+  for (const [identity, tabs] of workspaceTabsByIdentity) {
+    const scopeHost = projectInfoByWorktreeIdentity.get(identity)?.hostId
+    for (const tab of tabs) {
+      if (tab.sessionId) {
+        keys.add(`${tab.hostId}\u0000${tab.sessionId}`)
+        if (scopeHost) {
+          keys.add(`${scopeHost}\u0000${tab.sessionId}`)
+        }
+      }
+      if (tab.providerSessionId) {
+        keys.add(`${tab.hostId}\u0000${tab.providerSessionId}`)
+        if (scopeHost) {
+          keys.add(`${scopeHost}\u0000${tab.providerSessionId}`)
+        }
+      }
+    }
+  }
+  return keys
 }
 
 /**
@@ -125,6 +151,7 @@ export function assembleWorkspaceSessionRows(input: {
           tabId: tab.tabId,
           paneKey: tab.paneKey,
           sessionId: tab.sessionId,
+          ...(tab.providerSessionId ? { providerSessionId: tab.providerSessionId } : {}),
           isStructuredChat: tab.isStructuredChat,
           ...(tab.agent ? { agent: tab.agent } : {}),
           worktree

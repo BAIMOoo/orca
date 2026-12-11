@@ -10,7 +10,11 @@ import {
   isBotHomeSelected,
   isChatSelected
 } from './minimal-sidebar-row-classification'
-import { mapBotChatToMinimalStatus, maxMinimalStatus } from './minimal-sidebar-model'
+import {
+  isLocalRootEntryCurrentForBotChat,
+  mapBotChatToMinimalStatus,
+  maxMinimalStatus
+} from './minimal-sidebar-model'
 import {
   stripLiveBotChatState,
   type MinimalSidebarBotItemsEntry
@@ -183,16 +187,15 @@ export function assembleBotConversationRows(input: {
         const isTopic = !isLiveHome
         const attachedItems = isLiveHome ? homeItems : (byChatId.get(chat.chatId) ?? [])
         const itemFold = foldAttributedItemStatus('idle', attachedItems)
-        const rootEntry = isChatTreeLiveSubscribed
+        const rawRootEntry = isChatTreeLiveSubscribed
           ? lookupChatRootEntry(chat, input.agentEntryByPaneKey)
           : undefined
-        const rootVerdict =
-          rootEntry && !rootEntry.restoredUnconfirmed && !rootEntry.sessionBoundary
-            ? agentVerdictDisplayMark(rootEntry)
-            : null
+        const rootEntry = isLocalRootEntryCurrentForBotChat(chat, rawRootEntry)
+          ? rawRootEntry
+          : undefined
+        const rootVerdict = rootEntry ? agentVerdictDisplayMark(rootEntry) : null
         const endedWithoutCompletion = Boolean(
           rootEntry &&
-          !rootEntry.restoredUnconfirmed &&
           rootEntry.state === 'done' &&
           (rootVerdict === 'interrupted' || rootVerdict === 'unconfirmed')
         )

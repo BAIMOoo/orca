@@ -47,6 +47,7 @@ function tabsSnapshotsEqual(
       a.tabId !== b.tabId ||
       a.paneKey !== b.paneKey ||
       a.sessionId !== b.sessionId ||
+      a.providerSessionId !== b.providerSessionId ||
       a.title !== b.title ||
       a.summary !== b.summary ||
       a.status !== b.status ||
@@ -186,13 +187,15 @@ export function readWorkspaceOpenSessions(
         const promptTitle = isMultiPane ? entry?.prompt?.trim() : ''
         const title = promptTitle || baseTitle
         const agent = entry?.agentType
-        const sessionId = entry?.orcaSessionId?.trim() || null
+        const providerSessionId = entry?.providerSession?.id?.trim() || null
+        const sessionId = entry?.orcaSessionId?.trim() || providerSessionId
         result.push({
           tabId: tab.id,
           worktreeId,
           hostId,
           paneKey,
           sessionId,
+          ...(providerSessionId ? { providerSessionId } : {}),
           isStructuredChat: false,
           ...(agent ? { agent } : {}),
           title,

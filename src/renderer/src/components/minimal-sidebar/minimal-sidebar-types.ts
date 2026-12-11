@@ -87,8 +87,10 @@ export type MinimalSidebarAttributedItem = {
 
 export type MinimalSidebarClosedSession = {
   readonly sessionId: string
+  readonly providerSessionId?: string
   readonly workspaceId: string
   readonly hostId: ExecutionHostId
+  readonly physicalHostId?: ExecutionHostId
   readonly projectKey: string
   readonly projectName: string
   readonly branchBadge?: string
@@ -99,6 +101,7 @@ export type MinimalSidebarClosedSession = {
   readonly resumeCommand?: string
   readonly hostPairingRevision?: number
   readonly path: string
+  readonly lastActivityAt?: number
   readonly closedAt: number
 }
 
@@ -110,6 +113,7 @@ export type MinimalSidebarTarget =
       readonly tabId: string
       readonly paneKey: string
       readonly sessionId: string | null
+      readonly providerSessionId?: string | null
       readonly isStructuredChat: boolean
       readonly agent?: string
       readonly worktree?: Worktree
@@ -117,8 +121,10 @@ export type MinimalSidebarTarget =
   | {
       readonly kind: 'closed_session'
       readonly sessionId: string
+      readonly providerSessionId?: string
       readonly workspaceId: string
       readonly hostId: ExecutionHostId
+      readonly physicalHostId?: ExecutionHostId
       readonly agent?: string
       readonly isStructuredChat?: boolean
       readonly filePath?: string
@@ -197,6 +203,11 @@ export type MinimalSidebarBotSummary = {
   readonly fallbackStatus: MinimalSidebarStatus
   readonly homeStatus: MinimalSidebarStatus
   readonly fallbackUnread: boolean
+  readonly fallbackWorkerCounts?: {
+    readonly needsYou: number
+    readonly failed: number
+    readonly working: number
+  }
   readonly active: boolean
 }
 
@@ -229,6 +240,19 @@ export type MinimalSidebarSettlementMaps = {
   readonly settledRows?: Readonly<Record<string, number>>
 }
 
+export type MinimalSidebarSettledBotChatMeta = {
+  readonly chatId: string
+  readonly botKey: string
+  readonly botId: string
+  readonly botName: string
+  readonly hostId: ExecutionHostId
+  readonly title: string
+  readonly origin?: BotChatOrigin
+  readonly originLabel?: string
+  readonly path?: string
+  readonly settledAt: number
+}
+
 export type MinimalSidebarPrefs = {
   readonly version?: number
   readonly view: MinimalSidebarView
@@ -237,6 +261,8 @@ export type MinimalSidebarPrefs = {
   readonly folds: MinimalSidebarFolds
   readonly unsettledRows: Readonly<Record<string, number>>
   readonly settledRows: Readonly<Record<string, number>>
+  readonly openSettledKeys: readonly string[]
+  readonly settledBotChats: Readonly<Record<string, MinimalSidebarSettledBotChatMeta>>
   readonly closedSessions: Readonly<Record<string, MinimalSidebarClosedSession>>
   readonly deviceAliases: Readonly<Record<string, string>>
   readonly hiddenHostIds: readonly ExecutionHostId[]

@@ -3,16 +3,29 @@ import {
   parseExecutionHostId,
   type ExecutionHostId
 } from '../../../../shared/execution-host/execution-host'
+import {
+  capClosedSessionsMap,
+  capSettledBotChatsMap,
+  MAX_MINIMAL_SIDEBAR_CLOSED_SESSIONS,
+  MAX_MINIMAL_SIDEBAR_SETTLED_BOT_CHATS,
+  parseClosedSessionsMap,
+  parseSettledBotChatsMap
+} from './minimal-sidebar-prefs-records'
 import type {
-  MinimalSidebarClosedSession,
   MinimalSidebarDeviceScope,
   MinimalSidebarFolds,
   MinimalSidebarPrefs
 } from './minimal-sidebar-types'
 
+export {
+  capClosedSessionsMap,
+  capSettledBotChatsMap,
+  MAX_MINIMAL_SIDEBAR_CLOSED_SESSIONS,
+  MAX_MINIMAL_SIDEBAR_SETTLED_BOT_CHATS
+}
+
 export const MINIMAL_SIDEBAR_PREFS_VERSION = 3
 export const MAX_MINIMAL_SIDEBAR_SETTLEMENT_ROWS = 200
-export const MAX_MINIMAL_SIDEBAR_CLOSED_SESSIONS = 100
 
 export const DEFAULT_MINIMAL_SIDEBAR_FOLDS: MinimalSidebarFolds = {
   archive: false,
@@ -31,6 +44,8 @@ export const DEFAULT_MINIMAL_SIDEBAR_PREFS: MinimalSidebarPrefs = {
   folds: DEFAULT_MINIMAL_SIDEBAR_FOLDS,
   unsettledRows: {},
   settledRows: {},
+  openSettledKeys: [],
+  settledBotChats: {},
   closedSessions: {},
   deviceAliases: {},
   hiddenHostIds: [],
@@ -60,6 +75,21 @@ function parseBooleanMap(value: unknown): Readonly<Record<string, boolean>> {
   for (const [key, entry] of Object.entries(value)) {
     if (typeof entry === 'boolean') {
       result[key] = entry
+    }
+  }
+  return result
+}
+
+function parseUniqueStringList(value: unknown): readonly string[] {
+  if (!Array.isArray(value)) {
+    return []
+  }
+  const seen = new Set<string>()
+  const result: string[] = []
+  for (const entry of value) {
+    if (typeof entry === 'string' && entry.length > 0 && !seen.has(entry)) {
+      seen.add(entry)
+      result.push(entry)
     }
   }
   return result
@@ -95,19 +125,11 @@ export function capSettlementMap(
   return Object.fromEntries([...retained, ...historical])
 }
 
-export function capClosedSessionsMap(
-  entries: readonly (readonly [string, MinimalSidebarClosedSession])[]
-): Record<string, MinimalSidebarClosedSession> {
-  if (entries.length <= MAX_MINIMAL_SIDEBAR_CLOSED_SESSIONS) {
-    return Object.fromEntries(entries)
-  }
-  const sorted = [...entries].sort(
-    (left, right) => right[1].closedAt - left[1].closedAt || left[0].localeCompare(right[0])
-  )
-  return Object.fromEntries(sorted.slice(0, MAX_MINIMAL_SIDEBAR_CLOSED_SESSIONS))
-}
-
-function parseTimestampMap(value: unknown, capped: boolean): Readonly<Record<string, number>> {
+function parseTimestampMap(
+  value: unknown,
+  capped: boolean,
+  protectedKeys?: ReadonlySet<string>
+): Readonly<Record<string, number>> {
   if (!isRecord(value)) {
     return {}
   }
@@ -117,64 +139,7 @@ function parseTimestampMap(value: unknown, capped: boolean): Readonly<Record<str
       entries.push([key, entry])
     }
   }
-  return capped ? capSettlementMap(entries) : Object.fromEntries(entries)
-}
-
-function parseClosedSessionsMap(
-  value: unknown
-): Readonly<Record<string, MinimalSidebarClosedSession>> {
-  if (!isRecord(value)) {
-    return {}
-  }
-  const entries: [string, MinimalSidebarClosedSession][] = []
-  for (const [key, raw] of Object.entries(value)) {
-    if (!isRecord(raw)) {
-      continue
-    }
-    const hostId = typeof raw.hostId === 'string' ? parseExecutionHostId(raw.hostId)?.id : null
-    if (
-      !hostId ||
-      typeof raw.sessionId !== 'string' ||
-      !raw.sessionId ||
-      typeof raw.workspaceId !== 'string' ||
-      !raw.workspaceId ||
-      typeof raw.projectKey !== 'string' ||
-      typeof raw.projectName !== 'string' ||
-      typeof raw.title !== 'string' ||
-      typeof raw.path !== 'string' ||
-      typeof raw.closedAt !== 'number' ||
-      !Number.isFinite(raw.closedAt)
-    ) {
-      continue
-    }
-    entries.push([
-      key,
-      {
-        sessionId: raw.sessionId,
-        workspaceId: raw.workspaceId,
-        hostId,
-        projectKey: raw.projectKey,
-        projectName: raw.projectName,
-        ...(typeof raw.branchBadge === 'string' && raw.branchBadge
-          ? { branchBadge: raw.branchBadge }
-          : {}),
-        title: raw.title,
-        ...(typeof raw.agent === 'string' && raw.agent ? { agent: raw.agent } : {}),
-        isStructuredChat:
-          typeof raw.isStructuredChat === 'boolean' ? raw.isStructuredChat : undefined,
-        ...(typeof raw.filePath === 'string' && raw.filePath ? { filePath: raw.filePath } : {}),
-        ...(typeof raw.resumeCommand === 'string' && raw.resumeCommand
-          ? { resumeCommand: raw.resumeCommand }
-          : {}),
-        ...(typeof raw.hostPairingRevision === 'number' && Number.isFinite(raw.hostPairingRevision)
-          ? { hostPairingRevision: raw.hostPairingRevision }
-          : {}),
-        path: raw.path,
-        closedAt: raw.closedAt
-      }
-    ])
-  }
-  return capClosedSessionsMap(entries)
+  return capped ? capSettlementMap(entries, protectedKeys) : Object.fromEntries(entries)
 }
 
 function parseDeviceAliases(value: unknown): Readonly<Record<string, string>> {
@@ -224,6 +189,14 @@ export function parseMinimalSidebarPrefs(raw: string | null): MinimalSidebarPref
     const storedVersion = typeof parsed.version === 'number' ? parsed.version : 1
     const isV2Plus = storedVersion >= 2
     const isV3Plus = storedVersion >= MINIMAL_SIDEBAR_PREFS_VERSION
+    const rawOpenSettledKeys = isV3Plus ? parseUniqueStringList(parsed.openSettledKeys) : []
+    const openSettledKeySet = new Set(rawOpenSettledKeys)
+    // Preserve open settled tabs across cold reloads exempt from the 200-entry historical LRU cap (B27).
+    const settledRows = isV2Plus
+      ? parseTimestampMap(parsed.settledRows, true, openSettledKeySet)
+      : {}
+    const openSettledKeys = rawOpenSettledKeys.filter((key) => Object.hasOwn(settledRows, key))
+
     return {
       version: MINIMAL_SIDEBAR_PREFS_VERSION,
       view: parsed.view === 'bots' ? 'bots' : 'status',
@@ -249,9 +222,11 @@ export function parseMinimalSidebarPrefs(raw: string | null): MinimalSidebarPref
         hasExplicitBotFolds: rawFolds.hasExplicitBotFolds === true,
         collapsedProjectKeys: parseBooleanMap(rawFolds.collapsedProjectKeys)
       },
-      // Exempt active unsettledRows from 200-entry LRU eviction; cap settled history only (A5).
+      // Exempt active unsettledRows from 200-entry LRU eviction; cap settled history only (A5/B27).
       unsettledRows: isV2Plus ? parseTimestampMap(parsed.unsettledRows, false) : {},
-      settledRows: isV2Plus ? parseTimestampMap(parsed.settledRows, true) : {},
+      settledRows,
+      openSettledKeys,
+      settledBotChats: isV3Plus ? parseSettledBotChatsMap(parsed.settledBotChats) : {},
       closedSessions: isV3Plus ? parseClosedSessionsMap(parsed.closedSessions) : {},
       deviceAliases: parseDeviceAliases(parsed.deviceAliases),
       hiddenHostIds: parseHostIdList(parsed.hiddenHostIds, false),

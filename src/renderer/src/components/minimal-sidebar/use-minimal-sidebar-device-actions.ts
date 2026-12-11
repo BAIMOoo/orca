@@ -4,10 +4,18 @@ import { useAppStore } from '@/store/index'
 import { useTranslate } from '@/i18n/use-translate'
 import { useConfirmationDialog } from '@/components/dismiss/confirmation/confirmation-dialog-context'
 import { getIndexedAllWorktrees } from '@/store/slices/worktrees/listing/worktree-catalog-index'
-import { selectWorktreesByRepo } from '@/store/workspaces/catalog/workspace-record-fields'
+import {
+  selectFolderWorkspaces,
+  selectWorktreesByRepo
+} from '@/store/workspaces/catalog/workspace-record-fields'
 import { resolveSshHostRemoval } from '@/components/sidebar/host-lifecycle/ssh-host-remove-resolution'
+import { deleteFolderWorkspaceUnlessUnsaved } from '@/components/sidebar/workspace-actions/deletion/folder-workspace-delete'
 import { refusesManagedSshHostRemoval } from '@/components/settings/ssh/targets/SshManagedHostRemoveDialog'
-import type { ExecutionHostId } from '../../../../shared/execution-host/execution-host'
+import { getFolderWorkspaceHostId } from '../../../../shared/folder-workspaces/folder-workspace-host-id'
+import {
+  toSshExecutionHostId,
+  type ExecutionHostId
+} from '../../../../shared/execution-host/execution-host'
 import {
   clearMinimalSidebarDeviceAlias,
   hideMinimalSidebarDevice,
@@ -162,19 +170,74 @@ export function useMinimalSidebarDeviceActions(input: {
           repos: state.repos ?? [],
           worktrees: worktreesByRepo ? getIndexedAllWorktrees(worktreesByRepo) : []
         })
+        const sshHostId = toSshExecutionHostId(device.sshTargetId)
+        const hostFolders = (selectFolderWorkspaces(state) ?? []).filter(
+          (folder) =>
+            !folder.isArchived &&
+            getFolderWorkspaceHostId(folder, state.projectGroups ?? []) === sshHostId
+        )
+        const hasAssociatedWorkspaces = resolution.workspaceCount > 0 || hostFolders.length > 0
         try {
           const targets = (await window.api?.ssh?.listTargets?.()) ?? []
           const stored = targets.find((candidate) => candidate.id === device.sshTargetId)
-          if (stored && refusesManagedSshHostRemoval(stored, resolution.workspaceCount > 0)) {
+          if (stored && refusesManagedSshHostRemoval(stored, hasAssociatedWorkspaces)) {
             onOpenManagedSshRemoveDialog(device.label)
             return
           }
         } catch {
           // Fall through to authoritative checkRemoveTarget below if listTargets is unavailable.
         }
-        if (resolution.workspaceCount > 0) {
+        if (resolution.workspaceCount > 0 && hostFolders.length === 0) {
           // Use Orca's native workspace-aware HostRemoveDialog so associated repos/worktrees are cleaned up consistently (B21).
           onOpenSshRemoveDialog({ targetId: device.sshTargetId, label: device.label })
+          return
+        }
+        if (hostFolders.length > 0) {
+          try {
+            await window.api.ssh.checkRemoveTarget({ id: device.sshTargetId })
+          } catch (error) {
+            toast.error(
+              formatError(error, t('minimalSidebar.deviceRemoveFailed', 'Removal failed'))
+            )
+            return
+          }
+          // Confirm & clean up associated Folder Workspaces so deleting an SSH host never leaves orphaned folders or ghost pills (B21).
+          const confirmed = await confirm({
+            title: t('minimalSidebar.deleteSshTitle', 'Delete SSH host {{name}}?', {
+              name: device.label
+            }),
+            description: t(
+              'minimalSidebar.deleteSshWithFoldersDescription',
+              'This SSH host has {{count}} associated folder project(s). Deleting it removes those folder projects from Orca (remote files are kept).',
+              { count: hostFolders.length }
+            ),
+            confirmLabel: t('minimalSidebar.deleteConfirm', 'Delete'),
+            confirmVariant: 'destructive'
+          })
+          if (!confirmed) {
+            return
+          }
+          for (const folder of hostFolders) {
+            const deletion = deleteFolderWorkspaceUnlessUnsaved(
+              useAppStore.getState,
+              folder.id,
+              sshHostId
+            )
+            if (deletion === null || !(await deletion)) {
+              return
+            }
+          }
+          if (resolution.workspaceCount > 0) {
+            onOpenSshRemoveDialog({ targetId: device.sshTargetId, label: device.label })
+            return
+          }
+          try {
+            await window.api.ssh.removeTarget({ id: device.sshTargetId })
+          } catch (error) {
+            toast.error(
+              formatError(error, t('minimalSidebar.deviceRemoveFailed', 'Removal failed'))
+            )
+          }
           return
         }
         try {
