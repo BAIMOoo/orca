@@ -45,21 +45,27 @@ export type ReconcileClosedSessionsInput = {
   readonly scannedScopePaths?: readonly string[]
   readonly scannedScopePathsByHost?: ReadonlyMap<ExecutionHostId, readonly string[]>
   readonly cappedHostCutoffByHost?: ReadonlyMap<ExecutionHostId, number>
+  readonly cappedHostIds?: ReadonlySet<ExecutionHostId>
+  readonly anyBatchHitCap?: boolean
 }
 
-/** Merges <=64-path batched AI Vault scans into one result + per-host truncation cutoffs (B6/B7). */
+/** Merges <=64-path batched AI Vault scans into one result + per-host truncation signals (B6/B7). */
 export function mergeBatchedVaultResults(
   results: readonly AiVaultListResult[],
   limit: number
 ): {
   readonly merged: AiVaultListResult
   readonly cappedHostCutoffByHost: ReadonlyMap<ExecutionHostId, number>
+  readonly cappedHostIds: ReadonlySet<ExecutionHostId>
+  readonly anyBatchHitCap: boolean
 } {
   const sessionsByKey = new Map<string, AiVaultSession>()
   const issues: AiVaultListResult['issues'] = []
   let wslReaderPreparing = false
   let hiddenRowCount = 0
   const cappedHostCutoffByHost = new Map<ExecutionHostId, number>()
+  const cappedHostIds = new Set<ExecutionHostId>()
+  let anyBatchHitCap = false
   const isUnlimited = !Number.isFinite(limit)
 
   for (const res of results) {
@@ -68,7 +74,8 @@ export function mergeBatchedVaultResults(
     }
     hiddenRowCount += res.hiddenRowCount ?? 0
     issues.push(...res.issues)
-    const perHostOldest = new Map<ExecutionHostId, { count: number; oldest: number }>()
+    const perHost = new Map<ExecutionHostId, { count: number; oldest: number }>()
+    const perHostAgent = new Map<string, number>()
     let batchOldest = Number.POSITIVE_INFINITY
     for (const session of res.sessions) {
       const sid = session.structuredSession?.sessionId ?? session.sessionId
@@ -82,30 +89,37 @@ export function mergeBatchedVaultResults(
       if (ts > 0 && ts < batchOldest) {
         batchOldest = ts
       }
-      const current = perHostOldest.get(session.executionHostId)
-      if (current) {
-        current.count += 1
-        if (ts > 0 && ts < current.oldest) {
-          current.oldest = ts
-        }
-      } else {
-        perHostOldest.set(session.executionHostId, {
-          count: 1,
-          oldest: ts > 0 ? ts : Number.POSITIVE_INFINITY
-        })
+      const current = perHost.get(session.executionHostId) ?? {
+        count: 0,
+        oldest: Number.POSITIVE_INFINITY
+      }
+      current.count += 1
+      if (ts > 0 && ts < current.oldest) {
+        current.oldest = ts
+      }
+      perHost.set(session.executionHostId, current)
+      const agentKey = `${session.executionHostId}\u0000${session.agent}`
+      const nextAgentCount = (perHostAgent.get(agentKey) ?? 0) + 1
+      perHostAgent.set(agentKey, nextAgentCount)
+      if (!isUnlimited && nextAgentCount >= limit) {
+        cappedHostIds.add(session.executionHostId)
+        anyBatchHitCap = true
       }
     }
     if (isUnlimited) {
       continue
     }
     const batchHitGlobalCap = res.sessions.length + (res.hiddenRowCount ?? 0) >= limit
-    for (const [hostId, stats] of perHostOldest) {
-      const cutoff =
-        stats.count >= limit
-          ? stats.oldest
-          : batchHitGlobalCap && Number.isFinite(batchOldest)
-            ? batchOldest
-            : 0
+    if (batchHitGlobalCap) {
+      anyBatchHitCap = true
+    }
+    for (const [hostId, stats] of perHost) {
+      if (!batchHitGlobalCap && stats.count < limit && !cappedHostIds.has(hostId)) {
+        continue
+      }
+      cappedHostIds.add(hostId)
+      anyBatchHitCap = true
+      const cutoff = stats.count >= limit ? stats.oldest : batchOldest
       if (cutoff > 0 && Number.isFinite(cutoff)) {
         cappedHostCutoffByHost.set(
           hostId,
@@ -123,7 +137,9 @@ export function mergeBatchedVaultResults(
       scannedAt: results[0]?.scannedAt ?? new Date().toISOString(),
       ...(wslReaderPreparing ? { wslReaderPreparing: true } : {})
     },
-    cappedHostCutoffByHost
+    cappedHostCutoffByHost,
+    cappedHostIds,
+    anyBatchHitCap
   }
 }
 
@@ -141,15 +157,10 @@ function compileScopeMatchers(paths: readonly string[]): readonly ScopeMatcherEn
     }))
 }
 
-/**
- * Reconciles persisted local `closedSessions` against an authoritative AI Vault scan (N2 + B7):
- * - Any unscoped non-notice issue protects all hosts; failed hosts, SSH hosts, and unscanned hosts are skipped.
- * - When `scannedScopePaths` / `scannedScopePathsByHost` is provided (all `scopeOnly:true` scans), a stored session
- *   is eligible ONLY if its path falls inside an actually scanned scope path for its host (prevents partial startup wipes).
- * - Untruncated / `unlimited:true` scans prune all missing eligible entries; finite capped scans prune entries strictly
- *   newer than the cutoff and return older missing entries in `unverifiedOlder` for targeted `unlimited:true` verification.
- */
-export function reconcileClosedSessionsAgainstVault(input: ReconcileClosedSessionsInput): {
+function reconcileClosedSessionsInternal(
+  input: ReconcileClosedSessionsInput,
+  allowLegacySingleProviderCutoff: boolean
+): {
   readonly staleKeys: readonly string[]
   readonly unverifiedOlder: readonly MinimalSidebarVaultUnverifiedSession[]
 } {
@@ -171,27 +182,30 @@ export function reconcileClosedSessionsAgainstVault(input: ReconcileClosedSessio
   }
 
   const liveVaultKeys = new Set<string>()
-  const sessionsByHost = new Map<ExecutionHostId, number[]>()
-  let globalOldestTimestamp = Number.POSITIVE_INFINITY
+  const hostStatsByHost = new Map<
+    ExecutionHostId,
+    { count: number; timestamps: number[]; providers: Map<string, number> }
+  >()
   for (const session of authoritativeResult.sessions) {
     const sid = session.structuredSession?.sessionId ?? session.sessionId
     if (sid) {
       liveVaultKeys.add(`session:${session.executionHostId}\u0000${sid}`)
     }
+    if (session.structuredSession?.sessionId && session.sessionId) {
+      liveVaultKeys.add(`session:${session.executionHostId}\u0000${session.sessionId}`)
+    }
+    const stats = hostStatsByHost.get(session.executionHostId) ?? {
+      count: 0,
+      timestamps: [],
+      providers: new Map<string, number>()
+    }
+    stats.count += 1
+    stats.providers.set(session.agent, (stats.providers.get(session.agent) ?? 0) + 1)
     const ts = sessionTimestamp(session)
     if (ts > 0) {
-      if (ts < globalOldestTimestamp) {
-        globalOldestTimestamp = ts
-      }
-      const list = sessionsByHost.get(session.executionHostId)
-      if (list) {
-        list.push(ts)
-      } else {
-        sessionsByHost.set(session.executionHostId, [ts])
-      }
-    } else if (!sessionsByHost.has(session.executionHostId)) {
-      sessionsByHost.set(session.executionHostId, [])
+      stats.timestamps.push(ts)
     }
+    hostStatsByHost.set(session.executionHostId, stats)
   }
 
   const explicitHostInfos = authoritativeResult.hostInfos
@@ -202,31 +216,30 @@ export function reconcileClosedSessionsAgainstVault(input: ReconcileClosedSessio
     : null
   const isHostScannedCleanly = (stored: MinimalSidebarClosedSession): boolean => {
     const hostId = stored.hostId
-    if (failedHosts.has(hostId)) {
-      return false
-    }
-    if (parseExecutionHostId(stored.physicalHostId ?? hostId)?.kind === 'ssh') {
+    if (
+      failedHosts.has(hostId) ||
+      parseExecutionHostId(stored.physicalHostId ?? hostId)?.kind === 'ssh'
+    ) {
       return false
     }
     if (explicitHostInfos) {
       return explicitHostInfos.has(hostId)
     }
-    if (input.scannedHostIds) {
-      return input.scannedHostIds.has(hostId)
-    }
-    return hostId === LOCAL_EXECUTION_HOST_ID || sessionsByHost.has(hostId)
+    return input.scannedHostIds
+      ? input.scannedHostIds.has(hostId)
+      : hostId === LOCAL_EXECUTION_HOST_ID || hostStatsByHost.has(hostId)
   }
 
   const hasScopeFilter =
     input.scannedScopePathsByHost !== undefined || input.scannedScopePaths !== undefined
-  const globalScopeMatchers =
-    input.scannedScopePaths !== undefined ? compileScopeMatchers(input.scannedScopePaths) : null
-  const scopeMatchersByHost = new Map<ExecutionHostId, readonly ScopeMatcherEntry[]>()
-  if (input.scannedScopePathsByHost) {
-    for (const [hostId, paths] of input.scannedScopePathsByHost) {
-      scopeMatchersByHost.set(hostId, compileScopeMatchers(paths))
-    }
-  }
+  const globalScopeMatchers = input.scannedScopePaths
+    ? compileScopeMatchers(input.scannedScopePaths)
+    : null
+  const scopeMatchersByHost = new Map<ExecutionHostId, readonly ScopeMatcherEntry[]>(
+    input.scannedScopePathsByHost
+      ? [...input.scannedScopePathsByHost].map(([id, paths]) => [id, compileScopeMatchers(paths)])
+      : []
+  )
   const matchScannedScopePath = (stored: MinimalSidebarClosedSession): string | null => {
     if (!hasScopeFilter) {
       return stored.path || null
@@ -234,67 +247,56 @@ export function reconcileClosedSessionsAgainstVault(input: ReconcileClosedSessio
     if (!stored.path) {
       return null
     }
-    const matchers =
-      input.scannedScopePathsByHost !== undefined
-        ? (scopeMatchersByHost.get(stored.hostId) ?? [])
-        : (globalScopeMatchers ?? [])
-    for (const entry of matchers) {
-      if (entry.matches(stored.path, stored.filePath)) {
-        return entry.scopePath
-      }
-    }
-    return null
+    const matchers = input.scannedScopePathsByHost
+      ? (scopeMatchersByHost.get(stored.hostId) ?? [])
+      : (globalScopeMatchers ?? [])
+    return matchers.find((entry) => entry.matches(stored.path, stored.filePath))?.scopePath ?? null
   }
 
   const isUnlimited = input.unlimited === true || !Number.isFinite(input.limit)
   const totalCountWithHidden =
     authoritativeResult.sessions.length + (authoritativeResult.hiddenRowCount ?? 0)
-  const resultHitGlobalCap = !isUnlimited && totalCountWithHidden >= input.limit
+  const resultHitGlobalCap =
+    !isUnlimited && (totalCountWithHidden >= input.limit || input.anyBatchHitCap === true)
 
   const staleKeys: string[] = []
   const unverifiedOlder: MinimalSidebarVaultUnverifiedSession[] = []
   for (const [key, stored] of Object.entries(input.storedClosedSessions)) {
     const targetHostId = stored.hostId
-    if (!isHostScannedCleanly(stored)) {
+    const matchedScopePath = isHostScannedCleanly(stored) ? matchScannedScopePath(stored) : null
+    if (!isHostScannedCleanly(stored) || (hasScopeFilter && !matchedScopePath)) {
       continue
     }
-    const matchedScopePath = matchScannedScopePath(stored)
-    if (hasScopeFilter && !matchedScopePath) {
-      continue
-    }
-    const candidateKeys = [key]
-    if (stored.providerSessionId) {
-      candidateKeys.push(`session:${targetHostId}\u0000${stored.providerSessionId}`)
-    }
-    if (candidateKeys.some((candidateKey) => liveVaultKeys.has(candidateKey))) {
-      continue
-    }
-    if (isUnlimited) {
-      staleKeys.push(key)
-      continue
-    }
-
-    const hostTimestamps = sessionsByHost.get(targetHostId) ?? []
-    const hostHitCap =
-      hostTimestamps.length >= input.limit || input.cappedHostCutoffByHost?.has(targetHostId)
-    if (!resultHitGlobalCap && !hostHitCap) {
-      staleKeys.push(key)
-      continue
-    }
-
-    const explicitBatchCutoff = input.cappedHostCutoffByHost?.get(targetHostId)
-    let cutoff = explicitBatchCutoff ?? 0
-    if (hostHitCap && hostTimestamps.length > 0) {
-      cutoff = Math.max(cutoff, Math.min(...hostTimestamps))
-    } else if (
-      resultHitGlobalCap &&
-      hostTimestamps.length > 0 &&
-      Number.isFinite(globalOldestTimestamp)
+    if (
+      liveVaultKeys.has(key) ||
+      (stored.providerSessionId &&
+        liveVaultKeys.has(`session:${targetHostId}\u0000${stored.providerSessionId}`))
     ) {
-      cutoff = Math.max(cutoff, globalOldestTimestamp)
+      continue
     }
-
-    if (cutoff > 0 && storedCutoffTimestamp(stored) > cutoff) {
+    const hostStats = hostStatsByHost.get(targetHostId)
+    const hostHitCap =
+      (hostStats?.count ?? 0) >= input.limit ||
+      Boolean(hostStats && [...hostStats.providers.values()].some((c) => c >= input.limit)) ||
+      Boolean(input.cappedHostIds?.has(targetHostId)) ||
+      Boolean(input.cappedHostCutoffByHost?.has(targetHostId))
+    if (isUnlimited || (!resultHitGlobalCap && !hostHitCap)) {
+      staleKeys.push(key)
+      continue
+    }
+    // Never prune via cross-provider host cutoff when a finite scan hits limit; defer to unlimited verification (B7).
+    const canUseLegacyCutoff =
+      allowLegacySingleProviderCutoff &&
+      !hasScopeFilter &&
+      !input.anyBatchHitCap &&
+      !input.cappedHostIds?.size &&
+      !input.cappedHostCutoffByHost?.size &&
+      totalCountWithHidden === input.limit &&
+      hostStats !== undefined &&
+      hostStats.providers.size === 1 &&
+      (!stored.agent || hostStats.providers.has(stored.agent)) &&
+      hostStats.timestamps.length > 0
+    if (canUseLegacyCutoff && storedCutoffTimestamp(stored) > Math.min(...hostStats.timestamps)) {
       staleKeys.push(key)
     } else if (matchedScopePath) {
       unverifiedOlder.push({ key, hostId: targetHostId, scopePath: matchedScopePath })
@@ -303,8 +305,14 @@ export function reconcileClosedSessionsAgainstVault(input: ReconcileClosedSessio
   return { staleKeys, unverifiedOlder }
 }
 
-export function findExternallyDeletedClosedSessionKeys(
+/** Reconciles persisted local `closedSessions` against an authoritative AI Vault scan (N2 + B7). */
+export const reconcileClosedSessionsAgainstVault = (
   input: ReconcileClosedSessionsInput
-): readonly string[] {
-  return reconcileClosedSessionsAgainstVault(input).staleKeys
-}
+): {
+  readonly staleKeys: readonly string[]
+  readonly unverifiedOlder: readonly MinimalSidebarVaultUnverifiedSession[]
+} => reconcileClosedSessionsInternal(input, false)
+
+export const findExternallyDeletedClosedSessionKeys = (
+  input: ReconcileClosedSessionsInput
+): readonly string[] => reconcileClosedSessionsInternal(input, true).staleKeys

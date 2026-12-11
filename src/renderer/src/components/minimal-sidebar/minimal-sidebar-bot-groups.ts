@@ -20,6 +20,12 @@ import {
   urgentToneFromCounts
 } from './minimal-sidebar-model'
 import { buildPersistedSettledBotChatRow } from './minimal-sidebar-bot-subscriptions-plan'
+import {
+  collectPersistedBotFailureCredits,
+  computeRemainingBotFallbackFailed,
+  resolveSettledTopicFailureCredit,
+  type MinimalSidebarSettledFailureCredit
+} from './minimal-sidebar-settlement'
 import { matchesMinimalSidebarQuery } from './minimal-sidebar-search'
 
 export {
@@ -119,7 +125,8 @@ export function buildBotViewGroups(
     }
 
     let homeRow: MinimalSidebarRow | null = null
-    let settledFailedTopicCount = 0
+    const isFreshBot = Boolean(options.freshChatBotKeys?.has(bot.botKey))
+    const settledFailureCredits: MinimalSidebarSettledFailureCredit[] = []
     const activeTopicRows: MinimalSidebarRow[] = []
     const activeForCounts: MinimalSidebarRow[] = []
 
@@ -145,8 +152,16 @@ export function buildBotViewGroups(
         row.settledState === 'settled' ||
         isMinimalRowSettled(rawRow, options.settlement?.settledRows)
       if (settledOrClosed) {
-        if (rawRow.status === 'failed') {
-          settledFailedTopicCount += 1
+        const persistedMeta = !isFreshBot ? options.persistedSettledBotChats?.[key] : undefined
+        const entrySettledAt = row.settledAt ?? closedAt ?? row.lastActivityAt
+        const resolved = resolveSettledTopicFailureCredit({
+          rawRow,
+          botHostId: bot.hostId,
+          settledAt: settledAt ?? persistedMeta?.settledAt ?? entrySettledAt,
+          persistedMeta
+        })
+        if (resolved.credit) {
+          settledFailureCredits.push(resolved.credit)
         }
         const settledEntry: MinimalSidebarRow = {
           ...row,
@@ -155,7 +170,9 @@ export function buildBotViewGroups(
           status: 'idle',
           unread: false,
           settledState: 'settled',
-          settledAt: row.settledAt ?? closedAt ?? row.lastActivityAt
+          settledAt: entrySettledAt,
+          ...(resolved.count > 0 ? { settledFailedCount: resolved.count } : {}),
+          ...(resolved.workerIds.length > 0 ? { settledFailedWorkerIds: resolved.workerIds } : {})
         }
         seenSettledChatKeys.add(key)
         if (matchesMinimalSidebarQuery(settledEntry, queryTrimmed)) {
@@ -174,6 +191,18 @@ export function buildBotViewGroups(
       activeTopicRows.push(topicRow)
     }
 
+    if (!isFreshBot) {
+      settledFailureCredits.push(
+        ...collectPersistedBotFailureCredits({
+          botKey: bot.botKey,
+          persistedSettledBotChats: options.persistedSettledBotChats,
+          seenSettledChatKeys,
+          liveActiveChatKeys,
+          settlement: options.settlement
+        })
+      )
+    }
+
     const nameMatchesQuery =
       queryTrimmed.length > 0 && bot.name.toLowerCase().includes(queryTrimmed)
     const visibleHome =
@@ -185,10 +214,7 @@ export function buildBotViewGroups(
       queryTrimmed && !nameMatchesQuery
         ? activeTopicRows.filter((row) => matchesMinimalSidebarQuery(row, queryTrimmed))
         : activeTopicRows
-    ).toSorted(
-      (left, right) =>
-        compareMinimalStatus(left.status, right.status) || compareByActivityDesc(left, right)
-    )
+    ).toSorted((l, r) => compareMinimalStatus(l.status, r.status) || compareByActivityDesc(l, r))
     const orderedRows: MinimalSidebarRow[] = [
       ...(visibleHome ? [visibleHome] : []),
       ...visibleTopics
@@ -199,22 +225,14 @@ export function buildBotViewGroups(
     let unassignedWorking = 0
     let unassignedDoneUnread = 0
     for (const item of unassignedItems) {
-      if (item.status === 'needs_you') {
-        unassignedNeedsYou += 1
-      } else if (item.status === 'working') {
-        unassignedWorking += 1
-      } else if (item.status === 'done_unread') {
-        unassignedDoneUnread += 1
-      }
+      unassignedNeedsYou += Number(item.status === 'needs_you')
+      unassignedWorking += Number(item.status === 'working')
+      unassignedDoneUnread += Number(item.status === 'done_unread')
     }
     // Fold known collapsed worker states into Bot group counts so Bot/Device/Header share one 5-state rollup (B17).
     const fallbackNeedsYou =
       bot.fallbackStatus === 'needs_you' ? Math.max(1, bot.fallbackWorkerCounts?.needsYou ?? 0) : 0
-    const rawFallbackFailed =
-      bot.fallbackStatus === 'failed' || (bot.fallbackWorkerCounts?.failed ?? 0) > 0
-        ? Math.max(1, bot.fallbackWorkerCounts?.failed ?? 0)
-        : 0
-    const fallbackFailed = Math.max(0, rawFallbackFailed - settledFailedTopicCount)
+    const fallbackFailed = computeRemainingBotFallbackFailed(bot, settledFailureCredits)
     const fallbackWorking =
       bot.fallbackStatus === 'working' || (bot.fallbackWorkerCounts?.working ?? 0) > 0
         ? Math.max(1, bot.fallbackWorkerCounts?.working ?? 0)
@@ -233,13 +251,7 @@ export function buildBotViewGroups(
         : 1
     const counts: MinimalStatusCounts = isPaused
       ? { needsYou: 0, failed: 0, working: 0, doneUnread: 0, urgent: 0 }
-      : {
-          needsYou,
-          failed,
-          working,
-          doneUnread,
-          urgent: needsYou + failed + doneUnread
-        }
+      : { needsYou, failed, working, doneUnread, urgent: needsYou + failed + doneUnread }
     // Derive dotStatus strictly from counts so settling a failed Topic never leaves a stale red Bot dot (B17).
     const dotStatus: MinimalSidebarStatus = isPaused ? 'idle' : highestStatusFromCounts(counts)
 
@@ -295,16 +307,8 @@ export function buildBotViewGroups(
       left.id.localeCompare(right.id)
   )
 
-  const activeGroups: MinimalSidebarBotGroup[] = []
-  const inactiveGroups: MinimalSidebarBotGroup[] = []
-  for (const group of groups) {
-    if (isMinimalBotGroupActive(group, now)) {
-      activeGroups.push(group)
-    } else {
-      inactiveGroups.push(group)
-    }
-  }
-
+  const activeGroups = groups.filter((group) => isMinimalBotGroupActive(group, now))
+  const inactiveGroups = groups.filter((group) => !isMinimalBotGroupActive(group, now))
   return { groups, activeGroups, inactiveGroups, settledTopicChats }
 }
 

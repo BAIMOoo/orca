@@ -2,6 +2,7 @@ import {
   LOCAL_EXECUTION_HOST_ID,
   type ExecutionHostId
 } from '../../../../shared/execution-host/execution-host'
+import { collectChatFailedWorkerIds } from './minimal-sidebar-settlement'
 import {
   capClosedSessionsMap,
   capSettledBotChatsMap,
@@ -23,6 +24,21 @@ export function buildSettledBotChatMetaEntry(
     return null
   }
   const key = minimalSidebarRowSettlementKey(row)
+  let settledFailedCount =
+    row.settledFailedCount !== undefined && row.settledFailedCount > 0
+      ? row.settledFailedCount
+      : undefined
+  let settledFailedWorkerIds =
+    row.settledFailedWorkerIds && row.settledFailedWorkerIds.length > 0
+      ? row.settledFailedWorkerIds
+      : undefined
+  if (settledFailedCount === undefined && row.status === 'failed') {
+    const workerIds = collectChatFailedWorkerIds(row.target.chat, row.target.bot.hostId)
+    settledFailedCount = Math.max(1, workerIds.length)
+    if (workerIds.length > 0) {
+      settledFailedWorkerIds = workerIds
+    }
+  }
   return [
     key,
     {
@@ -35,7 +51,9 @@ export function buildSettledBotChatMetaEntry(
       origin: row.target.chat.origin,
       ...(row.target.chat.originLabel ? { originLabel: row.target.chat.originLabel } : {}),
       ...(row.path ? { path: row.path } : {}),
-      settledAt: settledAt ?? row.settledAt ?? row.lastActivityAt
+      settledAt: settledAt ?? row.settledAt ?? row.lastActivityAt,
+      ...(settledFailedCount !== undefined ? { settledFailedCount } : {}),
+      ...(settledFailedWorkerIds ? { settledFailedWorkerIds } : {})
     }
   ]
 }
@@ -126,6 +144,19 @@ export function syncMinimalSidebarOpenSettledKeys(
   })
 }
 
+function stringArraysEqual(
+  left: readonly string[] | undefined,
+  right: readonly string[] | undefined
+): boolean {
+  if (left === right) {
+    return true
+  }
+  if (!left || !right || left.length !== right.length) {
+    return false
+  }
+  return left.every((value, index) => value === right[index])
+}
+
 function settledBotChatMetaEqual(
   prev: MinimalSidebarSettledBotChatMeta | undefined,
   next: MinimalSidebarSettledBotChatMeta
@@ -141,7 +172,9 @@ function settledBotChatMetaEqual(
     prev.origin === next.origin &&
     prev.originLabel === next.originLabel &&
     prev.path === next.path &&
-    prev.settledAt === next.settledAt
+    prev.settledAt === next.settledAt &&
+    prev.settledFailedCount === next.settledFailedCount &&
+    stringArraysEqual(prev.settledFailedWorkerIds, next.settledFailedWorkerIds)
   )
 }
 
@@ -180,7 +213,21 @@ export function recordMinimalSidebarSettledBotChats(
       }
     }
     for (const [key, meta] of entries) {
-      merged[key] = meta
+      const prev = merged[key]
+      const inheritPrevFailure =
+        prev !== undefined &&
+        meta.settledFailedCount === undefined &&
+        prev.settledFailedCount !== undefined &&
+        prev.settledAt === meta.settledAt
+      merged[key] = inheritPrevFailure
+        ? {
+            ...meta,
+            settledFailedCount: prev.settledFailedCount,
+            ...(prev.settledFailedWorkerIds
+              ? { settledFailedWorkerIds: prev.settledFailedWorkerIds }
+              : {})
+          }
+        : meta
     }
     const cappedNext = capSettledBotChatsMap(Object.entries(merged))
     if (settledBotChatsMapsEqual(current.settledBotChats, cappedNext)) {

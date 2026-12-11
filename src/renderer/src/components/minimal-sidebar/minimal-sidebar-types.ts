@@ -162,6 +162,8 @@ export type MinimalSidebarRow = {
   readonly endedWithoutCompletion?: boolean
   readonly settledState?: MinimalSidebarRowSettledState
   readonly settledAt?: number
+  readonly settledFailedCount?: number
+  readonly settledFailedWorkerIds?: readonly string[]
   readonly unread: boolean
   readonly lastActivityAt: number
   readonly repoName: string
@@ -188,6 +190,12 @@ export type MinimalSidebarProject = {
   readonly lastActivityAt: number
 }
 
+export type MinimalSidebarFallbackFailedWorker = {
+  readonly worktreeIdentity: string
+  readonly worktreeId: string
+  readonly lastActivityAt: number
+}
+
 export type MinimalSidebarBotSummary = {
   readonly botKey: string
   readonly bot: Bot
@@ -208,6 +216,8 @@ export type MinimalSidebarBotSummary = {
     readonly failed: number
     readonly working: number
   }
+  readonly fallbackFailedWorkers?: readonly MinimalSidebarFallbackFailedWorker[]
+  readonly fallbackFailedLatestAt?: number
   readonly active: boolean
 }
 
@@ -251,6 +261,8 @@ export type MinimalSidebarSettledBotChatMeta = {
   readonly originLabel?: string
   readonly path?: string
   readonly settledAt: number
+  readonly settledFailedCount?: number
+  readonly settledFailedWorkerIds?: readonly string[]
 }
 
 export type MinimalSidebarPrefs = {

@@ -1,9 +1,11 @@
 import { useEffect, useMemo, useRef, useState, type RefObject } from 'react'
 import { useAppStore } from '@/store/index'
+import { composeWorktreeHostIdentity } from '../../../../shared/worktree/host-qualified-identity'
 import {
   collectResurfacedSettlementKeys,
   minimalSidebarRowSettlementKey
 } from './minimal-sidebar-model'
+import { collectConfirmedClosedOpenSettledKeys } from './minimal-sidebar-prefs-records'
 import {
   buildSettledBotChatMetaEntry,
   recordMinimalSidebarSettledBotChats,
@@ -49,6 +51,7 @@ export function useMinimalSidebarController(
   const data = useMinimalSidebarData({
     liveCache,
     settlement,
+    persistedSettledBotChats: prefs.settledBotChats,
     activeDevice: prefs.activeDevice,
     deviceAliases: prefs.deviceAliases,
     hiddenHostIds: prefs.hiddenHostIds,
@@ -60,15 +63,22 @@ export function useMinimalSidebarController(
   })
 
   const hydrationSucceeded = useAppStore((s) => s.hydrationSucceeded)
-  const hasLoadedWorkspaces = data.catalog.length > 0 || data.bots.length > 0
-  const prevOpenRowSettlementKeysRef = useRef<ReadonlySet<string>>(new Set())
+  const prevOpenSessionsRef = useRef<ReadonlyMap<string, readonly string[]>>(new Map())
 
   const allLiveRows = useMemo(
     () => [...data.sessionRows, ...data.botRows],
     [data.sessionRows, data.botRows]
   )
   const openRowSettlementKeys = useMemo<ReadonlySet<string>>(
-    () => new Set(allLiveRows.map((row) => minimalSidebarRowSettlementKey(row))),
+    () =>
+      new Set(
+        allLiveRows
+          .filter(
+            (row) =>
+              row.target.kind !== 'chat' || !row.target.chat.closed || Boolean(row.target.chat.tab)
+          )
+          .map((row) => minimalSidebarRowSettlementKey(row))
+      ),
     [allLiveRows]
   )
   const resurfacedRows = useMemo(
@@ -81,26 +91,43 @@ export function useMinimalSidebarController(
     }
   }, [resurfacedRows])
   useEffect(() => {
-    const prevOpen = prevOpenRowSettlementKeysRef.current
-    prevOpenRowSettlementKeysRef.current = openRowSettlementKeys
+    const prevOpenSessions = prevOpenSessionsRef.current
+    const nextOpenSessions = new Map<string, readonly string[]>()
+    for (const row of data.sessionRows) {
+      if (row.target.kind === 'session') {
+        nextOpenSessions.set(minimalSidebarRowSettlementKey(row), [
+          composeWorktreeHostIdentity(row.target.hostId, row.target.worktreeId),
+          composeWorktreeHostIdentity(row.hostId, row.target.worktreeId)
+        ])
+      }
+    }
+    prevOpenSessionsRef.current = nextOpenSessions
     if (prefs.openSettledKeys.length === 0) {
       return
     }
-    // Never wipe persisted openSettledKeys during an unhydrated/empty cold-start frame before tabs hydrate (B27).
-    if (hydrationSucceeded && hasLoadedWorkspaces) {
-      syncMinimalSidebarOpenSettledKeys(openRowSettlementKeys)
-      return
+    // Remove openSettledKeys ONLY on positive closure evidence; never overwrite during phased startup (B27).
+    const confirmedClosed = collectConfirmedClosedOpenSettledKeys({
+      openSettledKeys: prefs.openSettledKeys,
+      openRowSettlementKeys,
+      prevOpenSessions,
+      loadedWorkspaceIdentities: data.loadedWorkspaceIdentities,
+      freshChatBotKeys: data.freshChatBotKeys,
+      liveChatsByBotKey: data.liveChatsByBotKey,
+      hydrationSucceeded,
+      unifiedTabsByWorktree: useAppStore.getState().unifiedTabsByWorktree
+    })
+    if (confirmedClosed.size > 0) {
+      syncMinimalSidebarOpenSettledKeys(openRowSettlementKeys, confirmedClosed)
     }
-    const explicitlyClosedKeys: string[] = []
-    for (const key of prevOpen) {
-      if (!openRowSettlementKeys.has(key)) {
-        explicitlyClosedKeys.push(key)
-      }
-    }
-    if (explicitlyClosedKeys.length > 0) {
-      syncMinimalSidebarOpenSettledKeys(openRowSettlementKeys, new Set(explicitlyClosedKeys))
-    }
-  }, [hasLoadedWorkspaces, hydrationSucceeded, openRowSettlementKeys, prefs.openSettledKeys.length])
+  }, [
+    data.freshChatBotKeys,
+    data.liveChatsByBotKey,
+    data.loadedWorkspaceIdentities,
+    data.sessionRows,
+    hydrationSucceeded,
+    openRowSettlementKeys,
+    prefs.openSettledKeys
+  ])
 
   const view = useMinimalSidebarProjections({
     data,

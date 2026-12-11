@@ -17,6 +17,7 @@ import type {
   MinimalSidebarDevice,
   MinimalSidebarDeviceDescriptor,
   MinimalSidebarRow,
+  MinimalSidebarSettledBotChatMeta,
   MinimalSidebarSettlementMaps
 } from './minimal-sidebar-types'
 
@@ -44,6 +45,8 @@ export function useMinimalSidebarDeviceState(input: {
   readonly hiddenHostIds: readonly ExecutionHostId[]
   readonly unhiddenHostIds: readonly ExecutionHostId[]
   readonly settlement: MinimalSidebarSettlementMaps
+  readonly persistedSettledBotChats?: Readonly<Record<string, MinimalSidebarSettledBotChatMeta>>
+  readonly freshChatBotKeys?: ReadonlySet<string>
   readonly now: number
 }): {
   readonly devices: readonly MinimalSidebarDevice[]
@@ -69,6 +72,8 @@ export function useMinimalSidebarDeviceState(input: {
     hiddenHostIds,
     unhiddenHostIds,
     settlement,
+    persistedSettledBotChats,
+    freshChatBotKeys,
     now
   } = input
 
@@ -79,9 +84,19 @@ export function useMinimalSidebarDeviceState(input: {
         query: '',
         now,
         settlement,
-        unassignedItemsByBotKey
+        unassignedItemsByBotKey,
+        persistedSettledBotChats,
+        freshChatBotKeys
       }).groups,
-    [bots, botRows, now, settlement, unassignedItemsByBotKey]
+    [
+      bots,
+      botRows,
+      freshChatBotKeys,
+      now,
+      persistedSettledBotChats,
+      settlement,
+      unassignedItemsByBotKey
+    ]
   )
   const sessionHostIds = useMemo(
     () => new Set<ExecutionHostId>(sessionRows.map((row) => row.hostId)),

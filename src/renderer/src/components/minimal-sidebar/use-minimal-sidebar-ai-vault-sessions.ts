@@ -212,10 +212,8 @@ export function useMinimalSidebarAiVaultClosedSessions(input: {
         if (cancelled || results.some((entry) => entry.cancelled)) {
           return
         }
-        const { merged, cappedHostCutoffByHost } = mergeBatchedVaultResults(
-          results,
-          AI_VAULT_LIST_LIMIT
-        )
+        const { merged, cappedHostCutoffByHost, cappedHostIds, anyBatchHitCap } =
+          mergeBatchedVaultResults(results, AI_VAULT_LIST_LIMIT)
         const mapped = mapAiVaultResultToClosedSessions({
           sessions: merged.sessions,
           projects: input.projects,
@@ -231,7 +229,9 @@ export function useMinimalSidebarAiVaultClosedSessions(input: {
           limit: AI_VAULT_LIST_LIMIT,
           scannedHostIds,
           scannedScopePathsByHost,
-          cappedHostCutoffByHost
+          cappedHostCutoffByHost,
+          cappedHostIds,
+          anyBatchHitCap
         })
         const allStaleKeys = [...stage1.staleKeys]
         if (stage1.unverifiedOlder.length > 0) {

@@ -1,5 +1,9 @@
-import { parseExecutionHostId } from '../../../../shared/execution-host/execution-host'
-import type { BotChatOrigin } from '../../../../shared/bots/bot-chat-tree'
+import {
+  parseExecutionHostId,
+  type ExecutionHostId
+} from '../../../../shared/execution-host/execution-host'
+import type { BotChatOrigin, BotChatTreeChat } from '../../../../shared/bots/bot-chat-tree'
+import { composeWorktreeHostIdentity } from '../../../../shared/worktree/host-qualified-identity'
 import type {
   MinimalSidebarClosedSession,
   MinimalSidebarSettledBotChatMeta
@@ -146,6 +150,21 @@ export function parseSettledBotChatsMap(
       continue
     }
     const origin = parseBotChatOrigin(raw.origin)
+    const settledFailedCount =
+      typeof raw.settledFailedCount === 'number' &&
+      Number.isInteger(raw.settledFailedCount) &&
+      raw.settledFailedCount > 0
+        ? raw.settledFailedCount
+        : undefined
+    const settledFailedWorkerIds = Array.isArray(raw.settledFailedWorkerIds)
+      ? [
+          ...new Set(
+            raw.settledFailedWorkerIds.filter(
+              (entry): entry is string => typeof entry === 'string' && entry.length > 0
+            )
+          )
+        ]
+      : []
     entries.push([
       key,
       {
@@ -160,9 +179,77 @@ export function parseSettledBotChatsMap(
           ? { originLabel: raw.originLabel }
           : {}),
         ...(typeof raw.path === 'string' && raw.path ? { path: raw.path } : {}),
-        settledAt: raw.settledAt
+        settledAt: raw.settledAt,
+        ...(settledFailedCount !== undefined ? { settledFailedCount } : {}),
+        ...(settledFailedWorkerIds.length > 0 ? { settledFailedWorkerIds } : {})
       }
     ])
   }
   return capSettledBotChatsMap(entries)
+}
+
+/** Collects ONLY keys with positive closure evidence so phased startup never wipes unloaded folders/bots (B27). */
+export function collectConfirmedClosedOpenSettledKeys(input: {
+  readonly openSettledKeys: readonly string[]
+  readonly openRowSettlementKeys: ReadonlySet<string>
+  readonly prevOpenSessions: ReadonlyMap<string, readonly string[]>
+  readonly loadedWorkspaceIdentities: ReadonlySet<string>
+  readonly freshChatBotKeys: ReadonlySet<string>
+  readonly liveChatsByBotKey: ReadonlyMap<string, readonly BotChatTreeChat[]>
+  readonly hydrationSucceeded: boolean
+  readonly unifiedTabsByWorktree: Readonly<Record<string, readonly { readonly id: string }[]>>
+}): ReadonlySet<string> {
+  const confirmed = new Set<string>()
+  const openSettledSet = new Set(input.openSettledKeys)
+  for (const [key, identities] of input.prevOpenSessions) {
+    if (
+      openSettledSet.has(key) &&
+      !input.openRowSettlementKeys.has(key) &&
+      identities.some((id) => input.loadedWorkspaceIdentities.has(id))
+    ) {
+      confirmed.add(key)
+    }
+  }
+  for (const key of input.openSettledKeys) {
+    if (confirmed.has(key)) {
+      continue
+    }
+    if (key.startsWith('chat:')) {
+      for (const botKey of input.freshChatBotKeys) {
+        const prefix = `chat:${botKey}:`
+        if (!key.startsWith(prefix)) {
+          continue
+        }
+        const liveChats = input.liveChatsByBotKey.get(botKey)
+        if (liveChats) {
+          const chatId = key.slice(prefix.length)
+          const chat = liveChats.find((entry) => entry.chatId === chatId)
+          if (!chat || (chat.closed && !chat.tab)) {
+            confirmed.add(key)
+          }
+        }
+        break
+      }
+      continue
+    }
+    if (input.openRowSettlementKeys.has(key)) {
+      continue
+    }
+    if (input.hydrationSucceeded && key.startsWith('tab:')) {
+      const [hostIdRaw, worktreeId, tabId] = key.slice(4).split('\u0000')
+      const hostId: ExecutionHostId | undefined = hostIdRaw
+        ? parseExecutionHostId(hostIdRaw)?.id
+        : undefined
+      if (
+        hostId &&
+        worktreeId &&
+        tabId &&
+        input.loadedWorkspaceIdentities.has(composeWorktreeHostIdentity(hostId, worktreeId)) &&
+        !(input.unifiedTabsByWorktree[worktreeId] ?? []).some((tab) => tab.id === tabId)
+      ) {
+        confirmed.add(key)
+      }
+    }
+  }
+  return confirmed
 }

@@ -29,7 +29,11 @@ import {
   maxMinimalStatus
 } from './minimal-sidebar-model'
 import type { MinimalSidebarActiveSelection } from './minimal-sidebar-rows'
-import type { MinimalSidebarBotSummary, MinimalSidebarStatus } from './minimal-sidebar-types'
+import type {
+  MinimalSidebarBotSummary,
+  MinimalSidebarFallbackFailedWorker,
+  MinimalSidebarStatus
+} from './minimal-sidebar-types'
 
 export type MinimalSidebarBotPreviewFacts = BotPreviewFacts & {
   readonly ownStatus: WorktreeStatus
@@ -39,6 +43,7 @@ export type MinimalSidebarBotPreviewFacts = BotPreviewFacts & {
     readonly failed: number
     readonly working: number
   }
+  readonly failedWorkers?: readonly MinimalSidebarFallbackFailedWorker[]
 }
 
 export function buildHostScopedBotPreviewFacts(input: {
@@ -46,46 +51,59 @@ export function buildHostScopedBotPreviewFacts(input: {
   readonly statusWorkersByHome: readonly (readonly Worktree[])[]
   readonly statusByWorktreeIdentity: ReadonlyMap<string, WorktreeStatus>
   readonly repoIndex: MinimalSidebarRepoIndex
+  readonly activityAtByWorktreeIdentity?: ReadonlyMap<string, number>
 }): ReadonlyMap<string, MinimalSidebarBotPreviewFacts> {
   const map = new Map<string, MinimalSidebarBotPreviewFacts>()
   input.pairs.forEach(({ bot, home }, index) => {
     const homeIdentity = composeWorktreeHostIdentity(bot.hostId, folderWorkspaceKey(home.id))
     const own = input.statusByWorktreeIdentity.get(homeIdentity) ?? 'inactive'
     const workers = input.statusWorkersByHome[index] ?? []
-    const workerStatuses = workers.map((worker) => {
+    const workerEntries = workers.map((worker) => {
       const hostId = resolveWorktreeHostId(worker, input.repoIndex)
-      return (
-        input.statusByWorktreeIdentity.get(composeWorktreeHostIdentity(hostId, worker.id)) ??
-        'inactive'
-      )
+      const worktreeIdentity = composeWorktreeHostIdentity(hostId, worker.id)
+      const worktreeStatus = input.statusByWorktreeIdentity.get(worktreeIdentity) ?? 'inactive'
+      return {
+        worker,
+        worktreeIdentity,
+        worktreeStatus,
+        minimalStatus: mapWorktreeStatusToMinimal(worktreeStatus, false)
+      }
     })
     const preview = botPreviewFacts({
       own,
-      workspaces: workerStatuses,
+      workspaces: workerEntries.map((entry) => entry.worktreeStatus),
       homeUnread: home.isUnread,
       paused: bot.paused
     })
     // Compute Bot-level fallback across Home + every worker with the unified 5-state comparator so worker `failed` is never dropped (B17).
-    const mappedWorkerStatuses = workerStatuses.map((status) =>
-      mapWorktreeStatusToMinimal(status, false)
-    )
     let workerNeedsYou = 0
     let workerFailed = 0
     let workerWorking = 0
+    const failedWorkers: MinimalSidebarFallbackFailedWorker[] = []
     if (!bot.paused) {
-      for (const status of mappedWorkerStatuses) {
-        if (status === 'needs_you') {
+      for (const entry of workerEntries) {
+        if (entry.minimalStatus === 'needs_you') {
           workerNeedsYou += 1
-        } else if (status === 'failed') {
+        } else if (entry.minimalStatus === 'failed') {
           workerFailed += 1
-        } else if (status === 'working') {
+          failedWorkers.push({
+            worktreeIdentity: entry.worktreeIdentity,
+            worktreeId: entry.worker.id,
+            lastActivityAt:
+              input.activityAtByWorktreeIdentity?.get(entry.worktreeIdentity) ??
+              (entry.worker.lastActivityAt || 0)
+          })
+        } else if (entry.minimalStatus === 'working') {
           workerWorking += 1
         }
       }
     }
     const rollupMinimalStatus: MinimalSidebarStatus = bot.paused
       ? 'idle'
-      : highestStatus([mapWorktreeStatusToMinimal(own, preview.unread), ...mappedWorkerStatuses])
+      : highestStatus([
+          mapWorktreeStatusToMinimal(own, preview.unread),
+          ...workerEntries.map((entry) => entry.minimalStatus)
+        ])
     map.set(botRefKey(bot), {
       ...preview,
       ownStatus: own,
@@ -94,7 +112,8 @@ export function buildHostScopedBotPreviewFacts(input: {
         needsYou: workerNeedsYou,
         failed: workerFailed,
         working: workerWorking
-      }
+      },
+      ...(failedWorkers.length > 0 ? { failedWorkers } : {})
     })
   })
   return map
@@ -172,6 +191,9 @@ export function buildBotSummaries(input: {
       fallbackStatus,
       homeStatus,
       ...(fact?.workerCounts && !paused ? { fallbackWorkerCounts: fact.workerCounts } : {}),
+      ...(fact?.failedWorkers && fact.failedWorkers.length > 0 && !paused
+        ? { fallbackFailedWorkers: fact.failedWorkers }
+        : {}),
       // Only treat Home unread as a completion signal when a turn actually completed (no fake green on inactive — A2).
       fallbackUnread: paused
         ? false

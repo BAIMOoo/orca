@@ -99,17 +99,6 @@ export function useMinimalSidebarBotData(input: {
 
   const statusByWorktreeIdentity = useHostScopedWorktreeActivityStatuses(botStatusRefs)
 
-  const previewByBotKey = useMemo(
-    () =>
-      buildHostScopedBotPreviewFacts({
-        pairs: botWorkers.pairs,
-        statusWorkersByHome: botWorkers.statusWorkersByHome,
-        statusByWorktreeIdentity,
-        repoIndex: input.repoIndex
-      }),
-    [botWorkers.pairs, botWorkers.statusWorkersByHome, statusByWorktreeIdentity, input.repoIndex]
-  )
-
   const activityAtByWorktreeIdentity = useMemo(
     () =>
       buildWorktreeActivityMap(
@@ -124,6 +113,24 @@ export function useMinimalSidebarBotData(input: {
       worktreeActivityStamps,
       folderActivityStamps,
       input.repoIndex
+    ]
+  )
+
+  const previewByBotKey = useMemo(
+    () =>
+      buildHostScopedBotPreviewFacts({
+        pairs: botWorkers.pairs,
+        statusWorkersByHome: botWorkers.statusWorkersByHome,
+        statusByWorktreeIdentity,
+        repoIndex: input.repoIndex,
+        activityAtByWorktreeIdentity
+      }),
+    [
+      botWorkers.pairs,
+      botWorkers.statusWorkersByHome,
+      statusByWorktreeIdentity,
+      input.repoIndex,
+      activityAtByWorktreeIdentity
     ]
   )
 

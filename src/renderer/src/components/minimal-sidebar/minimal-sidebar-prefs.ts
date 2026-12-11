@@ -184,15 +184,14 @@ export function settleMinimalSidebarRow(
   const stamped = Math.max(1, settledAt)
   updateMinimalSidebarPrefs((current) => {
     const nextProtected = new Set<string>()
+    for (const key of current.openSettledKeys) {
+      if (Object.hasOwn(current.settledRows, key)) {
+        nextProtected.add(key)
+      }
+    }
     if (protectedOpenKeys) {
       for (const key of protectedOpenKeys) {
         if (key === rowId || Object.hasOwn(current.settledRows, key)) {
-          nextProtected.add(key)
-        }
-      }
-    } else {
-      for (const key of current.openSettledKeys) {
-        if (Object.hasOwn(current.settledRows, key)) {
           nextProtected.add(key)
         }
       }
