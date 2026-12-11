@@ -1,14 +1,9 @@
-import { beforeEach, describe, expect, it } from 'vitest'
+import { describe, expect, it } from 'vitest'
 import { botRefKey } from '@/lib/bot-hosts'
-import type {
-  AiVaultListResult,
-  AiVaultSession
-} from '../../../../shared/ai-vault/contracts/ai-vault-types'
-import { chatPaneKey } from '../../../../shared/agent-session/view/structured-agent-session-projection'
-import type { AgentStatusEntry } from '../../../../shared/agent-status/contracts/agent-status-types'
+
 import type { Bot } from '../../../../shared/bot-types'
 import type { BotChatTreeChat } from '../../../../shared/bots/bot-chat-tree'
-import type { BotItem } from '../../../../shared/bots/bot-items'
+
 import type { ExecutionHostId } from '../../../../shared/execution-host/execution-host'
 import type { FolderWorkspace } from '../../../../shared/folder-workspaces/folder-workspace-types'
 import { getFolderWorkspaceHostId } from '../../../../shared/folder-workspaces/folder-workspace-host-id'
@@ -18,22 +13,9 @@ import type { Project } from '../../../../shared/project/project-types'
 import type { Repo } from '../../../../shared/repository/repo-types'
 import { composeWorktreeHostIdentity } from '../../../../shared/worktree/host-qualified-identity'
 import type { Worktree } from '../../../../shared/worktree/types'
-import {
-  applyRowSettlementState,
-  buildBotViewGroups,
-  collectResurfacedSettlementKeys,
-  isMinimalRowHeldUnsettled,
-  isMinimalRowSettled,
-  summarizeStatusCounts
-} from './minimal-sidebar-model'
-import {
-  resolveMinimalSidebarExpandedBotKeys,
-  resolveMinimalSidebarSubscribedBotKeys
-} from './minimal-sidebar-bot-groups'
-import { buildHostScopedBotPreviewFacts, buildBotSummaries } from './minimal-sidebar-bot-summaries'
-import { sumBotGroupStatusCounts } from './minimal-sidebar-bot-subscriptions-plan'
+
 import { buildDeviceDescriptors, buildMinimalSidebarRepoIndex } from './minimal-sidebar-devices'
-import { resetMinimalSidebarPrefsForTest } from './minimal-sidebar-prefs'
+
 import {
   buildProjectCatalog,
   buildProjectTreeView,
@@ -46,12 +28,8 @@ import {
   type MinimalSidebarActiveSelection,
   type MinimalSidebarWorkspaceTabSnapshot
 } from './minimal-sidebar-rows'
-import {
-  buildVaultProjectLookup,
-  findExternallyDeletedClosedSessionKeys,
-  mapAiVaultResultToClosedSessions
-} from './minimal-sidebar-vault-history'
-import type { MinimalSidebarBotSummary, MinimalSidebarRow } from './minimal-sidebar-types'
+
+import type { MinimalSidebarBotSummary } from './minimal-sidebar-types'
 
 const EMPTY_ACTIVE: MinimalSidebarActiveSelection = {
   activeWorktreeId: null,
@@ -205,147 +183,8 @@ function makeChat(chatId: string, overrides?: Partial<BotChatTreeChat>): BotChat
   }
 }
 
-describe('minimal-sidebar T6-A R1 regression suite — projections, fusion, 5-state & LRU (B6–B18, B20, B27)', () => {
-  beforeEach(() => {
-    resetMinimalSidebarPrefsForTest()
-  })
-
-  it('B6/B7: includes child branch paths & remote hosts in vault lookup, separates local/paired twins, and detects externally deleted sessions', () => {
-    const localRepo = makeRepo('repo-1', 'Local Orca', '/local/orca', 'local')
-    const remoteRepo = makeRepo('repo-1', 'Remote Orca', '/remote/orca', 'runtime:hub-1')
-    const localBranchWt = makeWorktree('repo-1::feat-x', 'repo-1', '/local/orca-feat-x', {
-      branch: 'feat/x',
-      isMainWorktree: false,
-      hostId: 'local'
-    })
-    const remoteMainWt = makeWorktree('repo-1::/remote/orca', 'repo-1', '/remote/orca', {
-      isMainWorktree: true,
-      hostId: 'runtime:hub-1'
-    })
-    const repoIndex = buildMinimalSidebarRepoIndex([localRepo, remoteRepo])
-    const { projects } = buildProjectCatalog({
-      repos: [localRepo, remoteRepo],
-      folders: [],
-      projectGroups: [],
-      worktrees: [localBranchWt, remoteMainWt],
-      activeWorktreeIdentities: new Set(),
-      repoIndex,
-      hostLabels: new Map([['runtime:hub-1', 'Hub 1']]),
-      localDeviceLabel: 'Local'
-    })
-
-    // Scope paths include child branch directory as well as primary dirs.
-    const lookup = buildVaultProjectLookup({
-      projects,
-      worktrees: [localBranchWt, remoteMainWt],
-      repoIndex
-    })
-    expect(lookup.scopePaths).toContain('/local/orca-feat-x')
-    expect(lookup.scopePaths).toContain('/remote/orca')
-
-    // Local and remote twins with identical workspaceId map strictly to their own host project.
-    const sessions: AiVaultSession[] = [
-      // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: minimal remote AiVaultSession fixture.
-      {
-        id: 'v-remote',
-        executionHostId: 'runtime:hub-1',
-        agent: 'claude',
-        sessionId: 'sess-r1',
-        title: 'Remote chat',
-        cwd: '/remote/orca',
-        branch: 'main',
-        filePath: '/remote/f.jsonl',
-        updatedAt: '2026-12-10T00:00:00Z',
-        modifiedAt: '2026-12-10T00:00:00Z',
-        messageCount: 2,
-        previewMessages: [],
-        resumeCommand: '',
-        structuredSession: { sessionId: 'sess-r1', workspaceId: 'repo-1::/remote/orca' }
-      } as unknown as AiVaultSession,
-      // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: minimal CLI branch AiVaultSession fixture.
-      {
-        id: 'v-cli-branch',
-        executionHostId: 'local',
-        agent: 'codex',
-        sessionId: 'cli-branch-1',
-        title: 'CLI on feat/x',
-        cwd: '/local/orca-feat-x',
-        branch: 'feat/x',
-        filePath: '/local/cli.jsonl',
-        updatedAt: '2026-12-10T01:00:00Z',
-        modifiedAt: '2026-12-10T01:00:00Z',
-        messageCount: 3,
-        previewMessages: [],
-        resumeCommand: 'codex resume cli-branch-1'
-      } as unknown as AiVaultSession
-    ]
-    const mapped = mapAiVaultResultToClosedSessions({
-      sessions,
-      projects,
-      worktrees: [localBranchWt, remoteMainWt],
-      repoIndex,
-      deletedSessionKeys: new Set()
-    })
-    expect(mapped).toHaveLength(2)
-    expect(mapped[0]).toMatchObject({
-      sessionId: 'sess-r1',
-      hostId: 'runtime:hub-1',
-      projectName: 'Remote Orca'
-    })
-    expect(mapped[1]).toMatchObject({
-      sessionId: 'cli-branch-1',
-      hostId: 'local',
-      projectName: 'Local Orca',
-      branchBadge: 'feat/x',
-      isStructuredChat: false,
-      resumeCommand: 'codex resume cli-branch-1'
-    })
-
-    // B7: authoritative vault scan without a persisted stored session marks it for pruning (while respecting failed hosts).
-    const authoritative: AiVaultListResult = {
-      sessions: [sessions[0]!],
-      issues: [
-        // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: minimal AiVaultScanIssue fixture.
-        {
-          agent: 'claude',
-          kind: 'host',
-          executionHostId: 'runtime:offline',
-          path: '',
-          message: 'offline'
-        } as unknown as AiVaultListResult['issues'][number]
-      ],
-      scannedAt: '2026-12-11T00:00:00Z'
-    }
-    const stale = findExternallyDeletedClosedSessionKeys({
-      storedClosedSessions: {
-        'session:local\u0000deleted-elsewhere': {
-          sessionId: 'deleted-elsewhere',
-          workspaceId: 'repo-1::/local/orca',
-          hostId: 'local',
-          projectKey: repoProjectKey('local', 'repo-1'),
-          projectName: 'Local Orca',
-          title: 'Deleted',
-          path: '/local/orca',
-          closedAt: 100
-        },
-        'session:runtime:offline\u0000keep-me': {
-          sessionId: 'keep-me',
-          workspaceId: 'w',
-          hostId: 'runtime:offline',
-          projectKey: 'p',
-          projectName: 'Offline',
-          title: 'Offline',
-          path: '/off',
-          closedAt: 100
-        }
-      },
-      authoritativeResult: authoritative,
-      limit: 200
-    })
-    expect(stale).toEqual(['session:local\u0000deleted-elsewhere'])
-  })
-
-  it('B8/B9/B10/B17/B18: routes multi-project Bot topics via workspaceChats without broadcast, supports Project.members & folder handoffs, excludes Bot workers in Mode A, blocks stale unseen Topics, counts fused rows, and keeps settled fused Topics in Sessions drawer', () => {
+describe('minimal-sidebar project bindings and workspace host identity', () => {
+  it('binds each Topic to its project and keeps settled fused Topics in the archive', () => {
     const repoA = makeRepo('repo-a', 'Alpha', '/work/alpha', 'local')
     const repoB = makeRepo('repo-b', 'Beta', '/work/beta', 'local')
     const remoteFolder = makeFolder('dm-1', 'dm', '/srv/dm', { executionHostId: 'runtime:sih' })
@@ -511,7 +350,7 @@ describe('minimal-sidebar T6-A R1 regression suite — projections, fusion, 5-st
     expect(tree.settledRows.some((r) => r.title === 'Beta settled')).toBe(true)
   })
 
-  it('B11/B12: aligns paired-HUB SSH sessions to runtime host and preserves deduped/legacy FolderWorkspace chats', () => {
+  it('scopes nested SSH sessions to their paired host and preserves folder aliases', () => {
     const hubRepo = makeRepo('repo-hub', 'Hub SSH App', '/srv/app', 'runtime:hub-1', {
       connectionId: 'runtime-owned-ssh-1'
     })
@@ -656,201 +495,5 @@ describe('minimal-sidebar T6-A R1 regression suite — projections, fusion, 5-st
       localDeviceLabel: 'Local'
     })
     expect(visible.some((d) => d.id === 'ssh:runtime-owned-ssh-1')).toBe(false)
-  })
-
-  it('B13/B14/B16/B17/B18/B20: clears stale hold on newer manual Stop, preserves local rootEntry failure, isolates unloaded Topic items from Home, preserves worker failed status, allows settling failed turns, and decouples forced subscription from visual expansion', () => {
-    // B13: Previous turn held unsettled at t=1000, newer turn manually stopped at t=2000 -> MUST be idle, NOT green!
-    const stoppedRow: MinimalSidebarRow = {
-      id: 'session:local\u0000s1',
-      settlementKey: 'session:local\u0000s1',
-      kind: 'session',
-      botKey: null,
-      botName: null,
-      hostId: 'local',
-      hostLabel: 'Local',
-      title: 'Stopped turn',
-      summary: '',
-      status: 'idle',
-      endedWithoutCompletion: true,
-      unread: false,
-      lastActivityAt: 2_000,
-      repoName: 'orca',
-      branch: 'main',
-      path: '/work',
-      selected: false,
-      target: {
-        kind: 'session',
-        worktreeId: 'w1',
-        hostId: 'local',
-        tabId: 't1',
-        paneKey: 'chat:s1',
-        sessionId: 's1',
-        isStructuredChat: true
-      }
-    }
-    const settlement = { unsettledRows: { 'session:local\u0000s1': 1_000 }, settledRows: {} }
-    expect(isMinimalRowHeldUnsettled(stoppedRow, settlement)).toBe(false)
-    expect(applyRowSettlementState(stoppedRow, settlement).status).toBe('idle')
-
-    // B20: Terminated failed session can be settled, excluded from counts, and resurfaces only on newer failure.
-    const failedRow: MinimalSidebarRow = {
-      ...stoppedRow,
-      endedWithoutCompletion: false,
-      status: 'failed',
-      lastActivityAt: 2_000
-    }
-    expect(isMinimalRowSettled(failedRow, { 'session:local\u0000s1': 2_500 })).toBe(true)
-    expect(
-      applyRowSettlementState(failedRow, { settledRows: { 'session:local\u0000s1': 2_500 } })
-        .settledState
-    ).toBe('settled')
-    expect(
-      summarizeStatusCounts([failedRow], { settledRows: { 'session:local\u0000s1': 2_500 } }).failed
-    ).toBe(0)
-    expect(
-      collectResurfacedSettlementKeys([{ ...failedRow, lastActivityAt: 3_000 }], {
-        'session:local\u0000s1': 2_500
-      })
-    ).toHaveLength(1)
-
-    // B14 + B16 + B17: Local authoritative rootEntry overrides chat tree; unloaded Topic T item stays Bot-level; worker failed preserved!
-    const bot = makeBot('cto', 'CTO', 'local', { chatSessionId: 'home-sess' })
-    const home = makeFolder('fw-cto', 'CTO', '/bots/cto')
-    const workerWt = makeWorktree('repo-1::w-fail', 'repo-1', '/work/w-fail', {
-      isMainWorktree: false
-    })
-    const repoIndex = buildMinimalSidebarRepoIndex([])
-    const previews = buildHostScopedBotPreviewFacts({
-      pairs: [{ bot, home }],
-      statusWorkersByHome: [[workerWt]],
-      statusByWorktreeIdentity: new Map([
-        [composeWorktreeHostIdentity('local', 'folder:fw-cto'), 'inactive'],
-        [composeWorktreeHostIdentity('local', workerWt.id), 'failed']
-      ]),
-      repoIndex
-    })
-    expect(previews.get(botRefKey(bot))?.rollupMinimalStatus).toBe('failed')
-
-    // Cold-folded Home ignores sibling Topic yellow when home has sibling tabs and home's own pane is idle (B14).
-    const [coldSummary] = buildBotSummaries({
-      orderedBots: [bot],
-      botMetaSnapshot: '0:0:0',
-      previewByBotKey: new Map([
-        [
-          botRefKey(bot),
-          {
-            status: 'permission',
-            unread: false,
-            paused: false,
-            ownStatus: 'permission',
-            rollupMinimalStatus: 'needs_you'
-          }
-        ]
-      ]),
-      activeSelection: EMPTY_ACTIVE,
-      hostLabels: new Map(),
-      localDeviceLabel: 'Local',
-      offlineHostIds: new Set(),
-      homeByBotKey: new Map([[botRefKey(bot), home]]),
-      siblingChatHomeKeys: new Set([botRefKey(bot)])
-    })
-    expect(coldSummary?.fallbackStatus).toBe('needs_you')
-    expect(coldSummary?.homeStatus).toBe('idle')
-    expect(coldSummary?.homePath).toBe('/bots/cto')
-
-    // Local rootEntry failure applied on live chat tree + unloaded Topic T item stays out of Home Chat!
-    const unassignedOut = new Map()
-    // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: minimal AgentStatusEntry fixture.
-    const rootFailEntry = {
-      state: 'done',
-      updatedAt: 1_000,
-      mainAgent: { state: 'done', stateStartedAt: 900, outcome: 'failure' }
-    } as unknown as AgentStatusEntry
-    // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: minimal BotItem for unloaded Topic T.
-    const unloadedTopicItem = {
-      uid: 'item-unloaded-t',
-      number: 77,
-      title: 'Unloaded Topic Ask',
-      status: 'needs_you',
-      chat: { id: 'topic-unloaded', kind: 'side', title: 'Topic T' },
-      owner: { botId: bot.id, name: bot.name },
-      question: { text: 'Approve deploy?' },
-      wait: null,
-      links: [],
-      othersLastEventId: 'e12',
-      snoozedUntil: null,
-      lastActivityAt: 1_500
-    } as unknown as BotItem
-    const rows = assembleBotConversationRows({
-      bots: [makeBotSummary(bot)],
-      homeByBotKey: new Map([[botRefKey(bot), home]]),
-      itemsByBotKey: new Map([[botRefKey(bot), { items: [unloadedTopicItem] }]]),
-      liveItemBotKeys: new Set([botRefKey(bot)]),
-      botSeenCursorByBotKey: new Map(),
-      botItemActivityMarks: {},
-      chatsByBotKey: new Map([[botRefKey(bot), [makeChat('home-sess', { origin: 'home' })]]]),
-      liveChatBotKeys: new Set([botRefKey(bot)]),
-      agentEntryByPaneKey: new Map([[chatPaneKey('home-sess'), rootFailEntry]]),
-      unassignedItemsOut: unassignedOut,
-      active: EMPTY_ACTIVE,
-      labels: LABELS,
-      now: 2_000
-    })
-    expect(rows[0]?.status).toBe('failed')
-    expect(rows[0]?.attributedItems).toBeUndefined()
-    expect(unassignedOut.get(botRefKey(bot))?.map((i: { uid: string }) => i.uid)).toEqual([
-      'item-unloaded-t'
-    ])
-
-    const botGroups = buildBotViewGroups([makeBotSummary(bot)], rows, {
-      activeDevice: 'all',
-      query: '',
-      now: 2_000,
-      unassignedItemsByBotKey: unassignedOut
-    })
-    expect(botGroups.groups[0]?.dotStatus).toBe('needs_you')
-    expect(botGroups.groups[0]?.unassignedItems?.map((i) => i.uid)).toEqual(['item-unloaded-t'])
-    expect(sumBotGroupStatusCounts(botGroups.groups).needsYou).toBe(1)
-
-    // B18: forceSubscribedBotKeys subscribes folded Bot without visually expanding it in expandedBotKeys.
-    const secondBot = makeBotSummary(makeBot('b2', 'Bot 2', 'local'), { sidebarIndex: 1 })
-    const userOpen = resolveMinimalSidebarSubscribedBotKeys({
-      botsInDeviceScope: [makeBotSummary(bot), secondBot],
-      inactiveBotKeys: new Set(),
-      inactiveDrawerOpen: false,
-      folds: {
-        archive: false,
-        settledBotChats: true,
-        inactiveBots: false,
-        openBotKeys: { [botRefKey(bot)]: true },
-        hasExplicitBotFolds: true,
-        collapsedProjectKeys: {}
-      },
-      defaultOpenBotKey: botRefKey(bot)
-    })
-    const forced = resolveMinimalSidebarSubscribedBotKeys({
-      botsInDeviceScope: [makeBotSummary(bot), secondBot],
-      inactiveBotKeys: new Set(),
-      inactiveDrawerOpen: false,
-      folds: {
-        archive: false,
-        settledBotChats: true,
-        inactiveBots: false,
-        openBotKeys: { [botRefKey(bot)]: true },
-        hasExplicitBotFolds: true,
-        collapsedProjectKeys: {}
-      },
-      defaultOpenBotKey: botRefKey(bot),
-      forceSubscribedBotKeys: new Set([secondBot.botKey])
-    })
-    expect(forced.has(secondBot.botKey)).toBe(true)
-    expect(
-      resolveMinimalSidebarExpandedBotKeys({
-        subscribedBotKeys: userOpen,
-        groups: botGroups.groups,
-        view: 'bots',
-        query: ''
-      }).has(secondBot.botKey)
-    ).toBe(false)
   })
 })

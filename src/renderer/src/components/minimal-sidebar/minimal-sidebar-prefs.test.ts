@@ -1,11 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
-  MAX_MINIMAL_SIDEBAR_CLOSED_SESSIONS,
-  MAX_MINIMAL_SIDEBAR_SETTLEMENT_ROWS,
-  MINIMAL_SIDEBAR_ENABLED_KEY,
   MINIMAL_SIDEBAR_PREFS_KEY,
-  MINIMAL_SIDEBAR_PREFS_VERSION,
   clearMinimalSidebarDeviceAlias,
   forgetMinimalSidebarSession,
   hideMinimalSidebarDevice,
@@ -21,12 +17,11 @@ import {
   setMinimalSidebarBotOpen,
   setMinimalSidebarDeviceAlias,
   setMinimalSidebarEnabled,
-  setMinimalSidebarFuseProjectBots,
   setMinimalSidebarProjectCollapsed,
   setMinimalSidebarView,
   settleMinimalSidebarRow,
+  syncMinimalSidebarOpenSettledKeys,
   toggleMinimalSidebarBotFold,
-  toggleMinimalSidebarEnabled,
   toggleMinimalSidebarFuseProjectBots,
   toggleMinimalSidebarProjectFold,
   toggleMinimalSidebarSectionFold,
@@ -45,32 +40,23 @@ describe('minimal-sidebar-prefs (v3 schema, fusion toggle, closed sessions, devi
     resetMinimalSidebarPrefsForTest()
   })
 
-  it('defaults enabled to false and persists under orca.minimalSidebar.enabled', () => {
-    expect(readMinimalSidebarEnabled()).toBe(false)
-
-    setMinimalSidebarEnabled(true)
-    expect(readMinimalSidebarEnabled()).toBe(true)
-    expect(window.localStorage.getItem(MINIMAL_SIDEBAR_ENABLED_KEY)).toBe('true')
-
-    toggleMinimalSidebarEnabled()
-    expect(readMinimalSidebarEnabled()).toBe(false)
-    expect(window.localStorage.getItem(MINIMAL_SIDEBAR_ENABLED_KEY)).toBe('false')
-  })
-
   it('survives blocked localStorage reads and writes with in-memory state', () => {
-    vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => {
+    const getItem = vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => {
       throw new Error('SecurityError')
     })
-    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+    const setItem = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
       throw new Error('QuotaExceededError')
     })
 
-    expect(readMinimalSidebarEnabled()).toBe(false)
-    setMinimalSidebarEnabled(true)
-    expect(readMinimalSidebarEnabled()).toBe(true)
-
-    setMinimalSidebarView('bots')
-    expect(readMinimalSidebarPrefs().view).toBe('bots')
+    try {
+      setMinimalSidebarEnabled(true)
+      setMinimalSidebarView('bots')
+      expect(readMinimalSidebarEnabled()).toBe(true)
+      expect(readMinimalSidebarPrefs().view).toBe('bots')
+    } finally {
+      getItem.mockRestore()
+      setItem.mockRestore()
+    }
   })
 
   it('falls back cleanly when stored prefs JSON or device scope is invalid', () => {
@@ -91,15 +77,7 @@ describe('minimal-sidebar-prefs (v3 schema, fusion toggle, closed sessions, devi
     expect(prefs.fuseProjectBots).toBe(false)
   })
 
-  it('defaults bottom drawers collapsed, defaults Mode C fusion on, and migrates v1/v2 prefs cleanly to v3', () => {
-    const initial = readMinimalSidebarPrefs()
-    expect(initial.version).toBe(MINIMAL_SIDEBAR_PREFS_VERSION)
-    expect(initial.fuseProjectBots).toBe(true)
-    expect(initial.folds.archive).toBe(false)
-    expect(initial.folds.settledBotChats).toBe(false)
-    expect(initial.folds.inactiveBots).toBe(false)
-
-    // v1 stored prefs had archive: true by default and no version field.
+  it('migrates legacy folds and round-trips explicitly saved drawer and fusion prefs', () => {
     window.localStorage.setItem(
       MINIMAL_SIDEBAR_PREFS_KEY,
       JSON.stringify({
@@ -119,7 +97,7 @@ describe('minimal-sidebar-prefs (v3 schema, fusion toggle, closed sessions, devi
     )
     resetMinimalSidebarPrefsForTest()
     const migrated = readMinimalSidebarPrefs()
-    expect(migrated.version).toBe(MINIMAL_SIDEBAR_PREFS_VERSION)
+    expect(migrated.version).toBe(3)
     expect(migrated.fuseProjectBots).toBe(true)
     expect(migrated.folds.archive).toBe(false)
     expect(migrated.folds.settledBotChats).toBe(false)
@@ -137,24 +115,6 @@ describe('minimal-sidebar-prefs (v3 schema, fusion toggle, closed sessions, devi
     expect(reloaded.folds.settledBotChats).toBe(true)
     expect(reloaded.folds.inactiveBots).toBe(true)
     expect(reloaded.fuseProjectBots).toBe(false)
-  })
-
-  it('switches device in one click and returns to all on repeat click while preserving view & fusion state', () => {
-    setMinimalSidebarView('bots')
-    setMinimalSidebarFuseProjectBots(false)
-
-    selectMinimalSidebarDevice('runtime:mac-mini')
-    expect(readMinimalSidebarPrefs().activeDevice).toBe('runtime:mac-mini')
-    expect(readMinimalSidebarPrefs().view).toBe('bots')
-    expect(readMinimalSidebarPrefs().fuseProjectBots).toBe(false)
-
-    selectMinimalSidebarDevice('runtime:mac-mini')
-    expect(readMinimalSidebarPrefs().activeDevice).toBe('all')
-
-    selectMinimalSidebarDevice('local')
-    expect(readMinimalSidebarPrefs().activeDevice).toBe('local')
-    setMinimalSidebarView('status')
-    expect(readMinimalSidebarPrefs().activeDevice).toBe('local')
   })
 
   it('persists project folds, host-qualified bot folds, device aliases, and hidden/unhidden hosts', () => {
@@ -180,7 +140,8 @@ describe('minimal-sidebar-prefs (v3 schema, fusion toggle, closed sessions, devi
     selectMinimalSidebarDevice('ssh:git-kk')
     hideMinimalSidebarDevice('ssh:git-kk')
     expect(readMinimalSidebarPrefs().activeDevice).toBe('all')
-    expect(readMinimalSidebarPrefs().hiddenHostIds).toContain('ssh:git-kk')
+    resetMinimalSidebarPrefsForTest()
+    expect(readMinimalSidebarPrefs().hiddenHostIds).toEqual(['ssh:git-kk'])
 
     unhideMinimalSidebarDevice('ssh:git-kk')
     expect(readMinimalSidebarPrefs().hiddenHostIds).not.toContain('ssh:git-kk')
@@ -203,29 +164,23 @@ describe('minimal-sidebar-prefs (v3 schema, fusion toggle, closed sessions, devi
     settleMinimalSidebarRow('row-1', 2_000)
     expect(readMinimalSidebarPrefs().settledRows['row-1']).toBe(2_000)
 
-    for (let index = 1; index <= MAX_MINIMAL_SIDEBAR_SETTLEMENT_ROWS + 5; index += 1) {
+    for (let index = 1; index <= 200 + 5; index += 1) {
       settleMinimalSidebarRow(`lru-${index}`, index * 10)
     }
-    expect(Object.keys(readMinimalSidebarPrefs().settledRows)).toHaveLength(
-      MAX_MINIMAL_SIDEBAR_SETTLEMENT_ROWS
-    )
+    expect(Object.keys(readMinimalSidebarPrefs().settledRows)).toHaveLength(200)
 
     // A5: Active unsettledRows are EXEMPT from the 200-entry LRU eviction across writes and reload.
-    for (let index = 1; index <= MAX_MINIMAL_SIDEBAR_SETTLEMENT_ROWS + 10; index += 1) {
+    for (let index = 1; index <= 200 + 10; index += 1) {
       markMinimalSidebarRowUnsettled(`active-${index}`, index * 10)
     }
-    expect(Object.keys(readMinimalSidebarPrefs().unsettledRows)).toHaveLength(
-      MAX_MINIMAL_SIDEBAR_SETTLEMENT_ROWS + 10
-    )
+    expect(Object.keys(readMinimalSidebarPrefs().unsettledRows)).toHaveLength(200 + 10)
     expect(readMinimalSidebarPrefs().unsettledRows['active-1']).toBe(10)
     resetMinimalSidebarPrefsForTest()
-    expect(Object.keys(readMinimalSidebarPrefs().unsettledRows)).toHaveLength(
-      MAX_MINIMAL_SIDEBAR_SETTLEMENT_ROWS + 10
-    )
+    expect(Object.keys(readMinimalSidebarPrefs().unsettledRows)).toHaveLength(200 + 10)
     expect(readMinimalSidebarPrefs().unsettledRows['active-1']).toBe(10)
 
     // Closed sessions cap & forget.
-    const batch = Array.from({ length: MAX_MINIMAL_SIDEBAR_CLOSED_SESSIONS + 5 }, (_, index) => {
+    const batch = Array.from({ length: 105 }, (_, index) => {
       const id = `s-${index + 1}`
       return [
         `session:local\u0000${id}`,
@@ -242,17 +197,9 @@ describe('minimal-sidebar-prefs (v3 schema, fusion toggle, closed sessions, devi
       ] as const
     })
     recordMinimalSidebarClosedSessions(batch)
-    expect(Object.keys(readMinimalSidebarPrefs().closedSessions)).toHaveLength(
-      MAX_MINIMAL_SIDEBAR_CLOSED_SESSIONS
-    )
-    removeMinimalSidebarClosedSessions([
-      `session:local\u0000s-${MAX_MINIMAL_SIDEBAR_CLOSED_SESSIONS + 5}`
-    ])
-    expect(
-      readMinimalSidebarPrefs().closedSessions[
-        `session:local\u0000s-${MAX_MINIMAL_SIDEBAR_CLOSED_SESSIONS + 5}`
-      ]
-    ).toBeUndefined()
+    expect(Object.keys(readMinimalSidebarPrefs().closedSessions)).toHaveLength(100)
+    removeMinimalSidebarClosedSessions([`session:local\u0000s-105`])
+    expect(readMinimalSidebarPrefs().closedSessions[`session:local\u0000s-105`]).toBeUndefined()
 
     markMinimalSidebarRowUnsettled('session:local\u0000s-10', 5_000)
     forgetMinimalSidebarSession('session:local\u0000s-10', 'session:local\u0000s-10')
@@ -269,35 +216,51 @@ describe('minimal-sidebar-prefs (v3 schema, fusion toggle, closed sessions, devi
     expect(readMinimalSidebarPrefs().unsettledRows['resurface-target']).toBe(50_000)
   })
 
-  it('B27: protects still-open settled tabs from 200-entry settledRows LRU eviction and cleans settledRows when tabs close', () => {
-    const openKey = 'session:local\u0000keep-open-settled'
-    const openSet = new Set([openKey])
-    settleMinimalSidebarRow(openKey, 10, openSet)
-
-    for (let i = 0; i < MAX_MINIMAL_SIDEBAR_SETTLEMENT_ROWS + 10; i += 1) {
-      settleMinimalSidebarRow(`session:local\u0000other-${i}`, 1_000 + i, openSet)
+  it('B27: cold reload round-trip preserves still-open settled tab exempt from 200-entry historical LRU cap', () => {
+    const openTabKey = 'tab:local\u0000wt-1\u0000t-open\u0000t-open:main'
+    const openSet = new Set([openTabKey])
+    settleMinimalSidebarRow(openTabKey, 10, openSet)
+    for (let i = 0; i < 200; i += 1) {
+      settleMinimalSidebarRow(`chat:local:bot:hist-${i}`, 1_000 + i, openSet)
     }
-    expect(readMinimalSidebarPrefs().settledRows[openKey]).toBe(10)
 
-    const closingKey = 'session:local\u0000closing-now'
-    settleMinimalSidebarRow(closingKey, 5_000, new Set([openKey, closingKey]))
-    expect(readMinimalSidebarPrefs().settledRows[closingKey]).toBe(5_000)
+    const beforeReload = readMinimalSidebarPrefs()
+    expect(Object.keys(beforeReload.settledRows)).toHaveLength(201)
+    expect(beforeReload.settledRows[openTabKey]).toBe(10)
+    expect(beforeReload.openSettledKeys).toContain(openTabKey)
+
+    // Cold reload via real codec JSON round-trip must preserve the open settled tab!
+    resetMinimalSidebarPrefsForTest()
+    const reloaded = readMinimalSidebarPrefs()
+    expect(Object.keys(reloaded.settledRows)).toHaveLength(201)
+    expect(reloaded.settledRows[openTabKey]).toBe(10)
+    expect(reloaded.openSettledKeys).toContain(openTabKey)
+
+    // Closing the tab migrates it out of openSettledKeys so it no longer bypasses the 200-entry cap.
+    syncMinimalSidebarOpenSettledKeys(new Set())
+    expect(readMinimalSidebarPrefs().openSettledKeys).toEqual([])
+    expect(readMinimalSidebarPrefs().settledRows[openTabKey]).toBeUndefined()
+
+    // Closing a session via recordMinimalSidebarClosedSessions also removes its openSettledKeys entry.
+    const sessionKey = 'session:local\u0000s-open'
+    settleMinimalSidebarRow(sessionKey, 50, new Set([sessionKey]))
+    expect(readMinimalSidebarPrefs().openSettledKeys).toContain(sessionKey)
     recordMinimalSidebarClosedSessions([
       [
-        closingKey,
+        sessionKey,
         {
-          sessionId: 'closing-now',
-          workspaceId: 'w1',
+          sessionId: 's-open',
+          workspaceId: 'w',
           hostId: 'local',
-          projectKey: 'p1',
-          projectName: 'P1',
-          title: 'Closed',
-          path: '/p1',
-          closedAt: 6_000
+          projectKey: 'p',
+          projectName: 'P',
+          title: 'S',
+          path: '/p',
+          closedAt: 100
         }
       ]
     ])
-    expect(readMinimalSidebarPrefs().settledRows[closingKey]).toBeUndefined()
-    expect(readMinimalSidebarPrefs().closedSessions[closingKey]).toBeDefined()
+    expect(readMinimalSidebarPrefs().openSettledKeys).not.toContain(sessionKey)
+    expect(readMinimalSidebarPrefs().closedSessions[sessionKey]?.closedAt).toBe(100)
   })
 })

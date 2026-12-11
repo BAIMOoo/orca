@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import type { DashboardAgentRow } from '@/components/dashboard/rows/dashboard-agent-row'
 import { botRefKey } from '@/lib/bot-hosts'
 import type { Bot } from '../../../../shared/bot-types'
 import type { BotChatTreeChat } from '../../../../shared/bots/bot-chat-tree'
@@ -9,24 +10,24 @@ import {
   buildBotViewGroups,
   collectResurfacedSettlementKeys,
   compareMinimalStatus,
-  formatCompactRelativeTime,
   highestStatus,
   highestStatusFromCounts,
+  isLocalRootEntryCurrentForBotChat,
   isMinimalBotItemUnread,
+  isMinimalRowHeldUnsettled,
   isMinimalRowSettled,
   mapAgentEntryToMinimalStatus,
   mapBotChatToMinimalStatus,
   mapBotItemToMinimalStatus,
   mapWorktreeStatusToMinimal,
-  matchesMinimalSidebarQuery,
   minimalSidebarRowSettlementKey,
   resolveDefaultOpenBotKey,
-  splitHighlightSegments,
   statusPriority,
   summarizeStatusCounts,
   urgentToneFromCounts
 } from './minimal-sidebar-model'
 import { buildDevicePills } from './minimal-sidebar-devices'
+import { pickPendingAgentPane } from './minimal-sidebar-row-classification'
 import type {
   MinimalSidebarBotSummary,
   MinimalSidebarDeviceDescriptor,
@@ -520,44 +521,128 @@ describe('minimal-sidebar-model (Invariant 3 unified 5-state + Invariant 2 settl
     expect(isMinimalRowSettled(loadedHomeRow, { [`bot-home:${botKey}`]: 9_999 })).toBe(false)
   })
 
-  it('matches multi-token queries across branchBadge, projectName, and attributedItems, and formats relative ages', () => {
-    // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: minimal BotItem fixture for search test.
-    const item = { uid: 'u1', number: 234, status: 'needs_you' } as unknown as BotItem
-    const row = makeRow({
-      id: 'chat-1',
-      kind: 'chat',
-      title: 'Release coordination',
-      projectName: 'orca',
-      branchBadge: 'v0-1',
-      botName: 'Y3-MCP Bot',
-      attributedItems: [
-        {
-          uid: 'u1',
-          number: 234,
-          title: 'Anti-focus taskbar flash policy',
-          itemStatus: 'needs_you',
-          status: 'needs_you',
-          summary: '',
-          unread: true,
-          lastActivityAt: 1_000,
-          item
-        }
-      ]
-    })
+  it('B14: stale local failed rootEntry never overrides newer Bot tree replying or newer turnDone.at', () => {
+    const staleFailedEntry = {
+      state: 'done' as const,
+      stateStartedAt: 1_000,
+      updatedAt: 3_000,
+      mainAgent: { state: 'done' as const, stateStartedAt: 1_000, outcome: 'failure' as const }
+    }
+    const replyingChat: BotChatTreeChat = {
+      chatId: 't-1',
+      title: 'Topic',
+      origin: 'side',
+      live: 'replying',
+      lastActiveAt: 2_000,
+      unread: false,
+      closed: false,
+      running: [],
+      runningTotal: 0,
+      finished: [],
+      finishedTotal: 0,
+      failedTotal: 0
+    }
+    expect(isLocalRootEntryCurrentForBotChat(replyingChat, staleFailedEntry)).toBe(false)
+    expect(mapBotChatToMinimalStatus(replyingChat, staleFailedEntry, 3_500)).toBe('working')
 
-    expect(matchesMinimalSidebarQuery(row, '#234 y3-mcp anti-focus')).toBe(true)
-    expect(matchesMinimalSidebarQuery(row, 'orca v0-1')).toBe(true)
-    expect(matchesMinimalSidebarQuery(row, 'nonexistent')).toBe(false)
+    const newerDoneChat: BotChatTreeChat = {
+      ...replyingChat,
+      live: 'idle',
+      unread: true,
+      turnDone: { paneKey: 'chat:t-1', at: 2_000 }
+    }
+    expect(isLocalRootEntryCurrentForBotChat(newerDoneChat, staleFailedEntry)).toBe(false)
+    expect(mapBotChatToMinimalStatus(newerDoneChat, staleFailedEntry, 3_500)).toBe('done_unread')
 
-    expect(splitHighlightSegments('Anti-Focus Policy', 'focus')).toEqual([
-      { text: 'Anti-', match: false, start: 0 },
-      { text: 'Focus', match: true, start: 5 },
-      { text: ' Policy', match: false, start: 10 }
-    ])
+    const currentFailedEntry = {
+      state: 'done' as const,
+      stateStartedAt: 2_500,
+      updatedAt: 2_500,
+      mainAgent: { state: 'done' as const, stateStartedAt: 2_500, outcome: 'failure' as const }
+    }
+    expect(isLocalRootEntryCurrentForBotChat(newerDoneChat, currentFailedEntry)).toBe(true)
+    expect(mapBotChatToMinimalStatus(newerDoneChat, currentFailedEntry, 3_500)).toBe('failed')
+  })
 
-    const now = 1_000_000_000
-    expect(formatCompactRelativeTime(now - 5 * 60_000, now)).toBe('5m')
-    expect(formatCompactRelativeTime(now - 120 * 60_000, now)).toBe('2h')
-    expect(formatCompactRelativeTime(now - 3 * 24 * 60 * 60_000, now)).toBe('3d')
+  it('clears a held turn on a newer manual stop and resurfaces a settled failure on a new failure', () => {
+    const stoppedRow: MinimalSidebarRow = {
+      id: 'session:local\u0000s1',
+      settlementKey: 'session:local\u0000s1',
+      kind: 'session',
+      botKey: null,
+      botName: null,
+      hostId: 'local',
+      hostLabel: 'Local',
+      title: 'Stopped turn',
+      summary: '',
+      status: 'idle',
+      endedWithoutCompletion: true,
+      unread: false,
+      lastActivityAt: 2_000,
+      repoName: 'orca',
+      branch: 'main',
+      path: '/work',
+      selected: false,
+      target: {
+        kind: 'session',
+        worktreeId: 'w1',
+        hostId: 'local',
+        tabId: 't1',
+        paneKey: 'chat:s1',
+        sessionId: 's1',
+        isStructuredChat: true
+      }
+    }
+    const settlement = { unsettledRows: { 'session:local\u0000s1': 1_000 }, settledRows: {} }
+    expect(isMinimalRowHeldUnsettled(stoppedRow, settlement)).toBe(false)
+    expect(applyRowSettlementState(stoppedRow, settlement).status).toBe('idle')
+
+    // B20: Terminated failed session can be settled, excluded from counts, and resurfaces only on newer failure.
+    const failedRow: MinimalSidebarRow = {
+      ...stoppedRow,
+      endedWithoutCompletion: false,
+      status: 'failed',
+      lastActivityAt: 2_000
+    }
+    expect(isMinimalRowSettled(failedRow, { 'session:local\u0000s1': 2_500 })).toBe(true)
+    expect(
+      applyRowSettlementState(failedRow, { settledRows: { 'session:local\u0000s1': 2_500 } })
+        .settledState
+    ).toBe('settled')
+    expect(
+      summarizeStatusCounts([failedRow], { settledRows: { 'session:local\u0000s1': 2_500 } }).failed
+    ).toBe(0)
+    expect(
+      collectResurfacedSettlementKeys([{ ...failedRow, lastActivityAt: 3_000 }], {
+        'session:local\u0000s1': 2_500
+      })
+    ).toHaveLength(1)
+  })
+  it('ignores interrupted panes in pickPendingAgentPane and prioritizes blocked > failed (Invariant 3)', () => {
+    // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: minimal DashboardAgentRow fixtures for priority selection.
+    const rows = [
+      {
+        paneKey: 'tab-1:leaf-stop',
+        tab: { id: 'tab-1' },
+        state: 'done',
+        entry: { state: 'done', interrupted: true }
+      },
+      {
+        paneKey: 'tab-2:leaf-failed',
+        tab: { id: 'tab-2' },
+        state: 'done',
+        entry: { state: 'done', mainAgent: { state: 'done', outcome: 'failure' } }
+      },
+      {
+        paneKey: 'subagent:child',
+        activationPaneKey: 'tab-3:leaf-perm',
+        tab: { id: 'tab-3' },
+        state: 'blocked',
+        entry: { state: 'blocked' }
+      }
+    ] as unknown as DashboardAgentRow[]
+
+    expect(pickPendingAgentPane([rows[0]!])).toBeUndefined()
+    expect(pickPendingAgentPane(rows)).toEqual({ tabId: 'tab-3', paneKey: 'tab-3:leaf-perm' })
   })
 })

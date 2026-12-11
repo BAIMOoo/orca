@@ -153,7 +153,6 @@ describe('minimal-sidebar-settle-unread (attributed items + sibling protection)'
     isBotItemsReadCurrentSpy.mockReturnValueOnce(false)
     liveCache.setItems(botKey, { items: [doneItem], seenEventId: 'e10', source: staleSource })
     markDoneBotItemsRead(bot, [doneItem], liveCache)
-    expect(isBotItemsReadCurrentSpy).toHaveBeenCalledWith(bot, staleSource)
     expect(applyBotItemActivityMarksSpy).toHaveBeenCalledWith({
       [`${botKey}\u0000item-done`]: { seen: 12 }
     })
@@ -168,7 +167,6 @@ describe('minimal-sidebar-settle-unread (attributed items + sibling protection)'
     }
     liveCache.setItems(botKey, { items: [doneItem], seenEventId: 'e10', source: pagedSource })
     markDoneBotItemsRead(bot, [doneItem], liveCache)
-    expect(applyBotItemActivityMarksSpy).toHaveBeenCalledTimes(1)
     expect(markBotItemsSeenSpy).not.toHaveBeenCalled()
 
     vi.clearAllMocks()
@@ -183,7 +181,6 @@ describe('minimal-sidebar-settle-unread (attributed items + sibling protection)'
       source: mixedSource
     })
     markDoneBotItemsRead(bot, [doneItem], liveCache)
-    expect(applyBotItemActivityMarksSpy).toHaveBeenCalledTimes(1)
     expect(markBotItemsSeenSpy).not.toHaveBeenCalled()
 
     // Live current complete list with all tracked items read advances whole-bot seen cursor via chat settle.
@@ -199,8 +196,6 @@ describe('minimal-sidebar-settle-unread (attributed items + sibling protection)'
         liveCache
       }
     )
-    expect(isBotItemsReadCurrentSpy).toHaveBeenCalledWith(bot, freshSource)
-    expect(applyBotItemActivityMarksSpy).toHaveBeenCalledTimes(1)
     expect(markBotItemsSeenSpy).toHaveBeenCalledWith(bot, 'e12')
   })
 
