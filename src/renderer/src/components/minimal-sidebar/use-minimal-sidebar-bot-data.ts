@@ -1,4 +1,4 @@
-import { useMemo } from 'react'
+import { useMemo, useSyncExternalStore } from 'react'
 import { useAppStore } from '@/store/index'
 import { useHostScopedWorktreeActivityStatuses } from '@/components/sidebar/workspace-card/activity/use-worktree-activity-statuses'
 import { botRefKey } from '@/lib/bot-hosts'
@@ -15,7 +15,8 @@ import type { Worktree } from '../../../../shared/worktree/types'
 import {
   buildBotSummaries,
   buildHostScopedBotPreviewFacts,
-  buildWorktreeActivityMap
+  buildWorktreeActivityMap,
+  createBotWorktreeFailedAtSelector
 } from './minimal-sidebar-bot-summaries'
 import { resolveWorktreeHostId, type MinimalSidebarRepoIndex } from './minimal-sidebar-devices'
 import {
@@ -37,6 +38,10 @@ import type {
   MinimalSidebarBotSummary,
   MinimalSidebarRow
 } from './minimal-sidebar-types'
+
+const noopUnsubscribe = (): (() => void) => () => {}
+const getAppStoreState = () => useAppStore.getState()
+const subscribeAppStore = (listener: () => void) => useAppStore.subscribe(listener)
 
 export function useMinimalSidebarBotData(input: {
   readonly orderedBots: readonly Bot[]
@@ -98,6 +103,15 @@ export function useMinimalSidebarBotData(input: {
   }, [botWorkers.pairs, botWorkers.statusWorkersByHome, input.repoIndex])
 
   const statusByWorktreeIdentity = useHostScopedWorktreeActivityStatuses(botStatusRefs)
+  const getFailedAt = useMemo(() => {
+    const select = createBotWorktreeFailedAtSelector(botStatusRefs)
+    return () => select(getAppStoreState())
+  }, [botStatusRefs])
+  const failedAtByWorktreeIdentity = useSyncExternalStore(
+    botStatusRefs.length > 0 ? subscribeAppStore : noopUnsubscribe,
+    getFailedAt,
+    getFailedAt
+  )
 
   const activityAtByWorktreeIdentity = useMemo(
     () =>
@@ -123,14 +137,16 @@ export function useMinimalSidebarBotData(input: {
         statusWorkersByHome: botWorkers.statusWorkersByHome,
         statusByWorktreeIdentity,
         repoIndex: input.repoIndex,
-        activityAtByWorktreeIdentity
+        activityAtByWorktreeIdentity,
+        failedAtByWorktreeIdentity
       }),
     [
       botWorkers.pairs,
       botWorkers.statusWorkersByHome,
       statusByWorktreeIdentity,
       input.repoIndex,
-      activityAtByWorktreeIdentity
+      activityAtByWorktreeIdentity,
+      failedAtByWorktreeIdentity
     ]
   )
 

@@ -4,6 +4,8 @@ import { act, cleanup, render, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { botRefKey } from '@/lib/bot-hosts'
 import { useAppStore } from '@/store/index'
+import { makeStructuredChatTab } from '@/store/slices/tabs/tab-group.test-fixture'
+import { chatPaneKey } from '../../../../shared/agent-session/view/structured-agent-session-projection'
 import type {
   AiVaultListArgs,
   AiVaultListResult,
@@ -21,7 +23,11 @@ import type { WorktreeStatus } from '../../../../shared/worktree/row-display/wor
 import type { Worktree } from '../../../../shared/worktree/types'
 import { buildBotViewGroups } from './minimal-sidebar-bot-groups'
 import { sumBotGroupStatusCounts } from './minimal-sidebar-bot-subscriptions-plan'
-import { buildBotSummaries, buildHostScopedBotPreviewFacts } from './minimal-sidebar-bot-summaries'
+import {
+  buildBotSummaries,
+  buildHostScopedBotPreviewFacts,
+  createBotWorktreeFailedAtSelector
+} from './minimal-sidebar-bot-summaries'
 import {
   buildDeviceDescriptors,
   buildDevicePills,
@@ -226,6 +232,7 @@ describe('minimal-sidebar T6-A R4 final regressions (B7, B17, B27)', () => {
     mockBotsState.bots = []
     mockBotsState.homes = []
     setWindowApi({
+      gh: { enqueuePRRefresh: vi.fn(() => Promise.resolve()) },
       ssh: { listTargets: vi.fn(() => Promise.resolve([])) },
       aiVault: {
         listSessions: vi.fn(() => Promise.resolve({ sessions: [], issues: [], scannedAt: '' })),
@@ -433,6 +440,7 @@ describe('minimal-sidebar T6-A R4 final regressions (B7, B17, B27)', () => {
       readonly liveSnap: ReturnType<
         ReturnType<typeof createMinimalSidebarLiveBotCache>['getSnapshot']
       >
+      readonly failedAtByWorktreeIdentity?: ReadonlyMap<string, number>
     }) => {
       const prefs = readMinimalSidebarPrefs()
       const settlement = { unsettledRows: prefs.unsettledRows, settledRows: prefs.settledRows }
@@ -440,7 +448,8 @@ describe('minimal-sidebar T6-A R4 final regressions (B7, B17, B27)', () => {
         pairs: [{ bot, home }],
         statusWorkersByHome: [input.workers],
         statusByWorktreeIdentity: input.statusMap,
-        repoIndex
+        repoIndex,
+        failedAtByWorktreeIdentity: input.failedAtByWorktreeIdentity
       })
       const summaries = buildBotSummaries({
         orderedBots: [bot],
@@ -451,6 +460,7 @@ describe('minimal-sidebar T6-A R4 final regressions (B7, B17, B27)', () => {
         localDeviceLabel: 'Local',
         offlineHostIds: new Set(),
         homeByBotKey: new Map([[botKey, home]]),
+        ...(input.failedAtByWorktreeIdentity ? { siblingChatHomeKeys: new Set([botKey]) } : {}),
         now: 1_500
       })
       const botRows = assembleBotConversationRows({
@@ -580,6 +590,55 @@ describe('minimal-sidebar T6-A R4 final regressions (B7, B17, B27)', () => {
     expect(newWorkerFailed.group.counts.failed).toBe(1)
     expect(newWorkerFailed.localPill.counts.failed).toBe(1)
     expect(newWorkerFailed.headerCounts.failed).toBe(1)
+
+    // 6. R5 folded retry with stale lastActivityAt=500: pane stateStartedAt>settledAt restores red (Home root & bound worker).
+    const nowSpy = vi.spyOn(Date, 'now')
+    const metaOpts = { structuredHostOwned: true, terminalResumeEligible: false } as const
+    const { setAgentStatus, removeAgentStatus } = useAppStore.getState()
+    useAppStore.setState({
+      repos: [makeRepo('repo-1', 'Repo 1', '/work/repo-1')],
+      worktreesByRepo: { 'repo-1': [worker1] },
+      folderWorkspaces: [{ ...home, isUnread: true }]
+    })
+    for (const [withWorker, wtId, entityId, tabId] of [
+      [false, 'folder:home-cto', 'topic-root-retry', 't-root'],
+      [true, worker1.id, 'sess-w1-retry', 't-w1']
+    ] as const) {
+      window.localStorage.clear()
+      resetMinimalSidebarPrefsForTest()
+      const wtKey = composeWorktreeHostIdentity('local', wtId)
+      const paneKey = chatPaneKey(entityId)
+      const tab = makeStructuredChatTab({ id: tabId, worktreeId: wtId, entityId })
+      useAppStore.setState({ unifiedTabsByWorktree: { [wtId]: [tab] } })
+      settleMinimalSidebarRow(topicRow.id, 1_000, new Set([topicRow.id]))
+      const meta = { ...metaEntry[1], settledFailedWorkerIds: withWorker ? [wtKey] : undefined }
+      recordMinimalSidebarSettledBotChats([[topicRow.id, meta]])
+      const selectFailedAt = createBotWorktreeFailedAtSelector([{ id: wtId, hostId: 'local' }])
+      const setPane = (at: number, state: 'working' | 'done') => {
+        nowSpy.mockReturnValue(at)
+        const outcome = state === 'done' ? { outcome: 'failure' as const } : {}
+        const mainAgent = { state, stateStartedAt: at, ...outcome }
+        const payload = { state, agentType: 'codex' as const, prompt: 'retry', mainAgent }
+        const timing = { updatedAt: at, stateStartedAt: at }
+        setAgentStatus(paneKey, payload, 'Chat', timing, { tabId, worktreeId: wtId }, metaOpts)
+      }
+      const snap = () => {
+        const res = projectAll({
+          workers: withWorker ? [worker1] : [],
+          statusMap: new Map([[wtKey, 'failed']]),
+          liveSnap: emptyCache.getSnapshot(),
+          failedAtByWorktreeIdentity: selectFailedAt(useAppStore.getState())
+        })
+        const { group: g, localPill: p, headerCounts: h } = res
+        return [g.dotStatus, g.counts.failed, p.counts.failed, h.failed]
+      }
+      setPane(500, 'done')
+      expect(snap()).toEqual(['idle', 0, 0, 0])
+      setPane(2_000, 'working')
+      setPane(3_000, 'done')
+      expect(snap()).toEqual(['failed', 1, 1, 1])
+      removeAgentStatus(paneKey)
+    }
   })
 
   it('B27: phased cold start (both v3 with openSettledKeys and legacy v3 without it) preserves earliest paired Folder tab and late local Bot tab:true Topic without leaking back to main list', async () => {

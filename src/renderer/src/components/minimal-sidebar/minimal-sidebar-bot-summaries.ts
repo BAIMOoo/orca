@@ -1,4 +1,6 @@
+import { getSharedWorktreeAgentRowsSelector } from '@/components/sidebar/workspace-card/activity/worktree-agent-rows-projection'
 import { botRefKey } from '@/lib/bot-hosts'
+import type { AppState } from '@/store/types'
 import {
   selectActivityStampsFor,
   selectWorkspaceLastActivityAt,
@@ -6,6 +8,7 @@ import {
 } from '@/store/slices/worktrees/session/workspace-activity-stamps'
 import { chatPaneKey } from '../../../../shared/agent-session/view/structured-agent-session-projection'
 import type { AgentStatusEntry } from '../../../../shared/agent-status/contracts/agent-status-types'
+import { agentVerdictDisplayMark } from '../../../../shared/agent-status/lifecycle/agent-main-agent-verdict'
 import type { Bot } from '../../../../shared/bot-types'
 import {
   botPreviewFacts,
@@ -13,6 +16,7 @@ import {
 } from '../../../../shared/bots/bot-collapsed-preview'
 import type { ExecutionHostId } from '../../../../shared/execution-host/execution-host'
 import type { FolderWorkspace } from '../../../../shared/folder-workspaces/folder-workspace-types'
+import type { LineageChildRef } from '../../../../shared/sidebar-list/row-types'
 import { folderWorkspaceKey } from '../../../../shared/workspace/identity/workspace-scope'
 import { composeWorktreeHostIdentity } from '../../../../shared/worktree/host-qualified-identity'
 import type { WorktreeStatus } from '../../../../shared/worktree/row-display/worktree-status-rollup'
@@ -44,6 +48,41 @@ export type MinimalSidebarBotPreviewFacts = BotPreviewFacts & {
     readonly working: number
   }
   readonly failedWorkers?: readonly MinimalSidebarFallbackFailedWorker[]
+  readonly homeFailedAt?: number
+}
+
+/** Reads each Bot Home/worker worktree's latest failed pane `stateStartedAt` without whole-map walks (B17). */
+export function createBotWorktreeFailedAtSelector(refs: readonly LineageChildRef[]) {
+  let previous: ReadonlyMap<string, number> = new Map()
+  return (state: AppState): ReadonlyMap<string, number> => {
+    const next = new Map<string, number>()
+    for (const ref of refs) {
+      let maxFailedAt = 0
+      const rows = getSharedWorktreeAgentRowsSelector(ref.id, ref.hostId)(state)
+      for (const { entry, state: rowState } of rows) {
+        if (
+          rowState === entry.state &&
+          !entry.sessionBoundary &&
+          !entry.restoredUnconfirmed &&
+          agentVerdictDisplayMark(entry) === 'failed'
+        ) {
+          maxFailedAt = Math.max(
+            maxFailedAt,
+            entry.stateStartedAt || 0,
+            entry.mainAgent?.stateStartedAt || 0,
+            entry.turnEndedAt || 0
+          )
+        }
+      }
+      if (maxFailedAt > 0) {
+        next.set(composeWorktreeHostIdentity(ref.hostId, ref.id), maxFailedAt)
+      }
+    }
+    if (next.size !== previous.size || [...next].some(([k, v]) => previous.get(k) !== v)) {
+      previous = next
+    }
+    return previous
+  }
 }
 
 export function buildHostScopedBotPreviewFacts(input: {
@@ -52,6 +91,7 @@ export function buildHostScopedBotPreviewFacts(input: {
   readonly statusByWorktreeIdentity: ReadonlyMap<string, WorktreeStatus>
   readonly repoIndex: MinimalSidebarRepoIndex
   readonly activityAtByWorktreeIdentity?: ReadonlyMap<string, number>
+  readonly failedAtByWorktreeIdentity?: ReadonlyMap<string, number>
 }): ReadonlyMap<string, MinimalSidebarBotPreviewFacts> {
   const map = new Map<string, MinimalSidebarBotPreviewFacts>()
   input.pairs.forEach(({ bot, home }, index) => {
@@ -89,9 +129,11 @@ export function buildHostScopedBotPreviewFacts(input: {
           failedWorkers.push({
             worktreeIdentity: entry.worktreeIdentity,
             worktreeId: entry.worker.id,
-            lastActivityAt:
+            lastActivityAt: Math.max(
               input.activityAtByWorktreeIdentity?.get(entry.worktreeIdentity) ??
-              (entry.worker.lastActivityAt || 0)
+                (entry.worker.lastActivityAt || 0),
+              input.failedAtByWorktreeIdentity?.get(entry.worktreeIdentity) ?? 0
+            )
           })
         } else if (entry.minimalStatus === 'working') {
           workerWorking += 1
@@ -104,6 +146,7 @@ export function buildHostScopedBotPreviewFacts(input: {
           mapWorktreeStatusToMinimal(own, preview.unread),
           ...workerEntries.map((entry) => entry.minimalStatus)
         ])
+    const homeFailedAt = bot.paused ? 0 : (input.failedAtByWorktreeIdentity?.get(homeIdentity) ?? 0)
     map.set(botRefKey(bot), {
       ...preview,
       ownStatus: own,
@@ -113,7 +156,8 @@ export function buildHostScopedBotPreviewFacts(input: {
         failed: workerFailed,
         working: workerWorking
       },
-      ...(failedWorkers.length > 0 ? { failedWorkers } : {})
+      ...(failedWorkers.length > 0 ? { failedWorkers } : {}),
+      ...(homeFailedAt > 0 ? { homeFailedAt } : {})
     })
   })
   return map
@@ -193,6 +237,9 @@ export function buildBotSummaries(input: {
       ...(fact?.workerCounts && !paused ? { fallbackWorkerCounts: fact.workerCounts } : {}),
       ...(fact?.failedWorkers && fact.failedWorkers.length > 0 && !paused
         ? { fallbackFailedWorkers: fact.failedWorkers }
+        : {}),
+      ...(fact?.homeFailedAt && fact.homeFailedAt > homeActivityAt && !paused
+        ? { fallbackFailedLatestAt: fact.homeFailedAt }
         : {}),
       // Only treat Home unread as a completion signal when a turn actually completed (no fake green on inactive — A2).
       fallbackUnread: paused
