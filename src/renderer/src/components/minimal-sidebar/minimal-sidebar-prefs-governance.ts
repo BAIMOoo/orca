@@ -100,14 +100,21 @@ export function recordMinimalSidebarClosedSessions(
 }
 
 /** Keeps open-settled exemption keys in sync when open tabs close without creating closedSessions entries (B27). */
-export function syncMinimalSidebarOpenSettledKeys(openKeys: ReadonlySet<string>): void {
+export function syncMinimalSidebarOpenSettledKeys(
+  openKeys: ReadonlySet<string>,
+  onlyDropKeys?: ReadonlySet<string>
+): void {
   updateMinimalSidebarPrefs((current) => {
     if (current.openSettledKeys.length === 0) {
       return current
     }
-    const retained = current.openSettledKeys.filter(
-      (key) => openKeys.has(key) && Object.hasOwn(current.settledRows, key)
-    )
+    const retained = onlyDropKeys
+      ? current.openSettledKeys.filter(
+          (key) => !onlyDropKeys.has(key) && Object.hasOwn(current.settledRows, key)
+        )
+      : current.openSettledKeys.filter(
+          (key) => openKeys.has(key) && Object.hasOwn(current.settledRows, key)
+        )
     if (retained.length === current.openSettledKeys.length) {
       return current
     }
@@ -119,38 +126,69 @@ export function syncMinimalSidebarOpenSettledKeys(openKeys: ReadonlySet<string>)
   })
 }
 
-/** Persists lightweight settled Bot Topic metadata so global Settled chats survives collapse/pause/20-cap (B18). */
+function settledBotChatMetaEqual(
+  prev: MinimalSidebarSettledBotChatMeta | undefined,
+  next: MinimalSidebarSettledBotChatMeta
+): boolean {
+  return (
+    prev !== undefined &&
+    prev.chatId === next.chatId &&
+    prev.botKey === next.botKey &&
+    prev.botId === next.botId &&
+    prev.botName === next.botName &&
+    prev.hostId === next.hostId &&
+    prev.title === next.title &&
+    prev.origin === next.origin &&
+    prev.originLabel === next.originLabel &&
+    prev.path === next.path &&
+    prev.settledAt === next.settledAt
+  )
+}
+
+function settledBotChatsMapsEqual(
+  left: Readonly<Record<string, MinimalSidebarSettledBotChatMeta>>,
+  right: Readonly<Record<string, MinimalSidebarSettledBotChatMeta>>
+): boolean {
+  const rightEntries = Object.entries(right)
+  if (Object.keys(left).length !== rightEntries.length) {
+    return false
+  }
+  for (const [key, nextMeta] of rightEntries) {
+    if (!Object.hasOwn(left, key) || !settledBotChatMetaEqual(left[key], nextMeta)) {
+      return false
+    }
+  }
+  return true
+}
+
+/**
+ * Persists lightweight settled Bot Topic metadata so global Settled chats survives collapse/pause/20-cap (B18).
+ * Compares the final post-cap map against current prefs before publishing to prevent >200-topic update loops (P0).
+ */
 export function recordMinimalSidebarSettledBotChats(
-  entries: readonly (readonly [string, MinimalSidebarSettledBotChatMeta])[]
+  entries: readonly (readonly [string, MinimalSidebarSettledBotChatMeta])[],
+  pruneKeys?: readonly string[]
 ): void {
-  if (entries.length === 0) {
+  if (entries.length === 0 && (!pruneKeys || pruneKeys.length === 0)) {
     return
   }
   updateMinimalSidebarPrefs((current) => {
-    let changed = false
     const merged: Record<string, MinimalSidebarSettledBotChatMeta> = { ...current.settledBotChats }
-    for (const [key, meta] of entries) {
-      const prev = merged[key]
-      if (
-        prev &&
-        prev.title === meta.title &&
-        prev.botName === meta.botName &&
-        prev.settledAt === meta.settledAt &&
-        prev.origin === meta.origin &&
-        prev.originLabel === meta.originLabel &&
-        prev.path === meta.path
-      ) {
-        continue
+    if (pruneKeys) {
+      for (const key of pruneKeys) {
+        delete merged[key]
       }
-      merged[key] = meta
-      changed = true
     }
-    if (!changed) {
+    for (const [key, meta] of entries) {
+      merged[key] = meta
+    }
+    const cappedNext = capSettledBotChatsMap(Object.entries(merged))
+    if (settledBotChatsMapsEqual(current.settledBotChats, cappedNext)) {
       return current
     }
     return {
       ...current,
-      settledBotChats: capSettledBotChatsMap(Object.entries(merged))
+      settledBotChats: cappedNext
     }
   })
 }

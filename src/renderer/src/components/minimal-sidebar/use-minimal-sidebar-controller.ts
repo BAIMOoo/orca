@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState, type RefObject } from 'react'
+import { useEffect, useMemo, useRef, useState, type RefObject } from 'react'
+import { useAppStore } from '@/store/index'
 import {
   collectResurfacedSettlementKeys,
   minimalSidebarRowSettlementKey
@@ -58,6 +59,10 @@ export function useMinimalSidebarController(
     deletedSessionKeys
   })
 
+  const hydrationSucceeded = useAppStore((s) => s.hydrationSucceeded)
+  const hasLoadedWorkspaces = data.catalog.length > 0 || data.bots.length > 0
+  const prevOpenRowSettlementKeysRef = useRef<ReadonlySet<string>>(new Set())
+
   const allLiveRows = useMemo(
     () => [...data.sessionRows, ...data.botRows],
     [data.sessionRows, data.botRows]
@@ -76,10 +81,26 @@ export function useMinimalSidebarController(
     }
   }, [resurfacedRows])
   useEffect(() => {
-    if (prefs.openSettledKeys.length > 0) {
-      syncMinimalSidebarOpenSettledKeys(openRowSettlementKeys)
+    const prevOpen = prevOpenRowSettlementKeysRef.current
+    prevOpenRowSettlementKeysRef.current = openRowSettlementKeys
+    if (prefs.openSettledKeys.length === 0) {
+      return
     }
-  }, [openRowSettlementKeys, prefs.openSettledKeys.length])
+    // Never wipe persisted openSettledKeys during an unhydrated/empty cold-start frame before tabs hydrate (B27).
+    if (hydrationSucceeded && hasLoadedWorkspaces) {
+      syncMinimalSidebarOpenSettledKeys(openRowSettlementKeys)
+      return
+    }
+    const explicitlyClosedKeys: string[] = []
+    for (const key of prevOpen) {
+      if (!openRowSettlementKeys.has(key)) {
+        explicitlyClosedKeys.push(key)
+      }
+    }
+    if (explicitlyClosedKeys.length > 0) {
+      syncMinimalSidebarOpenSettledKeys(openRowSettlementKeys, new Set(explicitlyClosedKeys))
+    }
+  }, [hasLoadedWorkspaces, hydrationSucceeded, openRowSettlementKeys, prefs.openSettledKeys.length])
 
   const view = useMinimalSidebarProjections({
     data,
@@ -90,14 +111,31 @@ export function useMinimalSidebarController(
     activeFilterCollapsedKeys
   })
 
+  const stalePersistedBotChatKeys = useMemo(() => {
+    if (data.freshChatBotKeys.size === 0) {
+      return []
+    }
+    const stale: string[] = []
+    for (const [key, meta] of Object.entries(prefs.settledBotChats)) {
+      if (!data.freshChatBotKeys.has(meta.botKey)) {
+        continue
+      }
+      const liveChats = data.liveChatsByBotKey.get(meta.botKey)
+      if (liveChats && !liveChats.some((chat) => chat.chatId === meta.chatId)) {
+        stale.push(key)
+      }
+    }
+    return stale
+  }, [data.freshChatBotKeys, data.liveChatsByBotKey, prefs.settledBotChats])
+
   useEffect(() => {
     const entries = view.botView.settledTopicChats
       .map((row) => buildSettledBotChatMetaEntry(row))
       .filter((entry): entry is NonNullable<typeof entry> => entry !== null)
-    if (entries.length > 0) {
-      recordMinimalSidebarSettledBotChats(entries)
+    if (entries.length > 0 || stalePersistedBotChatKeys.length > 0) {
+      recordMinimalSidebarSettledBotChats(entries, stalePersistedBotChatKeys)
     }
-  }, [view.botView.settledTopicChats])
+  }, [stalePersistedBotChatKeys, view.botView.settledTopicChats])
 
   const peekContextKey = `${prefs.view}\u0000${view.effectiveDevice}\u0000${query}\u0000${prefs.fuseProjectBots ? '1' : '0'}`
   const peekControls = useMinimalSidebarPeek(rootRef, {

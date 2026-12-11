@@ -1,14 +1,16 @@
-import {
-  isAiVaultAgent,
-  type AiVaultListResult,
-  type AiVaultSession
+import type {
+  AiVaultListResult,
+  AiVaultSession
 } from '../../../../shared/ai-vault/contracts/ai-vault-types'
+import { createAiVaultScopeCwdMatcher } from '../../../../shared/ai-vault/scanning/ai-vault-scope-cwd-match'
 import {
   LOCAL_EXECUTION_HOST_ID,
   parseExecutionHostId,
   type ExecutionHostId
 } from '../../../../shared/execution-host/execution-host'
 import type { MinimalSidebarClosedSession } from './minimal-sidebar-types'
+
+export { deleteTerminalAiVaultRecord } from './minimal-sidebar-vault-delete'
 
 function sessionTimestamp(session: Pick<AiVaultSession, 'updatedAt' | 'modifiedAt'>): number {
   const parsed = Date.parse(session.updatedAt || session.modifiedAt || '')
@@ -26,6 +28,25 @@ export type MinimalSidebarVaultReconcileHostInfo = {
   readonly executionHostId: ExecutionHostId
 }
 
+export type MinimalSidebarVaultUnverifiedSession = {
+  readonly key: string
+  readonly hostId: ExecutionHostId
+  readonly scopePath: string
+}
+
+export type ReconcileClosedSessionsInput = {
+  readonly storedClosedSessions: Readonly<Record<string, MinimalSidebarClosedSession>>
+  readonly authoritativeResult: AiVaultListResult & {
+    readonly hostInfos?: readonly MinimalSidebarVaultReconcileHostInfo[]
+  }
+  readonly limit: number
+  readonly unlimited?: boolean
+  readonly scannedHostIds?: ReadonlySet<ExecutionHostId>
+  readonly scannedScopePaths?: readonly string[]
+  readonly scannedScopePathsByHost?: ReadonlyMap<ExecutionHostId, readonly string[]>
+  readonly cappedHostCutoffByHost?: ReadonlyMap<ExecutionHostId, number>
+}
+
 /** Merges <=64-path batched AI Vault scans into one result + per-host truncation cutoffs (B6/B7). */
 export function mergeBatchedVaultResults(
   results: readonly AiVaultListResult[],
@@ -39,6 +60,7 @@ export function mergeBatchedVaultResults(
   let wslReaderPreparing = false
   let hiddenRowCount = 0
   const cappedHostCutoffByHost = new Map<ExecutionHostId, number>()
+  const isUnlimited = !Number.isFinite(limit)
 
   for (const res of results) {
     if (res.wslReaderPreparing) {
@@ -73,6 +95,9 @@ export function mergeBatchedVaultResults(
         })
       }
     }
+    if (isUnlimited) {
+      continue
+    }
     const batchHitGlobalCap = res.sessions.length + (res.hiddenRowCount ?? 0) >= limit
     for (const [hostId, stats] of perHostOldest) {
       const cutoff =
@@ -102,29 +127,38 @@ export function mergeBatchedVaultResults(
   }
 }
 
+type ScopeMatcherEntry = {
+  readonly scopePath: string
+  readonly matches: (cwd: string | null | undefined, filePath?: string) => boolean
+}
+
+function compileScopeMatchers(paths: readonly string[]): readonly ScopeMatcherEntry[] {
+  return paths
+    .filter((scopePath) => scopePath.length > 0)
+    .map((scopePath) => ({
+      scopePath,
+      matches: createAiVaultScopeCwdMatcher([scopePath])
+    }))
+}
+
 /**
  * Reconciles persisted local `closedSessions` against an authoritative AI Vault scan (N2 + B7):
- * - Any unscoped non-notice issue (e.g. remote host discovery error without `executionHostId`) protects all hosts.
- * - Any host with an error issue, direct SSH host, or host missing from `scannedHostIds`/`hostInfos` is never pruned.
- * - For cleanly scanned hosts: `< limit` performs full reconciliation; `>= limit` prunes only missing records
- *   whose timestamp is strictly newer than that host's oldest returned record in the capped window.
+ * - Any unscoped non-notice issue protects all hosts; failed hosts, SSH hosts, and unscanned hosts are skipped.
+ * - When `scannedScopePaths` / `scannedScopePathsByHost` is provided (all `scopeOnly:true` scans), a stored session
+ *   is eligible ONLY if its path falls inside an actually scanned scope path for its host (prevents partial startup wipes).
+ * - Untruncated / `unlimited:true` scans prune all missing eligible entries; finite capped scans prune entries strictly
+ *   newer than the cutoff and return older missing entries in `unverifiedOlder` for targeted `unlimited:true` verification.
  */
-export function findExternallyDeletedClosedSessionKeys(input: {
-  readonly storedClosedSessions: Readonly<Record<string, MinimalSidebarClosedSession>>
-  readonly authoritativeResult: AiVaultListResult & {
-    readonly hostInfos?: readonly MinimalSidebarVaultReconcileHostInfo[]
-  }
-  readonly limit: number
-  readonly scannedHostIds?: ReadonlySet<ExecutionHostId>
-  readonly cappedHostCutoffByHost?: ReadonlyMap<ExecutionHostId, number>
-}): readonly string[] {
+export function reconcileClosedSessionsAgainstVault(input: ReconcileClosedSessionsInput): {
+  readonly staleKeys: readonly string[]
+  readonly unverifiedOlder: readonly MinimalSidebarVaultUnverifiedSession[]
+} {
   const { authoritativeResult } = input
   if (authoritativeResult.cancelled || authoritativeResult.wslReaderPreparing) {
-    return []
+    return { staleKeys: [], unverifiedOlder: [] }
   }
 
   const failedHosts = new Set<string>()
-  let hasUnscopedError = false
   for (const issue of authoritativeResult.issues) {
     if (issue.kind === 'notice') {
       continue
@@ -132,11 +166,8 @@ export function findExternallyDeletedClosedSessionKeys(input: {
     if (issue.executionHostId) {
       failedHosts.add(issue.executionHostId)
     } else {
-      hasUnscopedError = true
+      return { staleKeys: [], unverifiedOlder: [] }
     }
-  }
-  if (hasUnscopedError) {
-    return []
   }
 
   const liveVaultKeys = new Set<string>()
@@ -169,11 +200,12 @@ export function findExternallyDeletedClosedSessionKeys(input: {
         ...authoritativeResult.hostInfos.map((info) => info.executionHostId)
       ])
     : null
-  const isHostScannedCleanly = (hostId: ExecutionHostId): boolean => {
+  const isHostScannedCleanly = (stored: MinimalSidebarClosedSession): boolean => {
+    const hostId = stored.hostId
     if (failedHosts.has(hostId)) {
       return false
     }
-    if (parseExecutionHostId(hostId)?.kind === 'ssh') {
+    if (parseExecutionHostId(stored.physicalHostId ?? hostId)?.kind === 'ssh') {
       return false
     }
     if (explicitHostInfos) {
@@ -185,14 +217,49 @@ export function findExternallyDeletedClosedSessionKeys(input: {
     return hostId === LOCAL_EXECUTION_HOST_ID || sessionsByHost.has(hostId)
   }
 
+  const hasScopeFilter =
+    input.scannedScopePathsByHost !== undefined || input.scannedScopePaths !== undefined
+  const globalScopeMatchers =
+    input.scannedScopePaths !== undefined ? compileScopeMatchers(input.scannedScopePaths) : null
+  const scopeMatchersByHost = new Map<ExecutionHostId, readonly ScopeMatcherEntry[]>()
+  if (input.scannedScopePathsByHost) {
+    for (const [hostId, paths] of input.scannedScopePathsByHost) {
+      scopeMatchersByHost.set(hostId, compileScopeMatchers(paths))
+    }
+  }
+  const matchScannedScopePath = (stored: MinimalSidebarClosedSession): string | null => {
+    if (!hasScopeFilter) {
+      return stored.path || null
+    }
+    if (!stored.path) {
+      return null
+    }
+    const matchers =
+      input.scannedScopePathsByHost !== undefined
+        ? (scopeMatchersByHost.get(stored.hostId) ?? [])
+        : (globalScopeMatchers ?? [])
+    for (const entry of matchers) {
+      if (entry.matches(stored.path, stored.filePath)) {
+        return entry.scopePath
+      }
+    }
+    return null
+  }
+
+  const isUnlimited = input.unlimited === true || !Number.isFinite(input.limit)
   const totalCountWithHidden =
     authoritativeResult.sessions.length + (authoritativeResult.hiddenRowCount ?? 0)
-  const resultHitGlobalCap = totalCountWithHidden >= input.limit
+  const resultHitGlobalCap = !isUnlimited && totalCountWithHidden >= input.limit
 
-  const stale: string[] = []
+  const staleKeys: string[] = []
+  const unverifiedOlder: MinimalSidebarVaultUnverifiedSession[] = []
   for (const [key, stored] of Object.entries(input.storedClosedSessions)) {
     const targetHostId = stored.hostId
-    if (!isHostScannedCleanly(targetHostId)) {
+    if (!isHostScannedCleanly(stored)) {
+      continue
+    }
+    const matchedScopePath = matchScannedScopePath(stored)
+    if (hasScopeFilter && !matchedScopePath) {
       continue
     }
     const candidateKeys = [key]
@@ -202,98 +269,42 @@ export function findExternallyDeletedClosedSessionKeys(input: {
     if (candidateKeys.some((candidateKey) => liveVaultKeys.has(candidateKey))) {
       continue
     }
+    if (isUnlimited) {
+      staleKeys.push(key)
+      continue
+    }
 
     const hostTimestamps = sessionsByHost.get(targetHostId) ?? []
     const hostHitCap =
       hostTimestamps.length >= input.limit || input.cappedHostCutoffByHost?.has(targetHostId)
     if (!resultHitGlobalCap && !hostHitCap) {
-      stale.push(key)
+      staleKeys.push(key)
       continue
     }
 
-    // Capped scan: only prune when strictly newer than the host/window truncation cutoff (B7).
     const explicitBatchCutoff = input.cappedHostCutoffByHost?.get(targetHostId)
     let cutoff = explicitBatchCutoff ?? 0
     if (hostHitCap && hostTimestamps.length > 0) {
-      const hostOldest = Math.min(...hostTimestamps)
-      cutoff = Math.max(cutoff, hostOldest)
+      cutoff = Math.max(cutoff, Math.min(...hostTimestamps))
     } else if (
       resultHitGlobalCap &&
       hostTimestamps.length > 0 &&
       Number.isFinite(globalOldestTimestamp)
     ) {
       cutoff = Math.max(cutoff, globalOldestTimestamp)
-    } else if (cutoff <= 0) {
-      continue
     }
 
     if (cutoff > 0 && storedCutoffTimestamp(stored) > cutoff) {
-      stale.push(key)
+      staleKeys.push(key)
+    } else if (matchedScopePath) {
+      unverifiedOlder.push({ key, hostId: targetHostId, scopePath: matchedScopePath })
     }
   }
-  return stale
+  return { staleKeys, unverifiedOlder }
 }
 
-/**
- * Deletes a non-structured CLI session's persisted AI Vault record.
- * Prefers `providerSessionId` over display `orcaSessionId` when matching Vault records (B5).
- */
-export async function deleteTerminalAiVaultRecord(args: {
-  readonly sessionId: string
-  readonly providerSessionId?: string | null
-  readonly hostId: ExecutionHostId
-  readonly path: string
-  readonly agent?: string
-  readonly filePath?: string
-  readonly hostPairingRevision?: number
-}): Promise<boolean> {
-  if (typeof window === 'undefined' || typeof window.api?.aiVault?.deleteSession !== 'function') {
-    return true
-  }
-  let agent = args.agent && isAiVaultAgent(args.agent) ? args.agent : undefined
-  let filePath = args.filePath
-  let pairingRevision = args.hostPairingRevision
-  let vaultSessionId = args.providerSessionId?.trim() || args.sessionId
-
-  if ((!agent || !filePath) && typeof window.api.aiVault.listSessions === 'function') {
-    try {
-      const listed = await window.api.aiVault.listSessions({
-        executionHostScope: args.hostId,
-        ...(args.path ? { scopePaths: [args.path], scopeOnly: true } : {}),
-        limit: 100
-      })
-      const preferredId = args.providerSessionId?.trim()
-      const match =
-        (preferredId
-          ? listed.sessions.find((candidate) => candidate.sessionId === preferredId)
-          : undefined) ??
-        listed.sessions.find((candidate) => candidate.sessionId === args.sessionId)
-      if (!match) {
-        return true
-      }
-      agent = match.agent
-      filePath = match.filePath
-      vaultSessionId = match.sessionId
-      pairingRevision = pairingRevision ?? match.hostPairingRevision
-    } catch {
-      return true
-    }
-  }
-  if (!agent || !filePath) {
-    return true
-  }
-  try {
-    const result = await window.api.aiVault.deleteSession({
-      agent,
-      sessionId: vaultSessionId,
-      filePath,
-      executionHostId: args.hostId,
-      ...(pairingRevision !== undefined
-        ? { expectedEnvironmentPairingRevision: pairingRevision }
-        : {})
-    })
-    return result.outcome === 'deleted'
-  } catch {
-    return false
-  }
+export function findExternallyDeletedClosedSessionKeys(
+  input: ReconcileClosedSessionsInput
+): readonly string[] {
+  return reconcileClosedSessionsAgainstVault(input).staleKeys
 }

@@ -189,13 +189,19 @@ export function parseMinimalSidebarPrefs(raw: string | null): MinimalSidebarPref
     const storedVersion = typeof parsed.version === 'number' ? parsed.version : 1
     const isV2Plus = storedVersion >= 2
     const isV3Plus = storedVersion >= MINIMAL_SIDEBAR_PREFS_VERSION
-    const rawOpenSettledKeys = isV3Plus ? parseUniqueStringList(parsed.openSettledKeys) : []
+    const hasOpenSettledKeysField = isV3Plus && Array.isArray(parsed.openSettledKeys)
+    const rawOpenSettledKeys = hasOpenSettledKeysField
+      ? parseUniqueStringList(parsed.openSettledKeys)
+      : []
     const openSettledKeySet = new Set(rawOpenSettledKeys)
-    // Preserve open settled tabs across cold reloads exempt from the 200-entry historical LRU cap (B27).
+    // Preserve open settled tabs across cold reloads; for legacy prefs lacking `openSettledKeys`, keep full
+    // `settledRows` uncapped until startup hydration reconciles which tabs remain open (B27).
     const settledRows = isV2Plus
-      ? parseTimestampMap(parsed.settledRows, true, openSettledKeySet)
+      ? parseTimestampMap(parsed.settledRows, hasOpenSettledKeysField, openSettledKeySet)
       : {}
-    const openSettledKeys = rawOpenSettledKeys.filter((key) => Object.hasOwn(settledRows, key))
+    const openSettledKeys = hasOpenSettledKeysField
+      ? rawOpenSettledKeys.filter((key) => Object.hasOwn(settledRows, key))
+      : Object.keys(settledRows)
 
     return {
       version: MINIMAL_SIDEBAR_PREFS_VERSION,

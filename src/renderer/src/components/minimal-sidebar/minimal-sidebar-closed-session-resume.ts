@@ -79,9 +79,13 @@ async function resolveMissingCliResumeFromVault(target: ClosedSessionTarget): Pr
   try {
     const listed = await window.api.aiVault.listSessions({
       executionHostScope: target.hostId,
-      ...(target.cwd ? { scopePaths: [target.cwd], scopeOnly: true } : {}),
-      limit: 100
+      ...(target.cwd
+        ? { scopePaths: [target.cwd], scopeOnly: true, unlimited: true }
+        : { limit: 200 })
     })
+    if (listed.cancelled) {
+      return null
+    }
     const preferredId = target.providerSessionId?.trim()
     const match =
       (preferredId
@@ -157,17 +161,19 @@ export function openMinimalSidebarClosedSession(
           }
           return
         }
-        const activated = activateAndRevealWorkspace(target.workspaceId, {
-          executionHostId: target.physicalHostId ?? target.hostId,
-          providesInitialSurface: true,
-          revealInSidebar: false
-        })
-        if (activated !== false) {
-          onOpened?.()
-          onAfterOpen()
-        } else {
-          onCancelled?.()
-        }
+        // Preserve the closed session entry when Vault cannot supply a resumeCommand (read error or not yet indexed — B5).
+        const label =
+          target.agent && isAiVaultAgent(target.agent)
+            ? agentLabel(target.agent)
+            : (target.agent ?? 'CLI')
+        toast.error(
+          translate(
+            'auto.lib.launch.agent.in.new.tab.11cce5cc77',
+            'Could not launch {{value0}} in a new terminal.',
+            { value0: label }
+          )
+        )
+        onCancelled?.()
       } catch {
         onCancelled?.()
       }

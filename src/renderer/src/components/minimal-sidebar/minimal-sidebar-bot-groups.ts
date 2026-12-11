@@ -14,7 +14,6 @@ import {
   compareMinimalStatus,
   highestStatusFromCounts,
   isMinimalRowSettled,
-  maxMinimalStatus,
   minimalSidebarRowSettlementKey,
   statusPriority,
   summarizeStatusCounts,
@@ -81,6 +80,7 @@ export function buildBotViewGroups(
     readonly settlement?: MinimalSidebarSettlementMaps
     readonly unassignedItemsByBotKey?: ReadonlyMap<string, readonly MinimalSidebarAttributedItem[]>
     readonly persistedSettledBotChats?: Readonly<Record<string, MinimalSidebarSettledBotChatMeta>>
+    readonly freshChatBotKeys?: ReadonlySet<string>
   }
 ): {
   readonly groups: readonly MinimalSidebarBotGroup[]
@@ -119,6 +119,7 @@ export function buildBotViewGroups(
     }
 
     let homeRow: MinimalSidebarRow | null = null
+    let settledFailedTopicCount = 0
     const activeTopicRows: MinimalSidebarRow[] = []
     const activeForCounts: MinimalSidebarRow[] = []
 
@@ -144,6 +145,9 @@ export function buildBotViewGroups(
         row.settledState === 'settled' ||
         isMinimalRowSettled(rawRow, options.settlement?.settledRows)
       if (settledOrClosed) {
+        if (rawRow.status === 'failed') {
+          settledFailedTopicCount += 1
+        }
         const settledEntry: MinimalSidebarRow = {
           ...row,
           isHomeChat: false,
@@ -203,21 +207,14 @@ export function buildBotViewGroups(
         unassignedDoneUnread += 1
       }
     }
-    const hasSettledFailedTopic = botConversationRows.some(
-      (row) =>
-        row.kind === 'chat' &&
-        !isRowLiveHomeChat(row) &&
-        row.status === 'failed' &&
-        isMinimalRowSettled(row, options.settlement?.settledRows)
-    )
     // Fold known collapsed worker states into Bot group counts so Bot/Device/Header share one 5-state rollup (B17).
     const fallbackNeedsYou =
       bot.fallbackStatus === 'needs_you' ? Math.max(1, bot.fallbackWorkerCounts?.needsYou ?? 0) : 0
-    const fallbackFailed =
-      !hasSettledFailedTopic &&
-      (bot.fallbackStatus === 'failed' || (bot.fallbackWorkerCounts?.failed ?? 0) > 0)
+    const rawFallbackFailed =
+      bot.fallbackStatus === 'failed' || (bot.fallbackWorkerCounts?.failed ?? 0) > 0
         ? Math.max(1, bot.fallbackWorkerCounts?.failed ?? 0)
         : 0
+    const fallbackFailed = Math.max(0, rawFallbackFailed - settledFailedTopicCount)
     const fallbackWorking =
       bot.fallbackStatus === 'working' || (bot.fallbackWorkerCounts?.working ?? 0) > 0
         ? Math.max(1, bot.fallbackWorkerCounts?.working ?? 0)
@@ -228,7 +225,12 @@ export function buildBotViewGroups(
     const failed = isPaused ? 0 : Math.max(rawCounts.failed, fallbackFailed)
     const working = isPaused ? 0 : Math.max(rawCounts.working + unassignedWorking, fallbackWorking)
     const doneUnreadBase = rawCounts.doneUnread + unassignedDoneUnread
-    const doneUnread = isPaused ? 0 : doneUnreadBase > 0 || !bot.fallbackUnread ? doneUnreadBase : 1
+    const hasFallbackDoneUnread = bot.fallbackUnread || bot.fallbackStatus === 'done_unread'
+    const doneUnread = isPaused
+      ? 0
+      : doneUnreadBase > 0 || !hasFallbackDoneUnread
+        ? doneUnreadBase
+        : 1
     const counts: MinimalStatusCounts = isPaused
       ? { needsYou: 0, failed: 0, working: 0, doneUnread: 0, urgent: 0 }
       : {
@@ -238,8 +240,8 @@ export function buildBotViewGroups(
           doneUnread,
           urgent: needsYou + failed + doneUnread
         }
-    const countStatus: MinimalSidebarStatus = isPaused ? 'idle' : highestStatusFromCounts(counts)
-    const dotStatus = isPaused ? 'idle' : maxMinimalStatus(bot.fallbackStatus, countStatus)
+    // Derive dotStatus strictly from counts so settling a failed Topic never leaves a stale red Bot dot (B17).
+    const dotStatus: MinimalSidebarStatus = isPaused ? 'idle' : highestStatusFromCounts(counts)
 
     if (!queryTrimmed || nameMatchesQuery || orderedRows.length > 0) {
       groups.push({
@@ -259,7 +261,11 @@ export function buildBotViewGroups(
 
   if (options.persistedSettledBotChats) {
     for (const [key, meta] of Object.entries(options.persistedSettledBotChats)) {
-      if (seenSettledChatKeys.has(key) || liveActiveChatKeys.has(key)) {
+      if (
+        seenSettledChatKeys.has(key) ||
+        liveActiveChatKeys.has(key) ||
+        options.freshChatBotKeys?.has(meta.botKey)
+      ) {
         continue
       }
       const bot = botByKey.get(meta.botKey)

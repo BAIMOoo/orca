@@ -22,7 +22,9 @@ export {
   deleteTerminalAiVaultRecord,
   findExternallyDeletedClosedSessionKeys,
   mergeBatchedVaultResults,
-  type MinimalSidebarVaultReconcileHostInfo
+  reconcileClosedSessionsAgainstVault,
+  type MinimalSidebarVaultReconcileHostInfo,
+  type MinimalSidebarVaultUnverifiedSession
 } from './minimal-sidebar-vault-reconciliation'
 
 export function mapAiVaultResultToClosedSessions(input: {

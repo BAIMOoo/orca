@@ -27,13 +27,16 @@ export function useMinimalSidebarProjections(input: {
   const { data, prefs, settlement, query, hasSearchQuery, activeFilterCollapsedKeys } = input
 
   const effectiveDevice = useMemo(() => {
+    if (data.effectiveDevice) {
+      return data.effectiveDevice
+    }
     if (prefs.activeDevice === 'all') {
       return 'all' as const
     }
     return data.devices.some((device) => device.id === prefs.activeDevice)
       ? prefs.activeDevice
       : 'all'
-  }, [data.devices, prefs.activeDevice])
+  }, [data.devices, data.effectiveDevice, prefs.activeDevice])
 
   const botsInDeviceScope = useMemo(
     () =>
@@ -100,7 +103,8 @@ export function useMinimalSidebarProjections(input: {
         now: data.now,
         settlement,
         unassignedItemsByBotKey: data.unassignedItemsByBotKey,
-        persistedSettledBotChats: prefs.settledBotChats
+        persistedSettledBotChats: prefs.settledBotChats,
+        freshChatBotKeys: data.freshChatBotKeys
       }),
     [
       data.bots,
@@ -109,7 +113,8 @@ export function useMinimalSidebarProjections(input: {
       data.now,
       settlement,
       data.unassignedItemsByBotKey,
-      prefs.settledBotChats
+      prefs.settledBotChats,
+      data.freshChatBotKeys
     ]
   )
   const botView = useMemo(
@@ -120,7 +125,8 @@ export function useMinimalSidebarProjections(input: {
         now: data.now,
         settlement,
         unassignedItemsByBotKey: data.unassignedItemsByBotKey,
-        persistedSettledBotChats: prefs.settledBotChats
+        persistedSettledBotChats: prefs.settledBotChats,
+        freshChatBotKeys: data.freshChatBotKeys
       }),
     [
       data.bots,
@@ -130,7 +136,8 @@ export function useMinimalSidebarProjections(input: {
       data.now,
       settlement,
       data.unassignedItemsByBotKey,
-      prefs.settledBotChats
+      prefs.settledBotChats,
+      data.freshChatBotKeys
     ]
   )
 
