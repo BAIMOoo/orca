@@ -1,0 +1,217 @@
+import React from 'react'
+import {
+  BellOff,
+  Check,
+  Copy,
+  MessageSquarePlus,
+  Pause,
+  Pencil,
+  Play,
+  RotateCcw,
+  Settings,
+  Trash2,
+  UserPlus
+} from 'lucide-react'
+import {
+  ContextMenu,
+  ContextMenuContent,
+  ContextMenuItem,
+  ContextMenuSeparator,
+  ContextMenuTrigger
+} from '@/components/ui/context-menu'
+import { useTranslate } from '@/i18n/use-translate'
+import { useAppStore } from '@/store/index'
+import { selectFolderWorkspaceOnHost } from '@/store/folder-workspaces/folder-workspace-record-index'
+import { useBotNewChatLaunch } from '@/components/bots/use-bot-new-chat-launch'
+import { useDeleteBot } from '@/components/bots/use-delete-bot'
+import { openBotSettings } from '@/components/bots/bot-settings-open'
+import { useTeamSharingOffered } from '@/runtime/hosts/shared-bot-hosts/shared-bot-host-catalog'
+import type { Bot } from '../../../../shared/bot-types'
+import { botChatOffersDelete } from '../../../../shared/bots/bot-chat-tree'
+import type { MinimalSidebarBotGroup, MinimalSidebarRow } from './minimal-sidebar-types'
+
+export type MinimalSidebarBotMenuHandlers = {
+  readonly onRenameBot: (bot: Bot) => void
+  readonly onToggleBotPaused: (bot: Bot) => void
+  readonly onMarkBotRead: (group: MinimalSidebarBotGroup) => void
+  readonly onCopyText: (value: string) => void
+  readonly onShareBot: (bot: Bot) => void
+  readonly onOpenBotSettings: (bot: Bot) => void
+}
+
+export type MinimalSidebarBotChatMenuHandlers = {
+  readonly onRenameSession: (row: MinimalSidebarRow) => void
+  readonly onSettleRow: (row: MinimalSidebarRow) => void
+  readonly onRestoreRow: (row: MinimalSidebarRow) => void
+  readonly onDeleteSession: (row: MinimalSidebarRow) => void
+  readonly onMarkHomeChatRead: (row: MinimalSidebarRow) => void
+}
+
+/** Mounted only while the Bot context menu is open so closed rows never subscribe to per-bot hooks. */
+function BotMenuBody({
+  group,
+  handlers
+}: {
+  group: MinimalSidebarBotGroup
+  handlers: MinimalSidebarBotMenuHandlers
+}): React.JSX.Element {
+  const t = useTranslate()
+  const { bot } = group.bot
+  const offline = group.bot.offline
+  const paused = Boolean(group.bot.paused ?? bot.paused)
+  const launch = useBotNewChatLaunch(bot)
+  const handleDeleteBot = useDeleteBot(bot)
+  const sharingOffered = useTeamSharingOffered()
+
+  const handleCopyPath = (): void => {
+    const home = selectFolderWorkspaceOnHost(
+      useAppStore.getState(),
+      bot.folderWorkspaceId,
+      bot.hostId
+    )
+    handlers.onCopyText(home?.folderPath ?? bot.folder)
+  }
+
+  return (
+    <>
+      <ContextMenuItem disabled={offline} onSelect={() => launch.startSideChat(bot.agent)}>
+        <MessageSquarePlus className="size-3.5" />
+        {t('minimalSidebar.botNewTopicChat', 'New topic chat')}
+      </ContextMenuItem>
+      <ContextMenuItem disabled={offline} onSelect={() => handlers.onRenameBot(bot)}>
+        <Pencil className="size-3.5" />
+        {t('minimalSidebar.rename', 'Rename…')}
+      </ContextMenuItem>
+      <ContextMenuItem disabled={offline} onSelect={() => handlers.onToggleBotPaused(bot)}>
+        {paused ? <Play className="size-3.5" /> : <Pause className="size-3.5" />}
+        {paused
+          ? t('minimalSidebar.resumeBot', 'Resume bot')
+          : t('minimalSidebar.pauseBot', 'Pause bot')}
+      </ContextMenuItem>
+      <ContextMenuItem onSelect={() => handlers.onMarkBotRead(group)}>
+        <BellOff className="size-3.5" />
+        {t('minimalSidebar.markRead', 'Mark as read')}
+      </ContextMenuItem>
+      <ContextMenuSeparator />
+      <ContextMenuItem onSelect={handleCopyPath}>
+        <Copy className="size-3.5" />
+        {t('minimalSidebar.copyFolderPath', 'Copy folder path')}
+      </ContextMenuItem>
+      <ContextMenuItem
+        disabled={offline}
+        onSelect={() => {
+          if (sharingOffered) {
+            handlers.onShareBot(bot)
+          } else {
+            openBotSettings(bot.id, 'sharing')
+          }
+        }}
+      >
+        <UserPlus className="size-3.5" />
+        {t('minimalSidebar.shareBot', 'Share…')}
+      </ContextMenuItem>
+      <ContextMenuItem onSelect={() => handlers.onOpenBotSettings(bot)}>
+        <Settings className="size-3.5" />
+        {t('minimalSidebar.botSettings', 'Bot settings…')}
+      </ContextMenuItem>
+      <ContextMenuSeparator />
+      <ContextMenuItem
+        variant="destructive"
+        disabled={offline}
+        onSelect={() => void handleDeleteBot()}
+      >
+        <Trash2 className="size-3.5" />
+        {t('minimalSidebar.deleteBot', 'Delete bot…')}
+      </ContextMenuItem>
+    </>
+  )
+}
+
+export const MinimalSidebarBotContextMenu = React.memo(function MinimalSidebarBotContextMenu({
+  group,
+  handlers,
+  children
+}: {
+  group: MinimalSidebarBotGroup
+  handlers: MinimalSidebarBotMenuHandlers
+  children: React.ReactElement
+}): React.JSX.Element {
+  return (
+    <ContextMenu>
+      <ContextMenuTrigger asChild>{children}</ContextMenuTrigger>
+      <ContextMenuContent className="w-52">
+        <BotMenuBody group={group} handlers={handlers} />
+      </ContextMenuContent>
+    </ContextMenu>
+  )
+})
+
+export const MinimalSidebarBotChatContextMenu = React.memo(
+  function MinimalSidebarBotChatContextMenu({
+    row,
+    settled = false,
+    handlers,
+    children
+  }: {
+    row: MinimalSidebarRow
+    settled?: boolean
+    handlers: MinimalSidebarBotChatMenuHandlers
+    children: React.ReactElement
+  }): React.JSX.Element {
+    const t = useTranslate()
+    const isLiveHome = Boolean(row.isHomeChat || row.kind === 'bot_home')
+    const isSettled = settled || row.settledState === 'settled'
+    const canSettle =
+      !isLiveHome &&
+      !isSettled &&
+      row.status !== 'needs_you' &&
+      row.status !== 'failed' &&
+      row.status !== 'working'
+    const canDelete =
+      !isLiveHome && row.target.kind === 'chat' && botChatOffersDelete(row.target.chat)
+
+    return (
+      <ContextMenu>
+        <ContextMenuTrigger asChild>{children}</ContextMenuTrigger>
+        <ContextMenuContent className="w-52">
+          {isLiveHome ? (
+            <ContextMenuItem onSelect={() => handlers.onMarkHomeChatRead(row)}>
+              <BellOff className="size-3.5" />
+              {t('minimalSidebar.markRead', 'Mark as read')}
+            </ContextMenuItem>
+          ) : (
+            <>
+              <ContextMenuItem onSelect={() => handlers.onRenameSession(row)}>
+                <Pencil className="size-3.5" />
+                {t('minimalSidebar.rename', 'Rename…')}
+              </ContextMenuItem>
+              {isSettled ? (
+                <ContextMenuItem onSelect={() => handlers.onRestoreRow(row)}>
+                  <RotateCcw className="size-3.5" />
+                  {t('minimalSidebar.moveBackToMainList', 'Move back to main list')}
+                </ContextMenuItem>
+              ) : canSettle ? (
+                <ContextMenuItem onSelect={() => handlers.onSettleRow(row)}>
+                  <Check className="size-3.5" />
+                  {t('minimalSidebar.settleRow', 'Settle')}
+                </ContextMenuItem>
+              ) : null}
+              {canDelete ? (
+                <>
+                  <ContextMenuSeparator />
+                  <ContextMenuItem
+                    variant="destructive"
+                    onSelect={() => handlers.onDeleteSession(row)}
+                  >
+                    <Trash2 className="size-3.5" />
+                    {t('minimalSidebar.deleteConversation', 'Delete conversation…')}
+                  </ContextMenuItem>
+                </>
+              ) : null}
+            </>
+          )}
+        </ContextMenuContent>
+      </ContextMenu>
+    )
+  }
+)

@@ -1,14 +1,8 @@
 import { listHiddenByRailPage } from '@/components/app-rail/app-rail-navigation'
-import { minimalSidebarRowSettlementKey } from './minimal-sidebar-row-classification'
-import type {
-  MinimalSidebarDeviceScope,
-  MinimalSidebarRow,
-  MinimalSidebarSettlementMaps,
-  MinimalSidebarStatus
-} from './minimal-sidebar-types'
+import type { MinimalSidebarRow, MinimalSidebarStatus } from './minimal-sidebar-types'
 
 export function isUrgentStatus(status: MinimalSidebarStatus): boolean {
-  return status === 'failed' || status === 'needs_you' || status === 'done_unread'
+  return status === 'needs_you' || status === 'failed' || status === 'done_unread'
 }
 
 export function matchesMinimalSidebarQuery(row: MinimalSidebarRow, query: string): boolean {
@@ -17,6 +11,9 @@ export function matchesMinimalSidebarQuery(row: MinimalSidebarRow, query: string
     return true
   }
   const tokens = trimmed.split(/\s+/)
+  const itemHaystack = (row.attributedItems ?? [])
+    .map((item) => `#${item.number} ${item.title} ${item.question ?? ''} ${item.summary}`)
+    .join(' ')
   const haystack = [
     row.title,
     row.summary,
@@ -24,54 +21,16 @@ export function matchesMinimalSidebarQuery(row: MinimalSidebarRow, query: string
     row.botName ?? '',
     row.hostLabel,
     row.hostId,
+    row.projectName ?? '',
     row.repoName,
+    row.branchBadge ?? '',
     row.branch,
     row.contextLabel ?? '',
-    row.itemNumber !== undefined ? `#${row.itemNumber}` : ''
+    itemHaystack
   ]
     .join(' ')
     .toLowerCase()
   return tokens.every((token) => haystack.includes(token))
-}
-
-function isRowAttentionVisible(
-  row: MinimalSidebarRow,
-  settlement?: MinimalSidebarSettlementMaps
-): boolean {
-  if (row.status === 'failed' || row.status === 'needs_you') {
-    return true
-  }
-  const key = minimalSidebarRowSettlementKey(row)
-  const settledAt = settlement?.settledRows?.[key]
-  if (row.status === 'done_unread') {
-    return settledAt === undefined || row.lastActivityAt > settledAt
-  }
-  if (row.status === 'idle') {
-    const unsettledAt = settlement?.unsettledRows?.[key]
-    return unsettledAt !== undefined && (settledAt === undefined || unsettledAt > settledAt)
-  }
-  return false
-}
-
-export function filterMinimalSidebarRows(
-  rows: readonly MinimalSidebarRow[],
-  options: {
-    readonly activeDevice: MinimalSidebarDeviceScope
-    readonly onlyAttention: boolean
-    readonly query: string
-    readonly unsettledRows?: Readonly<Record<string, number>>
-    readonly settledRows?: Readonly<Record<string, number>>
-  }
-): readonly MinimalSidebarRow[] {
-  return rows.filter((row) => {
-    if (options.activeDevice !== 'all' && row.hostId !== options.activeDevice) {
-      return false
-    }
-    if (options.onlyAttention && !isRowAttentionVisible(row, options)) {
-      return false
-    }
-    return matchesMinimalSidebarQuery(row, options.query)
-  })
 }
 
 export function splitHighlightSegments(

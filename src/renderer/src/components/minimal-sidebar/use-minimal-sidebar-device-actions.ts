@@ -1,0 +1,193 @@
+import { useCallback } from 'react'
+import { toast } from 'sonner'
+import { useAppStore } from '@/store/index'
+import { useTranslate } from '@/i18n/use-translate'
+import { useConfirmationDialog } from '@/components/dismiss/confirmation/confirmation-dialog-context'
+import type { ExecutionHostId } from '../../../../shared/execution-host/execution-host'
+import {
+  clearMinimalSidebarDeviceAlias,
+  hideMinimalSidebarDevice,
+  setMinimalSidebarDeviceAlias,
+  unhideMinimalSidebarDevice
+} from './minimal-sidebar-prefs'
+import type { MinimalSidebarDevice } from './minimal-sidebar-types'
+
+function formatError(error: unknown, fallback: string): string {
+  return error instanceof Error && error.message.trim() ? error.message : fallback
+}
+
+export function useMinimalSidebarDeviceActions(input: {
+  readonly hidePeekImmediate: () => void
+  readonly onOpenNewBotDialog: () => void
+  readonly onOpenHiddenDevicesDialog: () => void
+  readonly promptRename: (
+    title: string,
+    label: string,
+    currentValue: string
+  ) => Promise<string | null>
+}) {
+  const t = useTranslate()
+  const confirm = useConfirmationDialog()
+  const { hidePeekImmediate, onOpenNewBotDialog, onOpenHiddenDevicesDialog, promptRename } = input
+
+  const handleOpenAddProject = useCallback(() => {
+    hidePeekImmediate()
+    useAppStore.getState().openModal('add-repo')
+  }, [hidePeekImmediate])
+
+  const handleOpenNewWorkspace = useCallback(() => {
+    hidePeekImmediate()
+    useAppStore.getState().openModal('new-workspace-composer', { telemetrySource: 'sidebar' })
+  }, [hidePeekImmediate])
+
+  const handleOpenNewBot = useCallback(() => {
+    hidePeekImmediate()
+    onOpenNewBotDialog()
+  }, [hidePeekImmediate, onOpenNewBotDialog])
+
+  const handleRenameDevice = useCallback(
+    async (device: MinimalSidebarDevice) => {
+      if (device.kind === 'all' || device.id === 'all') {
+        return
+      }
+      const nextName = await promptRename(
+        t('minimalSidebar.deviceRenameTitle', 'Rename device'),
+        t('minimalSidebar.deviceRenameLabel', 'Display name'),
+        device.label
+      )
+      if (!nextName || nextName === device.label) {
+        return
+      }
+      if (device.kind === 'ssh' && device.sshTargetId) {
+        try {
+          await window.api.ssh.updateTarget({
+            id: device.sshTargetId,
+            updates: { label: nextName }
+          })
+          const state = useAppStore.getState()
+          const nextLabels = new Map(state.sshTargetLabels)
+          nextLabels.set(device.sshTargetId, nextName)
+          state.setSshTargetLabels(nextLabels)
+        } catch (error) {
+          toast.error(formatError(error, t('minimalSidebar.deviceRenameFailed', 'Rename failed')))
+        }
+        return
+      }
+      setMinimalSidebarDeviceAlias(device.id, nextName)
+    },
+    [promptRename, t]
+  )
+
+  const handleResetDeviceAlias = useCallback((device: MinimalSidebarDevice) => {
+    if (device.id !== 'all' && (device.kind === 'local' || device.kind === 'runtime')) {
+      clearMinimalSidebarDeviceAlias(device.id)
+    }
+  }, [])
+
+  const handleToggleDeviceConnection = useCallback(
+    async (device: MinimalSidebarDevice) => {
+      try {
+        if (device.kind === 'runtime' && device.runtimeEnvironmentId) {
+          const selector = device.runtimeEnvironmentId
+          await (device.online
+            ? window.api.runtimeEnvironments.disconnect({ selector })
+            : window.api.runtimeEnvironments.connect({ selector }))
+          await useAppStore.getState().readRuntimeHostStatusSnapshots()
+        } else if (device.kind === 'ssh' && device.sshTargetId) {
+          const targetId = device.sshTargetId
+          await (device.online
+            ? window.api.ssh.disconnect({ targetId })
+            : window.api.ssh.connect({ targetId }))
+        }
+      } catch (error) {
+        toast.error(
+          formatError(error, t('minimalSidebar.deviceConnectionFailed', 'Connection update failed'))
+        )
+      }
+    },
+    [t]
+  )
+
+  const handleHideDevice = useCallback((device: MinimalSidebarDevice) => {
+    if (device.id !== 'all' && (device.kind === 'runtime' || device.kind === 'ssh')) {
+      hideMinimalSidebarDevice(device.id)
+    }
+  }, [])
+
+  const handleUnhideDevice = useCallback((hostId: ExecutionHostId) => {
+    unhideMinimalSidebarDevice(hostId)
+  }, [])
+
+  const handleRemoveDevice = useCallback(
+    async (device: MinimalSidebarDevice) => {
+      if (device.kind === 'runtime' && device.runtimeEnvironmentId) {
+        const confirmed = await confirm({
+          title: t('minimalSidebar.unpairDeviceTitle', 'Unpair {{name}}?', { name: device.label }),
+          description: t(
+            'minimalSidebar.unpairDeviceDescription',
+            'This removes the paired Orca connection from this computer. You can pair it again later.'
+          ),
+          confirmLabel: t('minimalSidebar.unpairDeviceConfirm', 'Unpair'),
+          confirmVariant: 'destructive'
+        })
+        if (!confirmed) {
+          return
+        }
+        try {
+          await window.api.runtimeEnvironments.remove({ selector: device.runtimeEnvironmentId })
+        } catch (error) {
+          toast.error(formatError(error, t('minimalSidebar.deviceRemoveFailed', 'Removal failed')))
+        }
+        return
+      }
+      if (device.kind === 'ssh' && device.sshTargetId) {
+        try {
+          await window.api.ssh.checkRemoveTarget({ id: device.sshTargetId })
+        } catch (error) {
+          toast.error(formatError(error, t('minimalSidebar.deviceRemoveFailed', 'Removal failed')))
+          return
+        }
+        const confirmed = await confirm({
+          title: t('minimalSidebar.deleteSshTitle', 'Delete SSH host {{name}}?', {
+            name: device.label
+          }),
+          description: t(
+            'minimalSidebar.deleteSshDescription',
+            'Removes this SSH host entry from Orca.'
+          ),
+          confirmLabel: t('minimalSidebar.deleteConfirm', 'Delete'),
+          confirmVariant: 'destructive'
+        })
+        if (!confirmed) {
+          return
+        }
+        try {
+          await window.api.ssh.removeTarget({ id: device.sshTargetId })
+        } catch (error) {
+          toast.error(formatError(error, t('minimalSidebar.deviceRemoveFailed', 'Removal failed')))
+        }
+      }
+    },
+    [confirm, t]
+  )
+
+  const handleOpenRemoteSettings = useCallback(() => {
+    const state = useAppStore.getState()
+    state.openSettingsTarget({ pane: 'servers', repoId: null })
+    state.openSettingsPage()
+  }, [])
+
+  return {
+    handleOpenAddProject,
+    handleOpenNewWorkspace,
+    handleOpenNewBot,
+    handleOpenHiddenDevices: onOpenHiddenDevicesDialog,
+    handleOpenRemoteSettings,
+    handleRenameDevice,
+    handleResetDeviceAlias,
+    handleToggleDeviceConnection,
+    handleHideDevice,
+    handleUnhideDevice,
+    handleRemoveDevice
+  }
+}

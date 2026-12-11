@@ -2,6 +2,8 @@
 import React, { useMemo, useRef } from 'react'
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { Bot } from '../../../../shared/bot-types'
+import type { BotItem } from '../../../../shared/bots/bot-items'
 import type { MinimalSidebarRow } from './minimal-sidebar-types'
 import { MinimalSidebarHoverPeek } from './MinimalSidebarHoverPeek'
 import { canHandleMinimalSidebarSlashShortcut } from './MinimalSidebar'
@@ -24,9 +26,9 @@ function makeRow(
 ): MinimalSidebarRow {
   return {
     id,
-    kind: 'chat',
-    isTemporaryWorktree: false,
+    kind: 'session',
     botKey: null,
+    botId: null,
     botName: null,
     hostId: 'local',
     hostLabel: 'Local',
@@ -39,17 +41,27 @@ function makeRow(
     branch: '',
     path: '/repo',
     selected: false,
-    target: { kind: 'worktree', worktreeId: id, hostId: 'local' },
+    target: {
+      kind: 'session',
+      worktreeId: 'repo::main',
+      hostId: 'local',
+      tabId: `tab-${id}`,
+      paneKey: `chat:${id}`,
+      sessionId: id,
+      isStructuredChat: true
+    },
     ...overrides
   }
 }
 
 function PeekHarness({
   rows,
-  contextKey
+  contextKey,
+  onOpenAttributedItem
 }: {
   rows: readonly MinimalSidebarRow[]
   contextKey: string
+  onOpenAttributedItem?: (bot: Bot, uid: string) => void
 }): React.JSX.Element {
   const rootRef = useRef<HTMLDivElement | null>(null)
   const visibleRowIds = useMemo(() => new Set(rows.map((row) => row.id)), [rows])
@@ -79,6 +91,7 @@ function PeekHarness({
       </div>
       <MinimalSidebarHoverPeek
         peek={peek}
+        onOpenAttributedItem={onOpenAttributedItem}
         onMouseEnter={handlePeekMouseEnter}
         onMouseLeave={handlePeekMouseLeave}
       />
@@ -86,7 +99,7 @@ function PeekHarness({
   )
 }
 
-describe('useMinimalSidebarPeek & MinimalSidebarHoverPeek (B9, B11, B12)', () => {
+describe('useMinimalSidebarPeek & MinimalSidebarHoverPeek (v3 attributed items + lifecycle)', () => {
   afterEach(() => {
     vi.useRealTimers()
     cleanup()
@@ -96,30 +109,30 @@ describe('useMinimalSidebarPeek & MinimalSidebarHoverPeek (B9, B11, B12)', () =>
     const rowA = makeRow('row-a', 'Alpha Chat')
     const rowB = makeRow('row-b', 'Beta Chat')
 
-    const { rerender } = render(<PeekHarness rows={[rowA, rowB]} contextKey="status|all||0|0" />)
+    const { rerender } = render(<PeekHarness rows={[rowA, rowB]} contextKey="status|all||1" />)
 
     fireEvent.mouseEnter(screen.getByTestId('row-row-a'))
     expect(screen.getByRole('tooltip').textContent).toContain('Alpha Chat')
 
-    rerender(<PeekHarness rows={[rowA, rowB]} contextKey="bots|all||0|0" />)
+    rerender(<PeekHarness rows={[rowA, rowB]} contextKey="bots|all||1" />)
     expect(screen.queryByRole('tooltip')).toBeNull()
 
-    rerender(<PeekHarness rows={[rowA, rowB]} contextKey="status|all||0|0" />)
+    rerender(<PeekHarness rows={[rowA, rowB]} contextKey="status|all||1" />)
     expect(screen.queryByRole('tooltip')).toBeNull()
 
     fireEvent.mouseEnter(screen.getByTestId('row-row-a'))
     expect(screen.getByRole('tooltip').textContent).toContain('Alpha Chat')
 
-    rerender(<PeekHarness rows={[rowB]} contextKey="status|all||0|0" />)
+    rerender(<PeekHarness rows={[rowB]} contextKey="status|all||1" />)
     expect(screen.queryByRole('tooltip')).toBeNull()
 
-    rerender(<PeekHarness rows={[rowA, rowB]} contextKey="status|all||0|0" />)
+    rerender(<PeekHarness rows={[rowA, rowB]} contextKey="status|all||1" />)
     expect(screen.queryByRole('tooltip')).toBeNull()
   })
 
   it('clears peek on Escape, window blur, and sidebar scroll', () => {
     const rowA = makeRow('row-a', 'Alpha Chat')
-    render(<PeekHarness rows={[rowA]} contextKey="status|all||0|0" />)
+    render(<PeekHarness rows={[rowA]} contextKey="status|all||1" />)
 
     fireEvent.mouseEnter(screen.getByTestId('row-row-a'))
     expect(screen.getByRole('tooltip')).not.toBeNull()
@@ -137,23 +150,52 @@ describe('useMinimalSidebarPeek & MinimalSidebarHoverPeek (B9, B11, B12)', () =>
     expect(screen.queryByRole('tooltip')).toBeNull()
   })
 
-  it('stays open while pointer moves into the peek card and dismisses 150ms after leaving (B11)', () => {
+  it('stays open while pointer moves into the peek card, shows attributed BotItems, and dismisses 150ms after leaving', () => {
     vi.useFakeTimers()
-    const rowA = makeRow('row-a', 'Long question item', {
-      kind: 'item',
-      itemStatus: 'waiting',
+    // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: minimal bot fixture for peek card click test.
+    const bot = { id: 'cto', name: 'CTO Bot', hostId: 'local' } as unknown as Bot
+    // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: minimal attributed BotItem fixture.
+    const item = { uid: 'item-uid-42', number: 42, status: 'needs_you' } as unknown as BotItem
+    const onOpenAttributedItem = vi.fn()
+    const rowA = makeRow('row-a', 'Release thread', {
+      kind: 'chat',
+      botName: 'CTO Bot',
+      status: 'needs_you',
       contextLabel: 'Release Chat',
-      botName: 'CTO Bot'
+      attributedItems: [
+        {
+          uid: 'item-uid-42',
+          number: 42,
+          title: 'Approve v3 tag',
+          itemStatus: 'needs_you',
+          status: 'needs_you',
+          summary: 'Ship it?',
+          unread: true,
+          lastActivityAt: 10_000,
+          item
+        }
+      ],
+      target: { kind: 'bot_home', bot }
     })
-    render(<PeekHarness rows={[rowA]} contextKey="status|all||0|0" />)
+    render(
+      <PeekHarness
+        rows={[rowA]}
+        contextKey="bots|all||1"
+        onOpenAttributedItem={onOpenAttributedItem}
+      />
+    )
 
     const rowButton = screen.getByTestId('row-row-a')
     fireEvent.mouseEnter(rowButton)
     const tooltip = screen.getByRole('tooltip')
-    expect(tooltip.textContent).toContain('Waiting')
-    expect(tooltip.textContent).toContain('Chat: Release Chat')
-    expect(tooltip.textContent).not.toContain('Repo:')
-    expect(tooltip.textContent).not.toContain('Branch:')
+    expect(tooltip.textContent).toContain('Needs you')
+    expect(tooltip.textContent).toContain('1 linked items')
+    expect(tooltip.textContent).toContain('#42')
+    expect(tooltip.textContent).toContain('Approve v3 tag')
+
+    // Clicking an attributed BotItem inside the peek card dispatches onOpenAttributedItem.
+    fireEvent.click(screen.getByRole('button', { name: /Approve v3 tag/ }))
+    expect(onOpenAttributedItem).toHaveBeenCalledWith(bot, 'item-uid-42')
 
     // Pointer leaves row, enters tooltip before 150ms delay expires.
     fireEvent.mouseLeave(rowButton)
@@ -178,13 +220,13 @@ describe('useMinimalSidebarPeek & MinimalSidebarHoverPeek (B9, B11, B12)', () =>
     expect(screen.queryByRole('tooltip')).toBeNull()
   })
 
-  it('clamps tall peek cards inside the viewport height (B11)', () => {
+  it('clamps tall peek cards inside the viewport height', () => {
     expect(clampPeekTop(520, 340, 600)).toBe(248)
     expect(clampPeekTop(4, 160, 600)).toBe(12)
     expect(clampPeekTop(200, 700, 600)).toBe(12)
   })
 
-  it('ignores global / shortcut when sidebar is hidden, on a rail page, or inside an inert ancestor (B9)', () => {
+  it('ignores global / shortcut when sidebar is hidden, on a rail page, or inside an inert ancestor', () => {
     const shell = document.createElement('div')
     const root = document.createElement('div')
     shell.appendChild(root)

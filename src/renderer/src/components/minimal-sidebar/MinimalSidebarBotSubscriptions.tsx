@@ -141,7 +141,10 @@ export function createMinimalSidebarLiveBotCache(): MinimalSidebarLiveBotCache {
       emit()
     },
     markChatsUnfresh: (botKey) => {
-      if (freshChatBotKeys.delete(botKey)) {
+      // Refresh failure / non-landed state isolates stale yellow/blue by dropping BOTH fresh and live flags (A4).
+      const wasFresh = freshChatBotKeys.delete(botKey)
+      const wasLive = liveChatBotKeys.delete(botKey)
+      if (wasFresh || wasLive) {
         emit()
       }
     },

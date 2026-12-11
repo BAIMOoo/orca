@@ -1,163 +1,63 @@
-import { useSyncExternalStore } from 'react'
 import {
   capSettlementMap,
-  DEFAULT_MINIMAL_SIDEBAR_PREFS,
+  MAX_MINIMAL_SIDEBAR_CLOSED_SESSIONS,
   MAX_MINIMAL_SIDEBAR_SETTLEMENT_ROWS,
-  MINIMAL_SIDEBAR_PREFS_VERSION,
-  parseMinimalSidebarEnabled,
-  parseMinimalSidebarPrefs
+  MINIMAL_SIDEBAR_PREFS_VERSION
 } from './minimal-sidebar-prefs-codec'
+import { omitPrefsRecordKey, updateMinimalSidebarPrefs } from './minimal-sidebar-prefs-store'
 import type {
   MinimalSidebarDeviceScope,
-  MinimalSidebarPrefs,
   MinimalSidebarSectionFoldKey,
   MinimalSidebarView
 } from './minimal-sidebar-types'
 
-export { MAX_MINIMAL_SIDEBAR_SETTLEMENT_ROWS, MINIMAL_SIDEBAR_PREFS_VERSION }
-
-export const MINIMAL_SIDEBAR_ENABLED_KEY = 'orca.minimalSidebar.enabled'
-export const MINIMAL_SIDEBAR_PREFS_KEY = 'orca.minimalSidebar.prefs'
-
-let enabledCache: boolean | null = null
-let prefsCache: MinimalSidebarPrefs | null = null
-let storageListenerCount = 0
-const enabledListeners = new Set<() => void>()
-const prefsListeners = new Set<() => void>()
-
-function readStorageItem(key: string): string | null | undefined {
-  if (typeof window === 'undefined') {
-    return undefined
-  }
-  try {
-    return window.localStorage.getItem(key)
-  } catch {
-    return undefined
-  }
+export {
+  MAX_MINIMAL_SIDEBAR_CLOSED_SESSIONS,
+  MAX_MINIMAL_SIDEBAR_SETTLEMENT_ROWS,
+  MINIMAL_SIDEBAR_PREFS_VERSION
 }
 
-function writeStorageItem(key: string, value: string): void {
-  if (typeof window === 'undefined') {
-    return
-  }
-  try {
-    window.localStorage.setItem(key, value)
-  } catch {
-    // Keep the in-memory cache authoritative when storage is blocked or full.
-  }
+export {
+  MINIMAL_SIDEBAR_ENABLED_KEY,
+  MINIMAL_SIDEBAR_PREFS_KEY,
+  readMinimalSidebarEnabled,
+  readMinimalSidebarPrefs,
+  resetMinimalSidebarPrefsForTest,
+  setMinimalSidebarEnabled,
+  toggleMinimalSidebarEnabled,
+  useMinimalSidebarEnabled,
+  useMinimalSidebarPrefs
+} from './minimal-sidebar-prefs-store'
+
+export {
+  clearMinimalSidebarDeviceAlias,
+  forgetMinimalSidebarSession,
+  hideMinimalSidebarDevice,
+  recordMinimalSidebarClosedSessions,
+  removeMinimalSidebarClosedSessions,
+  setMinimalSidebarDeviceAlias,
+  unhideMinimalSidebarDevice
+} from './minimal-sidebar-prefs-governance'
+
+export function setMinimalSidebarView(view: MinimalSidebarView): void {
+  updateMinimalSidebarPrefs((current) => (current.view === view ? current : { ...current, view }))
 }
 
-const notify = (listeners: Set<() => void>): void => listeners.forEach((listener) => listener())
-
-function onStorageEvent(event: StorageEvent): void {
-  if (event.key === null || event.key === MINIMAL_SIDEBAR_ENABLED_KEY) {
-    const raw = readStorageItem(MINIMAL_SIDEBAR_ENABLED_KEY)
-    const next = parseMinimalSidebarEnabled(raw === undefined ? event.newValue : raw)
-    if (enabledCache !== next) {
-      enabledCache = next
-      notify(enabledListeners)
-    }
-  }
-  if (event.key === null || event.key === MINIMAL_SIDEBAR_PREFS_KEY) {
-    const raw = readStorageItem(MINIMAL_SIDEBAR_PREFS_KEY)
-    prefsCache = parseMinimalSidebarPrefs(raw === undefined ? event.newValue : raw)
-    notify(prefsListeners)
-  }
+export function toggleMinimalSidebarFuseProjectBots(): void {
+  updateMinimalSidebarPrefs((current) => ({
+    ...current,
+    fuseProjectBots: !current.fuseProjectBots
+  }))
 }
 
-function attachStorageListener(): () => void {
-  storageListenerCount += 1
-  if (storageListenerCount === 1 && typeof window !== 'undefined') {
-    window.addEventListener('storage', onStorageEvent)
-  }
-  return () => {
-    storageListenerCount -= 1
-    if (storageListenerCount === 0 && typeof window !== 'undefined') {
-      window.removeEventListener('storage', onStorageEvent)
-    }
-  }
-}
-
-function subscribeSet(listeners: Set<() => void>, listener: () => void): () => void {
-  listeners.add(listener)
-  const detach = attachStorageListener()
-  return () => {
-    listeners.delete(listener)
-    detach()
-  }
-}
-
-const subscribeEnabled = (listener: () => void): (() => void) =>
-  subscribeSet(enabledListeners, listener)
-const subscribePrefs = (listener: () => void): (() => void) =>
-  subscribeSet(prefsListeners, listener)
-
-export function readMinimalSidebarEnabled(): boolean {
-  if (enabledCache === null) {
-    const raw = readStorageItem(MINIMAL_SIDEBAR_ENABLED_KEY)
-    enabledCache = raw === undefined ? false : parseMinimalSidebarEnabled(raw)
-  }
-  return enabledCache
-}
-
-export function setMinimalSidebarEnabled(enabled: boolean): void {
-  if (readMinimalSidebarEnabled() === enabled) {
-    return
-  }
-  enabledCache = enabled
-  writeStorageItem(MINIMAL_SIDEBAR_ENABLED_KEY, enabled ? 'true' : 'false')
-  notify(enabledListeners)
-}
-
-export const toggleMinimalSidebarEnabled = (): void =>
-  setMinimalSidebarEnabled(!readMinimalSidebarEnabled())
-
-export function useMinimalSidebarEnabled(): boolean {
-  return useSyncExternalStore(subscribeEnabled, readMinimalSidebarEnabled, () => false)
-}
-
-export function readMinimalSidebarPrefs(): MinimalSidebarPrefs {
-  if (prefsCache === null) {
-    const raw = readStorageItem(MINIMAL_SIDEBAR_PREFS_KEY)
-    prefsCache = raw === undefined ? DEFAULT_MINIMAL_SIDEBAR_PREFS : parseMinimalSidebarPrefs(raw)
-  }
-  return prefsCache
-}
-
-function updatePrefs(updater: (current: MinimalSidebarPrefs) => MinimalSidebarPrefs): void {
-  const current = readMinimalSidebarPrefs()
-  const next = updater(current)
-  if (next === current) {
-    return
-  }
-  const normalized: MinimalSidebarPrefs = { ...next, version: MINIMAL_SIDEBAR_PREFS_VERSION }
-  prefsCache = normalized
-  writeStorageItem(MINIMAL_SIDEBAR_PREFS_KEY, JSON.stringify(normalized))
-  notify(prefsListeners)
-}
-
-export function useMinimalSidebarPrefs(): MinimalSidebarPrefs {
-  return useSyncExternalStore(
-    subscribePrefs,
-    readMinimalSidebarPrefs,
-    () => DEFAULT_MINIMAL_SIDEBAR_PREFS
+export function setMinimalSidebarFuseProjectBots(fuseProjectBots: boolean): void {
+  updateMinimalSidebarPrefs((current) =>
+    current.fuseProjectBots === fuseProjectBots ? current : { ...current, fuseProjectBots }
   )
 }
 
-export function setMinimalSidebarView(view: MinimalSidebarView): void {
-  updatePrefs((current) => (current.view === view ? current : { ...current, view }))
-}
-
-export function toggleMinimalSidebarOnlyAttention(): void {
-  updatePrefs((current) => ({ ...current, onlyAttention: !current.onlyAttention }))
-}
-
-export function toggleMinimalSidebarTempWorktrees(): void {
-  updatePrefs((current) => ({ ...current, showTempWorktrees: !current.showTempWorktrees }))
-}
-
 export function selectMinimalSidebarDevice(device: MinimalSidebarDeviceScope): void {
-  updatePrefs((current) => {
+  updateMinimalSidebarPrefs((current) => {
     const next: MinimalSidebarDeviceScope =
       device !== 'all' && current.activeDevice === device ? 'all' : device
     return current.activeDevice === next ? current : { ...current, activeDevice: next }
@@ -165,10 +65,44 @@ export function selectMinimalSidebarDevice(device: MinimalSidebarDeviceScope): v
 }
 
 export function toggleMinimalSidebarSectionFold(section: MinimalSidebarSectionFoldKey): void {
-  updatePrefs((current) => ({
+  updateMinimalSidebarPrefs((current) => ({
     ...current,
     folds: { ...current.folds, [section]: !current.folds[section] }
   }))
+}
+
+export function toggleMinimalSidebarProjectFold(projectKey: string): void {
+  updateMinimalSidebarPrefs((current) => {
+    const nextCollapsed = !current.folds.collapsedProjectKeys[projectKey]
+    return {
+      ...current,
+      folds: {
+        ...current.folds,
+        collapsedProjectKeys: {
+          ...current.folds.collapsedProjectKeys,
+          [projectKey]: nextCollapsed
+        }
+      }
+    }
+  })
+}
+
+export function setMinimalSidebarProjectCollapsed(projectKey: string, collapsed: boolean): void {
+  updateMinimalSidebarPrefs((current) => {
+    if (Boolean(current.folds.collapsedProjectKeys[projectKey]) === collapsed) {
+      return current
+    }
+    return {
+      ...current,
+      folds: {
+        ...current.folds,
+        collapsedProjectKeys: {
+          ...current.folds.collapsedProjectKeys,
+          [projectKey]: collapsed
+        }
+      }
+    }
+  })
 }
 
 export function setMinimalSidebarBotOpen(
@@ -176,7 +110,7 @@ export function setMinimalSidebarBotOpen(
   open: boolean,
   defaultOpenBotKey: string | null
 ): void {
-  updatePrefs((current) => {
+  updateMinimalSidebarPrefs((current) => {
     const baseOpen = current.folds.hasExplicitBotFolds
       ? { ...current.folds.openBotKeys }
       : defaultOpenBotKey
@@ -203,34 +137,38 @@ export function toggleMinimalSidebarBotFold(
 
 export function markMinimalSidebarRowUnsettled(rowId: string, timestamp = Date.now()): void {
   const stamped = Math.max(1, timestamp)
-  updatePrefs((current) => {
-    const nextUnsettled = { ...current.unsettledRows, [rowId]: stamped }
-    const hadSettled = Object.hasOwn(current.settledRows, rowId)
-    const nextSettled = hadSettled
-      ? Object.fromEntries(Object.entries(current.settledRows).filter(([key]) => key !== rowId))
-      : current.settledRows
-    return {
-      ...current,
-      unsettledRows: capSettlementMap(Object.entries(nextUnsettled)),
-      settledRows: nextSettled
-    }
+  updateMinimalSidebarPrefs((current) => ({
+    ...current,
+    // Exempt active unsettledRows from 200-entry LRU eviction so ready-to-settle items never vanish (A5).
+    unsettledRows: { ...current.unsettledRows, [rowId]: stamped },
+    settledRows: omitPrefsRecordKey(current.settledRows, rowId)
+  }))
+}
+
+export function restoreMinimalSidebarRowSettlement(
+  rowId: string,
+  previous: { readonly unsettledAt?: number; readonly settledAt?: number }
+): void {
+  updateMinimalSidebarPrefs((current) => {
+    const nextUnsettled =
+      previous.unsettledAt !== undefined
+        ? { ...current.unsettledRows, [rowId]: previous.unsettledAt }
+        : omitPrefsRecordKey(current.unsettledRows, rowId)
+    const nextSettled =
+      previous.settledAt !== undefined
+        ? capSettlementMap(Object.entries({ ...current.settledRows, [rowId]: previous.settledAt }))
+        : omitPrefsRecordKey(current.settledRows, rowId)
+    return { ...current, unsettledRows: nextUnsettled, settledRows: nextSettled }
   })
 }
 
 export function settleMinimalSidebarRow(rowId: string, settledAt: number): void {
   const stamped = Math.max(1, settledAt)
-  updatePrefs((current) => {
-    const hadUnsettled = Object.hasOwn(current.unsettledRows, rowId)
-    const nextUnsettled = hadUnsettled
-      ? Object.fromEntries(Object.entries(current.unsettledRows).filter(([key]) => key !== rowId))
-      : current.unsettledRows
-    const nextSettled = { ...current.settledRows, [rowId]: stamped }
-    return {
-      ...current,
-      unsettledRows: nextUnsettled,
-      settledRows: capSettlementMap(Object.entries(nextSettled))
-    }
-  })
+  updateMinimalSidebarPrefs((current) => ({
+    ...current,
+    unsettledRows: omitPrefsRecordKey(current.unsettledRows, rowId),
+    settledRows: capSettlementMap(Object.entries({ ...current.settledRows, [rowId]: stamped }))
+  }))
 }
 
 export function resurfaceMinimalSidebarRows(
@@ -244,7 +182,7 @@ export function resurfaceMinimalSidebarRows(
   if (entries.length === 0) {
     return
   }
-  updatePrefs((current) => {
+  updateMinimalSidebarPrefs((current) => {
     const evictKeys = new Set(entries.map((entry) => entry.key))
     const nextSettled = Object.fromEntries(
       Object.entries(current.settledRows).filter(([key]) => !evictKeys.has(key))
@@ -261,15 +199,8 @@ export function resurfaceMinimalSidebarRows(
     }
     return {
       ...current,
-      unsettledRows: nextUnsettled
-        ? capSettlementMap(Object.entries(nextUnsettled))
-        : current.unsettledRows,
+      unsettledRows: nextUnsettled ?? current.unsettledRows,
       settledRows: nextSettled
     }
   })
-}
-
-export function resetMinimalSidebarPrefsForTest(): void {
-  enabledCache = null
-  prefsCache = null
 }

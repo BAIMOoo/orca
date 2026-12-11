@@ -1,50 +1,33 @@
-import {
-  readBotItemMark,
-  type BotItemActivityMarks
-} from '@/components/activity/inbox/activity-inbox-bot-item-marks'
-import type { ExecutionHostId } from '../../../../shared/execution-host/execution-host'
+import type { BotItemActivityMarks } from '@/components/activity/inbox/activity-inbox-bot-item-marks'
 import type { BotChatTreeChat } from '../../../../shared/bots/bot-chat-tree'
+import type { ExecutionHostId } from '../../../../shared/execution-host/execution-host'
 import type { FolderWorkspace } from '../../../../shared/folder-workspaces/folder-workspace-types'
-import type { WorktreeStatus } from '../../../../shared/worktree/row-display/worktree-status-rollup'
-import type { Worktree } from '../../../../shared/worktree/types'
-import { composeWorktreeHostIdentity } from '../../../../shared/worktree/host-qualified-identity'
-import { folderWorkspaceKey } from '../../../../shared/workspace/identity/workspace-scope'
 import {
-  classifyWorkspaceRow,
+  attributeBotItemsToChats,
   isBotHomeSelected,
-  isChatSelected,
-  isMinimalBotItemUnread,
-  isWorktreeSelected,
-  summarizeBotItem
+  isChatSelected
 } from './minimal-sidebar-row-classification'
-import {
-  mapBotChatToMinimalStatus,
-  mapBotItemToMinimalStatus,
-  mapWorktreeStatusToMinimal,
-  maxMinimalStatus
-} from './minimal-sidebar-model'
-import {
-  lookupWorktreeRepo,
-  resolveDeviceLabel,
-  resolveWorktreeHostId,
-  type MinimalSidebarRepoIndex
-} from './minimal-sidebar-devices'
+import { mapBotChatToMinimalStatus, maxMinimalStatus } from './minimal-sidebar-model'
 import {
   stripLiveBotChatState,
   type MinimalSidebarBotItemsEntry
 } from './MinimalSidebarBotSubscriptions'
 import type {
-  MinimalSidebarAgentPaneRef,
+  MinimalSidebarAttributedItem,
   MinimalSidebarBotSummary,
   MinimalSidebarRow,
   MinimalSidebarStatus
 } from './minimal-sidebar-types'
 
-export { classifyWorkspaceRow } from './minimal-sidebar-row-classification'
+export {
+  assembleWorkspaceSessionRows,
+  type MinimalSidebarWorkspaceTabSnapshot
+} from './minimal-sidebar-session-rows'
 
 export type MinimalSidebarActiveSelection = {
   readonly activeWorktreeId: string | null
   readonly activeWorkspaceExecutionHostId: ExecutionHostId | null
+  readonly selectedTabId: string | null
   readonly activeSessionId: string | null
   readonly activeSessionWorkspaceId: string | null
   readonly activeSessionHostId: ExecutionHostId | null
@@ -57,7 +40,40 @@ export type MinimalSidebarRowLabels = {
   readonly botHomeSummary: string
 }
 
-export function assembleMinimalSidebarRows(input: {
+function foldAttributedItemStatus(
+  baseStatus: MinimalSidebarStatus,
+  items: readonly MinimalSidebarAttributedItem[]
+): {
+  readonly status: MinimalSidebarStatus
+  readonly unread: boolean
+  readonly lastActivityAt: number
+  readonly question?: string
+} {
+  let status = baseStatus
+  let unread = false
+  let lastActivityAt = 0
+  let question: string | undefined
+  for (const item of items) {
+    status = maxMinimalStatus(status, item.status)
+    if (item.unread) {
+      unread = true
+    }
+    if (item.lastActivityAt > lastActivityAt) {
+      lastActivityAt = item.lastActivityAt
+    }
+    if (!question && item.status === 'needs_you' && item.question) {
+      question = item.question
+    }
+  }
+  return { status, unread, lastActivityAt, ...(question ? { question } : {}) }
+}
+
+/**
+ * Assembles Bot conversation rows ONLY (Home Chat + Topic Chats).
+ * Every BotItem is attributed to its owning conversation via `item.chat.id` (falling back to Home Chat);
+ * zero sibling `item` rows are ever emitted (Invariant 4).
+ */
+export function assembleBotConversationRows(input: {
   readonly bots: readonly MinimalSidebarBotSummary[]
   readonly homeByBotKey: ReadonlyMap<string, FolderWorkspace>
   readonly itemsByBotKey: ReadonlyMap<string, MinimalSidebarBotItemsEntry>
@@ -66,19 +82,9 @@ export function assembleMinimalSidebarRows(input: {
   readonly botItemActivityMarks: BotItemActivityMarks
   readonly chatsByBotKey: ReadonlyMap<string, readonly BotChatTreeChat[]>
   readonly liveChatBotKeys: ReadonlySet<string>
-  readonly worktrees: readonly Worktree[]
-  readonly botByWorktreeIdentity: ReadonlyMap<string, MinimalSidebarBotSummary>
-  readonly childWorktreeIdentities: ReadonlySet<string>
-  readonly statusByWorktreeIdentity: ReadonlyMap<string, WorktreeStatus>
-  readonly pendingAgentPaneByWorktreeIdentity: ReadonlyMap<string, MinimalSidebarAgentPaneRef>
-  readonly activityAtByWorktreeIdentity: ReadonlyMap<string, number>
-  readonly repoIndex: MinimalSidebarRepoIndex
-  readonly hostLabels: ReadonlyMap<ExecutionHostId, string>
   readonly active: MinimalSidebarActiveSelection
   readonly labels: MinimalSidebarRowLabels
   readonly now: number
-  readonly unsettledRows?: Readonly<Record<string, number>>
-  readonly settledRows?: Readonly<Record<string, number>>
 }): readonly MinimalSidebarRow[] {
   const rows: MinimalSidebarRow[] = []
 
@@ -86,99 +92,60 @@ export function assembleMinimalSidebarRows(input: {
     const { bot, botKey, hostId, hostLabel } = botSummary
     const home = input.homeByBotKey.get(botKey)
     const homePath = home?.folderPath ?? ''
-    const homeActivityAt = home
-      ? (input.activityAtByWorktreeIdentity.get(
-          composeWorktreeHostIdentity(hostId, folderWorkspaceKey(home.id))
-        ) ?? home.lastActivityAt)
-      : (bot.createdAt ?? 0)
-
+    const homeActivityAt = botSummary.lastActivityAt ?? home?.lastActivityAt ?? bot.createdAt ?? 0
     const isBotPaused = Boolean(botSummary.paused ?? bot.paused)
     const isItemsLiveSubscribed = !isBotPaused && input.liveItemBotKeys.has(botKey)
-    let hasLoadedNeedsYou = false
-    const itemEntry = input.itemsByBotKey.get(botKey)
-    const botSeenCursor = input.botSeenCursorByBotKey.get(botKey)
-    for (const item of itemEntry?.items ?? []) {
-      if (item.status === 'canceled') {
-        continue
-      }
-      if (item.snoozedUntil !== null && item.snoozedUntil > input.now) {
-        continue
-      }
-      const mark = readBotItemMark(input.botItemActivityMarks, bot, item)
-      const itemUnread = isBotPaused
-        ? false
-        : isMinimalBotItemUnread(item, {
-            seenEventId: itemEntry?.seenEventId,
-            botSeenCursor,
-            mark
-          })
-      let status: MinimalSidebarStatus = isBotPaused
-        ? 'idle'
-        : mapBotItemToMinimalStatus(item, itemUnread)
-      if (!isItemsLiveSubscribed && (status === 'needs_you' || status === 'working')) {
-        status = 'idle'
-      }
-      const rowId = `item:${botKey}:${item.uid}`
-      const trackedByUser =
-        input.unsettledRows?.[rowId] !== undefined || input.settledRows?.[rowId] !== undefined
-      if (item.status === 'done' && status === 'idle' && !trackedByUser) {
-        continue
-      }
-      if (status === 'needs_you') {
-        hasLoadedNeedsYou = true
-      }
-      const { summary, question } = summarizeBotItem(item)
-      const contextLabel = item.chat.title?.trim() || undefined
-      rows.push({
-        id: rowId,
-        kind: 'item',
-        isTemporaryWorktree: false,
-        itemNumber: item.number,
-        itemStatus: item.status,
-        ...(contextLabel ? { contextLabel } : {}),
-        botKey,
-        botName: bot.name,
-        hostId,
-        hostLabel,
-        title: item.title || `#${item.number}`,
-        summary,
-        ...(question ? { question } : {}),
-        status,
-        unread: status === 'needs_you' || status === 'done_unread',
-        lastActivityAt: item.lastActivityAt || item.updatedAt || item.createdAt,
-        repoName: '',
-        branch: '',
-        path: homePath,
-        selected: false,
-        target: { kind: 'item', bot, uid: item.uid, item }
-      })
-    }
-
-    const liveHomeStatus: MinimalSidebarStatus = isBotPaused
-      ? 'idle'
-      : botSummary.listedNeedsOwner > 0 && !hasLoadedNeedsYou
-        ? maxMinimalStatus(botSummary.homeStatus, 'needs_you')
-        : botSummary.homeStatus
-    const liveHomeUnread =
-      !isBotPaused &&
-      (botSummary.fallbackUnread || liveHomeStatus === 'needs_you' || liveHomeStatus === 'failed')
     const isChatTreeLiveSubscribed = !isBotPaused && input.liveChatBotKeys.has(botKey)
     const loadedChats = input.chatsByBotKey.get(botKey)
+    const itemEntry = input.itemsByBotKey.get(botKey)
+
+    const { homeItems, byChatId } = attributeBotItemsToChats({
+      bot,
+      items: itemEntry?.items ?? [],
+      seenEventId: itemEntry?.seenEventId,
+      botSeenCursor: input.botSeenCursorByBotKey.get(botKey),
+      botItemActivityMarks: input.botItemActivityMarks,
+      loadedChats,
+      isBotPaused,
+      isItemsLiveSubscribed,
+      now: input.now
+    })
+
+    const homeItemFold = foldAttributedItemStatus('idle', homeItems)
+    // Keep Home Chat scoped strictly to its own status + Home-attributed items; never forge unassigned Bot-level listedNeedsOwner onto Home (A4).
+    const baseHomeStatus: MinimalSidebarStatus =
+      isBotPaused || botSummary.offline ? 'idle' : botSummary.homeStatus
+    const liveHomeStatus =
+      isBotPaused || botSummary.offline
+        ? 'idle'
+        : maxMinimalStatus(baseHomeStatus, homeItemFold.status)
+    const liveHomeUnread =
+      !isBotPaused &&
+      !botSummary.offline &&
+      (botSummary.fallbackUnread ||
+        homeItemFold.unread ||
+        liveHomeStatus === 'needs_you' ||
+        liveHomeStatus === 'failed')
+
     const buildBotHomeRow = (): MinimalSidebarRow => ({
       id: `bot-home:${botKey}`,
       settlementKey: `bot-home:${botKey}`,
       kind: 'bot_home',
-      isTemporaryWorktree: false,
       origin: 'home',
+      isHomeChat: true,
+      isTopicChat: false,
       botKey,
+      botId: bot.id,
       botName: bot.name,
+      ...(homeItems.length > 0 ? { attributedItems: homeItems } : {}),
       hostId,
       hostLabel,
-      title: `${bot.name} · ${input.labels.homeChat}`,
-      summary: home?.comment.trim() || input.labels.botHomeSummary,
+      title: input.labels.homeChat,
+      summary: homeItemFold.question || home?.comment.trim() || input.labels.botHomeSummary,
+      ...(homeItemFold.question ? { question: homeItemFold.question } : {}),
       status: liveHomeStatus,
       unread: liveHomeUnread,
-      lastActivityAt: homeActivityAt,
+      lastActivityAt: Math.max(homeActivityAt, homeItemFold.lastActivityAt),
       repoName: '',
       branch: '',
       path: homePath,
@@ -187,48 +154,54 @@ export function assembleMinimalSidebarRows(input: {
     })
 
     if (loadedChats && loadedChats.length > 0) {
-      const foldedHomeChat = isChatTreeLiveSubscribed
-        ? undefined
-        : loadedChats.find((chat) => chat.origin === 'home' && !chat.closed)
+      const liveHomeChat = loadedChats.find((chat) => chat.origin === 'home' && !chat.closed)
       for (const rawChat of loadedChats) {
         const chat = isChatTreeLiveSubscribed ? rawChat : stripLiveBotChatState(rawChat)
-        const isFoldedHomeChat = !isChatTreeLiveSubscribed && rawChat === foldedHomeChat
-        const title =
-          chat.title.trim() ||
-          (chat.origin === 'home'
-            ? `${bot.name} · ${input.labels.homeChat}`
-            : input.labels.untitledChat)
-        const contextLabel = chat.originLabel?.trim() || undefined
-        const status: MinimalSidebarStatus = isChatTreeLiveSubscribed
+        const isLiveHome = rawChat === liveHomeChat
+        const isTopic = !isLiveHome
+        const attachedItems = isLiveHome ? homeItems : (byChatId.get(chat.chatId) ?? [])
+        const itemFold = foldAttributedItemStatus('idle', attachedItems)
+        const rawChatStatus: MinimalSidebarStatus = isChatTreeLiveSubscribed
           ? mapBotChatToMinimalStatus(chat)
-          : isFoldedHomeChat
+          : isLiveHome
             ? liveHomeStatus
             : 'idle'
-        const unread = isChatTreeLiveSubscribed
-          ? chat.unread || Boolean(chat.unseen)
-          : isFoldedHomeChat
-            ? liveHomeUnread
-            : false
+        const status: MinimalSidebarStatus = isBotPaused
+          ? 'idle'
+          : maxMinimalStatus(rawChatStatus, itemFold.status)
+        const unread =
+          !isBotPaused &&
+          ((isChatTreeLiveSubscribed
+            ? chat.unread || Boolean(chat.unseen)
+            : isLiveHome && liveHomeUnread) ||
+            itemFold.unread)
+        const title =
+          chat.title.trim() || (isLiveHome ? input.labels.homeChat : input.labels.untitledChat)
+        const contextLabel = chat.originLabel?.trim() || undefined
         rows.push({
           id: `chat:${botKey}:${chat.chatId}`,
-          ...(chat.origin === 'home' && !chat.closed
-            ? { settlementKey: `bot-home:${botKey}` }
-            : {}),
+          ...(isLiveHome ? { settlementKey: `bot-home:${botKey}` } : {}),
           kind: 'chat',
-          isTemporaryWorktree: false,
           origin: chat.origin,
+          isHomeChat: isLiveHome,
+          isTopicChat: isTopic,
           ...(contextLabel ? { contextLabel } : {}),
           botKey,
+          botId: bot.id,
           botName: bot.name,
+          ...(attachedItems.length > 0 ? { attributedItems: attachedItems } : {}),
           hostId,
           hostLabel,
           title,
-          summary: chat.preview?.trim() || chat.originLabel || '',
+          summary: itemFold.question || chat.preview?.trim() || chat.originLabel || '',
+          ...(itemFold.question ? { question: itemFold.question } : {}),
           status,
           unread,
-          lastActivityAt: isFoldedHomeChat
-            ? Math.max(chat.lastActiveAt || 0, homeActivityAt)
-            : chat.lastActiveAt || homeActivityAt,
+          lastActivityAt: Math.max(
+            chat.lastActiveAt || 0,
+            isLiveHome ? homeActivityAt : 0,
+            itemFold.lastActivityAt
+          ),
           repoName: '',
           branch: '',
           path: homePath,
@@ -236,57 +209,12 @@ export function assembleMinimalSidebarRows(input: {
           target: { kind: 'chat', bot, chat }
         })
       }
-      if (!isChatTreeLiveSubscribed && !foldedHomeChat) {
+      if (!liveHomeChat) {
         rows.push(buildBotHomeRow())
       }
     } else {
       rows.push(buildBotHomeRow())
     }
-  }
-
-  for (const worktree of input.worktrees) {
-    if (worktree.isArchived) {
-      continue
-    }
-    const hostId = resolveWorktreeHostId(worktree, input.repoIndex)
-    const identity = composeWorktreeHostIdentity(hostId, worktree.id)
-    const owningBot = input.botByWorktreeIdentity.get(identity) ?? null
-    const { isTemporaryWorktree, workspaceKind } = classifyWorkspaceRow(worktree, {
-      hasBotOwner: owningBot !== null,
-      hasParent: input.childWorktreeIdentities.has(identity)
-    })
-    const status = mapWorktreeStatusToMinimal(
-      input.statusByWorktreeIdentity.get(identity) ?? 'inactive',
-      worktree.isUnread
-    )
-    const repo = lookupWorktreeRepo(worktree, hostId, input.repoIndex)
-    const agentPane = input.pendingAgentPaneByWorktreeIdentity.get(identity)
-    const selected = isWorktreeSelected(worktree, hostId, input.active)
-    rows.push({
-      id: `wt:${identity}`,
-      kind: 'worktree',
-      workspaceKind,
-      isTemporaryWorktree,
-      botKey: owningBot?.botKey ?? null,
-      botName: owningBot?.name ?? null,
-      hostId,
-      hostLabel: resolveDeviceLabel(hostId, input.hostLabels, input.labels.localDevice),
-      title: worktree.displayName.trim() || worktree.branch.trim() || worktree.id,
-      summary: worktree.comment.trim() || worktree.path,
-      status,
-      unread: worktree.isUnread || status === 'done_unread',
-      lastActivityAt: input.activityAtByWorktreeIdentity.get(identity) ?? worktree.lastActivityAt,
-      repoName: repo?.displayName ?? '',
-      branch: worktree.branch.replace(/^refs\/heads\//, ''),
-      path: worktree.path,
-      selected,
-      target: {
-        kind: 'worktree',
-        worktreeId: worktree.id,
-        hostId,
-        ...(agentPane ? { agentPane } : {})
-      }
-    })
   }
 
   return rows

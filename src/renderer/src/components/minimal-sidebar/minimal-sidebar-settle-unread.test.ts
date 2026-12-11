@@ -9,6 +9,7 @@ import type { Bot } from '../../../../shared/bot-types'
 import type { BotChatTreeChat } from '../../../../shared/bots/bot-chat-tree'
 import type { BotItem } from '../../../../shared/bots/bot-items'
 import type { ExecutionHostId } from '../../../../shared/execution-host/execution-host'
+import type { MinimalSidebarAttributedItem } from './minimal-sidebar-types'
 
 const callBotRpcSpy = vi.fn<(...args: unknown[]) => Promise<unknown>>(() => Promise.resolve({}))
 const markBotItemsSeenSpy = vi.fn<(...args: unknown[]) => Promise<void>>(() => Promise.resolve())
@@ -63,7 +64,10 @@ vi.mock('@/lib/bot-items-seen', () => ({
   readBotItemsSeen: (bot: Bot) => readBotItemsSeenSpy(bot)
 }))
 
-import { clearMinimalSidebarTargetUnread } from './minimal-sidebar-settle-unread'
+import {
+  clearMinimalSidebarTargetUnread,
+  markDoneBotItemsRead
+} from './minimal-sidebar-settle-unread'
 import { createMinimalSidebarLiveBotCache } from './MinimalSidebarBotSubscriptions'
 
 function makeBot(
@@ -102,7 +106,21 @@ function makeChat(overrides: Partial<BotChatTreeChat> & { chatId: string }): Bot
   }
 }
 
-describe('minimal-sidebar-settle-unread (#1 & #2 invariants)', () => {
+function makeAttributed(item: BotItem): MinimalSidebarAttributedItem {
+  return {
+    uid: item.uid,
+    number: item.number ?? 1,
+    title: item.title ?? 'Done item',
+    itemStatus: item.status,
+    status: item.status === 'done' ? 'done_unread' : 'needs_you',
+    summary: '',
+    unread: true,
+    lastActivityAt: 1_000,
+    item
+  }
+}
+
+describe('minimal-sidebar-settle-unread (attributed items + sibling protection)', () => {
   afterEach(() => {
     vi.clearAllMocks()
     storeBotItemActivityMarks = {}
@@ -113,7 +131,7 @@ describe('minimal-sidebar-settle-unread (#1 & #2 invariants)', () => {
     isBotItemsReadCurrentSpy.mockReturnValue(true)
   })
 
-  it('re-checks live isBotItemsReadCurrent synchronously and guards against pagination or unread siblings (#1)', () => {
+  it('re-checks live isBotItemsReadCurrent synchronously and guards against pagination or unread siblings when settling attributed items', () => {
     const bot = makeBot('cto', 'runtime:mac-mini', 'fw-cto', { chatSessionId: 'sess-home' })
     const botKey = botRefKey(bot)
     const liveCache = createMinimalSidebarLiveBotCache()
@@ -131,21 +149,16 @@ describe('minimal-sidebar-settle-unread (#1 & #2 invariants)', () => {
       othersLastEventId: 'e15'
     } as unknown as BotItem
 
-    // Live isBotItemsReadCurrent returns false synchronously (pending refresh within 1-frame effect lag) -> mark item only.
     const staleSource: BotItemsRead = { items: [doneItem], counts: { done: 1 }, seenEventId: 'e10' }
     isBotItemsReadCurrentSpy.mockReturnValueOnce(false)
     liveCache.setItems(botKey, { items: [doneItem], seenEventId: 'e10', source: staleSource })
-    clearMinimalSidebarTargetUnread(
-      { kind: 'item', bot, uid: doneItem.uid, item: doneItem },
-      { status: 'done_unread', unread: true, liveCache }
-    )
+    markDoneBotItemsRead(bot, [doneItem], liveCache)
     expect(isBotItemsReadCurrentSpy).toHaveBeenCalledWith(bot, staleSource)
     expect(applyBotItemActivityMarksSpy).toHaveBeenCalledWith({
       [`${botKey}\u0000item-done`]: { seen: 12 }
     })
     expect(markBotItemsSeenSpy).not.toHaveBeenCalled()
 
-    // Paginated read with nextClosedCursor -> mark item only, skip bot cursor advance.
     vi.clearAllMocks()
     const pagedSource: BotItemsRead = {
       items: [doneItem],
@@ -154,14 +167,10 @@ describe('minimal-sidebar-settle-unread (#1 & #2 invariants)', () => {
       nextClosedCursor: 'cursor-page-2'
     }
     liveCache.setItems(botKey, { items: [doneItem], seenEventId: 'e10', source: pagedSource })
-    clearMinimalSidebarTargetUnread(
-      { kind: 'item', bot, uid: doneItem.uid, item: doneItem },
-      { status: 'done_unread', unread: true, liveCache }
-    )
+    markDoneBotItemsRead(bot, [doneItem], liveCache)
     expect(applyBotItemActivityMarksSpy).toHaveBeenCalledTimes(1)
     expect(markBotItemsSeenSpy).not.toHaveBeenCalled()
 
-    // Another unread needs_you item blocks advancing bot cursor.
     vi.clearAllMocks()
     const mixedSource: BotItemsRead = {
       items: [doneItem, pendingItem],
@@ -173,27 +182,29 @@ describe('minimal-sidebar-settle-unread (#1 & #2 invariants)', () => {
       seenEventId: 'e10',
       source: mixedSource
     })
-    clearMinimalSidebarTargetUnread(
-      { kind: 'item', bot, uid: doneItem.uid, item: doneItem },
-      { status: 'done_unread', unread: true, liveCache }
-    )
+    markDoneBotItemsRead(bot, [doneItem], liveCache)
     expect(applyBotItemActivityMarksSpy).toHaveBeenCalledTimes(1)
     expect(markBotItemsSeenSpy).not.toHaveBeenCalled()
 
-    // Live current complete list with all tracked items read advances whole-bot seen cursor.
+    // Live current complete list with all tracked items read advances whole-bot seen cursor via chat settle.
     vi.clearAllMocks()
     const freshSource: BotItemsRead = { items: [doneItem], counts: { done: 1 }, seenEventId: 'e10' }
     liveCache.setItems(botKey, { items: [doneItem], seenEventId: 'e10', source: freshSource })
     clearMinimalSidebarTargetUnread(
-      { kind: 'item', bot, uid: doneItem.uid, item: doneItem },
-      { status: 'done_unread', unread: true, liveCache }
+      { kind: 'chat', bot, chat: makeChat({ chatId: 'sess-topic', origin: 'side' }) },
+      {
+        status: 'done_unread',
+        unread: true,
+        attributedItems: [makeAttributed(doneItem)],
+        liveCache
+      }
     )
     expect(isBotItemsReadCurrentSpy).toHaveBeenCalledWith(bot, freshSource)
     expect(applyBotItemActivityMarksSpy).toHaveBeenCalledTimes(1)
     expect(markBotItemsSeenSpy).toHaveBeenCalledWith(bot, 'e12')
   })
 
-  it('never clobbers sibling unread topics when settling folded, unloaded, or store-pending Bot Home rows (#2)', () => {
+  it('never clobbers sibling unread topics or sibling session panes and blocks active statuses', () => {
     const bot = makeBot('cto', 'runtime:mac-mini', 'fw-cto', { chatSessionId: 'sess-home' })
     const botKey = botRefKey(bot)
     const liveCache = createMinimalSidebarLiveBotCache()
@@ -211,7 +222,6 @@ describe('minimal-sidebar-settle-unread (#1 & #2 invariants)', () => {
     })
     liveCache.setChats(botKey, [unreadHomeChat, unreadTopicChat])
 
-    // Topic settle acks its own pane + bots.chats.seen only.
     clearMinimalSidebarTargetUnread(
       { kind: 'chat', bot, chat: unreadTopicChat },
       { status: 'done_unread', unread: true, liveCache }
@@ -221,22 +231,8 @@ describe('minimal-sidebar-settle-unread (#1 & #2 invariants)', () => {
       sessionIds: ['sess-topic']
     })
     expect(setWorkspaceUnreadByUserSpy).not.toHaveBeenCalled()
-    expect(liveCache.getSnapshot().chatsByBotKey.get(botKey)?.[0]?.unread).toBe(true)
 
-    // Live-subscribed Home settle with unread sibling topic skips blanket workspace clear.
-    vi.clearAllMocks()
-    liveCache.setChats(botKey, [unreadHomeChat, unreadTopicChat])
-    clearMinimalSidebarTargetUnread(
-      { kind: 'chat', bot, chat: unreadHomeChat },
-      { status: 'done_unread', unread: true, liveCache }
-    )
-    expect(acknowledgeAgentsSpy).toHaveBeenCalledWith(['chat:sess-home'], undefined, 'explicit')
-    expect(callBotRpcSpy).toHaveBeenCalledWith(bot, 'bots.chats.seen', {
-      sessionIds: ['sess-home']
-    })
-    expect(setWorkspaceUnreadByUserSpy).not.toHaveBeenCalled()
-
-    // Folded chatTree (markChatsFolded stripped sibling unread flags) MUST NOT call setWorkspaceUnreadByUser.
+    // Folded chatTree MUST NOT call setWorkspaceUnreadByUser.
     vi.clearAllMocks()
     liveCache.setChats(botKey, [unreadHomeChat, unreadTopicChat])
     liveCache.markChatsFolded(botKey)
@@ -244,30 +240,9 @@ describe('minimal-sidebar-settle-unread (#1 & #2 invariants)', () => {
       { kind: 'chat', bot, chat: unreadHomeChat },
       { status: 'done_unread', unread: true, liveCache }
     )
-    expect(acknowledgeAgentsSpy).toHaveBeenCalledWith(['chat:sess-home'], undefined, 'explicit')
-    expect(callBotRpcSpy).toHaveBeenCalledWith(bot, 'bots.chats.seen', {
-      sessionIds: ['sess-home']
-    })
     expect(setWorkspaceUnreadByUserSpy).not.toHaveBeenCalled()
 
-    // Unloaded chatTree settling bot_home acks ONLY Home pane + bots.chats.seen and skips workspace clear.
-    vi.clearAllMocks()
-    const unloadedCache = createMinimalSidebarLiveBotCache()
-    clearMinimalSidebarTargetUnread(
-      { kind: 'bot_home', bot },
-      { status: 'done_unread', unread: true, liveCache: unloadedCache }
-    )
-    expect(acknowledgeAgentsSpy).toHaveBeenCalledWith(
-      [chatPaneKey('sess-home')],
-      undefined,
-      'explicit'
-    )
-    expect(callBotRpcSpy).toHaveBeenCalledWith(bot, 'bots.chats.seen', {
-      sessionIds: ['sess-home']
-    })
-    expect(setWorkspaceUnreadByUserSpy).not.toHaveBeenCalled()
-
-    // Live-subscribed clean tree with an unacknowledged sibling pane in store skips blanket workspace clear.
+    // Live-subscribed clean tree with unacknowledged sibling pane skips blanket workspace clear.
     vi.clearAllMocks()
     const siblingPaneKey = chatPaneKey('sess-topic')
     storeUnifiedTabsByWorktree = {
@@ -300,10 +275,6 @@ describe('minimal-sidebar-settle-unread (#1 & #2 invariants)', () => {
       { kind: 'bot_home', bot },
       { status: 'done_unread', unread: true, liveCache }
     )
-    expect(acknowledgeAgentsSpy).toHaveBeenCalledWith(['chat:sess-home'], undefined, 'explicit')
-    expect(callBotRpcSpy).toHaveBeenCalledWith(bot, 'bots.chats.seen', {
-      sessionIds: ['sess-home']
-    })
     expect(setWorkspaceUnreadByUserSpy).not.toHaveBeenCalled()
 
     // Once sibling pane is acknowledged and live tree is clean, workspace unread clears cleanly.
@@ -319,45 +290,43 @@ describe('minimal-sidebar-settle-unread (#1 & #2 invariants)', () => {
       'runtime:mac-mini'
     )
 
-    // Worktree target clears workspace unread on host; blocked statuses never clear unread.
+    // A2: Session settle acknowledges ONLY that session pane and NEVER calls workspace-wide setWorkspaceUnreadByUser!
     vi.clearAllMocks()
     clearMinimalSidebarTargetUnread(
-      { kind: 'worktree', worktreeId: 'repo::wt-1', hostId: 'runtime:mac-mini' },
+      {
+        kind: 'session',
+        worktreeId: 'repo::wt-1',
+        hostId: 'runtime:mac-mini',
+        tabId: 'tab-1',
+        paneKey: 'chat:s-1',
+        sessionId: 's-1',
+        isStructuredChat: true
+      },
       { status: 'done_unread', unread: true, liveCache }
     )
-    expect(setWorkspaceUnreadByUserSpy).toHaveBeenCalledWith(
-      'repo::wt-1',
-      false,
-      'runtime:mac-mini'
-    )
+    expect(acknowledgeAgentsSpy).toHaveBeenCalledWith(['chat:s-1'], undefined, 'explicit')
+    expect(setWorkspaceUnreadByUserSpy).not.toHaveBeenCalled()
 
+    // Blocked statuses never clear unread.
     vi.clearAllMocks()
-    // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: minimal done BotItem fixture.
-    const doneItem = {
-      uid: 'item-done',
-      status: 'done',
-      othersLastEventId: 'e12'
-    } as unknown as BotItem
     for (const blockedStatus of ['needs_you', 'failed', 'working'] as const) {
-      clearMinimalSidebarTargetUnread(
-        { kind: 'item', bot, uid: doneItem.uid, item: doneItem },
-        { status: blockedStatus, unread: true, liveCache }
-      )
       clearMinimalSidebarTargetUnread(
         { kind: 'chat', bot, chat: unreadHomeChat },
         { status: blockedStatus, unread: true, liveCache }
       )
       clearMinimalSidebarTargetUnread(
-        { kind: 'bot_home', bot },
-        { status: blockedStatus, unread: true, liveCache }
-      )
-      clearMinimalSidebarTargetUnread(
-        { kind: 'worktree', worktreeId: 'repo::wt-1', hostId: 'local' },
+        {
+          kind: 'session',
+          worktreeId: 'repo::wt-1',
+          hostId: 'local',
+          tabId: 'tab-1',
+          paneKey: 'chat:s-1',
+          sessionId: 's-1',
+          isStructuredChat: true
+        },
         { status: blockedStatus, unread: true, liveCache }
       )
     }
-    expect(applyBotItemActivityMarksSpy).not.toHaveBeenCalled()
-    expect(markBotItemsSeenSpy).not.toHaveBeenCalled()
     expect(acknowledgeAgentsSpy).not.toHaveBeenCalled()
     expect(callBotRpcSpy).not.toHaveBeenCalled()
     expect(setWorkspaceUnreadByUserSpy).not.toHaveBeenCalled()

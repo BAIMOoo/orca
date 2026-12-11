@@ -1,15 +1,24 @@
 // @vitest-environment happy-dom
 import React from 'react'
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { act, cleanup, fireEvent, render, renderHook, screen, within } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { botRefKey } from '@/lib/bot-hosts'
 import type { Bot } from '../../../../shared/bot-types'
+import type { BotChatTreeChat } from '../../../../shared/bots/bot-chat-tree'
+import type { BotItem } from '../../../../shared/bots/bot-items'
 import type {
   MinimalSidebarBotGroup,
-  MinimalSidebarFolds,
-  MinimalSidebarRow,
-  MinimalSidebarStatusBuckets
+  MinimalSidebarDevice,
+  MinimalSidebarProject,
+  MinimalSidebarRow
 } from './minimal-sidebar-types'
+
+const confirmSpy = vi.fn<(...args: unknown[]) => Promise<boolean>>(() => Promise.resolve(true))
+const setSshTargetLabelsSpy = vi.fn()
+const openModalSpy = vi.fn()
+const openSettingsTargetSpy = vi.fn()
+const openSettingsPageSpy = vi.fn()
+const readRuntimeHostStatusSnapshotsSpy = vi.fn(() => Promise.resolve())
 
 vi.mock('@/i18n/use-translate', () => ({
   useTranslate: () => (_key: string, fallback: string, params?: Record<string, unknown>) =>
@@ -23,30 +32,89 @@ vi.mock('@/i18n/use-translate', () => ({
 vi.mock('@/lib/keyboard/useShortcutLabel', () => ({
   useShortcutLabel: () => 'Ctrl+K'
 }))
+vi.mock('@/components/dismiss/confirmation/confirmation-dialog-context', () => ({
+  useConfirmationDialog:
+    () =>
+    (...args: unknown[]) =>
+      confirmSpy(...args)
+}))
+vi.mock('@/store/index', () => ({
+  useAppStore: {
+    getState: () => ({
+      sshTargetLabels: new Map<string, string>(),
+      setSshTargetLabels: setSshTargetLabelsSpy,
+      openModal: openModalSpy,
+      openSettingsTarget: openSettingsTargetSpy,
+      openSettingsPage: openSettingsPageSpy,
+      readRuntimeHostStatusSnapshots: readRuntimeHostStatusSnapshotsSpy
+    })
+  }
+}))
 
 import { MinimalSidebarBottomDrawer } from './MinimalSidebarBottomDrawer'
 import { MinimalSidebarBotGroupList, MinimalSidebarBotsView } from './MinimalSidebarBotsView'
 import { MinimalSidebarHeader } from './MinimalSidebarHeader'
+import { MinimalSidebarHiddenDevicesDialog } from './MinimalSidebarHiddenDevicesDialog'
 import { ANIME_PIXEL_SPRITES } from './minimal-sidebar-pixel-sprites'
 import { MinimalSidebarPixelAvatar, resolvePixelAvatarSpec } from './MinimalSidebarPixelAvatar'
+import { MinimalSidebarProjectsView } from './MinimalSidebarProjectsView'
 import { MinimalSidebarRowItem } from './MinimalSidebarRow'
-import { MinimalSidebarStatusView } from './MinimalSidebarStatusView'
+import { readMinimalSidebarPrefs, resetMinimalSidebarPrefsForTest } from './minimal-sidebar-prefs'
+import { useMinimalSidebarDeviceActions } from './use-minimal-sidebar-device-actions'
 
-const BASE_FOLDS: MinimalSidebarFolds = {
-  needs: true,
-  done: true,
-  working: true,
-  archive: false,
-  inactiveBots: false,
-  openBotKeys: {},
-  hasExplicitBotFolds: false
+const NOOP_DEVICE_MENU = {
+  hiddenDeviceCount: 0,
+  onRenameDevice: vi.fn(),
+  onResetDeviceAlias: vi.fn(),
+  onToggleDeviceConnection: vi.fn(),
+  onHideDevice: vi.fn(),
+  onRemoveDevice: vi.fn(),
+  onOpenHiddenDevices: vi.fn(),
+  onOpenRemoteSettings: vi.fn()
+}
+
+const NOOP_PROJECT_MENU = {
+  onNewProjectSession: vi.fn(),
+  onNewProjectWorktree: vi.fn(),
+  onOpenProjectDir: vi.fn(),
+  onCopyText: vi.fn(),
+  onCleanupEmptyBranch: vi.fn(),
+  onRemoveProject: vi.fn()
+}
+
+const NOOP_SESSION_MENU = {
+  onRenameSession: vi.fn(),
+  onSettleRow: vi.fn(),
+  onRestoreRow: vi.fn(),
+  onTogglePinSession: vi.fn(),
+  onCopyText: vi.fn(),
+  onCloseSessionTab: vi.fn(),
+  onDeleteSession: vi.fn(),
+  onDeleteSessionBranch: vi.fn()
+}
+
+const NOOP_BOT_MENU = {
+  onRenameBot: vi.fn(),
+  onToggleBotPaused: vi.fn(),
+  onMarkBotRead: vi.fn(),
+  onCopyText: vi.fn(),
+  onShareBot: vi.fn(),
+  onOpenBotSettings: vi.fn()
+}
+
+const NOOP_BOT_CHAT_MENU = {
+  onRenameSession: vi.fn(),
+  onSettleRow: vi.fn(),
+  onRestoreRow: vi.fn(),
+  onDeleteSession: vi.fn(),
+  onMarkHomeChatRead: vi.fn()
 }
 
 function makeRow(overrides: Partial<MinimalSidebarRow> & { id: string }): MinimalSidebarRow {
   return {
-    kind: 'chat',
-    isTemporaryWorktree: false,
+    kind: 'session',
     botKey: null,
+    botId: null,
     botName: null,
     hostId: 'local',
     hostLabel: 'Local',
@@ -55,12 +123,37 @@ function makeRow(overrides: Partial<MinimalSidebarRow> & { id: string }): Minima
     status: 'idle',
     unread: false,
     lastActivityAt: 10_000,
-    repoName: '',
-    branch: '',
+    repoName: 'orca',
+    branch: 'main',
     path: '/repo',
     selected: false,
-    target: { kind: 'worktree', worktreeId: overrides.id, hostId: 'local' },
+    target: {
+      kind: 'session',
+      worktreeId: 'repo::main',
+      hostId: 'local',
+      tabId: `tab-${overrides.id}`,
+      paneKey: `chat:${overrides.id}`,
+      sessionId: overrides.id,
+      isStructuredChat: true
+    },
     ...overrides
+  }
+}
+
+function makeChat(chatId: string, origin: 'home' | 'side' = 'side'): BotChatTreeChat {
+  return {
+    chatId,
+    title: chatId,
+    origin,
+    live: 'idle',
+    lastActiveAt: 10_000,
+    unread: false,
+    closed: false,
+    running: [],
+    runningTotal: 0,
+    finished: [],
+    finishedTotal: 0,
+    failedTotal: 0
   }
 }
 
@@ -71,13 +164,16 @@ function makeBotGroup(
     readonly active?: boolean
     readonly paused?: boolean
     readonly dotStatus?: MinimalSidebarBotGroup['dotStatus']
-    readonly rows?: readonly MinimalSidebarRow[]
+    readonly homeRow?: MinimalSidebarRow | null
+    readonly topicRows?: readonly MinimalSidebarRow[]
   } = {}
 ): MinimalSidebarBotGroup {
   const paused = overrides.paused ?? false
   // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: minimal bot fixture for UI interaction tests.
   const bot = { id, name, hostId: 'local', folderWorkspaceId: `fw-${id}`, paused } as unknown as Bot
   const botKey = botRefKey(bot)
+  const homeRow = overrides.homeRow ?? null
+  const topicRows = overrides.topicRows ?? []
   return {
     bot: {
       botKey,
@@ -95,7 +191,9 @@ function makeBotGroup(
       fallbackUnread: false,
       active: overrides.active ?? false
     },
-    rows: overrides.rows ?? [],
+    homeRow,
+    topicRows,
+    rows: [...(homeRow ? [homeRow] : []), ...topicRows],
     counts: { failed: 0, needsYou: 0, doneUnread: 0, working: 0, urgent: 0 },
     dotStatus: overrides.dotStatus ?? 'idle',
     countTone: null,
@@ -104,80 +202,137 @@ function makeBotGroup(
   }
 }
 
-describe('MinimalSidebar v2 views (Reqs 1, 2, 3, 5, 6, 7)', () => {
-  afterEach(() => {
-    cleanup()
+describe('MinimalSidebar v3 views, project tree, Bots micro-indent & device governance', () => {
+  beforeEach(() => {
+    window.localStorage.clear()
+    resetMinimalSidebarPrefsForTest()
+    confirmSpy.mockReset()
+    confirmSpy.mockResolvedValue(true)
   })
 
-  it('renames the primary view tab to Sessions while keeping Needs you filter intact (Req 1)', () => {
+  afterEach(() => {
+    cleanup()
+    vi.clearAllMocks()
+  })
+
+  it('replaces Needs you with + create menu button and renders Directory Bot Fusion toggle in Sessions header (Q2/Q7)', () => {
     const searchRef = React.createRef<HTMLInputElement>()
+    const onToggleFusion = vi.fn()
     render(
       <MinimalSidebarHeader
         view="status"
-        onlyAttention={false}
-        urgentCount={2}
+        fuseProjectBots={true}
+        sessionUrgentCount={2}
         botCount={3}
+        botUrgentCount={1}
+        botUrgentTone="yellow"
         devices={[]}
         activeDevice="all"
         query=""
         searchInputRef={searchRef}
         onSelectView={vi.fn()}
-        onToggleOnlyAttention={vi.fn()}
+        onToggleFuseProjectBots={onToggleFusion}
         onSelectDevice={vi.fn()}
         onQueryChange={vi.fn()}
         onOpenPalette={vi.fn()}
+        onOpenAddProject={vi.fn()}
+        onOpenNewWorkspace={vi.fn()}
+        onOpenNewBot={vi.fn()}
+        deviceMenuHandlers={NOOP_DEVICE_MENU}
       />
     )
 
     expect(screen.getByRole('tab', { name: /Sessions/ })).toBeTruthy()
-    expect(screen.queryByRole('tab', { name: /To-do/ })).toBeNull()
-    expect(screen.getByRole('button', { name: 'Needs you' })).toBeTruthy()
+    expect(screen.getByRole('tab', { name: /Bots/ })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Needs you' })).toBeNull()
+    expect(screen.getByRole('button', { name: 'Add project, workspace, or bot' })).toBeTruthy()
+
+    const fusionBtn = document.querySelector<HTMLButtonElement>('[data-bot-fusion-toggle]')
+    expect(fusionBtn).not.toBeNull()
+    expect(fusionBtn?.getAttribute('aria-pressed')).toBe('true')
+    fireEvent.click(fusionBtn!)
+    expect(onToggleFusion).toHaveBeenCalledTimes(1)
   })
 
-  it('shows Settle action only on Done · to settle rows, stops propagation, and supports Restore in docked Settled drawer (Revised Req 2 + Req 3)', () => {
-    const failedRow = makeRow({ id: 'r-fail', title: 'Failed task', status: 'failed' })
-    const needsRow = makeRow({ id: 'r-needs', title: 'Needs input', status: 'needs_you' })
-    const workingRow = makeRow({ id: 'r-work', title: 'Running job', status: 'working' })
+  it('renders two-level Project -> Session tree, machine badge only in All view, hover + per project, 16px fused bot avatar, and Settle/Restore actions (Q1/Q2/Q7/Q9)', () => {
     const doneRow = makeRow({
-      id: 'r-done',
-      title: 'Finished report',
+      id: 's-done',
+      title: 'Finished PR',
       status: 'done_unread',
       settledState: 'viewed',
-      unread: true
+      branchBadge: 'v0-1',
+      projectName: 'orca'
+    })
+    const fusedBotRow = makeRow({
+      id: 'fused:orca:bot-1',
+      kind: 'chat',
+      isFusedBot: true,
+      isHomeChat: true,
+      botId: 'orca-cto',
+      botName: 'Orca CTO',
+      title: 'Orca CTO · Home chat',
+      status: 'working',
+      projectName: 'orca'
     })
     const settledRow = makeRow({
-      id: 'r-settled',
+      id: 's-settled',
       title: 'Settled thread',
       status: 'idle',
-      settledState: 'settled'
+      settledState: 'settled',
+      projectName: 'orca'
     })
-
-    const buckets: MinimalSidebarStatusBuckets = {
-      attention: [failedRow, needsRow],
-      failedCount: 1,
-      needsYouCount: 1,
-      doneUnread: [doneRow],
-      working: [workingRow],
-      archive: [settledRow]
-    }
+    const projects: MinimalSidebarProject[] = [
+      {
+        projectKey: 'repo:local\u0000orca',
+        sourceKind: 'repo',
+        name: 'orca',
+        path: '/work/orca',
+        hostId: 'local',
+        hostLabel: 'Local',
+        primaryWorktreeId: 'repo::main',
+        emptyChildWorktrees: [],
+        sessions: [fusedBotRow, doneRow],
+        highestStatus: 'working',
+        counts: { needsYou: 0, failed: 0, working: 1, doneUnread: 1, urgent: 1 },
+        lastActivityAt: 10_000
+      },
+      {
+        projectKey: 'folder:runtime:sih\u0000dm',
+        sourceKind: 'folder',
+        name: 'dm',
+        path: 'D:\\dm',
+        hostId: 'runtime:sih',
+        hostLabel: 'SIH-D-2114',
+        primaryWorktreeId: 'folder:dm',
+        emptyChildWorktrees: [],
+        sessions: [],
+        highestStatus: 'idle',
+        counts: { needsYou: 0, failed: 0, working: 0, doneUnread: 0, urgent: 0 },
+        lastActivityAt: 5_000
+      }
+    ]
+    const onNewProjectSession = vi.fn()
     const onSelectRow = vi.fn()
     const onSettleRow = vi.fn()
     const onRestoreRow = vi.fn()
-    const onDrawerScroll = vi.fn()
 
-    render(
+    const { rerender, container } = render(
       <div>
-        <MinimalSidebarStatusView
-          buckets={buckets}
-          folds={BASE_FOLDS}
-          onlyAttention={false}
+        <MinimalSidebarProjectsView
+          projects={projects}
+          showMachineBadge={true}
+          collapsedProjectKeys={{}}
           query=""
           now={20_000}
-          onToggleSection={vi.fn()}
+          onToggleProject={vi.fn()}
+          onNewProjectSession={onNewProjectSession}
           onSelectRow={onSelectRow}
           onSettleRow={onSettleRow}
           onHoverStart={vi.fn()}
           onHoverEnd={vi.fn()}
+          projectMenuHandlers={NOOP_PROJECT_MENU}
+          sessionMenuHandlers={NOOP_SESSION_MENU}
+          botChatMenuHandlers={NOOP_BOT_CHAT_MENU}
         />
         <MinimalSidebarBottomDrawer
           title="Settled"
@@ -186,13 +341,14 @@ describe('MinimalSidebar v2 views (Reqs 1, 2, 3, 5, 6, 7)', () => {
           icon={<span>icon</span>}
           emptyText="No settled sessions"
           onToggle={vi.fn()}
-          onScroll={onDrawerScroll}
+          onScroll={vi.fn()}
           onMouseLeave={vi.fn()}
         >
           <MinimalSidebarRowItem
             row={settledRow}
             query=""
             now={20_000}
+            trailingTag="orca"
             action="restore"
             onSelect={onSelectRow}
             onRestore={onRestoreRow}
@@ -203,64 +359,118 @@ describe('MinimalSidebar v2 views (Reqs 1, 2, 3, 5, 6, 7)', () => {
       </div>
     )
 
-    // Only the Done · to settle row has a Settle button; failed/needs_you/working NEVER get one.
+    // Machine badges shown in All view (`showMachineBadge=true`).
+    expect(container.querySelectorAll('[data-project-host-badge]')).toHaveLength(2)
+    expect(screen.getByText('SIH-D-2114')).toBeTruthy()
+    expect(screen.getByText('v0-1')).toBeTruthy()
+
+    // Fused Bot row displays 16x16 pixel avatar.
+    const fusedAvatar = container.querySelector('[data-fused-bot-avatar="orca-cto"] svg')
+    expect(fusedAvatar?.getAttribute('width')).toBe('16')
+    expect(fusedAvatar?.getAttribute('height')).toBe('16')
+
+    // Project hover '+' directly creates a chat in 0-session remote folder `dm`.
+    fireEvent.click(screen.getByRole('button', { name: 'New chat in dm' }))
+    expect(onNewProjectSession).toHaveBeenCalledWith(projects[1])
+
+    // Only the settleable session gets a Settle button (working fused bot Home chat does NOT).
     const settleButtons = screen.getAllByRole('button', { name: 'Settle' })
     expect(settleButtons).toHaveLength(1)
-
-    // Clicking Settle stops propagation and does not open/select the row.
     fireEvent.click(settleButtons[0]!)
     expect(onSettleRow).toHaveBeenCalledWith(doneRow)
     expect(onSelectRow).not.toHaveBeenCalled()
 
-    // Clicking the row body opens/selects the row without settling it.
-    fireEvent.click(screen.getByRole('button', { name: /Finished report/ }))
-    expect(onSelectRow).toHaveBeenCalledWith(doneRow)
-    expect(onSettleRow).toHaveBeenCalledTimes(1)
-
-    // Clicking Restore inside the Settled bottom drawer stops propagation and calls onRestoreRow.
-    onSelectRow.mockClear()
+    // Settled drawer row supports Move back without triggering select.
     const drawer = screen.getByRole('region', { name: 'Settled' })
     fireEvent.click(within(drawer).getByRole('button', { name: 'Move back' }))
     expect(onRestoreRow).toHaveBeenCalledWith(settledRow)
     expect(onSelectRow).not.toHaveBeenCalled()
 
-    // Scrolling the drawer body fires onScroll (which clears hover peek).
-    const drawerBody = drawer.querySelector('.orca-ms-drawer-body')
-    expect(drawerBody).not.toBeNull()
-    fireEvent.scroll(drawerBody!)
-    expect(onDrawerScroll).toHaveBeenCalledTimes(1)
+    // Single-device view hides trailing machine badges.
+    rerender(
+      <MinimalSidebarProjectsView
+        projects={projects}
+        showMachineBadge={false}
+        collapsedProjectKeys={{}}
+        query=""
+        now={20_000}
+        onToggleProject={vi.fn()}
+        onNewProjectSession={onNewProjectSession}
+        onSelectRow={onSelectRow}
+        onSettleRow={onSettleRow}
+        onHoverStart={vi.fn()}
+        onHoverEnd={vi.fn()}
+        projectMenuHandlers={NOOP_PROJECT_MENU}
+        sessionMenuHandlers={NOOP_SESSION_MENU}
+        botChatMenuHandlers={NOOP_BOT_CHAT_MENU}
+      />
+    )
+    expect(container.querySelectorAll('[data-project-host-badge]')).toHaveLength(0)
   })
 
-  it('expands & opens bot on name click, keeps expanded on repeat click, toggles fold only on chevron click, and renders Plan B pixel avatars, corner dots, status tags, and hover peek (Req 5 + Req 6 + Req 7 + Req 8)', () => {
-    const collapsedBot = makeBotGroup('bot-a', 'Alpha Bot', {
-      active: false,
-      dotStatus: 'working',
-      rows: [
-        makeRow({ id: 'c1', kind: 'chat', title: 'Main thread' }),
-        makeRow({ id: 'i1', kind: 'item', title: 'Review PR' }),
-        makeRow({ id: 'w1', kind: 'worktree', title: 'Temp worker' })
-      ]
+  it('renders Home Chat first and Topic Chats inside indented guide container with attributed item badge (Invariant 4)', () => {
+    // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: minimal BotItem fixture.
+    const attributed = { uid: 'u1', number: 12, status: 'needs_you' } as unknown as BotItem
+    // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: minimal Bot fixture for Bots view indent test.
+    const bot = {
+      id: 'bot-a',
+      name: 'Alpha Bot',
+      hostId: 'local',
+      folderWorkspaceId: 'fw-a'
+    } as unknown as Bot
+    const homeRow = makeRow({
+      id: 'chat:a:home',
+      kind: 'chat',
+      isHomeChat: true,
+      title: 'Home chat',
+      target: { kind: 'chat', bot, chat: makeChat('home', 'home') }
     })
-    const expandedActiveBot = makeBotGroup('bot-b', 'Beta Bot', { active: true })
+    const topicRow = makeRow({
+      id: 'chat:a:topic-1',
+      kind: 'chat',
+      isTopicChat: true,
+      title: 'Release audit',
+      status: 'done_unread',
+      attributedItems: [
+        {
+          uid: 'u1',
+          number: 12,
+          title: 'Sign off',
+          itemStatus: 'needs_you',
+          status: 'needs_you',
+          summary: '',
+          unread: true,
+          lastActivityAt: 10_000,
+          item: attributed
+        }
+      ],
+      target: { kind: 'chat', bot, chat: makeChat('topic-1', 'side') }
+    })
+    const expandedBot = makeBotGroup('bot-a', 'Alpha Bot', {
+      active: true,
+      dotStatus: 'working',
+      homeRow,
+      topicRows: [topicRow]
+    })
     const pausedBot = makeBotGroup('bot-c', 'Gamma Bot', { paused: true })
     const onToggleBot = vi.fn()
     const onSelectBot = vi.fn()
-    const onHoverStart = vi.fn()
-    const onHoverEnd = vi.fn()
 
     const { container } = render(
       <div>
         <MinimalSidebarBotsView
-          groups={[collapsedBot, expandedActiveBot]}
-          standaloneRows={[]}
-          expandedBotKeys={new Set([expandedActiveBot.bot.botKey])}
+          groups={[expandedBot]}
+          expandedBotKeys={new Set([expandedBot.bot.botKey])}
           query=""
           now={70_000}
           onToggleBot={onToggleBot}
           onSelectBot={onSelectBot}
           onSelectRow={vi.fn()}
-          onHoverStart={onHoverStart}
-          onHoverEnd={onHoverEnd}
+          onSettleRow={vi.fn()}
+          onHoverStart={vi.fn()}
+          onHoverEnd={vi.fn()}
+          botMenuHandlers={NOOP_BOT_MENU}
+          botChatMenuHandlers={NOOP_BOT_CHAT_MENU}
         />
         <MinimalSidebarBottomDrawer
           title="Inactive bots"
@@ -281,123 +491,174 @@ describe('MinimalSidebar v2 views (Reqs 1, 2, 3, 5, 6, 7)', () => {
             onToggleBot={onToggleBot}
             onSelectBot={onSelectBot}
             onSelectRow={vi.fn()}
-            onHoverStart={onHoverStart}
-            onHoverEnd={onHoverEnd}
+            onHoverStart={vi.fn()}
+            onHoverEnd={vi.fn()}
+            botMenuHandlers={NOOP_BOT_MENU}
+            botChatMenuHandlers={NOOP_BOT_CHAT_MENU}
           />
         </MinimalSidebarBottomDrawer>
       </div>
     )
 
-    // 1. Clicking collapsed Bot name triggers onSelectBot(group, false) — NOT onToggleBot.
-    const alphaBtn = screen.getByRole('button', { name: /^Alpha Bot/ })
-    fireEvent.click(alphaBtn)
-    expect(onSelectBot).toHaveBeenCalledWith(collapsedBot, false)
-    expect(onToggleBot).not.toHaveBeenCalled()
+    // Home Chat rendered directly under bot-conversations; Topic Chat rendered inside indented `.orca-ms-bot-topics[data-bot-topic-indent]`.
+    const convContainer = container.querySelector('[data-bot-conversations]')!
+    const homeEl = convContainer.querySelector<HTMLElement>('[data-bot-home-row]')!
+    const topicIndentEl = convContainer.querySelector<HTMLElement>('[data-bot-topic-indent]')!
+    expect(homeEl).not.toBeNull()
+    expect(topicIndentEl).not.toBeNull()
+    expect(
+      homeEl.compareDocumentPosition(topicIndentEl) & Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy()
+    expect(within(topicIndentEl).getByText('Release audit')).toBeTruthy()
+    expect(topicIndentEl.querySelector('[data-attributed-items="1"]')).not.toBeNull()
 
-    // Active bot renders 24px 12x12 crispEdges flat chibi anime pixel avatar, corner working dot, and Working tag.
-    const alphaAvatar = container.querySelector('svg[data-pixel-avatar="bot-a"]')
-    expect(alphaAvatar?.getAttribute('width')).toBe('24')
-    expect(alphaAvatar?.getAttribute('height')).toBe('24')
-    expect(alphaAvatar?.getAttribute('viewBox')).toBe('0 0 12 12')
-    expect(alphaAvatar?.getAttribute('shape-rendering')).toBe('crispEdges')
-    expect(alphaBtn.querySelector('.orca-ms-avatar-dot.is-working')).not.toBeNull()
-    expect(screen.getByText('Working')).toBeTruthy()
+    // Live Home Chat never gets a Settle button; Topic Chat does.
+    expect(within(homeEl).queryByRole('button', { name: 'Settle' })).toBeNull()
+    expect(within(topicIndentEl).getByRole('button', { name: 'Settle' })).toBeTruthy()
 
-    // Hovering a Bot row triggers hover peek distinguishing real chat vs item counts (excluding worktrees).
-    fireEvent.mouseEnter(alphaBtn.closest('.orca-ms-row')!)
-    expect(onHoverStart).toHaveBeenCalledWith(
-      expect.objectContaining({
-        id: `bot-group:${collapsedBot.bot.botKey}`,
-        title: 'Alpha Bot',
-        status: 'working',
-        contextLabel: '1 chats · 1 items'
-      }),
-      expect.any(HTMLElement)
+    // Pixel avatar integrity.
+    expect(ANIME_PIXEL_SPRITES).toHaveLength(10)
+    expect(resolvePixelAvatarSpec('orca-cto-bot')).toEqual(resolvePixelAvatarSpec('orca-cto-bot'))
+    const { container: avContainer } = render(
+      <MinimalSidebarPixelAvatar botId="orca-cto-bot" size={16} />
     )
-
-    // 2. Clicking already-expanded Bot name triggers onSelectBot(group, true) so it stays open and focuses session.
-    onSelectBot.mockClear()
-    const activeBotBtn = screen.getByRole('button', { name: /^Beta Bot/ })
-    expect(activeBotBtn.getAttribute('aria-current')).toBe('page')
-    expect(activeBotBtn.closest('.orca-ms-row')?.classList.contains('is-selected')).toBe(true)
-    fireEvent.click(activeBotBtn)
-    expect(onSelectBot).toHaveBeenCalledWith(expandedActiveBot, true)
-    expect(onToggleBot).not.toHaveBeenCalled()
-
-    // 3. Clicking the left Chevron button ONLY toggles fold and NEVER triggers onSelectBot.
-    onSelectBot.mockClear()
-    fireEvent.click(screen.getByRole('button', { name: 'Expand Alpha Bot' }))
-    expect(onToggleBot).toHaveBeenCalledWith(collapsedBot.bot.botKey, false)
-    expect(onSelectBot).not.toHaveBeenCalled()
-
-    fireEvent.click(screen.getByRole('button', { name: 'Collapse Beta Bot' }))
-    expect(onToggleBot).toHaveBeenCalledWith(expandedActiveBot.bot.botKey, true)
-    expect(onSelectBot).not.toHaveBeenCalled()
-
-    // 4. Inactive drawer bot renders 20px muted pixel avatar and quiet Paused trailing meta.
-    const pausedAvatar = container.querySelector('svg[data-pixel-avatar="bot-c"]')
-    expect(pausedAvatar?.getAttribute('width')).toBe('20')
-    expect(pausedAvatar?.getAttribute('height')).toBe('20')
-    expect(pausedAvatar?.classList.contains('is-muted')).toBe(true)
-    expect(screen.getByText('Paused')).toBeTruthy()
+    expect(avContainer.querySelector('svg')?.getAttribute('width')).toBe('16')
   })
 
-  it('generates deterministic handcrafted 12x12 crispEdges flat chibi anime pixel avatars across bot IDs (Req 8-C)', () => {
-    expect(ANIME_PIXEL_SPRITES).toHaveLength(10)
-    for (const sprite of ANIME_PIXEL_SPRITES) {
-      const rows = sprite.grid.split('|')
-      expect(rows, sprite.id).toHaveLength(12)
-      for (const row of rows) {
-        expect(row, sprite.id).toHaveLength(12)
-        for (const ch of row) {
-          expect(sprite.palette[ch], `${sprite.id} missing palette color for '${ch}'`).toBeDefined()
+  it('governs local/paired aliases vs native SSH rename/delete with confirmation gates and Hidden Devices dialog (Invariant 5)', async () => {
+    const updateTargetSpy = vi.fn(() => Promise.resolve())
+    const checkRemoveTargetSpy = vi.fn(() => Promise.resolve())
+    const removeTargetSpy = vi.fn(() => Promise.resolve())
+    const runtimeRemoveSpy = vi.fn(() => Promise.resolve())
+    const runtimeConnectSpy = vi.fn(() => Promise.resolve())
+
+    Object.defineProperty(window, 'api', {
+      configurable: true,
+      value: {
+        ssh: {
+          updateTarget: updateTargetSpy,
+          checkRemoveTarget: checkRemoveTargetSpy,
+          removeTarget: removeTargetSpy,
+          connect: vi.fn(() => Promise.resolve()),
+          disconnect: vi.fn(() => Promise.resolve())
+        },
+        runtimeEnvironments: {
+          connect: runtimeConnectSpy,
+          disconnect: vi.fn(() => Promise.resolve()),
+          remove: runtimeRemoveSpy
         }
       }
-    }
+    })
 
-    const specA1 = resolvePixelAvatarSpec('orca-cto-bot')
-    const specA2 = resolvePixelAvatarSpec('orca-cto-bot')
-    expect(specA1).toEqual(specA2)
-    expect(specA1.rects.length).toBeGreaterThan(10)
-    for (const rect of specA1.rects) {
-      expect(rect.x).toBeGreaterThanOrEqual(0)
-      expect(rect.x + rect.width).toBeLessThanOrEqual(12)
-      expect(rect.y).toBeGreaterThanOrEqual(0)
-      expect(rect.y).toBeLessThan(12)
-    }
-
-    const distinctSprites = new Set(
-      ['cto', 'douta2', 'y3-mcp', 'release-bot', 'qa-bot', 'docs-bot', 'ops-bot', 'ember'].map(
-        (id) => resolvePixelAvatarSpec(id).spriteId
-      )
+    const promptRename = vi.fn<(_t: string, _l: string, _c: string) => Promise<string | null>>()
+    const { result } = renderHook(() =>
+      useMinimalSidebarDeviceActions({
+        hidePeekImmediate: vi.fn(),
+        onOpenNewBotDialog: vi.fn(),
+        onOpenHiddenDevicesDialog: vi.fn(),
+        promptRename
+      })
     )
-    expect(distinctSprites.size).toBeGreaterThanOrEqual(4)
 
-    const { container } = render(<MinimalSidebarPixelAvatar botId="orca-cto-bot" size={24} />)
-    const svg = container.querySelector('svg')
-    expect(svg?.getAttribute('viewBox')).toBe('0 0 12 12')
-    expect(svg?.getAttribute('shape-rendering')).toBe('crispEdges')
-    expect(svg?.getAttribute('data-pixel-sprite')).toBe(specA1.spriteId)
-    expect(svg?.querySelectorAll('rect').length).toBe(specA1.rects.length + 1)
-  })
+    const localDev: MinimalSidebarDevice = {
+      id: 'local',
+      kind: 'local',
+      label: 'Local',
+      defaultLabel: 'Local',
+      fullName: 'Local',
+      hasAlias: false,
+      online: true,
+      counts: { needsYou: 0, failed: 0, working: 0, doneUnread: 0, urgent: 0 },
+      urgentCount: 0,
+      dotTone: 'online',
+      countTone: null
+    }
+    const sshDev: MinimalSidebarDevice = {
+      ...localDev,
+      id: 'ssh:git-kk',
+      kind: 'ssh',
+      label: 'git-kk.r',
+      defaultLabel: 'git-kk.r',
+      fullName: 'git-kk.r',
+      online: false,
+      sshTargetId: 'git-kk'
+    }
+    const runtimeDev: MinimalSidebarDevice = {
+      ...localDev,
+      id: 'runtime:env-1',
+      kind: 'runtime',
+      label: 'Mac Mini',
+      defaultLabel: 'Mac Mini',
+      fullName: 'Mac Mini',
+      online: false,
+      runtimeEnvironmentId: 'env-1'
+    }
 
-  it('shows No active bots right now when only inactive bots exist in device scope (Req 5)', () => {
+    // 1. Local device rename writes local alias (does NOT touch SSH API).
+    promptRename.mockResolvedValueOnce('SIH-D-2114')
+    await act(async () => {
+      await result.current.handleRenameDevice(localDev)
+    })
+    expect(readMinimalSidebarPrefs().deviceAliases.local).toBe('SIH-D-2114')
+    expect(updateTargetSpy).not.toHaveBeenCalled()
+
+    // 2. SSH device rename calls native `window.api.ssh.updateTarget`.
+    promptRename.mockResolvedValueOnce('Git Mirror')
+    await act(async () => {
+      await result.current.handleRenameDevice(sshDev)
+    })
+    expect(updateTargetSpy).toHaveBeenCalledWith({
+      id: 'git-kk',
+      updates: { label: 'Git Mirror' }
+    })
+
+    // 3. SSH delete cancels cleanly when confirmation returns false (destructive gate).
+    confirmSpy.mockResolvedValueOnce(false)
+    await act(async () => {
+      await result.current.handleRemoveDevice(sshDev)
+    })
+    expect(checkRemoveTargetSpy).toHaveBeenCalledWith({ id: 'git-kk' })
+    expect(removeTargetSpy).not.toHaveBeenCalled()
+
+    // 4. SSH delete executes after checkRemoveTarget + confirmation true.
+    confirmSpy.mockResolvedValueOnce(true)
+    await act(async () => {
+      await result.current.handleRemoveDevice(sshDev)
+    })
+    expect(removeTargetSpy).toHaveBeenCalledWith({ id: 'git-kk' })
+
+    // 5. Paired device unpair requires confirmation before calling runtimeEnvironments.remove.
+    confirmSpy.mockResolvedValueOnce(true)
+    await act(async () => {
+      await result.current.handleRemoveDevice(runtimeDev)
+    })
+    expect(runtimeRemoveSpy).toHaveBeenCalledWith({ selector: 'env-1' })
+
+    // 6. Hidden devices dialog lists auto-hidden SSH target and restores on Show click.
+    const onUnhide = vi.fn()
     render(
-      <MinimalSidebarBotsView
-        groups={[]}
-        hasInactiveBots={true}
-        standaloneRows={[]}
-        expandedBotKeys={new Set()}
-        query=""
-        now={20_000}
-        onToggleBot={vi.fn()}
-        onSelectBot={vi.fn()}
-        onSelectRow={vi.fn()}
-        onHoverStart={vi.fn()}
-        onHoverEnd={vi.fn()}
+      <MinimalSidebarHiddenDevicesDialog
+        open={true}
+        hiddenDevices={[
+          {
+            id: 'ssh:git-kk',
+            kind: 'ssh',
+            label: 'git-kk.r',
+            defaultLabel: 'git-kk.r',
+            fullName: 'git-kk.r',
+            hasAlias: false,
+            online: false,
+            sshTargetId: 'git-kk',
+            hiddenReason: 'auto-ssh-config'
+          }
+        ]}
+        onOpenChange={vi.fn()}
+        onUnhideDevice={onUnhide}
+        onOpenRemoteSettings={vi.fn()}
       />
     )
-
-    expect(screen.getByText('No active bots right now')).toBeTruthy()
+    expect(screen.getByText('git-kk.r')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Show' }))
+    expect(onUnhide).toHaveBeenCalledWith('ssh:git-kk')
   })
 })

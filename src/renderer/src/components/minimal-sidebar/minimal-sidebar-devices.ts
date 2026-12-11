@@ -1,134 +1,54 @@
 import {
-  canonicalExecutionHostId,
   getRepoExecutionHostId,
-  getWorktreeExecutionHostId,
   isOwnedSshTargetId,
   LOCAL_EXECUTION_HOST_ID,
-  normalizeHostPart,
   parseExecutionHostId,
   toRuntimeExecutionHostId,
   toSshExecutionHostId,
   type ExecutionHostId
 } from '../../../../shared/execution-host/execution-host'
+import { getFolderWorkspaceHostId } from '../../../../shared/folder-workspaces/folder-workspace-host-id'
+import type { FolderWorkspace } from '../../../../shared/folder-workspaces/folder-workspace-types'
+import type { ProjectGroup } from '../../../../shared/project/groups/project-group-types'
 import type { PublicKnownRuntimeEnvironment } from '../../../../shared/remote-runtime/host-catalog/runtime-environments'
 import type { SshConnectionState } from '../../../../shared/remote-runtime/ssh/ssh-types'
 import type { Repo } from '../../../../shared/repository/repo-types'
 import type { Worktree } from '../../../../shared/worktree/types'
-import { summarizeStatusCounts, urgentToneFromCounts } from './minimal-sidebar-model'
+import {
+  highestStatusFromCounts,
+  summarizeStatusCounts,
+  urgentToneFromCounts
+} from './minimal-sidebar-model'
+import { resolveWorktreeHostId, type MinimalSidebarRepoIndex } from './minimal-sidebar-repo-index'
 import type {
   MinimalDeviceDotTone,
   MinimalSidebarBotSummary,
   MinimalSidebarDevice,
   MinimalSidebarDeviceDescriptor,
+  MinimalSidebarDeviceHiddenReason,
   MinimalSidebarRow,
   MinimalSidebarSettlementMaps
 } from './minimal-sidebar-types'
 
-export type MinimalSidebarRepoIndex = {
-  readonly byHostAndId: ReadonlyMap<string, Repo>
-  readonly byRuntimeSshAndId: ReadonlyMap<string, Repo>
-  readonly fallbackById: ReadonlyMap<string, Repo>
-}
-
-export function repoHostKey(hostId: ExecutionHostId, repoId: string): string {
-  return `${canonicalExecutionHostId(hostId) ?? hostId}\u0000${repoId}`
-}
-
-function runtimeSshRepoKey(
-  runtimeHostId: ExecutionHostId,
-  sshHostId: ExecutionHostId,
-  repoId: string
-): string {
-  return `${canonicalExecutionHostId(runtimeHostId) ?? runtimeHostId}\u0000${canonicalExecutionHostId(sshHostId) ?? sshHostId}\u0000${repoId}`
-}
-
-export function buildMinimalSidebarRepoIndex(repos: readonly Repo[]): MinimalSidebarRepoIndex {
-  const byHostAndId = new Map<string, Repo>()
-  const byRuntimeSshAndId = new Map<string, Repo>()
-  const ownStoreById = new Map<string, Repo | null>()
-  const uniqueById = new Map<string, Repo | null>()
-
-  for (const repo of repos) {
-    const hostId = getRepoExecutionHostId(repo)
-    const parsedHost = parseExecutionHostId(hostId)
-    const nestedSshTarget =
-      parsedHost?.kind === 'runtime' ? normalizeHostPart(repo.connectionId) : null
-    if (nestedSshTarget) {
-      byRuntimeSshAndId.set(
-        runtimeSshRepoKey(hostId, toSshExecutionHostId(nestedSshTarget), repo.id),
-        repo
-      )
-      const runtimeKey = repoHostKey(hostId, repo.id)
-      if (!byHostAndId.has(runtimeKey)) {
-        byHostAndId.set(runtimeKey, repo)
-      }
-    } else {
-      byHostAndId.set(repoHostKey(hostId, repo.id), repo)
-    }
-    uniqueById.set(repo.id, uniqueById.has(repo.id) ? null : repo)
-    if (parsedHost?.kind !== 'runtime') {
-      ownStoreById.set(repo.id, ownStoreById.has(repo.id) ? null : repo)
-    }
-  }
-
-  const fallbackById = new Map<string, Repo>()
-  for (const [repoId, repo] of uniqueById) {
-    if (repo) {
-      fallbackById.set(repoId, repo)
-    } else {
-      const own = ownStoreById.get(repoId)
-      if (own) {
-        fallbackById.set(repoId, own)
-      }
-    }
-  }
-
-  return { byHostAndId, byRuntimeSshAndId, fallbackById }
-}
-
-export function resolveWorktreeHostId(
-  worktree: Pick<Worktree, 'hostId' | 'repoId' | 'runtimeOwnerEnvironmentId'>,
-  repoIndex: MinimalSidebarRepoIndex
-): ExecutionHostId {
-  if (worktree.hostId) {
-    const exactRepo = repoIndex.byHostAndId.get(repoHostKey(worktree.hostId, worktree.repoId))
-    return getWorktreeExecutionHostId(worktree, exactRepo)
-  }
-  const runtimeOwnerEnvId = normalizeHostPart(worktree.runtimeOwnerEnvironmentId)
-  if (runtimeOwnerEnvId) {
-    return toRuntimeExecutionHostId(runtimeOwnerEnvId)
-  }
-  const fallbackRepo = repoIndex.fallbackById.get(worktree.repoId)
-  return getWorktreeExecutionHostId(worktree, fallbackRepo)
-}
-
-export function lookupWorktreeRepo(
-  worktree: Pick<Worktree, 'hostId' | 'repoId' | 'runtimeOwnerEnvironmentId'>,
-  hostId: ExecutionHostId,
-  repoIndex: MinimalSidebarRepoIndex
-): Repo | undefined {
-  const exact = repoIndex.byHostAndId.get(repoHostKey(hostId, worktree.repoId))
-  if (exact) {
-    return exact
-  }
-  // Paired HUB SSH worktrees keep physical ssh:* hostId while their repo record lives under runtime:<hubEnvId>.
-  const runtimeOwnerEnvId = normalizeHostPart(worktree.runtimeOwnerEnvironmentId)
-  if (runtimeOwnerEnvId && parseExecutionHostId(hostId)?.kind === 'ssh') {
-    const runtimeOwnerHostId = toRuntimeExecutionHostId(runtimeOwnerEnvId)
-    return (
-      repoIndex.byRuntimeSshAndId.get(
-        runtimeSshRepoKey(runtimeOwnerHostId, hostId, worktree.repoId)
-      ) ?? repoIndex.byHostAndId.get(repoHostKey(runtimeOwnerHostId, worktree.repoId))
-    )
-  }
-  return undefined
-}
+export {
+  buildMinimalSidebarRepoIndex,
+  lookupWorktreeRepo,
+  repoHostKey,
+  resolveWorktreeHostId,
+  type MinimalSidebarRepoIndex
+} from './minimal-sidebar-repo-index'
 
 export function resolveDeviceLabel(
   hostId: ExecutionHostId,
   hostLabels: ReadonlyMap<ExecutionHostId, string>,
-  localDeviceLabel: string
+  localDeviceLabel: string,
+  deviceAliases?: Readonly<Record<string, string>>
 ): string {
+  const parsed = parseExecutionHostId(hostId)
+  const localAlias = parsed?.kind !== 'ssh' ? deviceAliases?.[hostId]?.trim() : undefined
+  if (localAlias) {
+    return localAlias
+  }
   if (hostId === LOCAL_EXECUTION_HOST_ID) {
     return localDeviceLabel
   }
@@ -166,31 +86,100 @@ export function computeOfflineHostIds(input: {
 export function buildDeviceDescriptors(input: {
   readonly environments: readonly PublicKnownRuntimeEnvironment[]
   readonly sshTargetLabels: ReadonlyMap<string, string>
+  readonly sshConfigTargetIds?: ReadonlySet<string>
+  readonly repos?: readonly Repo[]
+  readonly folders?: readonly FolderWorkspace[]
+  readonly projectGroups?: readonly ProjectGroup[]
   readonly bots: readonly MinimalSidebarBotSummary[]
   readonly worktrees: readonly Worktree[]
+  readonly sessionHostIds?: ReadonlySet<ExecutionHostId>
   readonly repoIndex: MinimalSidebarRepoIndex
   readonly hostLabels: ReadonlyMap<ExecutionHostId, string>
   readonly offlineHostIds: ReadonlySet<ExecutionHostId>
   readonly localDeviceLabel: string
-}): readonly MinimalSidebarDeviceDescriptor[] {
+  readonly deviceAliases?: Readonly<Record<string, string>>
+  readonly hiddenHostIds?: readonly ExecutionHostId[]
+  readonly unhiddenHostIds?: readonly ExecutionHostId[]
+}): {
+  readonly visible: readonly MinimalSidebarDeviceDescriptor[]
+  readonly hidden: readonly MinimalSidebarDeviceDescriptor[]
+} {
+  const activeHostIds = new Set<ExecutionHostId>()
+  for (const repo of input.repos ?? []) {
+    if (!repo.hiddenAt) {
+      activeHostIds.add(getRepoExecutionHostId(repo))
+    }
+  }
+  for (const folder of input.folders ?? []) {
+    if (!folder.isArchived) {
+      activeHostIds.add(getFolderWorkspaceHostId(folder, input.projectGroups ?? []))
+    }
+  }
+  for (const wt of input.worktrees) {
+    if (!wt.isArchived) {
+      activeHostIds.add(resolveWorktreeHostId(wt, input.repoIndex))
+    }
+  }
+  for (const bot of input.bots) {
+    activeHostIds.add(bot.hostId)
+  }
+  for (const hostId of input.sessionHostIds ?? []) {
+    activeHostIds.add(hostId)
+  }
+
+  const hiddenSet = new Set(input.hiddenHostIds ?? [])
+  const unhiddenSet = new Set(input.unhiddenHostIds ?? [])
   const seen = new Set<ExecutionHostId>()
-  const descriptors: MinimalSidebarDeviceDescriptor[] = []
+  const visible: MinimalSidebarDeviceDescriptor[] = []
+  const hidden: MinimalSidebarDeviceDescriptor[] = []
 
   const add = (hostId: ExecutionHostId, fallbackName?: string): void => {
     if (seen.has(hostId)) {
       return
     }
     seen.add(hostId)
-    const label =
+    const parsed = parseExecutionHostId(hostId)
+    const kind = parsed?.kind ?? 'local'
+    const defaultLabel =
       hostId === LOCAL_EXECUTION_HOST_ID
         ? input.localDeviceLabel
         : input.hostLabels.get(hostId)?.trim() || fallbackName?.trim() || hostId
-    descriptors.push({
+    const customAlias = kind !== 'ssh' ? input.deviceAliases?.[hostId]?.trim() : undefined
+    const label = customAlias || defaultLabel
+    const online = hostId === LOCAL_EXECUTION_HOST_ID ? true : !input.offlineHostIds.has(hostId)
+
+    let hiddenReason: MinimalSidebarDeviceHiddenReason | undefined
+    if (hostId !== LOCAL_EXECUTION_HOST_ID) {
+      if (hiddenSet.has(hostId)) {
+        hiddenReason = 'manual'
+      } else if (
+        parsed?.kind === 'ssh' &&
+        !online &&
+        !activeHostIds.has(hostId) &&
+        Boolean(input.sshConfigTargetIds?.has(parsed.targetId)) &&
+        !unhiddenSet.has(hostId)
+      ) {
+        hiddenReason = 'auto-ssh-config'
+      }
+    }
+
+    const descriptor: MinimalSidebarDeviceDescriptor = {
       id: hostId,
+      kind,
       label,
-      fullName: label,
-      online: hostId === LOCAL_EXECUTION_HOST_ID ? true : !input.offlineHostIds.has(hostId)
-    })
+      defaultLabel,
+      fullName: customAlias ? `${label} (${defaultLabel})` : label,
+      hasAlias: Boolean(customAlias),
+      online,
+      ...(parsed?.kind === 'ssh' ? { sshTargetId: parsed.targetId } : {}),
+      ...(parsed?.kind === 'runtime' ? { runtimeEnvironmentId: parsed.environmentId } : {}),
+      ...(hiddenReason ? { hiddenReason } : {})
+    }
+    if (hiddenReason) {
+      hidden.push(descriptor)
+    } else {
+      visible.push(descriptor)
+    }
   }
 
   add(LOCAL_EXECUTION_HOST_ID)
@@ -202,13 +191,23 @@ export function buildDeviceDescriptors(input: {
       add(toSshExecutionHostId(targetId), label)
     }
   }
+  for (const repo of input.repos ?? []) {
+    if (!repo.hiddenAt) {
+      add(getRepoExecutionHostId(repo))
+    }
+  }
+  for (const folder of input.folders ?? []) {
+    if (!folder.isArchived) {
+      add(getFolderWorkspaceHostId(folder, input.projectGroups ?? []))
+    }
+  }
   for (const bot of input.bots) {
     add(bot.hostId, bot.hostLabel)
   }
   for (const worktree of input.worktrees) {
     add(resolveWorktreeHostId(worktree, input.repoIndex))
   }
-  return descriptors
+  return { visible, hidden }
 }
 
 export function buildDevicePills(
@@ -221,8 +220,11 @@ export function buildDevicePills(
   const allCounts = summarizeStatusCounts(rows, settlement)
   const allPill: MinimalSidebarDevice = {
     id: 'all',
+    kind: 'all',
     label: allLabel,
+    defaultLabel: allLabel,
     fullName: allFullName,
+    hasAlias: false,
     online: true,
     counts: allCounts,
     urgentCount: allCounts.urgent,
@@ -237,23 +239,21 @@ export function buildDevicePills(
         rows.filter((row) => row.hostId === descriptor.id),
         settlement
       )
+      const topStatus = highestStatusFromCounts(counts)
       const dotTone: MinimalDeviceDotTone =
-        counts.failed > 0
-          ? 'red'
-          : counts.needsYou > 0
-            ? 'yellow'
-            : counts.doneUnread > 0
-              ? 'green'
-              : counts.working > 0
-                ? 'blue'
+        topStatus === 'needs_you'
+          ? 'yellow'
+          : topStatus === 'failed'
+            ? 'red'
+            : topStatus === 'working'
+              ? 'blue'
+              : topStatus === 'done_unread'
+                ? 'green'
                 : descriptor.online
                   ? 'online'
                   : 'off'
       return {
-        id: descriptor.id,
-        label: descriptor.label,
-        fullName: descriptor.fullName,
-        online: descriptor.online,
+        ...descriptor,
         counts,
         urgentCount: counts.urgent,
         dotTone,

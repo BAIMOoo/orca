@@ -1,32 +1,40 @@
-import { parseExecutionHostId } from '../../../../shared/execution-host/execution-host'
+import {
+  LOCAL_EXECUTION_HOST_ID,
+  parseExecutionHostId,
+  type ExecutionHostId
+} from '../../../../shared/execution-host/execution-host'
 import type {
+  MinimalSidebarClosedSession,
   MinimalSidebarDeviceScope,
   MinimalSidebarFolds,
   MinimalSidebarPrefs
 } from './minimal-sidebar-types'
 
-export const MINIMAL_SIDEBAR_PREFS_VERSION = 2
+export const MINIMAL_SIDEBAR_PREFS_VERSION = 3
 export const MAX_MINIMAL_SIDEBAR_SETTLEMENT_ROWS = 200
+export const MAX_MINIMAL_SIDEBAR_CLOSED_SESSIONS = 100
 
 export const DEFAULT_MINIMAL_SIDEBAR_FOLDS: MinimalSidebarFolds = {
-  needs: true,
-  done: true,
-  working: false,
   archive: false,
+  settledBotChats: false,
   inactiveBots: false,
   openBotKeys: {},
-  hasExplicitBotFolds: false
+  hasExplicitBotFolds: false,
+  collapsedProjectKeys: {}
 }
 
 export const DEFAULT_MINIMAL_SIDEBAR_PREFS: MinimalSidebarPrefs = {
   version: MINIMAL_SIDEBAR_PREFS_VERSION,
   view: 'status',
-  onlyAttention: false,
-  showTempWorktrees: false,
+  fuseProjectBots: true,
   activeDevice: 'all',
   folds: DEFAULT_MINIMAL_SIDEBAR_FOLDS,
   unsettledRows: {},
-  settledRows: {}
+  settledRows: {},
+  closedSessions: {},
+  deviceAliases: {},
+  hiddenHostIds: [],
+  unhiddenHostIds: []
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -44,7 +52,7 @@ function parseDeviceScope(value: unknown): MinimalSidebarDeviceScope {
   return parseExecutionHostId(value)?.id ?? 'all'
 }
 
-function parseOpenBotKeys(value: unknown): Readonly<Record<string, boolean>> {
+function parseBooleanMap(value: unknown): Readonly<Record<string, boolean>> {
   if (!isRecord(value)) {
     return {}
   }
@@ -69,7 +77,19 @@ export function capSettlementMap(
   return Object.fromEntries(sorted.slice(0, MAX_MINIMAL_SIDEBAR_SETTLEMENT_ROWS))
 }
 
-function parseTimestampMap(value: unknown): Readonly<Record<string, number>> {
+export function capClosedSessionsMap(
+  entries: readonly (readonly [string, MinimalSidebarClosedSession])[]
+): Record<string, MinimalSidebarClosedSession> {
+  if (entries.length <= MAX_MINIMAL_SIDEBAR_CLOSED_SESSIONS) {
+    return Object.fromEntries(entries)
+  }
+  const sorted = [...entries].sort(
+    (left, right) => right[1].closedAt - left[1].closedAt || left[0].localeCompare(right[0])
+  )
+  return Object.fromEntries(sorted.slice(0, MAX_MINIMAL_SIDEBAR_CLOSED_SESSIONS))
+}
+
+function parseTimestampMap(value: unknown, capped: boolean): Readonly<Record<string, number>> {
   if (!isRecord(value)) {
     return {}
   }
@@ -79,7 +99,89 @@ function parseTimestampMap(value: unknown): Readonly<Record<string, number>> {
       entries.push([key, entry])
     }
   }
-  return capSettlementMap(entries)
+  return capped ? capSettlementMap(entries) : Object.fromEntries(entries)
+}
+
+function parseClosedSessionsMap(
+  value: unknown
+): Readonly<Record<string, MinimalSidebarClosedSession>> {
+  if (!isRecord(value)) {
+    return {}
+  }
+  const entries: [string, MinimalSidebarClosedSession][] = []
+  for (const [key, raw] of Object.entries(value)) {
+    if (!isRecord(raw)) {
+      continue
+    }
+    const hostId = typeof raw.hostId === 'string' ? parseExecutionHostId(raw.hostId)?.id : null
+    if (
+      !hostId ||
+      typeof raw.sessionId !== 'string' ||
+      !raw.sessionId ||
+      typeof raw.workspaceId !== 'string' ||
+      !raw.workspaceId ||
+      typeof raw.projectKey !== 'string' ||
+      typeof raw.projectName !== 'string' ||
+      typeof raw.title !== 'string' ||
+      typeof raw.path !== 'string' ||
+      typeof raw.closedAt !== 'number' ||
+      !Number.isFinite(raw.closedAt)
+    ) {
+      continue
+    }
+    entries.push([
+      key,
+      {
+        sessionId: raw.sessionId,
+        workspaceId: raw.workspaceId,
+        hostId,
+        projectKey: raw.projectKey,
+        projectName: raw.projectName,
+        ...(typeof raw.branchBadge === 'string' && raw.branchBadge
+          ? { branchBadge: raw.branchBadge }
+          : {}),
+        title: raw.title,
+        ...(typeof raw.agent === 'string' && raw.agent ? { agent: raw.agent } : {}),
+        path: raw.path,
+        closedAt: raw.closedAt
+      }
+    ])
+  }
+  return capClosedSessionsMap(entries)
+}
+
+function parseDeviceAliases(value: unknown): Readonly<Record<string, string>> {
+  if (!isRecord(value)) {
+    return {}
+  }
+  const result: Record<string, string> = {}
+  for (const [key, raw] of Object.entries(value)) {
+    const parsedHost = parseExecutionHostId(key)?.id
+    if (parsedHost && typeof raw === 'string' && raw.trim().length > 0) {
+      result[parsedHost] = raw.trim()
+    }
+  }
+  return result
+}
+
+function parseHostIdList(value: unknown, allowLocal: boolean): readonly ExecutionHostId[] {
+  if (!Array.isArray(value)) {
+    return []
+  }
+  const seen = new Set<ExecutionHostId>()
+  const result: ExecutionHostId[] = []
+  for (const entry of value) {
+    if (typeof entry !== 'string') {
+      continue
+    }
+    const hostId = parseExecutionHostId(entry)?.id
+    if (!hostId || (!allowLocal && hostId === LOCAL_EXECUTION_HOST_ID) || seen.has(hostId)) {
+      continue
+    }
+    seen.add(hostId)
+    result.push(hostId)
+  }
+  return result
 }
 
 export function parseMinimalSidebarPrefs(raw: string | null): MinimalSidebarPrefs {
@@ -93,38 +195,40 @@ export function parseMinimalSidebarPrefs(raw: string | null): MinimalSidebarPref
     }
     const rawFolds = isRecord(parsed.folds) ? parsed.folds : {}
     const storedVersion = typeof parsed.version === 'number' ? parsed.version : 1
-    // v2 docks settled sessions and inactive bots in collapsed bottom drawers; migrate old archive=true defaults.
-    const isV2 = storedVersion >= MINIMAL_SIDEBAR_PREFS_VERSION
+    const isV2Plus = storedVersion >= 2
+    const isV3Plus = storedVersion >= MINIMAL_SIDEBAR_PREFS_VERSION
     return {
       version: MINIMAL_SIDEBAR_PREFS_VERSION,
       view: parsed.view === 'bots' ? 'bots' : 'status',
-      onlyAttention: parsed.onlyAttention === true,
-      showTempWorktrees: parsed.showTempWorktrees === true,
+      fuseProjectBots:
+        typeof parsed.fuseProjectBots === 'boolean'
+          ? parsed.fuseProjectBots
+          : DEFAULT_MINIMAL_SIDEBAR_PREFS.fuseProjectBots,
       activeDevice: parseDeviceScope(parsed.activeDevice),
       folds: {
-        needs:
-          typeof rawFolds.needs === 'boolean'
-            ? rawFolds.needs
-            : DEFAULT_MINIMAL_SIDEBAR_FOLDS.needs,
-        done:
-          typeof rawFolds.done === 'boolean' ? rawFolds.done : DEFAULT_MINIMAL_SIDEBAR_FOLDS.done,
-        working:
-          typeof rawFolds.working === 'boolean'
-            ? rawFolds.working
-            : DEFAULT_MINIMAL_SIDEBAR_FOLDS.working,
         archive:
-          isV2 && typeof rawFolds.archive === 'boolean'
+          isV2Plus && typeof rawFolds.archive === 'boolean'
             ? rawFolds.archive
             : DEFAULT_MINIMAL_SIDEBAR_FOLDS.archive,
+        settledBotChats:
+          isV3Plus && typeof rawFolds.settledBotChats === 'boolean'
+            ? rawFolds.settledBotChats
+            : DEFAULT_MINIMAL_SIDEBAR_FOLDS.settledBotChats,
         inactiveBots:
-          isV2 && typeof rawFolds.inactiveBots === 'boolean'
+          isV2Plus && typeof rawFolds.inactiveBots === 'boolean'
             ? rawFolds.inactiveBots
             : DEFAULT_MINIMAL_SIDEBAR_FOLDS.inactiveBots,
-        openBotKeys: parseOpenBotKeys(rawFolds.openBotKeys),
-        hasExplicitBotFolds: rawFolds.hasExplicitBotFolds === true
+        openBotKeys: parseBooleanMap(rawFolds.openBotKeys),
+        hasExplicitBotFolds: rawFolds.hasExplicitBotFolds === true,
+        collapsedProjectKeys: parseBooleanMap(rawFolds.collapsedProjectKeys)
       },
-      unsettledRows: isV2 ? parseTimestampMap(parsed.unsettledRows) : {},
-      settledRows: isV2 ? parseTimestampMap(parsed.settledRows) : {}
+      // Exempt active unsettledRows from 200-entry LRU eviction; cap settled history only (A5).
+      unsettledRows: isV2Plus ? parseTimestampMap(parsed.unsettledRows, false) : {},
+      settledRows: isV2Plus ? parseTimestampMap(parsed.settledRows, true) : {},
+      closedSessions: isV3Plus ? parseClosedSessionsMap(parsed.closedSessions) : {},
+      deviceAliases: parseDeviceAliases(parsed.deviceAliases),
+      hiddenHostIds: parseHostIdList(parsed.hiddenHostIds, false),
+      unhiddenHostIds: parseHostIdList(parsed.unhiddenHostIds, false)
     }
   } catch {
     return DEFAULT_MINIMAL_SIDEBAR_PREFS

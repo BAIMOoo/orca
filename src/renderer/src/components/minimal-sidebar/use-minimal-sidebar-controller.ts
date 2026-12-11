@@ -1,11 +1,7 @@
-import { useCallback, useEffect, useMemo, useState, type RefObject } from 'react'
-import { useAppStore } from '@/store/index'
-import { selectWorkspaceListOpen } from '@/components/app-rail/app-rail-layout'
+import { useEffect, useMemo, useState, type RefObject } from 'react'
 import {
   buildBotViewGroups,
-  buildStatusViewBuckets,
   collectResurfacedSettlementKeys,
-  filterMinimalSidebarRows,
   summarizeStatusCounts
 } from './minimal-sidebar-model'
 import {
@@ -16,10 +12,17 @@ import {
   resolveMinimalSidebarSubscribedBotKeys
 } from './minimal-sidebar-bot-groups'
 import { resurfaceMinimalSidebarRows, useMinimalSidebarPrefs } from './minimal-sidebar-prefs'
-import { canHandleMinimalSidebarSlashShortcut } from './minimal-sidebar-search'
+import { buildProjectTreeView } from './minimal-sidebar-project-tree'
 import { createMinimalSidebarLiveBotCache } from './MinimalSidebarBotSubscriptions'
 import { useMinimalSidebarActions } from './use-minimal-sidebar-actions'
 import { useMinimalSidebarData } from './use-minimal-sidebar-data'
+import {
+  useMinimalSidebarDeletedSessionKeys,
+  useMinimalSidebarFilterCollapsedBots,
+  useMinimalSidebarModalState,
+  useMinimalSidebarSlashShortcut
+} from './use-minimal-sidebar-keyboard'
+import { useMinimalSidebarMenuActions } from './use-minimal-sidebar-menu-actions'
 import { useMinimalSidebarPeek } from './use-minimal-sidebar-peek'
 
 const EMPTY_STRING_SET: ReadonlySet<string> = new Set()
@@ -29,48 +32,42 @@ export function useMinimalSidebarController(
   rootRef: RefObject<HTMLDivElement | null>,
   searchInputRef: RefObject<HTMLInputElement | null>
 ) {
-  const workspaceListOpen = useAppStore(selectWorkspaceListOpen)
   const prefs = useMinimalSidebarPrefs()
   const [query, setQuery] = useState('')
   const [liveCache] = useState(createMinimalSidebarLiveBotCache)
-  const filterCollapseKey = `${query.trim()}\u0000${prefs.onlyAttention ? '1' : '0'}`
-  const [filterCollapsed, setFilterCollapsed] = useState<{
-    readonly filterKey: string
-    readonly botKeys: readonly string[]
-  }>(() => ({ filterKey: '', botKeys: [] }))
+  const modals = useMinimalSidebarModalState()
+  const { deletedSessionKeysRef, deletedSessionKeys, handleMarkSessionDeleted } =
+    useMinimalSidebarDeletedSessionKeys()
+  const filterCollapseKey = query.trim()
+  const hasSearchQuery = filterCollapseKey.length > 0
 
-  const activeFilterCollapsedKeys = useMemo<ReadonlySet<string>>(
-    () =>
-      filterCollapsed.filterKey === filterCollapseKey && filterCollapsed.botKeys.length > 0
-        ? new Set(filterCollapsed.botKeys)
-        : EMPTY_STRING_SET,
-    [filterCollapsed, filterCollapseKey]
-  )
-
-  const setFilterBotCollapsed = useCallback(
-    (botKey: string, collapsed: boolean) => {
-      setFilterCollapsed((current) => {
-        const prev = current.filterKey === filterCollapseKey ? current.botKeys : []
-        const next = collapsed
-          ? prev.includes(botKey)
-            ? prev
-            : [...prev, botKey]
-          : prev.filter((key) => key !== botKey)
-        return { filterKey: filterCollapseKey, botKeys: next }
-      })
-    },
-    [filterCollapseKey]
-  )
+  useMinimalSidebarSlashShortcut(rootRef, searchInputRef)
+  const { activeFilterCollapsedKeys, setFilterBotCollapsed } =
+    useMinimalSidebarFilterCollapsedBots(filterCollapseKey)
 
   const settlement = useMemo(
     () => ({ unsettledRows: prefs.unsettledRows, settledRows: prefs.settledRows }),
     [prefs.unsettledRows, prefs.settledRows]
   )
-  const { bots, rows, devices, now } = useMinimalSidebarData(liveCache, settlement)
+  const data = useMinimalSidebarData({
+    liveCache,
+    settlement,
+    deviceAliases: prefs.deviceAliases,
+    hiddenHostIds: prefs.hiddenHostIds,
+    unhiddenHostIds: prefs.unhiddenHostIds,
+    storedClosedSessions: prefs.closedSessions,
+    loadAiVaultClosed: prefs.folds.archive || hasSearchQuery,
+    deletedSessionKeysRef,
+    deletedSessionKeys
+  })
 
+  const allLiveRows = useMemo(
+    () => [...data.sessionRows, ...data.botRows],
+    [data.sessionRows, data.botRows]
+  )
   const resurfacedRows = useMemo(
-    () => collectResurfacedSettlementKeys(rows, prefs.settledRows),
-    [rows, prefs.settledRows]
+    () => collectResurfacedSettlementKeys(allLiveRows, prefs.settledRows),
+    [allLiveRows, prefs.settledRows]
   )
   useEffect(() => {
     if (resurfacedRows.length > 0) {
@@ -82,77 +79,94 @@ export function useMinimalSidebarController(
     if (prefs.activeDevice === 'all') {
       return 'all' as const
     }
-    return devices.some((device) => device.id === prefs.activeDevice) ? prefs.activeDevice : 'all'
-  }, [devices, prefs.activeDevice])
+    return data.devices.some((device) => device.id === prefs.activeDevice)
+      ? prefs.activeDevice
+      : 'all'
+  }, [data.devices, prefs.activeDevice])
 
   const botsInDeviceScope = useMemo(
-    () => (effectiveDevice === 'all' ? bots : bots.filter((bot) => bot.hostId === effectiveDevice)),
-    [bots, effectiveDevice]
+    () =>
+      effectiveDevice === 'all'
+        ? data.bots
+        : data.bots.filter((bot) => bot.hostId === effectiveDevice),
+    [data.bots, effectiveDevice]
   )
-  const scopedAllRows = useMemo(
-    () => (effectiveDevice === 'all' ? rows : rows.filter((row) => row.hostId === effectiveDevice)),
-    [rows, effectiveDevice]
-  )
-  const scopedCounts = useMemo(
-    () => summarizeStatusCounts(scopedAllRows, settlement),
-    [scopedAllRows, settlement]
+  const scopedBotRows = useMemo(
+    () =>
+      effectiveDevice === 'all'
+        ? data.botRows
+        : data.botRows.filter((row) => row.hostId === effectiveDevice),
+    [data.botRows, effectiveDevice]
   )
 
-  const hasSearchQuery = query.trim().length > 0
-  const filteredRows = useMemo(
+  const projectTree = useMemo(
     () =>
-      filterMinimalSidebarRows(rows, {
+      buildProjectTreeView({
+        catalog: data.catalog,
+        sessionRows: data.sessionRows,
+        botRows: data.botRows,
+        bots: data.bots,
+        boundProjectKeysByBotKey: data.boundProjectKeysByBotKey,
+        closedSessions: data.closedSessions,
+        hostLabels: data.hostLabels,
+        deviceAliases: prefs.deviceAliases,
+        localDeviceLabel: data.localDeviceLabel,
         activeDevice: effectiveDevice,
-        onlyAttention: prefs.onlyAttention,
+        fuseProjectBots: prefs.fuseProjectBots,
         query,
-        ...settlement
+        now: data.now,
+        settlement
       }),
-    [rows, effectiveDevice, prefs.onlyAttention, query, settlement]
-  )
-  const statusBuckets = useMemo(
-    () =>
-      buildStatusViewBuckets(filteredRows, {
-        query,
-        showTempWorktrees: prefs.showTempWorktrees,
-        ...settlement
-      }),
-    [filteredRows, query, prefs.showTempWorktrees, settlement]
+    [
+      data.catalog,
+      data.sessionRows,
+      data.botRows,
+      data.bots,
+      data.boundProjectKeysByBotKey,
+      data.closedSessions,
+      data.hostLabels,
+      prefs.deviceAliases,
+      data.localDeviceLabel,
+      effectiveDevice,
+      prefs.fuseProjectBots,
+      query,
+      data.now,
+      settlement
+    ]
   )
 
-  // Stable across search & onlyAttention toggles so typing never churns RPC subscriptions.
   const baselineBotView = useMemo(
     () =>
-      buildBotViewGroups(bots, scopedAllRows, scopedAllRows, {
+      buildBotViewGroups(data.bots, scopedBotRows, {
         activeDevice: effectiveDevice,
-        onlyAttention: false,
         query: '',
-        showTempWorktrees: false,
-        now,
-        settledRows: prefs.settledRows
+        now: data.now,
+        settlement
       }),
-    [bots, scopedAllRows, effectiveDevice, now, prefs.settledRows]
+    [data.bots, scopedBotRows, effectiveDevice, data.now, settlement]
   )
   const botView = useMemo(
     () =>
-      buildBotViewGroups(bots, scopedAllRows, filteredRows, {
+      buildBotViewGroups(data.bots, scopedBotRows, {
         activeDevice: effectiveDevice,
-        onlyAttention: prefs.onlyAttention,
         query,
-        showTempWorktrees: prefs.showTempWorktrees,
-        now,
-        settledRows: prefs.settledRows
+        now: data.now,
+        settlement
       }),
-    [
-      bots,
-      scopedAllRows,
-      filteredRows,
-      effectiveDevice,
-      prefs.onlyAttention,
-      query,
-      prefs.showTempWorktrees,
-      now,
-      prefs.settledRows
-    ]
+    [data.bots, scopedBotRows, effectiveDevice, query, data.now, settlement]
+  )
+
+  const scopedSessionCounts = useMemo(
+    () => summarizeStatusCounts(projectTree.allScopedActiveRows, settlement),
+    [projectTree.allScopedActiveRows, settlement]
+  )
+  const scopedBotCounts = useMemo(
+    () => summarizeStatusCounts(scopedBotRows, settlement),
+    [scopedBotRows, settlement]
+  )
+  const scopedCounts = useMemo(
+    () => summarizeStatusCounts([...projectTree.allScopedActiveRows, ...scopedBotRows], settlement),
+    [projectTree.allScopedActiveRows, scopedBotRows, settlement]
   )
 
   const inactiveBotKeys = useMemo<ReadonlySet<string>>(
@@ -165,14 +179,13 @@ export function useMinimalSidebarController(
   )
 
   const archiveDrawerOpen =
-    !prefs.onlyAttention &&
-    (prefs.folds.archive || (hasSearchQuery && statusBuckets.archive.length > 0))
+    prefs.folds.archive || (hasSearchQuery && projectTree.settledRows.length > 0)
+  const settledBotChatsOpen =
+    prefs.folds.settledBotChats || (hasSearchQuery && botView.settledTopicChats.length > 0)
   const inactiveDrawerOpen =
-    !prefs.onlyAttention &&
-    botView.inactiveGroups.length > 0 &&
-    (prefs.folds.inactiveBots || hasSearchQuery)
+    botView.inactiveGroups.length > 0 && (prefs.folds.inactiveBots || hasSearchQuery)
 
-  const isFilterAutoExpandActive = prefs.view === 'bots' && (hasSearchQuery || prefs.onlyAttention)
+  const isFilterAutoExpandActive = prefs.view === 'bots' && hasSearchQuery
   const effectiveFilterCollapsedKeys = isFilterAutoExpandActive
     ? activeFilterCollapsedKeys
     : EMPTY_STRING_SET
@@ -181,6 +194,13 @@ export function useMinimalSidebarController(
     () => resolveMinimalSidebarItemSubscribedBotKeys(botsInDeviceScope),
     [botsInDeviceScope]
   )
+  const fusedBotKeys = useMemo<ReadonlySet<string>>(() => {
+    if (!prefs.fuseProjectBots || prefs.view !== 'status') {
+      return EMPTY_STRING_SET
+    }
+    return new Set(data.boundProjectKeysByBotKey.keys())
+  }, [data.boundProjectKeysByBotKey, prefs.fuseProjectBots, prefs.view])
+
   const chatSubscribedBotKeys = useMemo(
     () =>
       resolveMinimalSidebarSubscribedBotKeys({
@@ -189,14 +209,16 @@ export function useMinimalSidebarController(
         inactiveDrawerOpen: prefs.folds.inactiveBots,
         folds: prefs.folds,
         defaultOpenBotKey,
-        filterCollapsedBotKeys: effectiveFilterCollapsedKeys
+        filterCollapsedBotKeys: effectiveFilterCollapsedKeys,
+        forceSubscribedBotKeys: fusedBotKeys
       }),
     [
       botsInDeviceScope,
       inactiveBotKeys,
       prefs.folds,
       defaultOpenBotKey,
-      effectiveFilterCollapsedKeys
+      effectiveFilterCollapsedKeys,
+      fusedBotKeys
     ]
   )
   const expandedBotKeys = useMemo(
@@ -206,17 +228,9 @@ export function useMinimalSidebarController(
         groups: botView.groups,
         view: prefs.view,
         query,
-        onlyAttention: prefs.onlyAttention,
         filterCollapsedBotKeys: effectiveFilterCollapsedKeys
       }),
-    [
-      chatSubscribedBotKeys,
-      botView.groups,
-      prefs.view,
-      query,
-      prefs.onlyAttention,
-      effectiveFilterCollapsedKeys
-    ]
+    [chatSubscribedBotKeys, botView.groups, prefs.view, query, effectiveFilterCollapsedKeys]
   )
 
   const visibleRowIds = useMemo(
@@ -224,54 +238,38 @@ export function useMinimalSidebarController(
       collectMinimalSidebarVisibleRowIds({
         view: prefs.view,
         folds: prefs.folds,
-        onlyAttention: prefs.onlyAttention,
         query,
-        statusBuckets,
+        projects: projectTree.projects,
+        settledSessions: projectTree.settledRows,
         archiveDrawerOpen,
         activeGroups: botView.activeGroups,
+        settledTopicChats: botView.settledTopicChats,
+        settledBotChatsOpen,
         inactiveGroups: botView.inactiveGroups,
         inactiveDrawerOpen,
-        standaloneRows: botView.standaloneRows,
         expandedBotKeys
       }),
     [
       prefs.view,
       prefs.folds,
-      prefs.onlyAttention,
       query,
-      statusBuckets,
+      projectTree,
       archiveDrawerOpen,
-      botView.activeGroups,
-      botView.inactiveGroups,
+      botView,
+      settledBotChatsOpen,
       inactiveDrawerOpen,
-      botView.standaloneRows,
       expandedBotKeys
     ]
   )
 
-  const peekContextKey = `${prefs.view}\u0000${effectiveDevice}\u0000${query}\u0000${prefs.onlyAttention ? '1' : '0'}\u0000${prefs.showTempWorktrees ? '1' : '0'}`
+  const peekContextKey = `${prefs.view}\u0000${effectiveDevice}\u0000${query}\u0000${prefs.fuseProjectBots ? '1' : '0'}`
   const peekControls = useMinimalSidebarPeek(rootRef, { contextKey: peekContextKey, visibleRowIds })
-
-  useEffect(() => {
-    if (!workspaceListOpen) {
-      return
-    }
-    const handleKeyDown = (event: KeyboardEvent): void => {
-      if (canHandleMinimalSidebarSlashShortcut(event, rootRef.current, workspaceListOpen)) {
-        event.preventDefault()
-        searchInputRef.current?.focus()
-        searchInputRef.current?.select()
-      }
-    }
-    window.addEventListener('keydown', handleKeyDown)
-    return () => window.removeEventListener('keydown', handleKeyDown)
-  }, [rootRef, searchInputRef, workspaceListOpen])
 
   const actions = useMinimalSidebarActions({
     onOpenTarget,
     hidePeekImmediate: peekControls.hidePeekImmediate,
     liveCache,
-    scopedAllRows,
+    scopedBotRows,
     inactiveBotKeys,
     inactiveBotsFoldOpen: prefs.folds.inactiveBots,
     defaultOpenBotKey,
@@ -280,24 +278,39 @@ export function useMinimalSidebarController(
     setQuery
   })
 
+  const menuActions = useMinimalSidebarMenuActions({
+    liveCache,
+    hidePeekImmediate: peekControls.hidePeekImmediate,
+    onMarkSessionDeleted: handleMarkSessionDeleted,
+    onOpenNewBotDialog: () => modals.setNewBotOpen(true),
+    onOpenHiddenDevicesDialog: () => modals.setHiddenDevicesOpen(true),
+    onShareBot: (bot) => modals.setSharingBot(bot)
+  })
+
   return {
     liveCache,
     prefs,
     query,
     hasSearchQuery,
     botsInDeviceScope,
-    devices,
-    now,
+    devices: data.devices,
+    hiddenDevices: data.hiddenDevices,
+    now: data.now,
     effectiveDevice,
+    scopedSessionCounts,
+    scopedBotCounts,
     scopedCounts,
-    statusBuckets,
+    projectTree,
     botView,
     archiveDrawerOpen,
+    settledBotChatsOpen,
     inactiveDrawerOpen,
     itemsSubscribedBotKeys,
     chatSubscribedBotKeys,
     expandedBotKeys,
     peekControls,
-    ...actions
+    ...modals,
+    ...actions,
+    menuActions
   }
 }

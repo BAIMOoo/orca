@@ -55,7 +55,7 @@ export const MinimalSidebarPixelAvatar = React.memo(function MinimalSidebarPixel
   muted = false
 }: {
   botId: string
-  size?: 20 | 24
+  size?: 16 | 20 | 24
   muted?: boolean
 }): React.JSX.Element {
   const spec = useMemo(() => resolvePixelAvatarSpec(botId), [botId])

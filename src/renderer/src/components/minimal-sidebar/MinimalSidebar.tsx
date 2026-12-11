@@ -1,16 +1,32 @@
-import React, { useRef } from 'react'
+import React, { useMemo, useRef } from 'react'
 import { Archive, Moon } from 'lucide-react'
 import { useTranslate } from '@/i18n/use-translate'
 import { useOptionalShortcutLabel } from '@/lib/keyboard/useShortcutLabel'
+import { LazyNewBotDialog } from '@/components/bots/lazy-bot-dialogs'
+import { BotTeamShareDialogHost } from '@/components/bots/team-share/BotTeamShareDialogHost'
+import { urgentToneFromCounts } from './minimal-sidebar-model'
+import { openMinimalSidebarAttributedItem } from './minimal-sidebar-navigation'
 import { canHandleMinimalSidebarSlashShortcut } from './minimal-sidebar-search'
+import {
+  MinimalSidebarBotChatContextMenu,
+  type MinimalSidebarBotChatMenuHandlers,
+  type MinimalSidebarBotMenuHandlers
+} from './MinimalSidebarBotMenus'
 import { MinimalSidebarBotSubscriptions } from './MinimalSidebarBotSubscriptions'
 import { MinimalSidebarBottomDrawer } from './MinimalSidebarBottomDrawer'
 import { MinimalSidebarBotGroupList, MinimalSidebarBotsView } from './MinimalSidebarBotsView'
+import {
+  MinimalSidebarSessionContextMenu,
+  type MinimalSidebarProjectMenuHandlers,
+  type MinimalSidebarSessionMenuHandlers
+} from './MinimalSidebarContextMenus'
+import type { MinimalSidebarDeviceMenuHandlers } from './MinimalSidebarDeviceMenu'
 import { MinimalSidebarFooter } from './MinimalSidebarFooter'
 import { MinimalSidebarHeader } from './MinimalSidebarHeader'
+import { MinimalSidebarHiddenDevicesDialog } from './MinimalSidebarHiddenDevicesDialog'
 import { MinimalSidebarHoverPeek } from './MinimalSidebarHoverPeek'
+import { MinimalSidebarProjectsView } from './MinimalSidebarProjectsView'
 import { MinimalSidebarRowItem } from './MinimalSidebarRow'
-import { MinimalSidebarStatusView } from './MinimalSidebarStatusView'
 import { useMinimalSidebarController } from './use-minimal-sidebar-controller'
 import './minimal-sidebar.css'
 
@@ -34,6 +50,72 @@ export default function MinimalSidebar({
     handlePeekMouseEnter,
     handlePeekMouseLeave
   } = ctrl.peekControls
+  const { menuActions } = ctrl
+
+  const deviceMenuHandlers = useMemo<MinimalSidebarDeviceMenuHandlers>(
+    () => ({
+      hiddenDeviceCount: ctrl.hiddenDevices.length,
+      onRenameDevice: menuActions.handleRenameDevice,
+      onResetDeviceAlias: menuActions.handleResetDeviceAlias,
+      onToggleDeviceConnection: menuActions.handleToggleDeviceConnection,
+      onHideDevice: menuActions.handleHideDevice,
+      onRemoveDevice: menuActions.handleRemoveDevice,
+      onOpenHiddenDevices: menuActions.handleOpenHiddenDevices,
+      onOpenRemoteSettings: menuActions.handleOpenRemoteSettings
+    }),
+    [ctrl.hiddenDevices.length, menuActions]
+  )
+
+  const projectMenuHandlers = useMemo<MinimalSidebarProjectMenuHandlers>(
+    () => ({
+      onNewProjectSession: ctrl.handleNewProjectSession,
+      onNewProjectWorktree: menuActions.handleNewProjectWorktree,
+      onOpenProjectDir: menuActions.handleOpenProjectDir,
+      onCopyText: menuActions.handleCopyText,
+      onCleanupEmptyBranch: menuActions.handleCleanupEmptyBranch,
+      onRemoveProject: menuActions.handleRemoveProject
+    }),
+    [ctrl.handleNewProjectSession, menuActions]
+  )
+
+  const sessionMenuHandlers = useMemo<MinimalSidebarSessionMenuHandlers>(
+    () => ({
+      onRenameSession: menuActions.handleRenameSession,
+      onSettleRow: ctrl.handleSettleRow,
+      onRestoreRow: ctrl.handleRestoreRow,
+      onTogglePinSession: menuActions.handleTogglePinSession,
+      onCopyText: menuActions.handleCopyText,
+      onCloseSessionTab: menuActions.handleCloseSessionTab,
+      onDeleteSession: menuActions.handleDeleteSession,
+      onDeleteSessionBranch: menuActions.handleDeleteSessionBranch
+    }),
+    [ctrl.handleRestoreRow, ctrl.handleSettleRow, menuActions]
+  )
+
+  const botMenuHandlers = useMemo<MinimalSidebarBotMenuHandlers>(
+    () => ({
+      onRenameBot: menuActions.handleRenameBot,
+      onToggleBotPaused: menuActions.handleToggleBotPaused,
+      onMarkBotRead: menuActions.handleMarkBotRead,
+      onCopyText: menuActions.handleCopyText,
+      onShareBot: menuActions.handleShareBot,
+      onOpenBotSettings: menuActions.handleOpenBotSettings
+    }),
+    [menuActions]
+  )
+
+  const botChatMenuHandlers = useMemo<MinimalSidebarBotChatMenuHandlers>(
+    () => ({
+      onRenameSession: menuActions.handleRenameSession,
+      onSettleRow: ctrl.handleSettleRow,
+      onRestoreRow: ctrl.handleRestoreRow,
+      onDeleteSession: menuActions.handleDeleteSession,
+      onMarkHomeChatRead: menuActions.handleMarkHomeChatRead
+    }),
+    [ctrl.handleRestoreRow, ctrl.handleSettleRow, menuActions]
+  )
+
+  const botUrgentTone = urgentToneFromCounts(ctrl.scopedBotCounts)
 
   return (
     <div ref={rootRef} className="orca-ms-root" data-minimal-sidebar="">
@@ -46,18 +128,24 @@ export default function MinimalSidebar({
 
       <MinimalSidebarHeader
         view={ctrl.prefs.view}
-        onlyAttention={ctrl.prefs.onlyAttention}
-        urgentCount={ctrl.scopedCounts.urgent}
+        fuseProjectBots={ctrl.prefs.fuseProjectBots}
+        sessionUrgentCount={ctrl.scopedSessionCounts.urgent}
         botCount={ctrl.botsInDeviceScope.length}
+        botUrgentCount={ctrl.scopedBotCounts.urgent}
+        botUrgentTone={botUrgentTone}
         devices={ctrl.devices}
         activeDevice={ctrl.effectiveDevice}
         query={ctrl.query}
         searchInputRef={searchInputRef}
         onSelectView={ctrl.handleSelectView}
-        onToggleOnlyAttention={ctrl.handleToggleOnlyAttention}
+        onToggleFuseProjectBots={ctrl.handleToggleFuseProjectBots}
         onSelectDevice={ctrl.handleSelectDevice}
         onQueryChange={ctrl.handleQueryChange}
         onOpenPalette={ctrl.handleOpenPalette}
+        onOpenAddProject={menuActions.handleOpenAddProject}
+        onOpenNewWorkspace={menuActions.handleOpenNewWorkspace}
+        onOpenNewBot={menuActions.handleOpenNewBot}
+        deviceMenuHandlers={deviceMenuHandlers}
       />
 
       <div
@@ -66,31 +154,37 @@ export default function MinimalSidebar({
         onScroll={hidePeekImmediate}
       >
         {ctrl.prefs.view === 'status' ? (
-          <MinimalSidebarStatusView
-            buckets={ctrl.statusBuckets}
-            folds={ctrl.prefs.folds}
-            onlyAttention={ctrl.prefs.onlyAttention}
+          <MinimalSidebarProjectsView
+            projects={ctrl.projectTree.projects}
+            showMachineBadge={ctrl.effectiveDevice === 'all'}
+            collapsedProjectKeys={ctrl.prefs.folds.collapsedProjectKeys}
             query={ctrl.query}
             now={ctrl.now}
-            onToggleSection={ctrl.handleToggleSection}
+            onToggleProject={ctrl.handleToggleProject}
+            onNewProjectSession={ctrl.handleNewProjectSession}
             onSelectRow={ctrl.handleSelectRow}
             onSettleRow={ctrl.handleSettleRow}
             onHoverStart={handleHoverStart}
             onHoverEnd={handleHoverEnd}
+            projectMenuHandlers={projectMenuHandlers}
+            sessionMenuHandlers={sessionMenuHandlers}
+            botChatMenuHandlers={botChatMenuHandlers}
           />
         ) : (
           <MinimalSidebarBotsView
             groups={ctrl.botView.activeGroups}
             hasInactiveBots={ctrl.botView.inactiveGroups.length > 0}
-            standaloneRows={ctrl.botView.standaloneRows}
             expandedBotKeys={ctrl.expandedBotKeys}
             query={ctrl.query}
             now={ctrl.now}
             onToggleBot={ctrl.handleToggleBot}
             onSelectBot={ctrl.handleSelectBot}
             onSelectRow={ctrl.handleSelectRow}
+            onSettleRow={ctrl.handleSettleRow}
             onHoverStart={handleHoverStart}
             onHoverEnd={handleHoverEnd}
+            botMenuHandlers={botMenuHandlers}
+            botChatMenuHandlers={botChatMenuHandlers}
           />
         )}
         {ctrl.hasSearchQuery ? (
@@ -106,10 +200,10 @@ export default function MinimalSidebar({
         ) : null}
       </div>
 
-      {ctrl.prefs.view === 'status' && !ctrl.prefs.onlyAttention ? (
+      {ctrl.prefs.view === 'status' ? (
         <MinimalSidebarBottomDrawer
           title={t('minimalSidebar.sectionRecent', 'Settled')}
-          count={ctrl.statusBuckets.archive.length}
+          count={ctrl.projectTree.settledRows.length}
           open={ctrl.archiveDrawerOpen}
           icon={<Archive className="size-[13px]" />}
           emptyText={t('minimalSidebar.emptyRecent', 'No settled sessions')}
@@ -117,62 +211,148 @@ export default function MinimalSidebar({
           onScroll={hidePeekImmediate}
           onMouseLeave={handleHoverEnd}
         >
-          {ctrl.statusBuckets.archive.map((row) => (
-            <MinimalSidebarRowItem
-              key={row.id}
-              row={row}
-              query={ctrl.query}
-              now={ctrl.now}
-              action="restore"
-              onSelect={ctrl.handleSelectRow}
-              onRestore={ctrl.handleRestoreRow}
-              onHoverStart={handleHoverStart}
-              onHoverEnd={handleHoverEnd}
-            />
-          ))}
+          {ctrl.projectTree.settledRows.map((row) =>
+            row.target.kind === 'chat' ? (
+              <MinimalSidebarBotChatContextMenu
+                key={row.id}
+                row={row}
+                settled
+                handlers={botChatMenuHandlers}
+              >
+                <div className="orca-ms-ctx-target">
+                  <MinimalSidebarRowItem
+                    row={row}
+                    query={ctrl.query}
+                    now={ctrl.now}
+                    trailingTag={row.projectName || row.botName || undefined}
+                    action="restore"
+                    onSelect={ctrl.handleSelectRow}
+                    onRestore={ctrl.handleRestoreRow}
+                    onHoverStart={handleHoverStart}
+                    onHoverEnd={handleHoverEnd}
+                  />
+                </div>
+              </MinimalSidebarBotChatContextMenu>
+            ) : (
+              <MinimalSidebarSessionContextMenu
+                key={row.id}
+                row={row}
+                settled
+                handlers={sessionMenuHandlers}
+              >
+                <div className="orca-ms-ctx-target">
+                  <MinimalSidebarRowItem
+                    row={row}
+                    query={ctrl.query}
+                    now={ctrl.now}
+                    trailingTag={row.projectName}
+                    action="restore"
+                    onSelect={ctrl.handleSelectRow}
+                    onRestore={ctrl.handleRestoreRow}
+                    onHoverStart={handleHoverStart}
+                    onHoverEnd={handleHoverEnd}
+                  />
+                </div>
+              </MinimalSidebarSessionContextMenu>
+            )
+          )}
         </MinimalSidebarBottomDrawer>
       ) : null}
 
-      {ctrl.prefs.view === 'bots' &&
-      !ctrl.prefs.onlyAttention &&
-      ctrl.botView.inactiveGroups.length > 0 ? (
-        <MinimalSidebarBottomDrawer
-          title={t('minimalSidebar.sectionInactiveBots', 'Inactive bots')}
-          count={ctrl.botView.inactiveGroups.length}
-          open={ctrl.inactiveDrawerOpen}
-          icon={<Moon className="size-[13px]" />}
-          emptyText={t('minimalSidebar.emptyInactiveBots', 'No inactive bots')}
-          onToggle={() => ctrl.handleToggleSection('inactiveBots')}
-          onScroll={hidePeekImmediate}
-          onMouseLeave={handleHoverEnd}
-        >
-          <MinimalSidebarBotGroupList
-            groups={ctrl.botView.inactiveGroups}
-            variant="inactive"
-            expandedBotKeys={ctrl.expandedBotKeys}
-            query={ctrl.query}
-            now={ctrl.now}
-            onToggleBot={ctrl.handleToggleBot}
-            onSelectBot={ctrl.handleSelectBot}
-            onSelectRow={ctrl.handleSelectRow}
-            onHoverStart={handleHoverStart}
-            onHoverEnd={handleHoverEnd}
-          />
-        </MinimalSidebarBottomDrawer>
+      {ctrl.prefs.view === 'bots' ? (
+        <>
+          <MinimalSidebarBottomDrawer
+            title={t('minimalSidebar.sectionSettledBotChats', 'Settled chats')}
+            count={ctrl.botView.settledTopicChats.length}
+            open={ctrl.settledBotChatsOpen}
+            icon={<Archive className="size-[13px]" />}
+            emptyText={t('minimalSidebar.emptySettledBotChats', 'No settled bot chats')}
+            onToggle={() => ctrl.handleToggleSection('settledBotChats')}
+            onScroll={hidePeekImmediate}
+            onMouseLeave={handleHoverEnd}
+          >
+            {ctrl.botView.settledTopicChats.map((row) => (
+              <MinimalSidebarBotChatContextMenu
+                key={row.id}
+                row={row}
+                settled
+                handlers={botChatMenuHandlers}
+              >
+                <div className="orca-ms-ctx-target">
+                  <MinimalSidebarRowItem
+                    row={row}
+                    query={ctrl.query}
+                    now={ctrl.now}
+                    trailingTag={row.botName ?? undefined}
+                    action="restore"
+                    onSelect={ctrl.handleSelectRow}
+                    onRestore={ctrl.handleRestoreRow}
+                    onHoverStart={handleHoverStart}
+                    onHoverEnd={handleHoverEnd}
+                  />
+                </div>
+              </MinimalSidebarBotChatContextMenu>
+            ))}
+          </MinimalSidebarBottomDrawer>
+
+          {ctrl.botView.inactiveGroups.length > 0 ? (
+            <MinimalSidebarBottomDrawer
+              title={t('minimalSidebar.sectionInactiveBots', 'Inactive bots')}
+              count={ctrl.botView.inactiveGroups.length}
+              open={ctrl.inactiveDrawerOpen}
+              icon={<Moon className="size-[13px]" />}
+              emptyText={t('minimalSidebar.emptyInactiveBots', 'No inactive bots')}
+              onToggle={() => ctrl.handleToggleSection('inactiveBots')}
+              onScroll={hidePeekImmediate}
+              onMouseLeave={handleHoverEnd}
+            >
+              <MinimalSidebarBotGroupList
+                groups={ctrl.botView.inactiveGroups}
+                variant="inactive"
+                expandedBotKeys={ctrl.expandedBotKeys}
+                query={ctrl.query}
+                now={ctrl.now}
+                onToggleBot={ctrl.handleToggleBot}
+                onSelectBot={ctrl.handleSelectBot}
+                onSelectRow={ctrl.handleSelectRow}
+                onSettleRow={ctrl.handleSettleRow}
+                onHoverStart={handleHoverStart}
+                onHoverEnd={handleHoverEnd}
+                botMenuHandlers={botMenuHandlers}
+                botChatMenuHandlers={botChatMenuHandlers}
+              />
+            </MinimalSidebarBottomDrawer>
+          ) : null}
+        </>
       ) : null}
 
-      <MinimalSidebarFooter
-        counts={ctrl.scopedCounts}
-        showTempWorktrees={ctrl.prefs.showTempWorktrees}
-        onToggleTempWorktrees={ctrl.handleToggleTempWorktrees}
-        onExitToClassic={ctrl.handleExitToClassic}
-      />
+      <MinimalSidebarFooter counts={ctrl.scopedCounts} onExitToClassic={ctrl.handleExitToClassic} />
 
       <MinimalSidebarHoverPeek
         peek={peek}
+        onOpenAttributedItem={(bot, uid) => {
+          hidePeekImmediate()
+          openMinimalSidebarAttributedItem(bot, uid, onOpenTarget)
+        }}
         onMouseEnter={handlePeekMouseEnter}
         onMouseLeave={handlePeekMouseLeave}
       />
+
+      {ctrl.newBotOpen ? (
+        <LazyNewBotDialog open onOpenChange={(next) => ctrl.setNewBotOpen(next)} />
+      ) : null}
+
+      <MinimalSidebarHiddenDevicesDialog
+        open={ctrl.hiddenDevicesOpen}
+        hiddenDevices={ctrl.hiddenDevices}
+        onOpenChange={ctrl.setHiddenDevicesOpen}
+        onUnhideDevice={menuActions.handleUnhideDevice}
+        onOpenRemoteSettings={menuActions.handleOpenRemoteSettings}
+      />
+
+      {ctrl.sharingBot ? (
+        <BotTeamShareDialogHost bot={ctrl.sharingBot} onClose={() => ctrl.setSharingBot(null)} />
+      ) : null}
     </div>
   )
 }

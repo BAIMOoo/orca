@@ -1,0 +1,246 @@
+import React from 'react'
+import {
+  Check,
+  Code2,
+  Copy,
+  FolderOpen,
+  GitBranch,
+  Pencil,
+  Pin,
+  PinOff,
+  Plus,
+  RotateCcw,
+  Trash2,
+  X
+} from 'lucide-react'
+import {
+  ContextMenu,
+  ContextMenuContent,
+  ContextMenuItem,
+  ContextMenuSeparator,
+  ContextMenuSub,
+  ContextMenuSubContent,
+  ContextMenuSubTrigger,
+  ContextMenuTrigger
+} from '@/components/ui/context-menu'
+import { useTranslate } from '@/i18n/use-translate'
+import type { Worktree } from '../../../../shared/worktree/types'
+import type { MinimalSidebarProject, MinimalSidebarRow } from './minimal-sidebar-types'
+
+export type MinimalSidebarProjectMenuHandlers = {
+  readonly onNewProjectSession: (project: MinimalSidebarProject) => void
+  readonly onNewProjectWorktree: (project: MinimalSidebarProject) => void
+  readonly onOpenProjectDir: (
+    project: MinimalSidebarProject,
+    target: 'external-editor' | 'file-manager'
+  ) => void
+  readonly onCopyText: (value: string) => void
+  readonly onCleanupEmptyBranch: (project: MinimalSidebarProject, worktree?: Worktree) => void
+  readonly onRemoveProject: (project: MinimalSidebarProject) => void
+}
+
+export type MinimalSidebarSessionMenuHandlers = {
+  readonly onRenameSession: (row: MinimalSidebarRow) => void
+  readonly onSettleRow: (row: MinimalSidebarRow) => void
+  readonly onRestoreRow: (row: MinimalSidebarRow) => void
+  readonly onTogglePinSession: (row: MinimalSidebarRow) => void
+  readonly onCopyText: (value: string) => void
+  readonly onCloseSessionTab: (row: MinimalSidebarRow) => void
+  readonly onDeleteSession: (row: MinimalSidebarRow) => void
+  readonly onDeleteSessionBranch: (row: MinimalSidebarRow) => void
+}
+
+export const MinimalSidebarProjectContextMenu = React.memo(
+  function MinimalSidebarProjectContextMenu({
+    project,
+    handlers,
+    children
+  }: {
+    project: MinimalSidebarProject
+    handlers: MinimalSidebarProjectMenuHandlers
+    children: React.ReactElement
+  }): React.JSX.Element {
+    const t = useTranslate()
+    const emptyBranches = project.emptyChildWorktrees
+
+    return (
+      <ContextMenu>
+        <ContextMenuTrigger asChild>{children}</ContextMenuTrigger>
+        <ContextMenuContent className="w-56">
+          <ContextMenuItem onSelect={() => handlers.onNewProjectSession(project)}>
+            <Plus className="size-3.5" />
+            {t('minimalSidebar.projectNewSession', 'New session')}
+          </ContextMenuItem>
+          <ContextMenuItem onSelect={() => handlers.onNewProjectWorktree(project)}>
+            <GitBranch className="size-3.5" />
+            {t('minimalSidebar.projectNewWorktree', 'New branch workspace…')}
+          </ContextMenuItem>
+
+          <ContextMenuSub>
+            <ContextMenuSubTrigger>
+              <FolderOpen className="size-3.5" />
+              {t('minimalSidebar.projectOpenFolder', 'Open folder')}
+            </ContextMenuSubTrigger>
+            <ContextMenuSubContent className="w-48">
+              <ContextMenuItem
+                onSelect={() => handlers.onOpenProjectDir(project, 'external-editor')}
+              >
+                <Code2 className="size-3.5" />
+                {t('minimalSidebar.openInEditor', 'Open in editor')}
+              </ContextMenuItem>
+              <ContextMenuItem onSelect={() => handlers.onOpenProjectDir(project, 'file-manager')}>
+                <FolderOpen className="size-3.5" />
+                {t('minimalSidebar.showInFileManager', 'Show in file manager')}
+              </ContextMenuItem>
+              <ContextMenuSeparator />
+              <ContextMenuItem onSelect={() => handlers.onCopyText(project.path)}>
+                <Copy className="size-3.5" />
+                {t('minimalSidebar.copyPath', 'Copy path')}
+              </ContextMenuItem>
+            </ContextMenuSubContent>
+          </ContextMenuSub>
+
+          {emptyBranches.length === 1 ? (
+            <ContextMenuItem
+              onSelect={() => handlers.onCleanupEmptyBranch(project, emptyBranches[0])}
+            >
+              <Trash2 className="size-3.5" />
+              {t('minimalSidebar.cleanupEmptyBranch', 'Clean up empty branch ({{branch}})…', {
+                branch: emptyBranches[0]!.branch || emptyBranches[0]!.displayName
+              })}
+            </ContextMenuItem>
+          ) : null}
+
+          {emptyBranches.length > 1 ? (
+            <ContextMenuSub>
+              <ContextMenuSubTrigger>
+                <Trash2 className="size-3.5" />
+                {t('minimalSidebar.cleanupEmptyBranches', 'Clean up empty branches ({{count}})', {
+                  count: emptyBranches.length
+                })}
+              </ContextMenuSubTrigger>
+              <ContextMenuSubContent className="w-52">
+                <ContextMenuItem onSelect={() => handlers.onCleanupEmptyBranch(project)}>
+                  <Trash2 className="size-3.5" />
+                  {t('minimalSidebar.cleanupAllEmptyBranches', 'Clean up all ({{count}})…', {
+                    count: emptyBranches.length
+                  })}
+                </ContextMenuItem>
+                <ContextMenuSeparator />
+                {emptyBranches.map((wt) => (
+                  <ContextMenuItem
+                    key={wt.id}
+                    onSelect={() => handlers.onCleanupEmptyBranch(project, wt)}
+                  >
+                    <GitBranch className="size-3.5" />
+                    {wt.branch || wt.displayName}
+                  </ContextMenuItem>
+                ))}
+              </ContextMenuSubContent>
+            </ContextMenuSub>
+          ) : null}
+
+          <ContextMenuSeparator />
+          <ContextMenuItem variant="destructive" onSelect={() => handlers.onRemoveProject(project)}>
+            <Trash2 className="size-3.5" />
+            {t('minimalSidebar.removeProject', 'Remove project…')}
+          </ContextMenuItem>
+        </ContextMenuContent>
+      </ContextMenu>
+    )
+  }
+)
+
+export const MinimalSidebarSessionContextMenu = React.memo(
+  function MinimalSidebarSessionContextMenu({
+    row,
+    settled = false,
+    handlers,
+    children
+  }: {
+    row: MinimalSidebarRow
+    settled?: boolean
+    handlers: MinimalSidebarSessionMenuHandlers
+    children: React.ReactElement
+  }): React.JSX.Element {
+    const t = useTranslate()
+    const isOpenSession = row.target.kind === 'session'
+    const isSettled = settled || row.settledState === 'settled' || row.kind === 'closed_session'
+    const canSettle =
+      !isSettled &&
+      row.status !== 'needs_you' &&
+      row.status !== 'failed' &&
+      row.status !== 'working'
+    const childWorktree =
+      row.target.kind === 'session' && row.target.worktree && !row.target.worktree.isMainWorktree
+        ? row.target.worktree
+        : null
+
+    return (
+      <ContextMenu>
+        <ContextMenuTrigger asChild>{children}</ContextMenuTrigger>
+        <ContextMenuContent className="w-56">
+          {isOpenSession ? (
+            <ContextMenuItem onSelect={() => handlers.onRenameSession(row)}>
+              <Pencil className="size-3.5" />
+              {t('minimalSidebar.rename', 'Rename…')}
+            </ContextMenuItem>
+          ) : null}
+
+          {isSettled ? (
+            <ContextMenuItem onSelect={() => handlers.onRestoreRow(row)}>
+              <RotateCcw className="size-3.5" />
+              {t('minimalSidebar.moveBackToMainList', 'Move back to main list')}
+            </ContextMenuItem>
+          ) : canSettle ? (
+            <ContextMenuItem onSelect={() => handlers.onSettleRow(row)}>
+              <Check className="size-3.5" />
+              {t('minimalSidebar.settleRow', 'Settle')}
+            </ContextMenuItem>
+          ) : null}
+
+          {isOpenSession ? (
+            <ContextMenuItem onSelect={() => handlers.onTogglePinSession(row)}>
+              {row.isPinned ? <PinOff className="size-3.5" /> : <Pin className="size-3.5" />}
+              {row.isPinned
+                ? t('minimalSidebar.unpinSession', 'Unpin')
+                : t('minimalSidebar.pinSession', 'Pin')}
+            </ContextMenuItem>
+          ) : null}
+
+          {row.sessionId ? (
+            <ContextMenuItem onSelect={() => handlers.onCopyText(row.sessionId!)}>
+              <Copy className="size-3.5" />
+              {t('minimalSidebar.copySessionId', 'Copy session ID')}
+            </ContextMenuItem>
+          ) : null}
+
+          {isOpenSession ? (
+            <ContextMenuItem onSelect={() => handlers.onCloseSessionTab(row)}>
+              <X className="size-3.5" />
+              {t('minimalSidebar.closeTab', 'Close tab')}
+            </ContextMenuItem>
+          ) : null}
+
+          <ContextMenuSeparator />
+          <ContextMenuItem variant="destructive" onSelect={() => handlers.onDeleteSession(row)}>
+            <Trash2 className="size-3.5" />
+            {t('minimalSidebar.deleteSessionPermanently', 'Delete session…')}
+          </ContextMenuItem>
+
+          {childWorktree ? (
+            <ContextMenuItem
+              variant="destructive"
+              onSelect={() => handlers.onDeleteSessionBranch(row)}
+            >
+              <GitBranch className="size-3.5" />
+              {t('minimalSidebar.deleteSessionBranch', 'Delete branch {{branch}}…', {
+                branch: row.branchBadge || childWorktree.branch || childWorktree.displayName
+              })}
+            </ContextMenuItem>
+          ) : null}
+        </ContextMenuContent>
+      </ContextMenu>
+    )
+  }
+)

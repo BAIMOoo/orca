@@ -1,18 +1,20 @@
-import type { BotChatTreeChat } from '../../../../shared/bots/bot-chat-tree'
+import type { AgentStatusEntry } from '../../../../shared/agent-status/contracts/agent-status-types'
+import { agentVerdictDisplayMark } from '../../../../shared/agent-status/lifecycle/agent-main-agent-verdict'
+import {
+  botChatTreeWorkerIsWorking,
+  chatRunningCount,
+  type BotChatTreeChat
+} from '../../../../shared/bots/bot-chat-tree'
 import type { BotItem } from '../../../../shared/bots/bot-items'
 import type { WorktreeStatus } from '../../../../shared/worktree/row-display/worktree-status-rollup'
 import type {
-  MinimalSidebarRow,
-  MinimalSidebarSettlementMaps,
   MinimalSidebarStatus,
-  MinimalSidebarStatusBuckets,
   MinimalStatusCounts,
   MinimalUrgentTone
 } from './minimal-sidebar-types'
 
-import { minimalSidebarRowSettlementKey } from './minimal-sidebar-row-classification'
-
 export {
+  attributeBotItemsToChats,
   isMinimalBotItemUnread,
   minimalSidebarRowSettlementKey,
   pickPendingAgentPane
@@ -26,18 +28,28 @@ export {
 } from './minimal-sidebar-bot-groups'
 
 export {
-  filterMinimalSidebarRows,
   formatCompactRelativeTime,
   isUrgentStatus,
   matchesMinimalSidebarQuery,
   splitHighlightSegments
 } from './minimal-sidebar-search'
 
+export {
+  applyRowSettlementState,
+  collectResurfacedSettlementKeys,
+  isMinimalRowHeldUnsettled,
+  isMinimalRowSettled,
+  summarizeStatusCounts,
+  type ResurfacedSettlementEntry
+} from './minimal-sidebar-settlement'
+
+/** Single authoritative five-state priority shared by rows, projects, bot groups, and devices:
+ *  needs_you (yellow) > failed (red) > working (blue) > done_unread/ready_to_settle (green) > idle (white). */
 const STATUS_PRIORITY: Record<MinimalSidebarStatus, number> = {
-  failed: 4,
-  needs_you: 3,
-  done_unread: 2,
-  working: 1,
+  needs_you: 4,
+  failed: 3,
+  working: 2,
+  done_unread: 1,
   idle: 0
 }
 
@@ -45,42 +57,162 @@ export function statusPriority(status: MinimalSidebarStatus): number {
   return STATUS_PRIORITY[status]
 }
 
+/** Descending priority comparator (negative when `left` outranks `right`). */
+export function compareMinimalStatus(
+  left: MinimalSidebarStatus,
+  right: MinimalSidebarStatus
+): number {
+  return STATUS_PRIORITY[right] - STATUS_PRIORITY[left]
+}
+
 export function maxMinimalStatus(
   left: MinimalSidebarStatus,
   right: MinimalSidebarStatus
 ): MinimalSidebarStatus {
-  return statusPriority(left) >= statusPriority(right) ? left : right
+  return STATUS_PRIORITY[left] >= STATUS_PRIORITY[right] ? left : right
 }
 
+export function highestStatus(statuses: readonly MinimalSidebarStatus[]): MinimalSidebarStatus {
+  let top: MinimalSidebarStatus = 'idle'
+  for (const status of statuses) {
+    top = maxMinimalStatus(top, status)
+  }
+  return top
+}
+
+/** Single five-state rollup from counts following the exact same comparator. */
+export function highestStatusFromCounts(counts: MinimalStatusCounts): MinimalSidebarStatus {
+  const candidates: MinimalSidebarStatus[] = []
+  if (counts.needsYou > 0) {
+    candidates.push('needs_you')
+  }
+  if (counts.failed > 0) {
+    candidates.push('failed')
+  }
+  if (counts.working > 0) {
+    candidates.push('working')
+  }
+  if (counts.doneUnread > 0) {
+    candidates.push('done_unread')
+  }
+  return highestStatus(candidates)
+}
+
+/**
+ * Unified 5-state mapping from Orca WorktreeStatus (A1 + A2):
+ * - permission -> needs_you (yellow)
+ * - failed -> failed (red, genuine errors only)
+ * - working / monitoring -> working (blue)
+ * - done + unread -> done_unread (green; genuine completion only)
+ * - interrupted (manual Stop) / unconfirmed / inactive / active -> idle (NEVER fake red, yellow, or green)
+ */
 export function mapWorktreeStatusToMinimal(
   status: WorktreeStatus,
   isUnread: boolean
 ): MinimalSidebarStatus {
-  if (status === 'failed' || status === 'interrupted') {
-    return 'failed'
-  }
-  if (status === 'permission' || status === 'unconfirmed') {
+  if (status === 'permission') {
     return 'needs_you'
+  }
+  if (status === 'failed') {
+    return 'failed'
   }
   if (status === 'working' || status === 'monitoring') {
     return 'working'
   }
-  return isUnread ? 'done_unread' : 'idle'
+  if (status === 'done') {
+    return isUnread ? 'done_unread' : 'idle'
+  }
+  return 'idle'
 }
 
-export function mapBotChatToMinimalStatus(chat: BotChatTreeChat): MinimalSidebarStatus {
-  if (chat.live === 'needs-you' || chat.running.some((worker) => worker.state === 'needs-you')) {
+/**
+ * Unified 5-state mapping for a single AgentStatusEntry (per-session tab, A1 + A2).
+ * - AgentStatus.blocked / AgentStatus.waiting -> needs_you (yellow; strictly distinct from BotItem.waiting)
+ * - Genuine failure / host interruption -> failed (red)
+ * - working / monitoring -> working (blue)
+ * - Manual Stop (cancellation/superseded), unconfirmed, empty sessionBoundary, or missing entry -> idle
+ * - Genuine completed turn (`state === 'done'`) + unread -> done_unread (green)
+ */
+export function mapAgentEntryToMinimalStatus(
+  entry:
+    | Pick<
+        AgentStatusEntry,
+        'state' | 'workingMode' | 'interrupted' | 'mainAgent' | 'sessionBoundary'
+      >
+    | undefined,
+  isUnread: boolean
+): MinimalSidebarStatus {
+  if (!entry || entry.sessionBoundary) {
+    return 'idle'
+  }
+  if (entry.state === 'blocked' || entry.state === 'waiting') {
     return 'needs_you'
   }
-  if (chat.failedTotal > 0 && (chat.unread || chat.unseen)) {
+  const verdict = agentVerdictDisplayMark(entry)
+  if (verdict === 'failed') {
     return 'failed'
   }
-  if (chat.live === 'replying' || chat.runningTotal > 0) {
+  if (entry.state === 'working') {
     return 'working'
+  }
+  if (verdict === 'interrupted' || verdict === 'unconfirmed') {
+    return 'idle'
+  }
+  return entry.state === 'done' && isUnread ? 'done_unread' : 'idle'
+}
+
+function hasActiveWorkingBotWorker(chat: BotChatTreeChat): boolean {
+  if (
+    chat.running.some(
+      (worker) =>
+        botChatTreeWorkerIsWorking(worker) ||
+        (worker.state === 'running' && Boolean(worker.waitsOnBackground) && !worker.idle)
+    )
+  ) {
+    return true
+  }
+  // Only consult paginated overflow count when `running` actually reached a paged slice; never trust bare runningTotal over unreachable/idle/asking-bot rows.
+  return (
+    chat.running.length > 0 && chat.runningTotal > chat.running.length && chatRunningCount(chat) > 0
+  )
+}
+
+/**
+ * Maps a BotChatTreeChat into the unified 5-state model (A3):
+ * - NEVER uses historical cumulative `failedTotal > 0` to paint current turns red.
+ * - NEVER uses raw `runningTotal > 0` (which counts `unreachable`/`idle`/`asking-bot`) to paint blue.
+ * - Decides strictly from current live chat/workers (plus optional authoritative root pane status).
+ */
+export function mapBotChatToMinimalStatus(
+  chat: BotChatTreeChat,
+  rootEntry?: Pick<
+    AgentStatusEntry,
+    'state' | 'workingMode' | 'interrupted' | 'mainAgent' | 'sessionBoundary'
+  >
+): MinimalSidebarStatus {
+  const rootStatus = rootEntry ? mapAgentEntryToMinimalStatus(rootEntry, false) : 'idle'
+  const rootVerdict = rootEntry ? agentVerdictDisplayMark(rootEntry) : null
+
+  if (
+    chat.live === 'needs-you' ||
+    chat.running.some((worker) => worker.state === 'needs-you') ||
+    rootStatus === 'needs_you'
+  ) {
+    return 'needs_you'
+  }
+  if (rootStatus === 'failed' || chat.running.some((worker) => worker.state === 'failed')) {
+    return 'failed'
+  }
+  if (chat.live === 'replying' || hasActiveWorkingBotWorker(chat) || rootStatus === 'working') {
+    return 'working'
+  }
+  if (rootVerdict === 'interrupted' || rootVerdict === 'unconfirmed') {
+    return 'idle'
   }
   return chat.unread || chat.unseen ? 'done_unread' : 'idle'
 }
 
+/** Maps a BotItem into the unified 5-state model; BotItem.waiting and planned map strictly to idle (A1). */
 export function mapBotItemToMinimalStatus(
   item: Pick<BotItem, 'status' | 'links'>,
   markedUnread = false
@@ -91,172 +223,19 @@ export function mapBotItemToMinimalStatus(
   if (item.status === 'working') {
     return 'working'
   }
+  if (item.status === 'waiting' || item.status === 'planned') {
+    return 'idle'
+  }
   return item.status === 'done' && markedUnread ? 'done_unread' : 'idle'
 }
 
 export function urgentToneFromCounts(counts: MinimalStatusCounts): MinimalUrgentTone | null {
-  if (counts.failed > 0) {
-    return 'red'
-  }
-  if (counts.needsYou > 0) {
+  const top = highestStatusFromCounts({ ...counts, working: 0 })
+  if (top === 'needs_you') {
     return 'yellow'
   }
-  return counts.doneUnread > 0 ? 'green' : null
-}
-
-/** True when a row was explicitly settled and no newer activity arrived after `settledAt`. */
-export function isMinimalRowSettled(
-  row: Pick<
-    MinimalSidebarRow,
-    'id' | 'settlementKey' | 'kind' | 'botKey' | 'origin' | 'target' | 'status' | 'lastActivityAt'
-  >,
-  settledRows?: Readonly<Record<string, number>>
-): boolean {
-  if (row.status === 'failed' || row.status === 'needs_you' || row.status === 'working') {
-    return false
+  if (top === 'failed') {
+    return 'red'
   }
-  const settledAt = settledRows?.[minimalSidebarRowSettlementKey(row)]
-  return settledAt !== undefined && row.lastActivityAt <= settledAt
-}
-
-/** True when an idle row is still held in "Done · to settle" because the user opened or restored it. */
-export function isMinimalRowHeldUnsettled(
-  row: Pick<
-    MinimalSidebarRow,
-    'id' | 'settlementKey' | 'kind' | 'botKey' | 'origin' | 'target' | 'status' | 'lastActivityAt'
-  >,
-  settlement?: MinimalSidebarSettlementMaps
-): boolean {
-  if (row.status !== 'idle') {
-    return false
-  }
-  const key = minimalSidebarRowSettlementKey(row)
-  const unsettledAt = settlement?.unsettledRows?.[key]
-  if (unsettledAt === undefined) {
-    return false
-  }
-  const settledAt = settlement?.settledRows?.[key]
-  return settledAt === undefined || unsettledAt > settledAt
-}
-
-export type ResurfacedSettlementEntry = {
-  readonly key: string
-  readonly timestamp: number
-  /** Active work promotes into unsettledRows so completion cannot drop to Settled; fresh done_unread stays unread until opened. */
-  readonly promoteToUnsettled: boolean
-}
-
-/** Collects settled rows that observed fresh active work or newer completion so stale settledRows entries are evicted. */
-export function collectResurfacedSettlementKeys(
-  rows: readonly MinimalSidebarRow[],
-  settledRows: Readonly<Record<string, number>>,
-  now?: number
-): readonly ResurfacedSettlementEntry[] {
-  const resurfaced: ResurfacedSettlementEntry[] = []
-  const seen = new Set<string>()
-  for (const row of rows) {
-    const key = minimalSidebarRowSettlementKey(row)
-    const settledAt = settledRows[key]
-    if (settledAt === undefined || seen.has(key)) {
-      continue
-    }
-    const isActiveWork =
-      row.status === 'failed' || row.status === 'needs_you' || row.status === 'working'
-    const isNewDoneUnread = row.status === 'done_unread' && row.lastActivityAt > settledAt
-    if (isActiveWork || isNewDoneUnread) {
-      seen.add(key)
-      // Stamp with fresh activity/clock time rather than stale settledAt so 200-entry LRU keeps resurfaced rows.
-      const timestamp = Math.max(1, row.lastActivityAt, now ?? 0)
-      resurfaced.push({ key, timestamp, promoteToUnsettled: isActiveWork })
-    }
-  }
-  return resurfaced
-}
-
-export function summarizeStatusCounts(
-  rows: readonly MinimalSidebarRow[],
-  settlement?: MinimalSidebarSettlementMaps
-): MinimalStatusCounts {
-  let failed = 0
-  let needsYou = 0
-  let doneUnread = 0
-  let working = 0
-  for (const row of rows) {
-    if (row.status === 'failed') {
-      failed += 1
-    } else if (row.status === 'needs_you') {
-      needsYou += 1
-    } else if (row.status === 'done_unread') {
-      if (!isMinimalRowSettled(row, settlement?.settledRows)) {
-        doneUnread += 1
-      }
-    } else if (row.status === 'working') {
-      working += 1
-    }
-  }
-  return { failed, needsYou, doneUnread, working, urgent: failed + needsYou + doneUnread }
-}
-
-function compareByActivityDesc(left: MinimalSidebarRow, right: MinimalSidebarRow): number {
-  return right.lastActivityAt - left.lastActivityAt || left.id.localeCompare(right.id)
-}
-
-export function buildStatusViewBuckets(
-  rows: readonly MinimalSidebarRow[],
-  options: {
-    readonly query: string
-    readonly showTempWorktrees: boolean
-    readonly unsettledRows?: Readonly<Record<string, number>>
-    readonly settledRows?: Readonly<Record<string, number>>
-  }
-): MinimalSidebarStatusBuckets {
-  const includeEndedWorktrees = options.query.trim().length > 0 || options.showTempWorktrees
-  const attention: MinimalSidebarRow[] = []
-  const doneUnread: MinimalSidebarRow[] = []
-  const working: MinimalSidebarRow[] = []
-  const archive: MinimalSidebarRow[] = []
-  let failedCount = 0
-  let needsYouCount = 0
-
-  for (const row of rows) {
-    const key = minimalSidebarRowSettlementKey(row)
-    const settledAt = options.settledRows?.[key]
-    const unsettledAt = options.unsettledRows?.[key]
-    if (row.status === 'failed') {
-      failedCount += 1
-      attention.push(row)
-    } else if (row.status === 'needs_you') {
-      needsYouCount += 1
-      attention.push(row)
-    } else if (row.status === 'working') {
-      working.push(row)
-    } else if (row.status === 'done_unread') {
-      if (isMinimalRowSettled(row, options.settledRows)) {
-        if (includeEndedWorktrees || !row.isTemporaryWorktree || settledAt !== undefined) {
-          archive.push({ ...row, status: 'idle', unread: false, settledState: 'settled' })
-        }
-      } else {
-        const isViewed = unsettledAt !== undefined && unsettledAt >= row.lastActivityAt
-        doneUnread.push({
-          ...row,
-          settledState: isViewed ? 'viewed' : 'unread'
-        })
-      }
-    } else if (isMinimalRowHeldUnsettled(row, options)) {
-      doneUnread.push({ ...row, settledState: 'viewed' })
-    } else if (includeEndedWorktrees || !row.isTemporaryWorktree || settledAt !== undefined) {
-      archive.push({ ...row, settledState: 'settled' })
-    }
-  }
-
-  attention.sort(
-    (left, right) =>
-      statusPriority(right.status) - statusPriority(left.status) ||
-      compareByActivityDesc(left, right)
-  )
-  doneUnread.sort(compareByActivityDesc)
-  working.sort(compareByActivityDesc)
-  archive.sort(compareByActivityDesc)
-
-  return { attention, failedCount, needsYouCount, doneUnread, working, archive }
+  return top === 'done_unread' ? 'green' : null
 }

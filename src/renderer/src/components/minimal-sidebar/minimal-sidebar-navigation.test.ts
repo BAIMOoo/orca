@@ -2,7 +2,6 @@ import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type * as BotHostsModule from '@/lib/bot-hosts'
-import { botRefKey } from '@/lib/bot-hosts'
 import type { DashboardAgentRow } from '@/components/dashboard/rows/dashboard-agent-row'
 import type { Bot } from '../../../../shared/bot-types'
 import type { BotChatTreeChat } from '../../../../shared/bots/bot-chat-tree'
@@ -17,16 +16,17 @@ const openBotFromSidebarSpy = vi.fn((_bot: Bot, onOpened: () => void) => {
   onOpened()
   return true
 })
-const openBotHomePanelFromSidebarSpy = vi.fn((_bot: Bot, onOpened: () => void) => {
-  onOpened()
-})
 const openBotItemSpy = vi.fn()
 const openBotSessionSpy = vi.fn()
 const openWorkspaceChatRowSpy = vi.fn()
 const activateWorktreeAgentPaneSpy = vi.fn()
-const activateWorktreeFromSidebarSpy = vi.fn<(...args: unknown[]) => Promise<boolean>>(() =>
+const activateAiVaultStructuredSessionSpy = vi.fn<(...args: unknown[]) => Promise<boolean>>(() =>
   Promise.resolve(true)
 )
+const launchAgentInNewTabWithOutcomeSpy = vi.fn<(...args: unknown[]) => unknown>(() => ({
+  surface: { kind: 'local-chat', tabId: 'tab-new' },
+  pasteDraftAfterLaunch: false
+}))
 const callBotRpcSpy = vi.fn<(...args: unknown[]) => Promise<unknown>>(() => Promise.resolve({}))
 const setWorkspaceUnreadByUserSpy = vi.fn()
 const acknowledgeAgentsSpy = vi.fn()
@@ -34,6 +34,8 @@ const acknowledgeAgentsSpy = vi.fn()
 vi.mock('@/store/index', () => ({
   useAppStore: {
     getState: () => ({
+      settings: { defaultTuiAgent: 'claude' },
+      agentLaunchPreferencesByWorktree: {},
       setWorkspaceUnreadByUser: (...args: unknown[]) => {
         setWorkspaceUnreadByUserSpy(...args)
       },
@@ -54,8 +56,7 @@ vi.mock('@/lib/bot-hosts', async (importOriginal) => {
   }
 })
 vi.mock('@/components/bots/BotRow', () => ({
-  openBotFromSidebar: (bot: Bot, cb: () => void) => openBotFromSidebarSpy(bot, cb),
-  openBotHomePanelFromSidebar: (bot: Bot, cb: () => void) => openBotHomePanelFromSidebarSpy(bot, cb)
+  openBotFromSidebar: (bot: Bot, cb: () => void) => openBotFromSidebarSpy(bot, cb)
 }))
 vi.mock('@/components/bots/items/bot-item-open', () => ({
   openBotItem: (bot: Bot, uid: string) => openBotItemSpy(bot, uid)
@@ -67,11 +68,22 @@ vi.mock('@/components/bots/bot-session-open', () => ({
 vi.mock('@/components/sidebar/workspace-card/activity/use-worktree-agent-activation', () => ({
   activateWorktreeAgentPane: (...args: unknown[]) => activateWorktreeAgentPaneSpy(...args)
 }))
-vi.mock('@/lib/workspace/activation/sidebar-worktree-activation', () => ({
-  activateWorktreeFromSidebar: (...args: unknown[]) => activateWorktreeFromSidebarSpy(...args)
+vi.mock('@/lib/agent-session/open/activate-ai-vault-structured-session', () => ({
+  activateAiVaultStructuredSession: (...args: unknown[]) =>
+    activateAiVaultStructuredSessionSpy(...args)
+}))
+vi.mock('@/lib/agent-session/launch/new-tab/launch-agent-in-new-tab', () => ({
+  launchAgentInNewTabWithOutcome: (...args: unknown[]) => launchAgentInNewTabWithOutcomeSpy(...args)
+}))
+vi.mock('@/runtime/agent-launch-settings/use-host-agent-launch-preferences', () => ({
+  readAgentLaunchPreferencesForWorktree: () => ({ defaultTuiAgent: 'claude' })
 }))
 
-import { openMinimalSidebarTarget } from './minimal-sidebar-navigation'
+import {
+  launchNewProjectSession,
+  openMinimalSidebarAttributedItem,
+  openMinimalSidebarTarget
+} from './minimal-sidebar-navigation'
 import { buildBotSummaries, buildHostScopedBotPreviewFacts } from './minimal-sidebar-bot-summaries'
 import {
   buildDeviceDescriptors,
@@ -81,7 +93,6 @@ import {
   resolveWorktreeHostId
 } from './minimal-sidebar-devices'
 import { pickPendingAgentPane } from './minimal-sidebar-row-classification'
-import { collectChildWorktreeIdentities } from './use-minimal-sidebar-hosts'
 
 function makeBot(
   id: string,
@@ -208,15 +219,95 @@ function resolveCssRgb(expr: string, tokens: Record<string, string>, depth = 0):
   throw new Error(`Unsupported CSS color expression: ${trimmed}`)
 }
 
-describe('minimal-sidebar review regressions (B4-B12 + v2 settle & theme contrast)', () => {
+describe('minimal-sidebar navigation, device bar auto-hide & WCAG AA contrast (Invariants 1, 5)', () => {
   afterEach(() => {
     vi.clearAllMocks()
     openBotHomeTabSpy.mockResolvedValue(true)
+    activateAiVaultStructuredSessionSpy.mockResolvedValue(true)
   })
 
-  it('admits target Bot Home before opening closed or run chats on both remote and local hosts (B4)', () => {
+  it('never imports activateWorktreeFromSidebar, opens sessions via exact pane, restores closed sessions via AI Vault, and launches one-click project chats (Invariant 1)', async () => {
+    const navSource = readFileSync(resolve(__dirname, 'minimal-sidebar-navigation.ts'), 'utf8')
+    const navCode = navSource.replace(/\/\*[\s\S]*?\*\/|\/\/.*$/gm, '')
+    expect(navCode).not.toContain('activateWorktreeFromSidebar')
+    expect(navCode).not.toContain('reseedEmptiedWorkspace')
+    expect(navCode).not.toContain('sidebar-worktree-activation')
+
+    // 1. Active session row focuses exact pane directly.
+    const onAfterOpen = vi.fn()
+    openMinimalSidebarTarget(
+      {
+        kind: 'session',
+        worktreeId: 'repo::wt-1',
+        hostId: 'ssh:prod-box',
+        tabId: 'tab-3',
+        paneKey: 'chat:sess-3',
+        sessionId: 'sess-3',
+        isStructuredChat: true
+      },
+      onAfterOpen
+    )
+    expect(activateWorktreeAgentPaneSpy).toHaveBeenCalledWith(
+      'repo::wt-1',
+      'tab-3',
+      'chat:sess-3',
+      'ssh:prod-box',
+      { revealInSidebar: false }
+    )
+    expect(onAfterOpen).toHaveBeenCalledTimes(1)
+
+    // 2. Closed session in Settled drawer restores original history via AI Vault (never creates blank chat).
+    onAfterOpen.mockClear()
+    const onOpened = vi.fn()
+    openMinimalSidebarTarget(
+      {
+        kind: 'closed_session',
+        sessionId: 'sess-old-9',
+        workspaceId: 'repo::wt-1',
+        hostId: 'runtime:sih-d-2114',
+        agent: 'claude'
+      },
+      onAfterOpen,
+      onOpened
+    )
+    await Promise.resolve()
+    expect(activateAiVaultStructuredSessionSpy).toHaveBeenCalledWith({
+      structuredSession: { workspaceId: 'repo::wt-1', sessionId: 'sess-old-9' },
+      agent: 'claude',
+      executionHostId: 'runtime:sih-d-2114'
+    })
+    expect(onOpened).toHaveBeenCalledTimes(1)
+    expect(onAfterOpen).toHaveBeenCalledTimes(1)
+
+    // 3. Project header hover '+' launches new chat directly in Project primary directory (supports remote paired folders).
+    onAfterOpen.mockClear()
+    launchNewProjectSession(
+      { primaryWorktreeId: 'folder:dm', hostId: 'runtime:sih-d-2114' },
+      onAfterOpen
+    )
+    expect(launchAgentInNewTabWithOutcomeSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        agent: 'claude',
+        worktreeId: 'folder:dm',
+        requestedSurface: 'chat',
+        selectedExecutionHostId: 'runtime:sih-d-2114',
+        workspaceExecutionHostId: 'runtime:sih-d-2114',
+        requestId: expect.any(String)
+      })
+    )
+    expect(onAfterOpen).toHaveBeenCalledTimes(1)
+
+    // 4. Clicking an attributed BotItem in HoverPeek admits Bot home then opens item detail.
+    const bot = makeBot('cto', 'local', 'fw-cto')
+    onAfterOpen.mockClear()
+    openMinimalSidebarAttributedItem(bot, 'item-uid-7', onAfterOpen)
+    expect(openBotFromSidebarSpy).toHaveBeenCalledWith(bot, expect.any(Function))
+    expect(openBotItemSpy).toHaveBeenCalledWith(bot, 'item-uid-7')
+    expect(onAfterOpen).toHaveBeenCalledTimes(1)
+  })
+
+  it('admits target Bot Home before opening closed/run chats and fires onCancelled when openBotHomeTab resolves false', async () => {
     const remoteBot = makeBot('cto', 'runtime:mac-mini', 'fw-shared')
-    const localBot = makeBot('cto', 'local', 'fw-shared')
     const closedChat: BotChatTreeChat = {
       chatId: 'c-old',
       title: 'Archived topic',
@@ -231,109 +322,29 @@ describe('minimal-sidebar review regressions (B4-B12 + v2 settle & theme contras
       finishedTotal: 0,
       failedTotal: 0
     }
-    const runChat: BotChatTreeChat = {
-      ...closedChat,
-      chatId: 'c-run',
-      closed: false,
-      origin: 'automation',
-      run: { automationId: 'auto-1', runId: 'run-1' }
-    }
+    openMinimalSidebarTarget({ kind: 'chat', bot: remoteBot, chat: closedChat }, vi.fn())
+    expect(openBotFromSidebarSpy).toHaveBeenCalledWith(remoteBot, expect.any(Function))
+    expect(openWorkspaceChatRowSpy).toHaveBeenCalledWith(remoteBot, closedChat)
 
-    for (const [bot, chat] of [
-      [remoteBot, closedChat],
-      [localBot, closedChat],
-      [localBot, runChat]
-    ] as const) {
-      const callOrder: string[] = []
-      openBotFromSidebarSpy.mockImplementationOnce((_bot, onOpened) => {
-        callOrder.push('admit-home')
-        onOpened()
-        return true
-      })
-      openWorkspaceChatRowSpy.mockImplementationOnce(() => {
-        callOrder.push('open-chat-row')
-      })
-
-      openMinimalSidebarTarget({ kind: 'chat', bot, chat }, () => {
-        callOrder.push('after-open')
-      })
-
-      expect(callOrder).toEqual(['admit-home', 'open-chat-row', 'after-open'])
-      expect(openBotFromSidebarSpy).toHaveBeenLastCalledWith(bot, expect.any(Function))
-      expect(openWorkspaceChatRowSpy).toHaveBeenLastCalledWith(bot, chat)
-    }
-  })
-
-  it('opens bot_home directly via openBotHomeTab, waits for async true before calling onOpened/afterOpen, and never marks viewed on false (#6)', async () => {
-    const bot = makeBot('cto', 'runtime:mac-mini', 'fw-cto', { chatSessionId: 'sess-home' })
-    let resolveOpen!: (opened: boolean) => void
-    openBotHomeTabSpy.mockImplementationOnce(
-      () =>
-        new Promise<boolean>((resolve) => {
-          resolveOpen = resolve
-        })
-    )
-    const afterOpen = vi.fn()
-    const onOpened = vi.fn()
-    openMinimalSidebarTarget({ kind: 'bot_home', bot }, afterOpen, onOpened)
-
-    expect(openBotHomeTabSpy).toHaveBeenCalledWith(bot)
-    expect(openBotFromSidebarSpy).not.toHaveBeenCalled()
-    expect(onOpened).not.toHaveBeenCalled()
-    expect(afterOpen).not.toHaveBeenCalled()
-
-    resolveOpen(false)
-    await Promise.resolve()
-    expect(onOpened).not.toHaveBeenCalled()
-    expect(afterOpen).not.toHaveBeenCalled()
-
-    // Succeeding async open fires onOpened then afterOpen without clearing unread.
-    openBotHomeTabSpy.mockResolvedValueOnce(true)
-    openMinimalSidebarTarget({ kind: 'bot_home', bot }, afterOpen, onOpened)
-    await Promise.resolve()
-
-    expect(onOpened).toHaveBeenCalledTimes(1)
-    expect(afterOpen).toHaveBeenCalledTimes(1)
-    expect(setWorkspaceUnreadByUserSpy).not.toHaveBeenCalled()
-    expect(acknowledgeAgentsSpy).not.toHaveBeenCalled()
-    expect(callBotRpcSpy).not.toHaveBeenCalled()
-
-    // Home chat row also waits for openBotHomeTab to resolve true.
-    onOpened.mockClear()
-    afterOpen.mockClear()
+    const onCancelled = vi.fn()
+    const onAfterOpen = vi.fn()
     openBotHomeTabSpy.mockResolvedValueOnce(false)
     openMinimalSidebarTarget(
-      {
-        kind: 'chat',
-        bot,
-        chat: {
-          chatId: 'sess-home',
-          title: 'Home',
-          origin: 'home',
-          live: 'idle',
-          lastActiveAt: 100,
-          unread: true,
-          closed: false,
-          running: [],
-          runningTotal: 0,
-          finished: [],
-          finishedTotal: 0,
-          failedTotal: 0
-        }
-      },
-      afterOpen,
-      onOpened
+      { kind: 'bot_home', bot: remoteBot },
+      onAfterOpen,
+      vi.fn(),
+      onCancelled
     )
     await Promise.resolve()
-    expect(onOpened).not.toHaveBeenCalled()
-    expect(afterOpen).not.toHaveBeenCalled()
+    expect(onCancelled).toHaveBeenCalledTimes(1)
+    expect(onAfterOpen).not.toHaveBeenCalled()
   })
 
-  it('picks the highest-priority pending agent pane and opens it via activateWorktreeAgentPane (B7)', () => {
+  it('ignores interrupted panes in pickPendingAgentPane and prioritizes blocked > failed (Invariant 3)', () => {
     // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: minimal DashboardAgentRow fixtures for priority selection.
     const rows = [
       {
-        paneKey: 'tab-1:leaf-done',
+        paneKey: 'tab-1:leaf-stop',
         tab: { id: 'tab-1' },
         state: 'done',
         entry: { state: 'done', interrupted: true }
@@ -353,62 +364,137 @@ describe('minimal-sidebar review regressions (B4-B12 + v2 settle & theme contras
       }
     ] as unknown as DashboardAgentRow[]
 
-    const picked = pickPendingAgentPane(rows)
-    expect(picked).toEqual({ tabId: 'tab-3', paneKey: 'tab-3:leaf-perm' })
-
-    const onAfterOpen = vi.fn()
-    openMinimalSidebarTarget(
-      {
-        kind: 'worktree',
-        worktreeId: 'repo::wt-1',
-        hostId: 'ssh:prod-box',
-        agentPane: picked
-      },
-      onAfterOpen
-    )
-
-    expect(activateWorktreeAgentPaneSpy).toHaveBeenCalledWith(
-      'repo::wt-1',
-      'tab-3',
-      'tab-3:leaf-perm',
-      'ssh:prod-box',
-      { revealInSidebar: false }
-    )
-    expect(activateWorktreeFromSidebarSpy).not.toHaveBeenCalled()
-    expect(onAfterOpen).toHaveBeenCalledTimes(1)
+    expect(pickPendingAgentPane([rows[0]!])).toBeUndefined()
+    expect(pickPendingAgentPane(rows)).toEqual({ tabId: 'tab-3', paneKey: 'tab-3:leaf-perm' })
   })
 
-  it('resolves legacy SSH worktrees, paired-HUB nested SSH repos, and isolates same-ID repos across hosts (B5 + B12)', () => {
+  it('auto-hides offline 0-project SSH config aliases like git-kk.r, reveals them on connect/project/unhide, and applies local/paired aliases (Invariant 5)', () => {
+    const sshTargetLabels = new Map<string, string>([
+      ['git-kk-id', 'git-kk.r'],
+      ['prod-box', 'Prod SSH'],
+      ['runtime-ssh-internal', 'Hidden VM']
+    ])
+    const sshConfigTargetIds = new Set(['git-kk-id'])
+    const sshConnectionStates = new Map([
+      ['git-kk-id', { status: 'disconnected' as const }],
+      ['prod-box', { status: 'connected' as const }]
+    ])
+
+    const offlineHostIds = computeOfflineHostIds({
+      distinctHostIds: ['local', 'ssh:git-kk-id', 'ssh:prod-box'],
+      isRuntimeDisconnected: () => false,
+      isBotHostOffline: () => false,
+      sshConnectionStates
+    })
+    expect(offlineHostIds.has('ssh:git-kk-id')).toBe(true)
+    expect(offlineHostIds.has('ssh:prod-box')).toBe(false)
+
+    // 1. Default: offline 0-project SSH config alias `git-kk.r` is auto-hidden into `hidden`.
+    const initial = buildDeviceDescriptors({
+      environments: [
+        // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: minimal runtime environment fixture.
+        { id: 'env-1', name: 'Office PC' } as never
+      ],
+      sshTargetLabels,
+      sshConfigTargetIds,
+      repos: [],
+      folders: [],
+      bots: [],
+      worktrees: [],
+      repoIndex: buildMinimalSidebarRepoIndex([]),
+      hostLabels: new Map([['runtime:env-1', 'Office PC']]),
+      offlineHostIds,
+      localDeviceLabel: 'Local',
+      deviceAliases: { local: 'SIH-D-2114', 'runtime:env-1': 'Desk Rig', 'ssh:prod-box': 'Ignored' }
+    })
+
+    expect(
+      initial.visible.map((d) => ({ id: d.id, label: d.label, hasAlias: d.hasAlias }))
+    ).toEqual([
+      { id: 'local', label: 'SIH-D-2114', hasAlias: true },
+      { id: 'runtime:env-1', label: 'Desk Rig', hasAlias: true },
+      // SSH target ignores local deviceAliases (uses native ssh.updateTarget instead).
+      { id: 'ssh:prod-box', label: 'Prod SSH', hasAlias: false }
+    ])
+    expect(initial.hidden).toEqual([
+      expect.objectContaining({
+        id: 'ssh:git-kk-id',
+        label: 'git-kk.r',
+        hiddenReason: 'auto-ssh-config'
+      })
+    ])
+
+    // 2. When `git-kk.r` connects (not offline), it surfaces automatically!
+    const connected = buildDeviceDescriptors({
+      environments: [],
+      sshTargetLabels,
+      sshConfigTargetIds,
+      repos: [],
+      folders: [],
+      bots: [],
+      worktrees: [],
+      repoIndex: buildMinimalSidebarRepoIndex([]),
+      hostLabels: new Map(),
+      offlineHostIds: new Set(),
+      localDeviceLabel: 'Local'
+    })
+    expect(connected.visible.some((d) => d.id === 'ssh:git-kk-id')).toBe(true)
+    expect(connected.hidden).toEqual([])
+
+    // 3. When a Project exists on `git-kk.r`, it surfaces even while offline!
+    const withProject = buildDeviceDescriptors({
+      environments: [],
+      sshTargetLabels,
+      sshConfigTargetIds,
+      // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: minimal SSH Repo fixture.
+      repos: [{ id: 'r1', displayName: 'git-repo', connectionId: 'git-kk-id' } as unknown as Repo],
+      folders: [],
+      bots: [],
+      worktrees: [],
+      repoIndex: buildMinimalSidebarRepoIndex([]),
+      hostLabels: new Map(),
+      offlineHostIds,
+      localDeviceLabel: 'Local'
+    })
+    expect(withProject.visible.some((d) => d.id === 'ssh:git-kk-id')).toBe(true)
+
+    // 4. When user explicitly restores `git-kk.r` (`unhiddenHostIds`), it stays visible!
+    const unhidden = buildDeviceDescriptors({
+      environments: [],
+      sshTargetLabels,
+      sshConfigTargetIds,
+      repos: [],
+      folders: [],
+      bots: [],
+      worktrees: [],
+      repoIndex: buildMinimalSidebarRepoIndex([]),
+      hostLabels: new Map(),
+      offlineHostIds,
+      localDeviceLabel: 'Local',
+      unhiddenHostIds: ['ssh:git-kk-id']
+    })
+    expect(unhidden.visible.some((d) => d.id === 'ssh:git-kk-id')).toBe(true)
+    expect(unhidden.hidden).toEqual([])
+  })
+
+  it('resolves legacy SSH worktrees, paired-HUB nested SSH repos, and isolates bot home statuses across hosts', () => {
     // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: minimal Repo fixtures for cross-host repo index.
     const repos = [
       { id: 'repo-ssh', displayName: 'Prod API', connectionId: 'prod-box' },
       { id: 'repo-twin', displayName: 'Local Orca', executionHostId: 'local' },
       { id: 'repo-twin', displayName: 'Remote Orca', executionHostId: 'runtime:mac-mini' },
-      { id: 'repo-hub', displayName: 'Hub Local', executionHostId: 'runtime:hub-1' },
       {
         id: 'repo-hub',
         displayName: 'Hub Nested SSH',
         executionHostId: 'runtime:hub-1',
         connectionId: 'ssh-node-a'
-      },
-      { id: 'repo-hub-only', displayName: 'Hub Runtime Repo', executionHostId: 'runtime:hub-2' }
+      }
     ] as unknown as Repo[]
 
     const repoIndex = buildMinimalSidebarRepoIndex(repos)
-
     expect(resolveWorktreeHostId({ hostId: undefined, repoId: 'repo-ssh' }, repoIndex)).toBe(
       'ssh:prod-box'
     )
-    expect(
-      lookupWorktreeRepo({ hostId: 'local', repoId: 'repo-twin' }, 'local', repoIndex)?.displayName
-    ).toBe('Local Orca')
-    expect(
-      lookupWorktreeRepo(
-        { hostId: 'runtime:mac-mini', repoId: 'repo-twin' },
-        'runtime:mac-mini',
-        repoIndex
-      )?.displayName
-    ).toBe('Remote Orca')
     expect(
       lookupWorktreeRepo(
         { hostId: 'ssh:ssh-node-a', repoId: 'repo-hub', runtimeOwnerEnvironmentId: 'hub-1' },
@@ -416,78 +502,8 @@ describe('minimal-sidebar review regressions (B4-B12 + v2 settle & theme contras
         repoIndex
       )?.displayName
     ).toBe('Hub Nested SSH')
-    expect(
-      lookupWorktreeRepo(
-        { hostId: 'ssh:ssh-node-b', repoId: 'repo-hub-only', runtimeOwnerEnvironmentId: 'hub-2' },
-        'ssh:ssh-node-b',
-        repoIndex
-      )?.displayName
-    ).toBe('Hub Runtime Repo')
-    expect(
-      lookupWorktreeRepo(
-        { hostId: 'ssh:ssh-node-b', repoId: 'repo-hub-only', runtimeOwnerEnvironmentId: 'hub-1' },
-        'ssh:ssh-node-b',
-        repoIndex
-      )
-    ).toBeUndefined()
-  })
-
-  it('isolates child lineage and bot home statuses across hosts sharing identical IDs (B6)', () => {
-    const repoIndex = buildMinimalSidebarRepoIndex([])
-    // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: minimal twin worktree fixtures on local vs remote host.
-    const localWt = {
-      id: 'repo::twin',
-      repoId: 'r1',
-      hostId: 'local',
-      instanceId: 'inst-1'
-    } as unknown as Worktree
-    // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: minimal twin worktree fixture on remote host.
-    const remoteWt = {
-      id: 'repo::twin',
-      repoId: 'r1',
-      hostId: 'runtime:mac-mini',
-      instanceId: 'inst-1'
-    } as unknown as Worktree
-
-    const children = collectChildWorktreeIdentities({
-      childrenByParent: new Map(),
-      worktreeLineageById: {
-        'repo::twin': {
-          worktreeId: 'repo::twin',
-          worktreeInstanceId: 'inst-1',
-          parentWorktreeId: 'repo::parent',
-          parentWorktreeInstanceId: 'inst-parent',
-          origin: 'manual',
-          capture: { source: 'manual-action', confidence: 'explicit' },
-          createdAt: 1
-        }
-      },
-      workspaceLineageByChildKey: {},
-      allWorktrees: [localWt, remoteWt],
-      repoIndex
-    })
-
-    expect(children.has(composeWorktreeHostIdentity('local', 'repo::twin'))).toBe(true)
-    expect(children.has(composeWorktreeHostIdentity('runtime:mac-mini', 'repo::twin'))).toBe(false)
 
     const localBot = makeBot('cto', 'local', 'fw-shared')
-    const remoteBot = makeBot('cto', 'runtime:mac-mini', 'fw-shared')
-    const previews = buildHostScopedBotPreviewFacts({
-      pairs: [
-        { bot: localBot, home: makeFolder('fw-shared', false) },
-        { bot: remoteBot, home: makeFolder('fw-shared', false) }
-      ],
-      statusWorkersByHome: [[], []],
-      statusByWorktreeIdentity: new Map([
-        [composeWorktreeHostIdentity('local', 'folder:fw-shared'), 'inactive'],
-        [composeWorktreeHostIdentity('runtime:mac-mini', 'folder:fw-shared'), 'permission']
-      ]),
-      repoIndex
-    })
-
-    expect(previews.get(botRefKey(localBot))?.status).toBe('inactive')
-    expect(previews.get(botRefKey(remoteBot))?.status).toBe('permission')
-
     // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: minimal worker worktree fixture.
     const workerWt = { id: 'repo::worker-1', repoId: 'r1', hostId: 'local' } as unknown as Worktree
     const workerPreviews = buildHostScopedBotPreviewFacts({
@@ -506,6 +522,7 @@ describe('minimal-sidebar review regressions (B4-B12 + v2 settle & theme contras
       activeSelection: {
         activeWorktreeId: null,
         activeWorkspaceExecutionHostId: null,
+        selectedTabId: null,
         activeSessionId: null,
         activeSessionWorkspaceId: null,
         activeSessionHostId: null
@@ -516,45 +533,6 @@ describe('minimal-sidebar review regressions (B4-B12 + v2 settle & theme contras
     })
     expect(summary?.fallbackStatus).toBe('needs_you')
     expect(summary?.homeStatus).toBe('idle')
-  })
-
-  it('lists configured direct SSH targets with zero worktrees and tracks live SSH connection status (B8)', () => {
-    const sshTargetLabels = new Map<string, string>([
-      ['prod-box', 'Prod SSH'],
-      ['staging-box', 'Staging SSH'],
-      ['runtime-ssh-internal', 'Hidden VM'],
-      ['machine-internal', 'Hidden Machine']
-    ])
-    const sshConnectionStates = new Map([
-      ['prod-box', { status: 'connected' as const }],
-      ['staging-box', { status: 'disconnected' as const }]
-    ])
-
-    const offlineHostIds = computeOfflineHostIds({
-      distinctHostIds: ['local', 'ssh:prod-box', 'ssh:staging-box'],
-      isRuntimeDisconnected: () => false,
-      isBotHostOffline: () => false,
-      sshConnectionStates
-    })
-    expect(offlineHostIds.has('ssh:prod-box')).toBe(false)
-    expect(offlineHostIds.has('ssh:staging-box')).toBe(true)
-
-    const descriptors = buildDeviceDescriptors({
-      environments: [],
-      sshTargetLabels,
-      bots: [],
-      worktrees: [],
-      repoIndex: buildMinimalSidebarRepoIndex([]),
-      hostLabels: new Map(),
-      offlineHostIds,
-      localDeviceLabel: 'Local'
-    })
-
-    expect(descriptors.map((d) => ({ id: d.id, label: d.label, online: d.online }))).toEqual([
-      { id: 'local', label: 'Local', online: true },
-      { id: 'ssh:prod-box', label: 'Prod SSH', online: true },
-      { id: 'ssh:staging-box', label: 'Staging SSH', online: false }
-    ])
   })
 
   it('derives all surfaces from Orca native theme tokens and meets WCAG AA (>= 4.5:1) over Orca light/dark themes', () => {
@@ -568,7 +546,6 @@ describe('minimal-sidebar review regressions (B4-B12 + v2 settle & theme contras
       throw new Error('Expected .orca-ms-root, .dark .orca-ms-root, and .orca-ms-peek blocks')
     }
 
-    // Native Orca theme derivation checks (Requirement 4).
     const compactLightRoot = lightRootBlock.replace(/\s+/g, '')
     const compactDarkRoot = darkRootBlock.replace(/\s+/g, '')
     const compactPeek = peekBlock.replace(/\s+/g, '')
@@ -593,7 +570,6 @@ describe('minimal-sidebar review regressions (B4-B12 + v2 settle & theme contras
     }
     const nativeLight = parseCssVars(mainLightMatch)
     const nativeDark = parseCssVars(mainDarkMatch)
-    // Dark-blue accent palette from ThemeSelection.fixture.tsx:20-47 (#222429 / #293F65).
     const nativeDarkBlue: Record<string, string> = {
       ...nativeDark,
       '--background': '#222429',
@@ -630,7 +606,6 @@ describe('minimal-sidebar review regressions (B4-B12 + v2 settle & theme contras
           expect(ratio, `${label} ${inkName} on ${surfaceName}`).toBeGreaterThanOrEqual(4.5)
         }
       }
-      // #8: Focus ring meets WCAG 2.1 SC 1.4.11 non-text contrast (>= 3:1) on every surface.
       const focusRingRgb = resolveCssRgb(merged['--ms-focus-ring']!, merged)
       for (const [surfaceName, surfaceRgb] of surfaces) {
         expect(

@@ -1,13 +1,8 @@
-import { useCallback, useMemo, useSyncExternalStore } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import { useAppStore } from '@/store/index'
-import type { AppState } from '@/store/types'
-import {
-  useAppStoreWithHostStatuses,
-  useRuntimeStatusByEnvironmentId
-} from '@/store/slices/runtime-status/views/use-runtime-status-view'
+import { useRuntimeStatusByEnvironmentId } from '@/store/slices/runtime-status/views/use-runtime-status-view'
 import { runtimeHostStatusEntry } from '@/store/slices/runtime-status/views/runtime-host-status-entry'
-import { selectSidebarChildrenByParentIdentity } from '@/store/slices/worktrees/metadata/cross-store-lineage-parents'
 import {
   isDisconnectedRuntimeHostState,
   runtimeHostConnectionStateForEntry
@@ -16,8 +11,8 @@ import { selectFrontTab } from '@/store/slices/tabs/active-tab-selection'
 import { structuredAgentSessionOwnerForTab } from '@/runtime/native-chat/session-ownership/structured-agent-session-owner'
 import { isBotHostDown } from '@/lib/bot-host-views'
 import { useBotHostLabels } from '@/components/bots/use-bot-host-label'
-import { getSharedWorktreeAgentRowsSelector } from '@/components/sidebar/workspace-card/activity/worktree-agent-rows-projection'
 import {
+  getRepoExecutionHostId,
   isOwnedSshTargetId,
   LOCAL_EXECUTION_HOST_ID,
   toRuntimeExecutionHostId,
@@ -25,34 +20,22 @@ import {
   type ExecutionHostId
 } from '../../../../shared/execution-host/execution-host'
 import type { Bot } from '../../../../shared/bot-types'
+import { getFolderWorkspaceHostId } from '../../../../shared/folder-workspaces/folder-workspace-host-id'
+import type { FolderWorkspace } from '../../../../shared/folder-workspaces/folder-workspace-types'
+import type { ProjectGroup } from '../../../../shared/project/groups/project-group-types'
 import type { PublicKnownRuntimeEnvironment } from '../../../../shared/remote-runtime/host-catalog/runtime-environments'
-import type { LineageChildRef } from '../../../../shared/sidebar-list/row-types'
+import { isSshConfigSourcedTarget } from '../../../../shared/remote-runtime/ssh/ssh-target-source'
+import type { Repo } from '../../../../shared/repository/repo-types'
 import type { Worktree } from '../../../../shared/worktree/types'
-import { composeWorktreeHostIdentity } from '../../../../shared/worktree/host-qualified-identity'
-import { readInlineFolderLineage } from '../../../../shared/worktree/lineage/folder-lineage-parents'
-import {
-  lineageStoreKeyOfRow,
-  OWN_LINEAGE_STORE_KEY
-} from '../../../../shared/worktree/lineage/cross-store-lineage-resolution'
-import {
-  getActiveSidebarWorkspaceId,
-  workspaceKeyOfRow
-} from '../../../../shared/workspace/identity/workspace-scope'
+import { getActiveSidebarWorkspaceId } from '../../../../shared/workspace/identity/workspace-scope'
 import {
   computeOfflineHostIds,
   resolveWorktreeHostId,
   type MinimalSidebarRepoIndex
 } from './minimal-sidebar-devices'
-import { pickPendingAgentPane } from './minimal-sidebar-model'
 import type { MinimalSidebarActiveSelection } from './minimal-sidebar-rows'
-import type { MinimalSidebarAgentPaneRef } from './minimal-sidebar-types'
 
-const EMPTY_AGENT_PANES: ReadonlyMap<string, MinimalSidebarAgentPaneRef> = new Map()
-const subscribeToNothing = (): (() => void) => () => {}
-const getEmptyAgentPanes = (): ReadonlyMap<string, MinimalSidebarAgentPaneRef> => EMPTY_AGENT_PANES
-// Non-hook helpers so React Compiler does not treat Zustand store methods as bare hook references.
-const getAppStoreState = (): AppState => useAppStore.getState()
-const subscribeAppStore = (listener: () => void): (() => void) => useAppStore.subscribe(listener)
+const EMPTY_STRING_SET: ReadonlySet<string> = new Set()
 
 export function useMinimalSidebarActiveSelection(): MinimalSidebarActiveSelection {
   return useAppStore(
@@ -62,6 +45,7 @@ export function useMinimalSidebarActiveSelection(): MinimalSidebarActiveSelectio
       return {
         activeWorktreeId: getActiveSidebarWorkspaceId(s.activeWorkspaceKey, s.activeWorktreeId),
         activeWorkspaceExecutionHostId: s.activeWorkspaceExecutionHostId,
+        selectedTabId: tab?.id ?? null,
         activeSessionId: isChatTab ? (tab.entityId ?? null) : null,
         activeSessionWorkspaceId: isChatTab ? tab.worktreeId : null,
         activeSessionHostId: isChatTab ? structuredAgentSessionOwnerForTab(s, tab) : null
@@ -70,87 +54,64 @@ export function useMinimalSidebarActiveSelection(): MinimalSidebarActiveSelectio
   )
 }
 
-export function collectChildWorktreeIdentities(input: {
-  readonly childrenByParent: ReadonlyMap<string, readonly Worktree[]>
-  readonly worktreeLineageById: AppState['worktreeLineageById']
-  readonly workspaceLineageByChildKey: AppState['workspaceLineageByChildKey']
+export function useMinimalSidebarHostMeta(input: {
+  readonly runtimeEnvironments: readonly PublicKnownRuntimeEnvironment[]
+  readonly repos: readonly Repo[]
+  readonly folderWorkspaces: readonly FolderWorkspace[]
+  readonly projectGroups: readonly ProjectGroup[]
+  readonly orderedBots: readonly Bot[]
   readonly allWorktrees: readonly Worktree[]
   readonly repoIndex: MinimalSidebarRepoIndex
-}): ReadonlySet<string> {
-  const identities = new Set<string>()
-  for (const children of input.childrenByParent.values()) {
-    for (const child of children) {
-      const hostId = resolveWorktreeHostId(child, input.repoIndex)
-      identities.add(composeWorktreeHostIdentity(hostId, child.id))
-    }
-  }
-  for (const wt of input.allWorktrees) {
-    const hostId = resolveWorktreeHostId(wt, input.repoIndex)
-    const identity = composeWorktreeHostIdentity(hostId, wt.id)
-    if (identities.has(identity)) {
-      continue
-    }
-    const inlineParent =
-      Boolean('lineage' in wt && wt.lineage) || Boolean(readInlineFolderLineage(wt))
-    if (inlineParent) {
-      identities.add(identity)
-      continue
-    }
-    if (
-      hostId !== LOCAL_EXECUTION_HOST_ID ||
-      lineageStoreKeyOfRow({ ...wt, hostId }) !== OWN_LINEAGE_STORE_KEY
-    ) {
-      continue
-    }
-    const wtEdge = input.worktreeLineageById[wt.id]
-    const wsEdge = input.workspaceLineageByChildKey[workspaceKeyOfRow(wt.id)]
-    const localWtChild =
-      Boolean(wtEdge?.parentWorktreeId) &&
-      (!wtEdge.worktreeInstanceId || wtEdge.worktreeInstanceId === wt.instanceId)
-    const localWsChild =
-      Boolean(wsEdge?.parentWorkspaceKey) &&
-      (!wsEdge.childInstanceId || wsEdge.childInstanceId === wt.instanceId)
-    if (localWtChild || localWsChild) {
-      identities.add(identity)
-    }
-  }
-  return identities
-}
-
-export function useMinimalSidebarChildWorktreeIdentities(
-  allWorktrees: readonly Worktree[],
-  repoIndex: MinimalSidebarRepoIndex
-): ReadonlySet<string> {
-  const childrenByParent = useAppStoreWithHostStatuses(selectSidebarChildrenByParentIdentity)
-  const worktreeLineageById = useAppStore((s) => s.worktreeLineageById)
-  const workspaceLineageByChildKey = useAppStore((s) => s.workspaceLineageByChildKey)
-
-  return useMemo(
-    () =>
-      collectChildWorktreeIdentities({
-        childrenByParent,
-        worktreeLineageById,
-        workspaceLineageByChildKey,
-        allWorktrees,
-        repoIndex
-      }),
-    [childrenByParent, worktreeLineageById, workspaceLineageByChildKey, allWorktrees, repoIndex]
-  )
-}
-
-export function useMinimalSidebarHostMeta(
-  runtimeEnvironments: readonly PublicKnownRuntimeEnvironment[],
-  orderedBots: readonly Bot[],
-  allWorktrees: readonly Worktree[],
-  repoIndex: MinimalSidebarRepoIndex
-): {
+}): {
   readonly hostLabels: ReadonlyMap<ExecutionHostId, string>
   readonly offlineHostIds: ReadonlySet<ExecutionHostId>
   readonly sshTargetLabels: ReadonlyMap<string, string>
+  readonly sshConfigTargetIds: ReadonlySet<string>
 } {
+  const {
+    runtimeEnvironments,
+    repos,
+    folderWorkspaces,
+    projectGroups,
+    orderedBots,
+    allWorktrees,
+    repoIndex
+  } = input
   const runtimeStatuses = useRuntimeStatusByEnvironmentId()
   const sshTargetLabels = useAppStore((s) => s.sshTargetLabels)
   const sshConnectionStates = useAppStore((s) => s.sshConnectionStates)
+  const [sshConfigTargetIds, setSshConfigTargetIds] =
+    useState<ReadonlySet<string>>(EMPTY_STRING_SET)
+
+  const sshTargetKeyDigest = useMemo(
+    () => [...sshTargetLabels.keys()].sort().join('\u0000'),
+    [sshTargetLabels]
+  )
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.api?.ssh?.listTargets !== 'function') {
+      return
+    }
+    let cancelled = false
+    void window.api.ssh
+      .listTargets()
+      .then((targets) => {
+        if (cancelled) {
+          return
+        }
+        const configIds = new Set<string>()
+        for (const target of targets) {
+          if (isSshConfigSourcedTarget(target)) {
+            configIds.add(target.id)
+          }
+        }
+        setSshConfigTargetIds(configIds)
+      })
+      .catch(() => undefined)
+    return () => {
+      cancelled = true
+    }
+  }, [sshTargetKeyDigest])
 
   const distinctHostIds = useMemo<readonly ExecutionHostId[]>(() => {
     const ids = new Set<ExecutionHostId>()
@@ -160,6 +121,18 @@ export function useMinimalSidebarHostMeta(
         ids.add(toSshExecutionHostId(targetId))
       }
     }
+    repos.forEach((repo) => {
+      const hostId = getRepoExecutionHostId(repo)
+      if (hostId !== LOCAL_EXECUTION_HOST_ID) {
+        ids.add(hostId)
+      }
+    })
+    folderWorkspaces.forEach((folder) => {
+      const hostId = getFolderWorkspaceHostId(folder, projectGroups)
+      if (hostId !== LOCAL_EXECUTION_HOST_ID) {
+        ids.add(hostId)
+      }
+    })
     orderedBots.forEach((bot) => ids.add(bot.hostId))
     allWorktrees.forEach((wt) => {
       const hostId = resolveWorktreeHostId(wt, repoIndex)
@@ -168,7 +141,16 @@ export function useMinimalSidebarHostMeta(
       }
     })
     return [...ids]
-  }, [runtimeEnvironments, sshTargetLabels, orderedBots, allWorktrees, repoIndex])
+  }, [
+    runtimeEnvironments,
+    sshTargetLabels,
+    repos,
+    folderWorkspaces,
+    projectGroups,
+    orderedBots,
+    allWorktrees,
+    repoIndex
+  ])
 
   const resolvedBotHostLabels = useBotHostLabels(distinctHostIds)
 
@@ -202,56 +184,5 @@ export function useMinimalSidebarHostMeta(
     [distinctHostIds, runtimeStatuses, sshConnectionStates]
   )
 
-  return { hostLabels, offlineHostIds, sshTargetLabels }
-}
-
-function createPendingAgentPanesSelector(refs: readonly LineageChildRef[]) {
-  let previous: ReadonlyMap<string, MinimalSidebarAgentPaneRef> = EMPTY_AGENT_PANES
-  return (state: AppState): ReadonlyMap<string, MinimalSidebarAgentPaneRef> => {
-    let next: Map<string, MinimalSidebarAgentPaneRef> | null = null
-    for (const ref of refs) {
-      const key = composeWorktreeHostIdentity(ref.hostId, ref.id)
-      const picked = pickPendingAgentPane(
-        getSharedWorktreeAgentRowsSelector(ref.id, ref.hostId)(state)
-      )
-      const prev = previous.get(key)
-      const same =
-        prev === picked ||
-        (prev !== undefined &&
-          picked !== undefined &&
-          prev.tabId === picked.tabId &&
-          prev.paneKey === picked.paneKey)
-      if (!same) {
-        next ??= new Map(previous)
-        if (picked) {
-          next.set(key, picked)
-        } else {
-          next.delete(key)
-        }
-      }
-    }
-    if (next) {
-      previous = next
-    }
-    return previous
-  }
-}
-
-export function usePendingAgentPanesByWorktreeIdentity(
-  urgentRefs: readonly LineageChildRef[]
-): ReadonlyMap<string, MinimalSidebarAgentPaneRef> {
-  const active = urgentRefs.length > 0
-  const select = useMemo(
-    () => (active ? createPendingAgentPanesSelector(urgentRefs) : null),
-    [active, urgentRefs]
-  )
-  const getSnapshot = useCallback(
-    () => (select ? select(getAppStoreState()) : EMPTY_AGENT_PANES),
-    [select]
-  )
-  return useSyncExternalStore(
-    active ? subscribeAppStore : subscribeToNothing,
-    getSnapshot,
-    getEmptyAgentPanes
-  )
+  return { hostLabels, offlineHostIds, sshTargetLabels, sshConfigTargetIds }
 }

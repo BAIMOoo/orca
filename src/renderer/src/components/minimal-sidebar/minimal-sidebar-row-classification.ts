@@ -1,6 +1,8 @@
 import {
   isBotItemCleared,
-  isBotItemUnread
+  isBotItemUnread,
+  readBotItemMark,
+  type BotItemActivityMarks
 } from '@/components/activity/inbox/activity-inbox-bot-item-marks'
 import type { DashboardAgentRow } from '@/components/dashboard/rows/dashboard-agent-row'
 import { agentVerdictDisplayMark } from '../../../../shared/agent-status/lifecycle/agent-main-agent-verdict'
@@ -10,21 +12,16 @@ import type { BotItemActivityMark } from '../../../../shared/bots/bot-item-activ
 import { isBotItemUnseen } from '../../../../shared/bots/bot-item-groups'
 import { parseBotItemEventId, type BotItem } from '../../../../shared/bots/bot-items'
 import type { ExecutionHostId } from '../../../../shared/execution-host/execution-host'
-import { isActiveSidebarWorkspace } from '../../../../shared/sidebar-list/selection/active-workspace'
-import {
-  folderWorkspaceKey,
-  parseWorkspaceKey,
-  workspaceKeyOfRow
-} from '../../../../shared/workspace/identity/workspace-scope'
-import type { Worktree } from '../../../../shared/worktree/types'
+import { folderWorkspaceKey } from '../../../../shared/workspace/identity/workspace-scope'
 import type { MinimalSidebarActiveSelection } from './minimal-sidebar-rows'
 import type {
   MinimalSidebarAgentPaneRef,
+  MinimalSidebarAttributedItem,
   MinimalSidebarRow,
-  MinimalSidebarWorkspaceKind
+  MinimalSidebarStatus
 } from './minimal-sidebar-types'
 
-/** Canonical settlement key that stays identical across folded Bot Home and loaded live Home chat. */
+/** Canonical settlement key that stays identical across folded Bot Home, loaded Home chat, and open/closed sessions. */
 export function minimalSidebarRowSettlementKey(
   row: Pick<MinimalSidebarRow, 'id' | 'settlementKey' | 'kind' | 'botKey' | 'origin' | 'target'>
 ): string {
@@ -72,16 +69,10 @@ export function isMinimalBotItemUnread(
 
 function pendingAgentRowPriority(row: DashboardAgentRow): number {
   if (row.state === 'blocked' || row.state === 'waiting') {
-    return 4
-  }
-  const verdict = agentVerdictDisplayMark(row.entry)
-  if (verdict === 'failed') {
     return 3
   }
-  if (verdict === 'unconfirmed') {
-    return 2
-  }
-  return verdict === 'interrupted' ? 1 : 0
+  const verdict = agentVerdictDisplayMark(row.entry)
+  return verdict === 'failed' ? 2 : 0
 }
 
 export function pickPendingAgentPane(
@@ -105,32 +96,6 @@ export function pickPendingAgentPane(
   }
 }
 
-export function classifyWorkspaceRow(
-  worktree: Pick<Worktree, 'id' | 'isMainWorktree' | 'isPinned' | 'botOwner'>,
-  options: { readonly hasBotOwner: boolean; readonly hasParent: boolean }
-): { readonly isTemporaryWorktree: boolean; readonly workspaceKind: MinimalSidebarWorkspaceKind } {
-  const isFolder = parseWorkspaceKey(worktree.id)?.type === 'folder'
-  const botDerived =
-    options.hasBotOwner || Boolean(worktree.botOwner && !worktree.botOwner.released)
-  const isRegularFolder = isFolder && !botDerived && !options.hasParent
-  const isPrimaryCheckout =
-    !isFolder && worktree.isMainWorktree && !botDerived && !options.hasParent
-
-  if (isPrimaryCheckout) {
-    return { isTemporaryWorktree: false, workspaceKind: 'main' }
-  }
-  if (isRegularFolder) {
-    return { isTemporaryWorktree: false, workspaceKind: 'folder' }
-  }
-  if (worktree.isPinned) {
-    return {
-      isTemporaryWorktree: false,
-      workspaceKind: isFolder ? 'folder' : worktree.isMainWorktree ? 'main' : 'workspace'
-    }
-  }
-  return { isTemporaryWorktree: true, workspaceKind: 'temp' }
-}
-
 export function summarizeBotItem(item: BotItem): { summary: string; question?: string } {
   const questionGist = item.question?.gist?.trim() || item.question?.text?.trim()
   if (questionGist) {
@@ -141,6 +106,115 @@ export function summarizeBotItem(item: BotItem): { summary: string; question?: s
     return { summary: waitText }
   }
   return { summary: item.description?.trim() || item.chat.title || '' }
+}
+
+const HOME_BUCKET_KEY = '__home__'
+
+/**
+ * Attributes BotItems to their owning conversation (Home Chat or Topic Chat) by `item.chat.id`.
+ * Items with `chat.kind === 'home'`, `chat.gone === true`, or unknown/unloaded chats fall back to Home Chat.
+ * Never produces standalone sibling rows (Invariant 4).
+ */
+export function attributeBotItemsToChats(input: {
+  readonly bot: Bot
+  readonly items: readonly BotItem[]
+  readonly seenEventId?: string
+  readonly botSeenCursor?: number
+  readonly botItemActivityMarks: BotItemActivityMarks
+  readonly loadedChats?: readonly BotChatTreeChat[]
+  readonly isBotPaused: boolean
+  readonly isItemsLiveSubscribed: boolean
+  readonly now: number
+}): {
+  readonly homeItems: readonly MinimalSidebarAttributedItem[]
+  readonly byChatId: ReadonlyMap<string, readonly MinimalSidebarAttributedItem[]>
+  readonly hasLoadedNeedsYou: boolean
+} {
+  const homeItems: MinimalSidebarAttributedItem[] = []
+  const byChatId = new Map<string, MinimalSidebarAttributedItem[]>()
+  let hasLoadedNeedsYou = false
+
+  const chatIdByRef = new Map<string, string>()
+  for (const chat of input.loadedChats ?? []) {
+    if (chat.origin === 'home' && !chat.closed) {
+      chatIdByRef.set(chat.chatId, HOME_BUCKET_KEY)
+      if (chat.liveSessionId) {
+        chatIdByRef.set(chat.liveSessionId, HOME_BUCKET_KEY)
+      }
+    } else {
+      chatIdByRef.set(chat.chatId, chat.chatId)
+      if (chat.liveSessionId) {
+        chatIdByRef.set(chat.liveSessionId, chat.chatId)
+      }
+    }
+  }
+
+  for (const item of input.items) {
+    if (item.status === 'canceled') {
+      continue
+    }
+    if (item.snoozedUntil !== null && item.snoozedUntil > input.now) {
+      continue
+    }
+    const mark = readBotItemMark(input.botItemActivityMarks, input.bot, item)
+    const unread = input.isBotPaused
+      ? false
+      : isMinimalBotItemUnread(item, {
+          seenEventId: input.seenEventId,
+          botSeenCursor: input.botSeenCursor,
+          mark
+        })
+    let status: MinimalSidebarStatus = 'idle'
+    if (!input.isBotPaused) {
+      if (item.status === 'needs_you') {
+        status = 'needs_you'
+      } else if (item.status === 'working') {
+        status = 'working'
+      } else if (item.status === 'done' && unread) {
+        status = 'done_unread'
+      }
+    }
+    if (!input.isItemsLiveSubscribed && (status === 'needs_you' || status === 'working')) {
+      status = 'idle'
+    }
+    if (item.status === 'done' && status === 'idle') {
+      continue
+    }
+    if (status === 'needs_you') {
+      hasLoadedNeedsYou = true
+    }
+    const { summary, question } = summarizeBotItem(item)
+    const attributed: MinimalSidebarAttributedItem = {
+      uid: item.uid,
+      number: item.number,
+      title: item.title || `#${item.number}`,
+      itemStatus: item.status,
+      status,
+      summary,
+      ...(question ? { question } : {}),
+      unread: status === 'needs_you' || status === 'done_unread',
+      lastActivityAt: item.lastActivityAt || item.updatedAt || item.createdAt,
+      item
+    }
+
+    const mappedTarget =
+      item.chat.kind === 'home' || item.chat.gone === true || !item.chat.id
+        ? HOME_BUCKET_KEY
+        : (chatIdByRef.get(item.chat.id) ?? HOME_BUCKET_KEY)
+
+    if (mappedTarget === HOME_BUCKET_KEY) {
+      homeItems.push(attributed)
+    } else {
+      const list = byChatId.get(mappedTarget)
+      if (list) {
+        list.push(attributed)
+      } else {
+        byChatId.set(mappedTarget, [attributed])
+      }
+    }
+  }
+
+  return { homeItems, byChatId, hasLoadedNeedsYou }
 }
 
 export function isBotHomeSelected(bot: Bot, active: MinimalSidebarActiveSelection): boolean {
@@ -168,31 +242,23 @@ export function isChatSelected(
   return chat.origin === 'home' && !chat.closed && isBotHomeSelected(bot, active)
 }
 
-export function isWorktreeSelected(
-  worktree: Pick<Worktree, 'id' | 'runtimeOwnerEnvironmentId'>,
-  hostId: ExecutionHostId,
+export function isSessionSelected(
+  args: {
+    readonly worktreeId: string
+    readonly hostId: ExecutionHostId
+    readonly tabId: string
+    readonly sessionId: string | null
+  },
   active: MinimalSidebarActiveSelection
 ): boolean {
-  const activeWorkspace = {
-    worktreeId: active.activeWorktreeId,
-    hostId: active.activeWorkspaceExecutionHostId
+  if (
+    active.activeWorkspaceExecutionHostId !== null &&
+    active.activeWorkspaceExecutionHostId !== args.hostId
+  ) {
+    return false
   }
-  return (
-    isActiveSidebarWorkspace(
-      {
-        id: worktree.id,
-        hostId,
-        runtimeOwnerEnvironmentId: worktree.runtimeOwnerEnvironmentId
-      },
-      activeWorkspace
-    ) ||
-    isActiveSidebarWorkspace(
-      {
-        id: workspaceKeyOfRow(worktree.id),
-        hostId,
-        runtimeOwnerEnvironmentId: worktree.runtimeOwnerEnvironmentId
-      },
-      activeWorkspace
-    )
-  )
+  if (args.sessionId && active.activeSessionId === args.sessionId) {
+    return active.activeSessionWorkspaceId === args.worktreeId
+  }
+  return active.activeWorktreeId === args.worktreeId && active.selectedTabId === args.tabId
 }

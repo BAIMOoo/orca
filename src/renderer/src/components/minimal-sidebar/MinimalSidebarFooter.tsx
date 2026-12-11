@@ -1,17 +1,12 @@
 import React from 'react'
 import { useTranslate } from '@/i18n/use-translate'
-import { cn } from '@/lib/class-names'
 import type { MinimalStatusCounts } from './minimal-sidebar-types'
 
 export const MinimalSidebarFooter = React.memo(function MinimalSidebarFooter({
   counts,
-  showTempWorktrees,
-  onToggleTempWorktrees,
   onExitToClassic
 }: {
   counts: MinimalStatusCounts
-  showTempWorktrees: boolean
-  onToggleTempWorktrees: () => void
   onExitToClassic: () => void
 }): React.JSX.Element {
   const t = useTranslate()
@@ -21,41 +16,33 @@ export const MinimalSidebarFooter = React.memo(function MinimalSidebarFooter({
         className="orca-ms-footer-stats"
         aria-label={t('minimalSidebar.footerStatsLabel', 'Status summary')}
       >
+        <span
+          className="orca-ms-stat is-yellow"
+          title={t('minimalSidebar.statusNeedsYou', 'Needs you')}
+        >
+          <span aria-hidden="true" className="orca-ms-stat-dot" />
+          {counts.needsYou}
+        </span>
         {counts.failed > 0 ? (
-          <span className="orca-ms-stat is-red">
+          <span className="orca-ms-stat is-red" title={t('minimalSidebar.statusFailed', 'Error')}>
             <span aria-hidden="true" className="orca-ms-stat-dot" />
             {counts.failed}
           </span>
         ) : null}
-        <span className="orca-ms-stat is-yellow">
-          <span aria-hidden="true" className="orca-ms-stat-dot" />
-          {counts.needsYou}
-        </span>
-        <span className="orca-ms-stat is-green">
-          <span aria-hidden="true" className="orca-ms-stat-dot" />
-          {counts.doneUnread}
-        </span>
-        <span className="orca-ms-stat is-blue">
+        <span className="orca-ms-stat is-blue" title={t('minimalSidebar.statusWorking', 'Working')}>
           <span aria-hidden="true" className="orca-ms-stat-dot" />
           {counts.working}
+        </span>
+        <span
+          className="orca-ms-stat is-green"
+          title={t('minimalSidebar.statusDoneUnread', 'Ready to settle')}
+        >
+          <span aria-hidden="true" className="orca-ms-stat-dot" />
+          {counts.doneUnread}
         </span>
       </div>
 
       <div className="orca-ms-footer-actions">
-        <button
-          type="button"
-          aria-pressed={showTempWorktrees}
-          className={cn('orca-ms-footer-btn', showTempWorktrees && 'is-on')}
-          title={t(
-            'minimalSidebar.toggleTempWorktreesTooltip',
-            'Show or hide ended temporary workspaces'
-          )}
-          onClick={onToggleTempWorktrees}
-        >
-          {showTempWorktrees
-            ? t('minimalSidebar.hideTempWorktrees', 'Hide workspaces')
-            : t('minimalSidebar.showTempWorktrees', 'Workspaces')}
-        </button>
         <button
           type="button"
           className="orca-ms-footer-btn"

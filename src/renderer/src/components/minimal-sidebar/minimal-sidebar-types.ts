@@ -2,45 +2,63 @@ import type { Bot } from '../../../../shared/bot-types'
 import type { BotChatOrigin, BotChatTreeChat } from '../../../../shared/bots/bot-chat-tree'
 import type { BotItem, BotItemStatus } from '../../../../shared/bots/bot-items'
 import type { ExecutionHostId } from '../../../../shared/execution-host/execution-host'
+import type { FolderWorkspace } from '../../../../shared/folder-workspaces/folder-workspace-types'
+import type { Repo } from '../../../../shared/repository/repo-types'
+import type { Worktree } from '../../../../shared/worktree/types'
 
 export type MinimalSidebarView = 'status' | 'bots'
 
-export type MinimalSidebarStatus = 'failed' | 'needs_you' | 'done_unread' | 'working' | 'idle'
+/** Single five-state lifecycle ranked strictly: needs_you > failed > working > done_unread > idle. */
+export type MinimalSidebarStatus = 'needs_you' | 'failed' | 'working' | 'done_unread' | 'idle'
 
 export type MinimalSidebarRowSettledState = 'unread' | 'viewed' | 'settled'
 
-export type MinimalSidebarRowKind = 'item' | 'chat' | 'bot_home' | 'worktree'
-
-export type MinimalSidebarWorkspaceKind = 'main' | 'folder' | 'workspace' | 'temp'
+export type MinimalSidebarRowKind = 'session' | 'closed_session' | 'chat' | 'bot_home'
 
 export type MinimalSidebarDeviceScope = 'all' | ExecutionHostId
 
+export type MinimalSidebarDeviceKind = 'all' | 'local' | 'runtime' | 'ssh'
+
+export type MinimalSidebarDeviceHiddenReason = 'manual' | 'auto-ssh-config'
+
 export type MinimalStatusCounts = {
-  readonly failed: number
   readonly needsYou: number
-  readonly doneUnread: number
+  readonly failed: number
   readonly working: number
+  readonly doneUnread: number
   readonly urgent: number
 }
 
-export type MinimalTone = 'red' | 'yellow' | 'green' | 'blue'
+export type MinimalTone = 'yellow' | 'red' | 'blue' | 'green'
 
 export type MinimalDeviceDotTone = MinimalTone | 'online' | 'off'
 
-export type MinimalUrgentTone = 'red' | 'yellow' | 'green'
+export type MinimalUrgentTone = 'yellow' | 'red' | 'green'
 
 export type MinimalSidebarDeviceDescriptor = {
   readonly id: ExecutionHostId
+  readonly kind: Exclude<MinimalSidebarDeviceKind, 'all'>
   readonly label: string
+  readonly defaultLabel: string
   readonly fullName: string
+  readonly hasAlias: boolean
   readonly online: boolean
+  readonly sshTargetId?: string
+  readonly runtimeEnvironmentId?: string
+  readonly hiddenReason?: MinimalSidebarDeviceHiddenReason
 }
 
 export type MinimalSidebarDevice = {
   readonly id: MinimalSidebarDeviceScope
+  readonly kind: MinimalSidebarDeviceKind
   readonly label: string
+  readonly defaultLabel: string
   readonly fullName: string
+  readonly hasAlias: boolean
   readonly online: boolean
+  readonly sshTargetId?: string
+  readonly runtimeEnvironmentId?: string
+  readonly hiddenReason?: MinimalSidebarDeviceHiddenReason
   readonly counts: MinimalStatusCounts
   readonly urgentCount: number
   readonly dotTone: MinimalDeviceDotTone
@@ -52,29 +70,72 @@ export type MinimalSidebarAgentPaneRef = {
   readonly paneKey: string
 }
 
+export type MinimalSidebarAttributedItem = {
+  readonly uid: string
+  readonly number: number
+  readonly title: string
+  readonly itemStatus: BotItemStatus
+  readonly status: MinimalSidebarStatus
+  readonly summary: string
+  readonly question?: string
+  readonly unread: boolean
+  readonly lastActivityAt: number
+  readonly item: BotItem
+}
+
+export type MinimalSidebarClosedSession = {
+  readonly sessionId: string
+  readonly workspaceId: string
+  readonly hostId: ExecutionHostId
+  readonly projectKey: string
+  readonly projectName: string
+  readonly branchBadge?: string
+  readonly title: string
+  readonly agent?: string
+  readonly path: string
+  readonly closedAt: number
+}
+
 export type MinimalSidebarTarget =
-  | { readonly kind: 'item'; readonly bot: Bot; readonly uid: string; readonly item: BotItem }
-  | { readonly kind: 'chat'; readonly bot: Bot; readonly chat: BotChatTreeChat }
-  | { readonly kind: 'bot_home'; readonly bot: Bot }
   | {
-      readonly kind: 'worktree'
+      readonly kind: 'session'
       readonly worktreeId: string
       readonly hostId: ExecutionHostId
-      readonly agentPane?: MinimalSidebarAgentPaneRef
+      readonly tabId: string
+      readonly paneKey: string
+      readonly sessionId: string | null
+      readonly isStructuredChat: boolean
+      readonly agent?: string
+      readonly worktree?: Worktree
     }
+  | {
+      readonly kind: 'closed_session'
+      readonly sessionId: string
+      readonly workspaceId: string
+      readonly hostId: ExecutionHostId
+      readonly agent?: string
+    }
+  | { readonly kind: 'chat'; readonly bot: Bot; readonly chat: BotChatTreeChat }
+  | { readonly kind: 'bot_home'; readonly bot: Bot }
 
 export type MinimalSidebarRow = {
   readonly id: string
   readonly settlementKey?: string
   readonly kind: MinimalSidebarRowKind
-  readonly workspaceKind?: MinimalSidebarWorkspaceKind
-  readonly isTemporaryWorktree: boolean
   readonly origin?: BotChatOrigin
-  readonly itemNumber?: number
-  readonly itemStatus?: BotItemStatus
+  readonly isHomeChat?: boolean
+  readonly isTopicChat?: boolean
+  readonly isFusedBot?: boolean
+  readonly isPinned?: boolean
+  readonly projectKey?: string
+  readonly projectName?: string
+  readonly branchBadge?: string
+  readonly sessionId?: string | null
   readonly contextLabel?: string
   readonly botKey: string | null
+  readonly botId?: string | null
   readonly botName: string | null
+  readonly attributedItems?: readonly MinimalSidebarAttributedItem[]
   readonly hostId: ExecutionHostId
   readonly hostLabel: string
   readonly title: string
@@ -82,6 +143,7 @@ export type MinimalSidebarRow = {
   readonly question?: string
   readonly status: MinimalSidebarStatus
   readonly settledState?: MinimalSidebarRowSettledState
+  readonly settledAt?: number
   readonly unread: boolean
   readonly lastActivityAt: number
   readonly repoName: string
@@ -89,6 +151,23 @@ export type MinimalSidebarRow = {
   readonly path: string
   readonly selected: boolean
   readonly target: MinimalSidebarTarget
+}
+
+export type MinimalSidebarProject = {
+  readonly projectKey: string
+  readonly sourceKind: 'repo' | 'folder'
+  readonly repo?: Repo
+  readonly folder?: FolderWorkspace
+  readonly name: string
+  readonly path: string
+  readonly hostId: ExecutionHostId
+  readonly hostLabel: string
+  readonly primaryWorktreeId: string
+  readonly emptyChildWorktrees: readonly Worktree[]
+  readonly sessions: readonly MinimalSidebarRow[]
+  readonly highestStatus: MinimalSidebarStatus
+  readonly counts: MinimalStatusCounts
+  readonly lastActivityAt: number
 }
 
 export type MinimalSidebarBotSummary = {
@@ -110,6 +189,8 @@ export type MinimalSidebarBotSummary = {
 
 export type MinimalSidebarBotGroup = {
   readonly bot: MinimalSidebarBotSummary
+  readonly homeRow: MinimalSidebarRow | null
+  readonly topicRows: readonly MinimalSidebarRow[]
   readonly rows: readonly MinimalSidebarRow[]
   readonly counts: MinimalStatusCounts
   readonly dotStatus: MinimalSidebarStatus
@@ -118,25 +199,15 @@ export type MinimalSidebarBotGroup = {
   readonly lastActivityAt: number
 }
 
-export type MinimalSidebarStatusBuckets = {
-  readonly attention: readonly MinimalSidebarRow[]
-  readonly failedCount: number
-  readonly needsYouCount: number
-  readonly doneUnread: readonly MinimalSidebarRow[]
-  readonly working: readonly MinimalSidebarRow[]
-  readonly archive: readonly MinimalSidebarRow[]
-}
-
-export type MinimalSidebarSectionFoldKey = 'needs' | 'done' | 'working' | 'archive' | 'inactiveBots'
+export type MinimalSidebarSectionFoldKey = 'archive' | 'settledBotChats' | 'inactiveBots'
 
 export type MinimalSidebarFolds = {
-  readonly needs: boolean
-  readonly done: boolean
-  readonly working: boolean
   readonly archive: boolean
+  readonly settledBotChats: boolean
   readonly inactiveBots: boolean
   readonly openBotKeys: Readonly<Record<string, boolean>>
   readonly hasExplicitBotFolds: boolean
+  readonly collapsedProjectKeys: Readonly<Record<string, boolean>>
 }
 
 export type MinimalSidebarSettlementMaps = {
@@ -147,10 +218,13 @@ export type MinimalSidebarSettlementMaps = {
 export type MinimalSidebarPrefs = {
   readonly version?: number
   readonly view: MinimalSidebarView
-  readonly onlyAttention: boolean
-  readonly showTempWorktrees: boolean
+  readonly fuseProjectBots: boolean
   readonly activeDevice: MinimalSidebarDeviceScope
   readonly folds: MinimalSidebarFolds
   readonly unsettledRows: Readonly<Record<string, number>>
   readonly settledRows: Readonly<Record<string, number>>
+  readonly closedSessions: Readonly<Record<string, MinimalSidebarClosedSession>>
+  readonly deviceAliases: Readonly<Record<string, string>>
+  readonly hiddenHostIds: readonly ExecutionHostId[]
+  readonly unhiddenHostIds: readonly ExecutionHostId[]
 }

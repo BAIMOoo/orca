@@ -3,31 +3,45 @@ import { act, renderHook } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { botRefKey } from '@/lib/bot-hosts'
 import type { Bot } from '../../../../shared/bot-types'
+import type { BotChatTreeChat } from '../../../../shared/bots/bot-chat-tree'
 import type { ExecutionHostId } from '../../../../shared/execution-host/execution-host'
 
-const openBotHomeTab = vi.fn<(_bot: Bot) => Promise<boolean>>(() => Promise.resolve(true))
+const openBotHomeTabSpy = vi.fn<(_bot: Bot) => Promise<boolean>>(() => Promise.resolve(true))
+const activateWorktreeAgentPaneSpy = vi.fn()
+const openBotSessionSpy = vi.fn()
 const openModal = vi.fn()
 
 vi.mock('@/store/index', () => ({
   useAppStore: Object.assign(
     (selector: (state: { openModal: typeof openModal }) => unknown) => selector({ openModal }),
     {
-      getState: () => ({ openModal })
+      getState: () => ({
+        openModal,
+        acknowledgeAgents: vi.fn(),
+        setWorkspaceUnreadByUser: vi.fn(),
+        botItemActivityMarks: {}
+      })
     }
   )
 }))
-vi.mock('@/lib/bot-home-open', () => ({
-  openBotHomeTab: (bot: Bot) => openBotHomeTab(bot)
+vi.mock('@/lib/bot-catalog', () => ({
+  openBotHomeTab: (bot: Bot) => openBotHomeTabSpy(bot)
 }))
-vi.mock('@/components/sidebar/sidebar-worktree-actions', () => ({
-  activateWorktreeAgentPane: vi.fn(),
-  activateWorktreeFromSidebar: vi.fn()
+vi.mock('@/components/sidebar/workspace-card/activity/use-worktree-agent-activation', () => ({
+  activateWorktreeAgentPane: (...args: unknown[]) => activateWorktreeAgentPaneSpy(...args)
 }))
-vi.mock('@/components/bots/bot-item-panel', () => ({
-  openBotItemDetail: vi.fn()
+vi.mock('@/components/bots/bot-session-open', () => ({
+  openBotSession: (...args: unknown[]) => openBotSessionSpy(...args),
+  openWorkspaceChatRow: vi.fn()
 }))
-vi.mock('@/lib/bot-chat-open', () => ({
-  openBotChat: vi.fn()
+vi.mock('@/components/bots/BotRow', () => ({
+  openBotFromSidebar: (_bot: Bot, cb: () => void) => {
+    cb()
+    return true
+  }
+}))
+vi.mock('@/lib/agent-session/open/activate-ai-vault-structured-session', () => ({
+  activateAiVaultStructuredSession: vi.fn(() => Promise.resolve(true))
 }))
 
 import {
@@ -36,6 +50,7 @@ import {
   isMinimalBotGroupActive,
   resolveMinimalSidebarExpandedBotKeys
 } from './minimal-sidebar-bot-groups'
+import { applyRowSettlementState } from './minimal-sidebar-model'
 import {
   readMinimalSidebarPrefs,
   resetMinimalSidebarPrefsForTest,
@@ -88,12 +103,30 @@ function makeBotSummary(
   }
 }
 
+function makeChat(chatId: string, overrides: Partial<BotChatTreeChat> = {}): BotChatTreeChat {
+  return {
+    chatId,
+    title: chatId,
+    origin: 'side',
+    live: 'idle',
+    lastActiveAt: 10_000,
+    unread: false,
+    closed: false,
+    running: [],
+    runningTotal: 0,
+    finished: [],
+    finishedTotal: 0,
+    failedTotal: 0,
+    ...overrides
+  }
+}
+
 function makeRow(overrides: Partial<MinimalSidebarRow> & { id: string }): MinimalSidebarRow {
   const hostId = overrides.hostId ?? 'local'
   return {
-    kind: 'chat',
-    isTemporaryWorktree: false,
+    kind: 'session',
     botKey: null,
+    botId: null,
     botName: null,
     hostId,
     hostLabel: hostId === 'local' ? 'Local' : 'Mac Mini',
@@ -106,21 +139,31 @@ function makeRow(overrides: Partial<MinimalSidebarRow> & { id: string }): Minima
     branch: 'main',
     path: '/repo',
     selected: false,
-    target: { kind: 'worktree', worktreeId: overrides.id, hostId },
+    target: {
+      kind: 'session',
+      worktreeId: 'repo::main',
+      hostId,
+      tabId: `tab-${overrides.id}`,
+      paneKey: `chat:${overrides.id}`,
+      sessionId: overrides.id,
+      isStructuredChat: true
+    },
     ...overrides
   }
 }
 
-describe('minimal-sidebar-bot-groups & filter-fold actions', () => {
+describe('minimal-sidebar-bot-groups & explicit settlement protection (Invariant 2 + Invariant 4)', () => {
   beforeEach(() => {
     window.localStorage.clear()
     resetMinimalSidebarPrefsForTest()
-    openBotHomeTab.mockReset()
-    openBotHomeTab.mockResolvedValue(true)
+    openBotHomeTabSpy.mockReset()
+    openBotHomeTabSpy.mockResolvedValue(true)
+    activateWorktreeAgentPaneSpy.mockReset()
+    openBotSessionSpy.mockReset()
     openModal.mockReset()
   })
 
-  it('partitions active vs inactive bots by 24h threshold, status, selection, offline, and paused (Req 5 + Req 7)', () => {
+  it('partitions active/inactive bots, pins Home Chat first, and collects settled/closed topics into unified settledTopicChats drawer', () => {
     const now = 10 * INACTIVE_BOT_THRESHOLD_MS
     const recentBot = makeBot('recent', 'Recent Bot', 'local')
     const workingOldBot = makeBot('working-old', 'Douta2 CTO', 'local')
@@ -158,29 +201,84 @@ describe('minimal-sidebar-bot-groups & filter-fold actions', () => {
       })
     ]
 
+    const recentKey = summaries[0]!.botKey
+    const workingKey = summaries[1]!.botKey
+    const pausedKey = summaries[5]!.botKey
+
     const rows: MinimalSidebarRow[] = [
       makeRow({
-        id: `item:${summaries[1]!.botKey}:231`,
-        kind: 'item',
-        botKey: summaries[1]!.botKey,
-        status: 'working',
-        lastActivityAt: now - 2 * INACTIVE_BOT_THRESHOLD_MS
+        id: `chat:${recentKey}:topic-open`,
+        kind: 'chat',
+        origin: 'side',
+        isHomeChat: false,
+        isTopicChat: true,
+        botKey: recentKey,
+        botName: recentBot.name,
+        title: 'Open topic',
+        status: 'done_unread',
+        lastActivityAt: now - 2_000,
+        target: { kind: 'chat', bot: recentBot, chat: makeChat('topic-open') }
       }),
       makeRow({
-        id: `chat:${summaries[5]!.botKey}:c1`,
+        id: `chat:${recentKey}:home-live`,
+        settlementKey: `bot-home:${recentKey}`,
         kind: 'chat',
-        botKey: summaries[5]!.botKey,
+        origin: 'home',
+        isHomeChat: true,
+        isTopicChat: false,
+        botKey: recentKey,
+        botName: recentBot.name,
+        title: 'Home chat',
+        status: 'idle',
+        lastActivityAt: now - 5_000,
+        target: { kind: 'chat', bot: recentBot, chat: makeChat('home-live', { origin: 'home' }) }
+      }),
+      makeRow({
+        id: `chat:${recentKey}:topic-closed`,
+        kind: 'chat',
+        origin: 'side',
+        isHomeChat: false,
+        isTopicChat: true,
+        botKey: recentKey,
+        botName: recentBot.name,
+        title: 'Closed topic',
+        status: 'idle',
+        lastActivityAt: now - 4_000,
+        target: {
+          kind: 'chat',
+          bot: recentBot,
+          chat: makeChat('topic-closed', { closed: true, closedAt: now - 3_000 })
+        }
+      }),
+      makeRow({
+        id: `bot-home:${workingKey}`,
+        kind: 'bot_home',
+        isHomeChat: true,
+        botKey: workingKey,
+        botName: workingOldBot.name,
+        status: 'working',
+        lastActivityAt: now - 2 * INACTIVE_BOT_THRESHOLD_MS,
+        target: { kind: 'bot_home', bot: workingOldBot }
+      }),
+      makeRow({
+        id: `chat:${pausedKey}:c1`,
+        kind: 'chat',
+        botKey: pausedKey,
+        botName: pausedBot.name,
         status: 'needs_you',
-        lastActivityAt: now - 500
+        lastActivityAt: now - 500,
+        target: { kind: 'chat', bot: pausedBot, chat: makeChat('c1') }
       })
     ]
 
-    const view = buildBotViewGroups(summaries, rows, rows, {
+    const view = buildBotViewGroups(summaries, rows, {
       activeDevice: 'all',
-      onlyAttention: false,
       query: '',
-      showTempWorktrees: false,
-      now
+      now,
+      settlement: {
+        // Even if someone tried to stamp Home in settledRows, live Home Chat must NEVER settle.
+        settledRows: { [`bot-home:${recentKey}`]: now }
+      }
     })
 
     expect(view.activeGroups.map((g) => g.bot.bot.id)).toEqual([
@@ -190,17 +288,96 @@ describe('minimal-sidebar-bot-groups & filter-fold actions', () => {
     ])
     expect(view.inactiveGroups.map((g) => g.bot.bot.id)).toEqual(['stale', 'offline', 'paused'])
 
+    const recentGroup = view.activeGroups.find((g) => g.bot.bot.id === 'recent')!
+    expect(recentGroup.homeRow?.id).toBe(`chat:${recentKey}:home-live`)
+    expect(recentGroup.topicRows.map((r) => r.id)).toEqual([`chat:${recentKey}:topic-open`])
+    expect(recentGroup.rows.map((r) => r.id)).toEqual([
+      `chat:${recentKey}:home-live`,
+      `chat:${recentKey}:topic-open`
+    ])
+
+    // Closed topic moves into unified settledTopicChats drawer; Home Chat never does.
+    expect(view.settledTopicChats.map((r) => r.id)).toEqual([`chat:${recentKey}:topic-closed`])
+    expect(view.settledTopicChats[0]?.botName).toBe('Recent Bot')
+
     const pausedGroup = view.inactiveGroups.find((g) => g.bot.bot.id === 'paused')
     expect(pausedGroup?.dotStatus).toBe('idle')
     expect(pausedGroup?.counts.urgent).toBe(0)
     expect(isMinimalBotGroupActive(pausedGroup!, now)).toBe(false)
-
-    const workingGroup = view.activeGroups.find((g) => g.bot.bot.id === 'working-old')
-    expect(workingGroup?.dotStatus).toBe('working')
-    expect(workingGroup?.lastActivityAt).toBe(now - 2 * INACTIVE_BOT_THRESHOLD_MS)
   })
 
-  it('lets Chevron collapse during search/filter without clobbering prefs and marks Bot Home viewed only after openBotHomeTab resolves true (#6 + #7)', async () => {
+  it('synchronously writes unsettledRows BEFORE navigation clears unread so clicked ready_to_settle sessions never disappear (Invariant 2)', () => {
+    const doneSession = makeRow({
+      id: 'session:local\u0000sess-green',
+      settlementKey: 'session:local\u0000sess-green',
+      status: 'done_unread',
+      unread: true,
+      lastActivityAt: 1_000
+    })
+
+    // Simulate Orca synchronously clearing native isUnread inside activateWorktreeAgentPane!
+    let projectedDuringNav: MinimalSidebarRow | null = null
+    activateWorktreeAgentPaneSpy.mockImplementationOnce(() => {
+      const prefsDuringNav = readMinimalSidebarPrefs()
+      projectedDuringNav = applyRowSettlementState(
+        { ...doneSession, status: 'idle', unread: false },
+        {
+          unsettledRows: prefsDuringNav.unsettledRows,
+          settledRows: prefsDuringNav.settledRows
+        }
+      )
+    })
+
+    const onOpenTarget = vi.fn()
+    const { result } = renderHook(() =>
+      useMinimalSidebarActions({
+        onOpenTarget,
+        hidePeekImmediate: vi.fn(),
+        liveCache: createMinimalSidebarLiveBotCache(),
+        scopedBotRows: [],
+        inactiveBotKeys: new Set(),
+        inactiveBotsFoldOpen: false,
+        defaultOpenBotKey: null,
+        isFilterAutoExpandActive: false,
+        setFilterBotCollapsed: vi.fn(),
+        setQuery: vi.fn()
+      })
+    )
+
+    act(() => {
+      result.current.handleSelectRow(doneSession)
+    })
+
+    // Even at the exact instant native isUnread dropped to false, the row remained visible as ready_to_settle ('viewed').
+    expect(projectedDuringNav).toMatchObject({
+      id: doneSession.id,
+      status: 'done_unread',
+      settledState: 'viewed'
+    })
+    expect(readMinimalSidebarPrefs().unsettledRows[doneSession.id]).toBeGreaterThan(0)
+    expect(readMinimalSidebarPrefs().settledRows[doneSession.id]).toBeUndefined()
+    expect(onOpenTarget).toHaveBeenCalledTimes(1)
+
+    // Synchronous throw during navigation rolls back the settlement protection cleanly.
+    const throwingRow = makeRow({
+      id: 'session:local\u0000sess-throw',
+      settlementKey: 'session:local\u0000sess-throw',
+      status: 'done_unread',
+      unread: true,
+      lastActivityAt: 1_000
+    })
+    activateWorktreeAgentPaneSpy.mockImplementationOnce(() => {
+      throw new Error('Pane gone')
+    })
+    expect(() => {
+      act(() => {
+        result.current.handleSelectRow(throwingRow)
+      })
+    }).toThrow('Pane gone')
+    expect(readMinimalSidebarPrefs().unsettledRows[throwingRow.id]).toBeUndefined()
+  })
+
+  it('lets Chevron collapse during search without mutating prefs and rolls back viewed mark if openBotHomeTab resolves false', async () => {
     const bot = makeBot('cto', 'Orca CTO', 'local')
     const botKey = botRefKey(bot)
     const summary = makeBotSummary(bot)
@@ -209,27 +386,24 @@ describe('minimal-sidebar-bot-groups & filter-fold actions', () => {
       settlementKey: `bot-home:${botKey}`,
       kind: 'bot_home',
       origin: 'home',
+      isHomeChat: true,
       botKey,
       status: 'done_unread',
       unread: true,
       lastActivityAt: 1_000,
       target: { kind: 'bot_home', bot }
     })
-    const botView = buildBotViewGroups([summary], [row], [row], {
+    const botView = buildBotViewGroups([summary], [row], {
       activeDevice: 'all',
-      onlyAttention: false,
-      query: 'Row',
-      showTempWorktrees: false
+      query: 'Row'
     })
 
-    // Auto-expand shows matching bot, while filterCollapsedBotKeys lets Chevron collapse it.
     expect(
       resolveMinimalSidebarExpandedBotKeys({
         subscribedBotKeys: new Set(),
         groups: botView.groups,
         view: 'bots',
-        query: 'Row',
-        onlyAttention: false
+        query: 'Row'
       }).has(botKey)
     ).toBe(true)
     expect(
@@ -238,12 +412,10 @@ describe('minimal-sidebar-bot-groups & filter-fold actions', () => {
         groups: botView.groups,
         view: 'bots',
         query: 'Row',
-        onlyAttention: false,
         filterCollapsedBotKeys: new Set([botKey])
       }).has(botKey)
     ).toBe(false)
 
-    // Pre-search prefs keep bot closed.
     setMinimalSidebarBotOpen(botKey, false, null)
     const setFilterBotCollapsed = vi.fn()
     const onOpenTarget = vi.fn()
@@ -252,7 +424,7 @@ describe('minimal-sidebar-bot-groups & filter-fold actions', () => {
         onOpenTarget,
         hidePeekImmediate: vi.fn(),
         liveCache: createMinimalSidebarLiveBotCache(),
-        scopedAllRows: [row],
+        scopedBotRows: [row],
         inactiveBotKeys: new Set(),
         inactiveBotsFoldOpen: false,
         defaultOpenBotKey: null,
@@ -262,27 +434,23 @@ describe('minimal-sidebar-bot-groups & filter-fold actions', () => {
       })
     )
 
-    // Collapsing via Chevron while search auto-expand is active records filter collapse without mutating prefs.
     act(() => {
       result.current.handleToggleBot(botKey, true)
     })
     expect(setFilterBotCollapsed).toHaveBeenCalledWith(botKey, true)
     expect(readMinimalSidebarPrefs().folds.openBotKeys[botKey]).toBe(false)
 
-    // Clicking Bot name when openBotHomeTab cancels (returns false) does NOT mark viewed or call onOpenTarget (#6).
-    openBotHomeTab.mockResolvedValueOnce(false)
+    // Cancelled openBotHomeTab rolls back unsettledRows and does not invoke onOpenTarget.
+    openBotHomeTabSpy.mockResolvedValueOnce(false)
     await act(async () => {
       result.current.handleSelectBot(botView.groups[0]!, true)
       await Promise.resolve()
     })
-    expect(setFilterBotCollapsed).toHaveBeenCalledWith(botKey, false)
-    expect(readMinimalSidebarPrefs().folds.openBotKeys[botKey]).toBe(true)
     expect(readMinimalSidebarPrefs().unsettledRows[`bot-home:${botKey}`]).toBeUndefined()
-    expect(openBotHomeTab).toHaveBeenCalledWith(bot)
     expect(onOpenTarget).not.toHaveBeenCalled()
 
-    // Clicking Bot name when openBotHomeTab succeeds (returns true) marks viewed and calls onOpenTarget (#6).
-    openBotHomeTab.mockResolvedValueOnce(true)
+    // Succeeded openBotHomeTab retains unsettledRows and invokes onOpenTarget.
+    openBotHomeTabSpy.mockResolvedValueOnce(true)
     await act(async () => {
       result.current.handleSelectBot(botView.groups[0]!, true)
       await Promise.resolve()

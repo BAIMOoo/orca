@@ -257,13 +257,12 @@ describe('MinimalSidebarBotSubscriptions (Two-tier subscriptions + Req 5 & Req 7
       inactiveBotKeys: new Set([inactiveKey]),
       inactiveDrawerOpen: false,
       folds: {
-        needs: true,
-        done: true,
-        working: false,
         archive: false,
+        settledBotChats: false,
         inactiveBots: false,
         openBotKeys: { [activeKey]: true, [inactiveKey]: true },
-        hasExplicitBotFolds: true
+        hasExplicitBotFolds: true,
+        collapsedProjectKeys: {}
       },
       defaultOpenBotKey: activeKey
     })
@@ -275,13 +274,12 @@ describe('MinimalSidebarBotSubscriptions (Two-tier subscriptions + Req 5 & Req 7
       inactiveBotKeys: new Set([inactiveKey]),
       inactiveDrawerOpen: true,
       folds: {
-        needs: true,
-        done: true,
-        working: false,
         archive: false,
+        settledBotChats: false,
         inactiveBots: true,
         openBotKeys: { [activeKey]: true, [inactiveKey]: true },
-        hasExplicitBotFolds: true
+        hasExplicitBotFolds: true,
+        collapsedProjectKeys: {}
       },
       defaultOpenBotKey: activeKey
     })
@@ -353,13 +351,12 @@ describe('MinimalSidebarBotSubscriptions (Two-tier subscriptions + Req 5 & Req 7
   it('unmounts heavy chatTree subscription immediately when a bot is collapsed via Chevron during search/filter', () => {
     const bot = makeSummary('bot-filtered', 'local', 0, { sidebarIndex: 0 })
     const folds = {
-      needs: true,
-      done: true,
-      working: false,
       archive: false,
+      settledBotChats: false,
       inactiveBots: false,
       openBotKeys: { [bot.botKey]: true },
-      hasExplicitBotFolds: true
+      hasExplicitBotFolds: true,
+      collapsedProjectKeys: {}
     }
     const itemsSubscribedBotKeys = resolveMinimalSidebarItemSubscribedBotKeys([bot])
     const openChatKeys = resolveMinimalSidebarSubscribedBotKeys({
@@ -497,8 +494,25 @@ describe('MinimalSidebarBotSubscriptions (Two-tier subscriptions + Req 5 & Req 7
     })
     expect(setWorkspaceUnreadByUserSpy).not.toHaveBeenCalled()
 
-    // 4. refreshFailed=true also blocks setWorkspaceUnreadByUser even if landed=true.
+    // 4. refreshFailed=true isolates BOTH freshChatBotKeys AND liveChatBotKeys (A4: no stale yellow/blue).
     setWorkspaceUnreadByUserSpy.mockClear()
+    useBotOwnChatTreeSpy.mockReturnValue({
+      state: 'ready',
+      landed: true,
+      refreshFailed: false,
+      changeUnread: false,
+      chats: [homeChat, preFoldTopicChat]
+    })
+    rerender(
+      <MinimalSidebarBotSubscriptions
+        bots={[bot]}
+        itemsSubscribedBotKeys={new Set()}
+        chatSubscribedBotKeys={new Set([bot.botKey])}
+        cache={cache}
+      />
+    )
+    expect(cache.getSnapshot().liveChatBotKeys.has(bot.botKey)).toBe(true)
+
     useBotOwnChatTreeSpy.mockReturnValue({
       state: 'ready',
       landed: true,
@@ -515,6 +529,7 @@ describe('MinimalSidebarBotSubscriptions (Two-tier subscriptions + Req 5 & Req 7
       />
     )
     expect(cache.getSnapshot().freshChatBotKeys.has(bot.botKey)).toBe(false)
+    expect(cache.getSnapshot().liveChatBotKeys.has(bot.botKey)).toBe(false)
     clearMinimalSidebarTargetUnread(
       { kind: 'chat', bot: bot.bot, chat: homeChat },
       { status: 'done_unread', unread: true, liveCache: cache }

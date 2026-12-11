@@ -66,6 +66,7 @@ export function buildBotSummaries(input: {
   readonly activeSelection: MinimalSidebarActiveSelection
   readonly hostLabels: ReadonlyMap<ExecutionHostId, string>
   readonly localDeviceLabel: string
+  readonly deviceAliases?: Readonly<Record<string, string>>
   readonly offlineHostIds: ReadonlySet<ExecutionHostId>
   readonly homeByBotKey?: ReadonlyMap<string, FolderWorkspace>
   readonly activityAtByWorktreeIdentity?: ReadonlyMap<string, number>
@@ -100,7 +101,12 @@ export function buildBotSummaries(input: {
       bot,
       name: bot.name,
       hostId: bot.hostId,
-      hostLabel: resolveDeviceLabel(bot.hostId, input.hostLabels, input.localDeviceLabel),
+      hostLabel: resolveDeviceLabel(
+        bot.hostId,
+        input.hostLabels,
+        input.localDeviceLabel,
+        input.deviceAliases
+      ),
       offline: downFlag === '1' || input.offlineHostIds.has(bot.hostId),
       paused,
       lastActivityAt: homeActivityAt,
@@ -108,7 +114,10 @@ export function buildBotSummaries(input: {
       listedNeedsOwner: paused ? 0 : Number.parseInt(needsRaw, 10) || 0,
       fallbackStatus,
       homeStatus,
-      fallbackUnread: paused ? false : (fact?.unread ?? false),
+      // Only treat Home unread as a completion signal when a turn actually completed (no fake green on inactive — A2).
+      fallbackUnread: paused
+        ? false
+        : Boolean(fact?.unread && (fact.ownStatus === 'done' || fact.status === 'done')),
       active:
         input.activeSelection.activeWorktreeId === folderWorkspaceKey(bot.folderWorkspaceId) &&
         (input.activeSelection.activeWorkspaceExecutionHostId === null ||

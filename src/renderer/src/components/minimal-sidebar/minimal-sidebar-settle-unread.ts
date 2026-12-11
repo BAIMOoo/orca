@@ -1,20 +1,7 @@
 import { useAppStore } from '@/store/index'
-import type { AppState } from '@/store/types'
-import { isAgentSubjectUnread } from '@/attention/agent-attention-acknowledgement'
 import { isBotItemsReadCurrent } from '@/components/bots/items/use-bot-items'
 import { botRefKey, callBotRpc } from '@/lib/bot-hosts'
 import { markBotItemsSeen, readBotItemsSeen } from '@/lib/bot-items-seen'
-import { isExecutionHostForWorktree } from '@/lib/workspace/ownership/qualified-worktree-execution-owner'
-import { getAgentPaneExecutionHost } from '@/store/slices/agent-status/pane-authority/agent-pane-execution-host'
-import { workspaceAgentPaneKeys } from '@/store/slices/workspace-attention/workspace-agent-pane-index'
-import {
-  paneKeyTabId,
-  workspaceMarkerTabs
-} from '@/store/slices/workspace-attention/workspace-live-markers'
-import {
-  workspaceMarkerPaneKeysForHost,
-  workspaceMarkerTabIdsForHost
-} from '@/store/slices/workspace-attention/workspace-marker-host'
 import {
   botItemMarkKey,
   botItemOthersLast,
@@ -24,117 +11,53 @@ import {
 } from '@/components/activity/inbox/activity-inbox-bot-item-marks'
 import { chatPaneKey } from '../../../../shared/agent-session/view/structured-agent-session-projection'
 import type { Bot } from '../../../../shared/bot-types'
-import { botItemEventId, parseBotItemEventId } from '../../../../shared/bots/bot-items'
-import type { ExecutionHostId } from '../../../../shared/execution-host/execution-host'
+import {
+  botItemEventId,
+  parseBotItemEventId,
+  type BotItem
+} from '../../../../shared/bots/bot-items'
 import { folderWorkspaceKey } from '../../../../shared/workspace/identity/workspace-scope'
 import { isMinimalBotItemUnread } from './minimal-sidebar-row-classification'
+import { hasOtherUnacknowledgedWorkspacePanes } from './minimal-sidebar-workspace-unread-check'
 import type { MinimalSidebarLiveBotCache } from './MinimalSidebarBotSubscriptions'
-import type { MinimalSidebarStatus, MinimalSidebarTarget } from './minimal-sidebar-types'
-
-const EMPTY_RECORD: Record<string, never> = {}
+import type {
+  MinimalSidebarAttributedItem,
+  MinimalSidebarStatus,
+  MinimalSidebarTarget
+} from './minimal-sidebar-types'
 
 export type MinimalSidebarMarkReadOptions = {
   readonly status: MinimalSidebarStatus
   readonly unread?: boolean
+  readonly attributedItems?: readonly MinimalSidebarAttributedItem[]
   readonly liveCache?: MinimalSidebarLiveBotCache
 }
 
-function hasOtherUnacknowledgedHomePanes(
-  store: AppState,
-  workspaceId: string,
-  executionHostId: ExecutionHostId,
-  selfPaneKeys: ReadonlySet<string>
-): boolean {
-  if (
-    !store.tabsByWorktree ||
-    !store.unifiedTabsByWorktree ||
-    !store.terminalLayoutsByTabId ||
-    !store.ptyIdsByTabId
-  ) {
-    return false
-  }
-  const unreadTabs = store.unreadTerminalTabs ?? EMPTY_RECORD
-  if (Object.keys(unreadTabs).length > 0) {
-    const hostTabIds = workspaceMarkerTabIdsForHost(store, workspaceId, executionHostId)
-    for (const tab of workspaceMarkerTabs(store, workspaceId)) {
-      if (tab.sessionId !== null && selfPaneKeys.has(chatPaneKey(tab.sessionId))) {
-        continue
-      }
-      if (unreadTabs[tab.id] && hostTabIds.has(tab.id)) {
-        return true
-      }
-    }
-  }
-  const unreadCompletions = store.unreadAgentCompletionPanes ?? EMPTY_RECORD
-  const completionKeys = Object.keys(unreadCompletions)
-  if (completionKeys.length > 0) {
-    const hostCompletions = workspaceMarkerPaneKeysForHost(
-      store,
-      workspaceId,
-      executionHostId,
-      completionKeys
-    )
-    if ([...hostCompletions].some((paneKey) => !selfPaneKeys.has(paneKey))) {
-      return true
-    }
-  }
-  if (!store.agentStatusByPaneKey?.size) {
-    return false
-  }
-  const tabsById = new Map((store.tabsByWorktree[workspaceId] ?? []).map((tab) => [tab.id, tab]))
-  const stampedHosts = new Map(
-    (store.unifiedTabsByWorktree[workspaceId] ?? [])
-      .filter((tab) => tab.contentType === 'terminal')
-      .map((tab) => [tab.entityId, tab.executionHostId])
-  )
-  const turnRecords = {
-    liveTurns: store.agentStatusByPaneKey,
-    acknowledgedTurnStartedAt: store.acknowledgedAgentsByPaneKey ?? EMPTY_RECORD
-  }
-  for (const paneKey of workspaceAgentPaneKeys(store, workspaceId)) {
-    if (selfPaneKeys.has(paneKey)) {
-      continue
-    }
-    const entry = store.agentStatusByPaneKey.get(paneKey)
-    const tabId = paneKeyTabId(paneKey)
-    const paneHost = getAgentPaneExecutionHost(
-      store,
-      paneKey,
-      entry,
-      tabId ? tabsById.get(tabId)?.ptyId : undefined,
-      tabId ? stampedHosts.get(tabId) : undefined
-    )
-    if (!isExecutionHostForWorktree(store, workspaceId, executionHostId, paneHost)) {
-      continue
-    }
-    if (
-      Boolean(unreadCompletions[paneKey]) ||
-      Boolean(store.manuallyUnreadTurnsByPaneKey?.[paneKey]) ||
-      isAgentSubjectUnread(turnRecords, paneKey)
-    ) {
-      return true
-    }
-  }
-  return false
-}
-
-function markDoneItemRead(
-  target: Extract<MinimalSidebarTarget, { kind: 'item' }>,
+export function markDoneBotItemsRead(
+  bot: Bot,
+  items: readonly BotItem[],
   liveCache?: MinimalSidebarLiveBotCache
 ): void {
+  const doneItems = items.filter((item) => item.status === 'done')
+  if (doneItems.length === 0) {
+    return
+  }
   const store = useAppStore.getState()
-  const key = botItemMarkKey(target.bot, target.item)
-  const nextMark = readBotItemMarkPatch(store.botItemActivityMarks[key], target.item)
-  store.applyBotItemActivityMarks({ [key]: nextMark })
+  const patch: Record<string, ReturnType<typeof readBotItemMarkPatch>> = {}
+  for (const item of doneItems) {
+    const key = botItemMarkKey(bot, item)
+    patch[key] = readBotItemMarkPatch(store.botItemActivityMarks[key], item)
+  }
+  store.applyBotItemActivityMarks(patch)
 
-  const botKey = botRefKey(target.bot)
+  const botKey = botRefKey(bot)
   const snapshot = liveCache?.getSnapshot()
   if (!snapshot?.liveItemBotKeys.has(botKey)) {
     return
   }
   const source = snapshot.itemsByBotKey.get(botKey)?.source
   // Check live read freshness synchronously (avoiding 1-frame effect lag) and require all closed pages loaded.
-  if (!source || Boolean(source.nextClosedCursor) || !isBotItemsReadCurrent(target.bot, source)) {
+  if (!source || Boolean(source.nextClosedCursor) || !isBotItemsReadCurrent(bot, source)) {
     return
   }
   const trackedItems = source.items.filter(
@@ -144,13 +67,17 @@ function markDoneItemRead(
     return
   }
   const storeMarks = useAppStore.getState().botItemActivityMarks
-  const effectiveMarks: BotItemActivityMarks =
-    nextMark === null
-      ? Object.fromEntries(Object.entries(storeMarks).filter(([markKey]) => markKey !== key))
-      : { ...storeMarks, [key]: nextMark }
-  const botSeenCursor = readBotItemsSeen(target.bot)
+  const effectiveMarks: Record<string, BotItemActivityMarks[string]> = { ...storeMarks }
+  for (const [markKey, nextMark] of Object.entries(patch)) {
+    if (nextMark === null) {
+      delete effectiveMarks[markKey]
+    } else {
+      effectiveMarks[markKey] = nextMark
+    }
+  }
+  const botSeenCursor = readBotItemsSeen(bot)
   const allRead = trackedItems.every((item) => {
-    const mark = readBotItemMark(effectiveMarks, target.bot, item)
+    const mark = readBotItemMark(effectiveMarks, bot, item)
     return !isMinimalBotItemUnread(item, {
       seenEventId: source.seenEventId,
       botSeenCursor,
@@ -166,7 +93,7 @@ function markDoneItemRead(
   )
   const upTo = Math.max(...trackedItems.map(botItemOthersLast))
   if (upTo > hostSeenCursor) {
-    void markBotItemsSeen(target.bot, botItemEventId(upTo))
+    void markBotItemsSeen(bot, botItemEventId(upTo))
   }
 }
 
@@ -204,7 +131,7 @@ function clearHomeWorkspaceUnreadIfSafe(
   )
   const store = useAppStore.getState()
   const homeWorkspaceId = folderWorkspaceKey(bot.folderWorkspaceId)
-  if (!hasOtherUnacknowledgedHomePanes(store, homeWorkspaceId, bot.hostId, selfPaneKeys)) {
+  if (!hasOtherUnacknowledgedWorkspacePanes(store, homeWorkspaceId, bot.hostId, selfPaneKeys)) {
     store.setWorkspaceUnreadByUser(homeWorkspaceId, false, bot.hostId)
   }
 }
@@ -213,6 +140,13 @@ function settleBotChatUnread(
   target: Extract<MinimalSidebarTarget, { kind: 'chat' }>,
   options: MinimalSidebarMarkReadOptions
 ): void {
+  if (options.attributedItems && options.attributedItems.length > 0) {
+    markDoneBotItemsRead(
+      target.bot,
+      options.attributedItems.map((entry) => entry.item),
+      options.liveCache
+    )
+  }
   const shouldMark =
     options.status === 'done_unread' ||
     Boolean(target.chat.unseen) ||
@@ -241,6 +175,13 @@ function settleBotHomeUnread(
   target: Extract<MinimalSidebarTarget, { kind: 'bot_home' }>,
   options: MinimalSidebarMarkReadOptions
 ): void {
+  if (options.attributedItems && options.attributedItems.length > 0) {
+    markDoneBotItemsRead(
+      target.bot,
+      options.attributedItems.map((entry) => entry.item),
+      options.liveCache
+    )
+  }
   if (options.status !== 'done_unread' && !options.unread) {
     return
   }
@@ -275,25 +216,20 @@ export function clearMinimalSidebarTargetUnread(
     return
   }
   switch (target.kind) {
-    case 'item': {
-      if (target.item.status === 'done') {
-        markDoneItemRead(target, options.liveCache)
-      }
-      return
-    }
     case 'chat': {
       settleBotChatUnread(target, options)
-      return
+      break
     }
     case 'bot_home': {
       settleBotHomeUnread(target, options)
-      return
+      break
     }
-    case 'worktree': {
-      if (options.status !== 'done_unread' && !options.unread) {
-        return
-      }
-      useAppStore.getState().setWorkspaceUnreadByUser(target.worktreeId, false, target.hostId)
+    case 'session': {
+      // Acknowledge ONLY this session's pane — never invoke workspace-wide setWorkspaceUnreadByUser so sibling sessions keep their unread state (A2).
+      useAppStore.getState().acknowledgeAgents([target.paneKey], undefined, 'explicit')
+      break
     }
+    case 'closed_session':
+      break
   }
 }
