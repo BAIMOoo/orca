@@ -801,7 +801,7 @@ describe('minimal-sidebar-model', () => {
     ])
     expect(afterLoadBuckets.archive.map((r) => r.id)).toEqual([closedHomeRow.id])
 
-    // #4: Settled rows observing working/needs_you/newer done_unread stamp fresh activity/clock time instead of old settledAt.
+    // #4: Active resurface promotes to unsettledRows with fresh now; fresh done_unread evicts settledRows without marking viewed.
     const workingResurface = makeRow({
       id: 'wt-1',
       status: 'working',
@@ -822,19 +822,23 @@ describe('minimal-sidebar-model', () => {
       50_000
     )
     expect(resurfaced).toEqual([
-      { key: 'wt-1', timestamp: 50_000 },
-      { key: 'chat-2', timestamp: 50_000 }
+      { key: 'wt-1', timestamp: 50_000, promoteToUnsettled: true },
+      { key: 'chat-2', timestamp: 50_000, promoteToUnsettled: false }
     ])
+    // Active row promoted to unsettledRows stays in doneUnread as 'viewed' after going idle; fresh done_unread stays solid 'unread' until clicked.
     const bucketsAfterEvict = buildStatusViewBuckets(
       [{ ...workingResurface, status: 'idle', lastActivityAt: 1_600 }, freshDoneResurface],
       {
         query: '',
         showTempWorktrees: false,
-        unsettledRows: { 'wt-1': 50_000, 'chat-2': 50_000 },
+        unsettledRows: { 'wt-1': 50_000 },
         settledRows: {}
       }
     )
-    expect(bucketsAfterEvict.doneUnread.map((r) => r.id)).toEqual(['chat-2', 'wt-1'])
+    expect(bucketsAfterEvict.doneUnread.map((r) => [r.id, r.settledState])).toEqual([
+      ['chat-2', 'unread'],
+      ['wt-1', 'viewed']
+    ])
     expect(bucketsAfterEvict.archive).toEqual([])
   })
 })

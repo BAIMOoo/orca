@@ -20,6 +20,7 @@ export type MinimalSidebarLiveBotSnapshot = {
   readonly itemsByBotKey: ReadonlyMap<string, MinimalSidebarBotItemsEntry>
   readonly chatsByBotKey: ReadonlyMap<string, readonly BotChatTreeChat[]>
   readonly liveChatBotKeys: ReadonlySet<string>
+  readonly freshChatBotKeys: ReadonlySet<string>
   readonly liveItemBotKeys: ReadonlySet<string>
 }
 
@@ -28,7 +29,8 @@ export type MinimalSidebarLiveBotCache = {
   readonly getSnapshot: () => MinimalSidebarLiveBotSnapshot
   readonly setItems: (botKey: string, entry: MinimalSidebarBotItemsEntry) => void
   readonly markItemsFolded: (botKey: string) => void
-  readonly setChats: (botKey: string, chats: readonly BotChatTreeChat[]) => void
+  readonly setChats: (botKey: string, chats: readonly BotChatTreeChat[], fresh?: boolean) => void
+  readonly markChatsUnfresh: (botKey: string) => void
   readonly markChatsFolded: (botKey: string) => void
   readonly markChatSeenOptimistic: (botKey: string, chatId: string) => void
 }
@@ -72,12 +74,14 @@ export function createMinimalSidebarLiveBotCache(): MinimalSidebarLiveBotCache {
   const itemsByBotKey = new Map<string, MinimalSidebarBotItemsEntry>()
   const chatsByBotKey = new Map<string, readonly BotChatTreeChat[]>()
   const liveChatBotKeys = new Set<string>()
+  const freshChatBotKeys = new Set<string>()
   const liveItemBotKeys = new Set<string>()
   const listeners = new Set<() => void>()
   let snapshot: MinimalSidebarLiveBotSnapshot = {
     itemsByBotKey: new Map(),
     chatsByBotKey: new Map(),
     liveChatBotKeys: new Set(),
+    freshChatBotKeys: new Set(),
     liveItemBotKeys: new Set()
   }
 
@@ -86,6 +90,7 @@ export function createMinimalSidebarLiveBotCache(): MinimalSidebarLiveBotCache {
       itemsByBotKey: new Map(itemsByBotKey),
       chatsByBotKey: new Map(chatsByBotKey),
       liveChatBotKeys: new Set(liveChatBotKeys),
+      freshChatBotKeys: new Set(freshChatBotKeys),
       liveItemBotKeys: new Set(liveItemBotKeys)
     }
     listeners.forEach((listener) => listener())
@@ -120,19 +125,31 @@ export function createMinimalSidebarLiveBotCache(): MinimalSidebarLiveBotCache {
         emit()
       }
     },
-    setChats: (botKey, chats) => {
+    setChats: (botKey, chats, fresh = true) => {
       const alreadyLive = liveChatBotKeys.has(botKey)
-      if (alreadyLive && chatsByBotKey.get(botKey) === chats) {
+      const alreadyFresh = freshChatBotKeys.has(botKey)
+      if (alreadyLive && alreadyFresh === fresh && chatsByBotKey.get(botKey) === chats) {
         return
       }
       liveChatBotKeys.add(botKey)
+      if (fresh) {
+        freshChatBotKeys.add(botKey)
+      } else {
+        freshChatBotKeys.delete(botKey)
+      }
       chatsByBotKey.set(botKey, chats)
       emit()
     },
+    markChatsUnfresh: (botKey) => {
+      if (freshChatBotKeys.delete(botKey)) {
+        emit()
+      }
+    },
     markChatsFolded: (botKey) => {
       const wasLive = liveChatBotKeys.delete(botKey)
+      const wasFresh = freshChatBotKeys.delete(botKey)
       const cached = chatsByBotKey.get(botKey)
-      let changed = wasLive
+      let changed = wasLive || wasFresh
       if (cached) {
         const sanitized = sanitizeFoldedChats(cached)
         if (sanitized !== cached) {
@@ -208,10 +225,13 @@ function BotChatsSubscriber({
 }): null {
   const tree = useBotOwnChatTree(bot)
   useEffect(() => {
-    if (tree.state === 'ready') {
-      cache.setChats(botKey, tree.chats)
+    // Wait for a fresh landed read after re-expand before marking chatTree live/fresh (never trust kept pre-fold chats).
+    if (tree.state === 'ready' && tree.landed && !tree.refreshFailed) {
+      cache.setChats(botKey, tree.chats, !tree.changeUnread)
+    } else {
+      cache.markChatsUnfresh(botKey)
     }
-  }, [botKey, cache, tree.chats, tree.state])
+  }, [botKey, cache, tree.changeUnread, tree.chats, tree.landed, tree.refreshFailed, tree.state])
   useLayoutEffect(
     () => () => {
       cache.markChatsFolded(botKey)

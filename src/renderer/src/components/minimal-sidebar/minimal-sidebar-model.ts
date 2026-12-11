@@ -139,13 +139,20 @@ export function isMinimalRowHeldUnsettled(
   return settledAt === undefined || unsettledAt > settledAt
 }
 
+export type ResurfacedSettlementEntry = {
+  readonly key: string
+  readonly timestamp: number
+  /** Active work promotes into unsettledRows so completion cannot drop to Settled; fresh done_unread stays unread until opened. */
+  readonly promoteToUnsettled: boolean
+}
+
 /** Collects settled rows that observed fresh active work or newer completion so stale settledRows entries are evicted. */
 export function collectResurfacedSettlementKeys(
   rows: readonly MinimalSidebarRow[],
   settledRows: Readonly<Record<string, number>>,
   now?: number
-): readonly { readonly key: string; readonly timestamp: number }[] {
-  const resurfaced: { key: string; timestamp: number }[] = []
+): readonly ResurfacedSettlementEntry[] {
+  const resurfaced: ResurfacedSettlementEntry[] = []
   const seen = new Set<string>()
   for (const row of rows) {
     const key = minimalSidebarRowSettlementKey(row)
@@ -153,16 +160,14 @@ export function collectResurfacedSettlementKeys(
     if (settledAt === undefined || seen.has(key)) {
       continue
     }
-    const hasNewActivity =
-      row.status === 'failed' ||
-      row.status === 'needs_you' ||
-      row.status === 'working' ||
-      (row.status === 'done_unread' && row.lastActivityAt > settledAt)
-    if (hasNewActivity) {
+    const isActiveWork =
+      row.status === 'failed' || row.status === 'needs_you' || row.status === 'working'
+    const isNewDoneUnread = row.status === 'done_unread' && row.lastActivityAt > settledAt
+    if (isActiveWork || isNewDoneUnread) {
       seen.add(key)
       // Stamp with fresh activity/clock time rather than stale settledAt so 200-entry LRU keeps resurfaced rows.
       const timestamp = Math.max(1, row.lastActivityAt, now ?? 0)
-      resurfaced.push({ key, timestamp })
+      resurfaced.push({ key, timestamp, promoteToUnsettled: isActiveWork })
     }
   }
   return resurfaced

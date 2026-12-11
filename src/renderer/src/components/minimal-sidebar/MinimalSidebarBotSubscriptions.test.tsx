@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { cleanup, render } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import type * as BotHostsModule from '@/lib/bot-hosts'
 import { botRefKey } from '@/lib/bot-hosts'
 import type { BotItemsRead } from '@/components/bots/items/use-bot-items'
 import type { Bot } from '../../../../shared/bot-types'
@@ -22,11 +23,53 @@ const useBotItemsSpy = vi.fn<
   }
 >(() => ({ read: null, landed: true, pending: false, refreshFailed: false }))
 const useBotOwnChatTreeSpy = vi.fn<
-  (bot: Bot | null) => { state: string; chats: readonly BotChatTreeChat[] }
+  (bot: Bot | null) => {
+    state: string
+    landed: boolean
+    refreshFailed: boolean
+    changeUnread: boolean
+    chats: readonly BotChatTreeChat[]
+  }
 >(() => ({
   state: 'ready',
+  landed: true,
+  refreshFailed: false,
+  changeUnread: false,
   chats: []
 }))
+const setWorkspaceUnreadByUserSpy = vi.fn()
+const acknowledgeAgentsSpy = vi.fn()
+const callBotRpcSpy = vi.fn<(...args: unknown[]) => Promise<unknown>>(() => Promise.resolve({}))
+
+vi.mock('@/store/index', () => ({
+  useAppStore: {
+    getState: () => ({
+      botItemActivityMarks: {},
+      agentStatusByPaneKey: new Map(),
+      acknowledgedAgentsByPaneKey: {},
+      unreadAgentCompletionPanes: {},
+      unreadTerminalTabs: {},
+      unifiedTabsByWorktree: {},
+      tabsByWorktree: {},
+      terminalLayoutsByTabId: {},
+      ptyIdsByTabId: {},
+      manuallyUnreadTurnsByPaneKey: {},
+      setWorkspaceUnreadByUser: (...args: unknown[]) => {
+        setWorkspaceUnreadByUserSpy(...args)
+      },
+      acknowledgeAgents: (...args: unknown[]) => {
+        acknowledgeAgentsSpy(...args)
+      }
+    })
+  }
+}))
+vi.mock('@/lib/bot-hosts', async (importOriginal) => {
+  const actual = await importOriginal<typeof BotHostsModule>()
+  return {
+    ...actual,
+    callBotRpc: (...args: unknown[]) => callBotRpcSpy(...args)
+  }
+})
 
 vi.mock('@/components/bots/items/use-bot-items', () => ({
   KEPT_ITEM_LISTS: 20,
@@ -46,6 +89,7 @@ import {
   MINIMAL_SIDEBAR_ITEMS_KINDS,
   MinimalSidebarBotSubscriptions
 } from './MinimalSidebarBotSubscriptions'
+import { clearMinimalSidebarTargetUnread } from './minimal-sidebar-settle-unread'
 
 function makeSummary(
   id: string,
@@ -85,7 +129,17 @@ describe('MinimalSidebarBotSubscriptions (Two-tier subscriptions + Req 5 & Req 7
       refreshFailed: false
     })
     useBotOwnChatTreeSpy.mockReset()
-    useBotOwnChatTreeSpy.mockReturnValue({ state: 'ready', chats: [] })
+    useBotOwnChatTreeSpy.mockReturnValue({
+      state: 'ready',
+      landed: true,
+      refreshFailed: false,
+      changeUnread: false,
+      chats: []
+    })
+    setWorkspaceUnreadByUserSpy.mockReset()
+    acknowledgeAgentsSpy.mockReset()
+    callBotRpcSpy.mockReset()
+    callBotRpcSpy.mockResolvedValue({})
   })
 
   it('mounts lightweight ["items"] subscription for collapsed online bots while keeping chatTree strictly lazy (Req 7)', () => {
@@ -251,7 +305,13 @@ describe('MinimalSidebarBotSubscriptions (Two-tier subscriptions + Req 5 & Req 7
       finishedTotal: 0,
       failedTotal: 0
     }
-    useBotOwnChatTreeSpy.mockReturnValue({ state: 'ready', chats: [activeChat] })
+    useBotOwnChatTreeSpy.mockReturnValue({
+      state: 'ready',
+      landed: true,
+      refreshFailed: false,
+      changeUnread: false,
+      chats: [activeChat]
+    })
 
     const cache = createMinimalSidebarLiveBotCache()
     const listener = vi.fn()
@@ -345,5 +405,149 @@ describe('MinimalSidebarBotSubscriptions (Two-tier subscriptions + Req 5 & Req 7
     )
     expect(useBotOwnChatTreeSpy).not.toHaveBeenCalled()
     expect(cache.getSnapshot().liveChatBotKeys.has(bot.botKey)).toBe(false)
+  })
+
+  it('keeps re-expanded chatTree unfresh while landed=false or refreshFailed so settling Home never calls setWorkspaceUnreadByUser (#2)', () => {
+    const bot = makeSummary('bot-reopen', 'runtime:mac-mini', 0, { sidebarIndex: 0 })
+    const homeChat: BotChatTreeChat = {
+      chatId: 'sess-home',
+      title: 'Home chat',
+      origin: 'home',
+      live: 'idle',
+      lastActiveAt: 1_000,
+      unread: true,
+      unseen: true,
+      turnDone: { paneKey: 'chat:sess-home', at: 1_000 },
+      closed: false,
+      running: [],
+      runningTotal: 0,
+      finished: [],
+      finishedTotal: 0,
+      failedTotal: 0
+    }
+    const preFoldTopicChat: BotChatTreeChat = {
+      ...homeChat,
+      chatId: 'sess-topic',
+      title: 'Topic chat',
+      origin: 'side',
+      unread: false,
+      unseen: false,
+      turnDone: { paneKey: 'chat:sess-topic', at: 900 }
+    }
+    const cache = createMinimalSidebarLiveBotCache()
+
+    // 1. Initial expanded state lands with clean sibling topic.
+    useBotOwnChatTreeSpy.mockReturnValue({
+      state: 'ready',
+      landed: true,
+      refreshFailed: false,
+      changeUnread: false,
+      chats: [homeChat, preFoldTopicChat]
+    })
+    const { rerender } = render(
+      <MinimalSidebarBotSubscriptions
+        bots={[bot]}
+        itemsSubscribedBotKeys={new Set()}
+        chatSubscribedBotKeys={new Set([bot.botKey])}
+        cache={cache}
+      />
+    )
+    expect(cache.getSnapshot().liveChatBotKeys.has(bot.botKey)).toBe(true)
+    expect(cache.getSnapshot().freshChatBotKeys.has(bot.botKey)).toBe(true)
+
+    // 2. Collapse bot (sibling topic finishes on host while folded).
+    rerender(
+      <MinimalSidebarBotSubscriptions
+        bots={[bot]}
+        itemsSubscribedBotKeys={new Set()}
+        chatSubscribedBotKeys={new Set()}
+        cache={cache}
+      />
+    )
+    expect(cache.getSnapshot().liveChatBotKeys.has(bot.botKey)).toBe(false)
+    expect(cache.getSnapshot().freshChatBotKeys.has(bot.botKey)).toBe(false)
+
+    // 3. Re-expand during initial read window: state='ready' with kept pre-fold chats, but landed=false.
+    useBotOwnChatTreeSpy.mockReturnValue({
+      state: 'ready',
+      landed: false,
+      refreshFailed: false,
+      changeUnread: false,
+      chats: [homeChat, preFoldTopicChat]
+    })
+    rerender(
+      <MinimalSidebarBotSubscriptions
+        bots={[bot]}
+        itemsSubscribedBotKeys={new Set()}
+        chatSubscribedBotKeys={new Set([bot.botKey])}
+        cache={cache}
+      />
+    )
+    expect(cache.getSnapshot().liveChatBotKeys.has(bot.botKey)).toBe(false)
+    expect(cache.getSnapshot().freshChatBotKeys.has(bot.botKey)).toBe(false)
+
+    // Settling Home during landed=false acks ONLY Home pane + Home bots.chats.seen and NEVER calls setWorkspaceUnreadByUser.
+    clearMinimalSidebarTargetUnread(
+      { kind: 'chat', bot: bot.bot, chat: homeChat },
+      { status: 'done_unread', unread: true, liveCache: cache }
+    )
+    expect(acknowledgeAgentsSpy).toHaveBeenCalledWith(['chat:sess-home'], undefined, 'explicit')
+    expect(callBotRpcSpy).toHaveBeenCalledWith(bot.bot, 'bots.chats.seen', {
+      sessionIds: ['sess-home']
+    })
+    expect(setWorkspaceUnreadByUserSpy).not.toHaveBeenCalled()
+
+    // 4. refreshFailed=true also blocks setWorkspaceUnreadByUser even if landed=true.
+    setWorkspaceUnreadByUserSpy.mockClear()
+    useBotOwnChatTreeSpy.mockReturnValue({
+      state: 'ready',
+      landed: true,
+      refreshFailed: true,
+      changeUnread: false,
+      chats: [homeChat, preFoldTopicChat]
+    })
+    rerender(
+      <MinimalSidebarBotSubscriptions
+        bots={[bot]}
+        itemsSubscribedBotKeys={new Set()}
+        chatSubscribedBotKeys={new Set([bot.botKey])}
+        cache={cache}
+      />
+    )
+    expect(cache.getSnapshot().freshChatBotKeys.has(bot.botKey)).toBe(false)
+    clearMinimalSidebarTargetUnread(
+      { kind: 'chat', bot: bot.bot, chat: homeChat },
+      { status: 'done_unread', unread: true, liveCache: cache }
+    )
+    expect(setWorkspaceUnreadByUserSpy).not.toHaveBeenCalled()
+
+    // 5. Once the fresh read lands cleanly (landed=true, !refreshFailed, !changeUnread) with no unread siblings, workspace unread clears.
+    setWorkspaceUnreadByUserSpy.mockClear()
+    useBotOwnChatTreeSpy.mockReturnValue({
+      state: 'ready',
+      landed: true,
+      refreshFailed: false,
+      changeUnread: false,
+      chats: [homeChat, preFoldTopicChat]
+    })
+    rerender(
+      <MinimalSidebarBotSubscriptions
+        bots={[bot]}
+        itemsSubscribedBotKeys={new Set()}
+        chatSubscribedBotKeys={new Set([bot.botKey])}
+        cache={cache}
+      />
+    )
+    expect(cache.getSnapshot().liveChatBotKeys.has(bot.botKey)).toBe(true)
+    expect(cache.getSnapshot().freshChatBotKeys.has(bot.botKey)).toBe(true)
+    clearMinimalSidebarTargetUnread(
+      { kind: 'chat', bot: bot.bot, chat: homeChat },
+      { status: 'done_unread', unread: true, liveCache: cache }
+    )
+    expect(setWorkspaceUnreadByUserSpy).toHaveBeenCalledWith(
+      'folder:fw-bot-reopen',
+      false,
+      'runtime:mac-mini'
+    )
   })
 })

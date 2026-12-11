@@ -234,7 +234,11 @@ export function settleMinimalSidebarRow(rowId: string, settledAt: number): void 
 }
 
 export function resurfaceMinimalSidebarRows(
-  entries: readonly { readonly key: string; readonly timestamp: number }[],
+  entries: readonly {
+    readonly key: string
+    readonly timestamp: number
+    readonly promoteToUnsettled?: boolean
+  }[],
   now = Date.now()
 ): void {
   if (entries.length === 0) {
@@ -245,15 +249,21 @@ export function resurfaceMinimalSidebarRows(
     const nextSettled = Object.fromEntries(
       Object.entries(current.settledRows).filter(([key]) => !evictKeys.has(key))
     )
-    const nextUnsettled = { ...current.unsettledRows }
+    let nextUnsettled: Record<string, number> | null = null
     for (const entry of entries) {
+      if (entry.promoteToUnsettled === false) {
+        continue
+      }
+      nextUnsettled ??= { ...current.unsettledRows }
       const prev = nextUnsettled[entry.key]
       const stamped = Math.max(1, entry.timestamp, now)
       nextUnsettled[entry.key] = prev !== undefined ? Math.max(prev, stamped) : stamped
     }
     return {
       ...current,
-      unsettledRows: capSettlementMap(Object.entries(nextUnsettled)),
+      unsettledRows: nextUnsettled
+        ? capSettlementMap(Object.entries(nextUnsettled))
+        : current.unsettledRows,
       settledRows: nextSettled
     }
   })

@@ -188,16 +188,26 @@ describe('minimal-sidebar-prefs', () => {
       (MAX_MINIMAL_SIDEBAR_SETTLEMENT_ROWS + 5) * 10
     )
 
-    // #4: resurfaceMinimalSidebarRows stamps fresh now so a resurfaced old row survives 200-entry unsettledRows LRU.
+    // #4: resurfaceMinimalSidebarRows stamps fresh now for active rows (surviving 200-entry LRU) and only evicts settledRows for unread completions.
     for (let index = 1; index <= MAX_MINIMAL_SIDEBAR_SETTLEMENT_ROWS; index += 1) {
       markMinimalSidebarRowUnsettled(`newer-${index}`, 10_000 + index)
     }
     settleMinimalSidebarRow('resurface-target', 5_000)
+    settleMinimalSidebarRow('resurface-done-unread', 5_000)
     expect(readMinimalSidebarPrefs().settledRows['resurface-target']).toBe(5_000)
-    resurfaceMinimalSidebarRows([{ key: 'resurface-target', timestamp: 6_000 }], 50_000)
+    expect(readMinimalSidebarPrefs().settledRows['resurface-done-unread']).toBe(5_000)
+    resurfaceMinimalSidebarRows(
+      [
+        { key: 'resurface-target', timestamp: 6_000, promoteToUnsettled: true },
+        { key: 'resurface-done-unread', timestamp: 6_000, promoteToUnsettled: false }
+      ],
+      50_000
+    )
     const afterResurface = readMinimalSidebarPrefs()
     expect(afterResurface.settledRows['resurface-target']).toBeUndefined()
+    expect(afterResurface.settledRows['resurface-done-unread']).toBeUndefined()
     expect(afterResurface.unsettledRows['resurface-target']).toBe(50_000)
+    expect(afterResurface.unsettledRows['resurface-done-unread']).toBeUndefined()
     expect(Object.keys(afterResurface.unsettledRows)).toHaveLength(
       MAX_MINIMAL_SIDEBAR_SETTLEMENT_ROWS
     )

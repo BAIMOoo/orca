@@ -178,7 +178,10 @@ function clearHomeWorkspaceUnreadIfSafe(
 ): void {
   const botKey = botRefKey(bot)
   const snapshot = liveCache?.getSnapshot()
-  const isChatTreeLiveSubscribed = !bot.paused && Boolean(snapshot?.liveChatBotKeys.has(botKey))
+  const isChatTreeLiveSubscribed =
+    !bot.paused &&
+    Boolean(snapshot?.liveChatBotKeys.has(botKey)) &&
+    Boolean(snapshot?.freshChatBotKeys.has(botKey))
   const cachedChats = snapshot?.chatsByBotKey.get(botKey)
   if (!isChatTreeLiveSubscribed || !cachedChats) {
     return
