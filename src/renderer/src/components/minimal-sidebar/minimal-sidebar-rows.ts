@@ -166,6 +166,7 @@ export function assembleMinimalSidebarRows(input: {
     const loadedChats = input.chatsByBotKey.get(botKey)
     const buildBotHomeRow = (): MinimalSidebarRow => ({
       id: `bot-home:${botKey}`,
+      settlementKey: `bot-home:${botKey}`,
       kind: 'bot_home',
       isTemporaryWorktree: false,
       origin: 'home',
@@ -210,6 +211,9 @@ export function assembleMinimalSidebarRows(input: {
             : false
         rows.push({
           id: `chat:${botKey}:${chat.chatId}`,
+          ...(chat.origin === 'home' && !chat.closed
+            ? { settlementKey: `bot-home:${botKey}` }
+            : {}),
           kind: 'chat',
           isTemporaryWorktree: false,
           origin: chat.origin,

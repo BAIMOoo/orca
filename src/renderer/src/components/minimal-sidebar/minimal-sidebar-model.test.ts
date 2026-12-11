@@ -10,14 +10,14 @@ import type { Worktree } from '../../../../shared/worktree/types'
 import {
   buildBotViewGroups,
   buildStatusViewBuckets,
+  collectResurfacedSettlementKeys,
   filterMinimalSidebarRows,
   formatCompactRelativeTime,
-  INACTIVE_BOT_THRESHOLD_MS,
-  isMinimalBotGroupActive,
   isMinimalBotItemUnread,
   mapBotChatToMinimalStatus,
   mapBotItemToMinimalStatus,
   mapWorktreeStatusToMinimal,
+  minimalSidebarRowSettlementKey,
   resolveDefaultOpenBotKey,
   splitHighlightSegments,
   summarizeStatusCounts
@@ -732,85 +732,109 @@ describe('minimal-sidebar-model', () => {
     expect(resurfaced.archive).toEqual([])
   })
 
-  it('partitions active vs inactive bots by 24h threshold, status, selection, offline, and paused (Req 5 + Req 7)', () => {
-    const now = 10 * INACTIVE_BOT_THRESHOLD_MS
-    const recentBot = makeBot('recent', 'Recent Bot', 'local')
-    const workingOldBot = makeBot('working-old', 'Douta2 CTO', 'local')
-    const selectedOldBot = makeBot('selected-old', 'Selected Old', 'local')
-    const staleBot = makeBot('stale', 'Stale Bot', 'local')
-    const offlineBot = makeBot('offline', 'Offline Bot', 'runtime:box')
-    const pausedBot = makeBot('paused', 'Paused Bot', 'local')
-
-    const summaries: MinimalSidebarBotSummary[] = [
-      makeBotSummary(recentBot, { sidebarIndex: 0, lastActivityAt: now - 3_600_000 }),
-      makeBotSummary(workingOldBot, {
-        sidebarIndex: 1,
-        lastActivityAt: now - 3 * INACTIVE_BOT_THRESHOLD_MS
-      }),
-      makeBotSummary(selectedOldBot, {
-        sidebarIndex: 2,
-        active: true,
-        lastActivityAt: now - 5 * INACTIVE_BOT_THRESHOLD_MS
-      }),
-      makeBotSummary(staleBot, {
-        sidebarIndex: 3,
-        lastActivityAt: now - INACTIVE_BOT_THRESHOLD_MS - 1
-      }),
-      makeBotSummary(offlineBot, {
-        sidebarIndex: 4,
-        offline: true,
-        lastActivityAt: now - 1_000
-      }),
-      makeBotSummary(pausedBot, {
-        sidebarIndex: 5,
-        paused: true,
-        active: true,
-        fallbackStatus: 'working',
-        lastActivityAt: now - 1_000
-      })
-    ]
-
-    const rows: MinimalSidebarRow[] = [
-      makeRow({
-        id: `item:${summaries[1]!.botKey}:231`,
-        kind: 'item',
-        botKey: summaries[1]!.botKey,
-        status: 'working',
-        lastActivityAt: now - 2 * INACTIVE_BOT_THRESHOLD_MS
-      }),
-      makeRow({
-        id: `chat:${summaries[5]!.botKey}:c1`,
+  it('keeps canonical Home settlementKey stable across fold/unfold (#3) and evicts stale settledRows on resurgence (#4)', () => {
+    const bot = makeBot('cto', 'Orca CTO', 'local')
+    const botKey = botRefKey(bot)
+    const foldedHomeRow = makeRow({
+      id: `bot-home:${botKey}`,
+      settlementKey: `bot-home:${botKey}`,
+      kind: 'bot_home',
+      origin: 'home',
+      botKey,
+      status: 'done_unread',
+      unread: true,
+      lastActivityAt: 1_000,
+      target: { kind: 'bot_home', bot }
+    })
+    const openHomeChat: BotChatTreeChat = {
+      chatId: 'sess-home-live',
+      title: 'Home',
+      origin: 'home',
+      live: 'idle',
+      lastActiveAt: 1_000,
+      unread: false,
+      closed: false,
+      running: [],
+      runningTotal: 0,
+      finished: [],
+      finishedTotal: 0,
+      failedTotal: 0
+    }
+    const loadedHomeRow = makeRow({
+      id: `chat:${botKey}:sess-home-live`,
+      kind: 'chat',
+      origin: 'home',
+      botKey,
+      status: 'idle',
+      unread: false,
+      lastActivityAt: 1_000,
+      target: { kind: 'chat', bot, chat: openHomeChat }
+    })
+    const closedHomeRow = makeRow({
+      id: `chat:${botKey}:sess-home-old`,
+      kind: 'chat',
+      origin: 'home',
+      botKey,
+      status: 'idle',
+      unread: false,
+      lastActivityAt: 500,
+      target: {
         kind: 'chat',
-        botKey: summaries[5]!.botKey,
-        status: 'needs_you',
-        lastActivityAt: now - 500
-      })
-    ]
-
-    const view = buildBotViewGroups(summaries, rows, rows, {
-      activeDevice: 'all',
-      onlyAttention: false,
-      query: '',
-      showTempWorktrees: false,
-      now
+        bot,
+        chat: { ...openHomeChat, chatId: 'sess-home-old', closed: true }
+      }
     })
 
-    expect(view.activeGroups.map((g) => g.bot.bot.id)).toEqual([
-      'working-old',
-      'recent',
-      'selected-old'
+    // #3: Folded Home row and loaded open Home chat resolve to the same canonical key; closed Home chat stays separate.
+    expect(minimalSidebarRowSettlementKey(foldedHomeRow)).toBe(`bot-home:${botKey}`)
+    expect(minimalSidebarRowSettlementKey(loadedHomeRow)).toBe(`bot-home:${botKey}`)
+    expect(minimalSidebarRowSettlementKey(closedHomeRow)).toBe(`chat:${botKey}:sess-home-old`)
+
+    const afterLoadBuckets = buildStatusViewBuckets([loadedHomeRow, closedHomeRow], {
+      query: '',
+      showTempWorktrees: false,
+      unsettledRows: { [`bot-home:${botKey}`]: 1_200 },
+      settledRows: {}
+    })
+    expect(afterLoadBuckets.doneUnread.map((r) => [r.id, r.settledState])).toEqual([
+      [loadedHomeRow.id, 'viewed']
     ])
-    expect(view.inactiveGroups.map((g) => g.bot.bot.id)).toEqual(['stale', 'offline', 'paused'])
+    expect(afterLoadBuckets.archive.map((r) => r.id)).toEqual([closedHomeRow.id])
 
-    // Paused bot suppresses active alert colors and stays idle in inactiveGroups.
-    const pausedGroup = view.inactiveGroups.find((g) => g.bot.bot.id === 'paused')
-    expect(pausedGroup?.dotStatus).toBe('idle')
-    expect(pausedGroup?.counts.urgent).toBe(0)
-    expect(isMinimalBotGroupActive(pausedGroup!, now)).toBe(false)
-
-    // Group lastActivityAt reflects max of Home activity and child row activity.
-    const workingGroup = view.activeGroups.find((g) => g.bot.bot.id === 'working-old')
-    expect(workingGroup?.dotStatus).toBe('working')
-    expect(workingGroup?.lastActivityAt).toBe(now - 2 * INACTIVE_BOT_THRESHOLD_MS)
+    // #4: Settled rows observing working/needs_you/newer done_unread are collected for real settledRows eviction.
+    const workingResurface = makeRow({
+      id: 'wt-1',
+      status: 'working',
+      lastActivityAt: 1_500
+    })
+    const freshDoneResurface = makeRow({
+      id: 'chat-2',
+      status: 'done_unread',
+      unread: true,
+      lastActivityAt: 2_000
+    })
+    const resurfaced = collectResurfacedSettlementKeys([workingResurface, freshDoneResurface], {
+      'wt-1': 1_200,
+      'chat-2': 1_200
+    })
+    expect(resurfaced).toEqual([
+      { key: 'wt-1', timestamp: 1_200 },
+      { key: 'chat-2', timestamp: 1_200 }
+    ])
+    // Even after resurfacing writes unsettledRows with timestamp < lastActivityAt, fresh done_unread stays 'unread'.
+    const bucketsAfterEvict = buildStatusViewBuckets(
+      [{ ...workingResurface, status: 'idle', lastActivityAt: 1_600 }, freshDoneResurface],
+      {
+        query: '',
+        showTempWorktrees: false,
+        unsettledRows: { 'wt-1': 1_200, 'chat-2': 1_200 },
+        settledRows: {}
+      }
+    )
+    expect(bucketsAfterEvict.doneUnread.map((r) => [r.id, r.settledState])).toEqual([
+      ['chat-2', 'unread'],
+      ['wt-1', 'viewed']
+    ])
+    expect(bucketsAfterEvict.archive).toEqual([])
   })
 })

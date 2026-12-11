@@ -34028,6 +34028,7 @@
     "botStatusDone": "Done",
     "botStatusWorking": "Working",
     "botChatCount": "{{amount}} chats",
+    "botItemCount": "{{amount}} items",
     "titlebarToggleLabel": "Toggle minimal sidebar",
     "titlebarSwitchClassic": "Switch to classic sidebar",
     "titlebarSwitchMinimal": "Switch to minimal sidebar",

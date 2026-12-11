@@ -13,6 +13,8 @@ export const MINIMAL_SIDEBAR_ITEMS_KINDS: readonly BotChangeKind[] = ['items']
 export type MinimalSidebarBotItemsEntry = {
   readonly items: readonly BotItem[]
   readonly seenEventId?: string
+  readonly nextClosedCursor?: string
+  readonly current?: boolean
 }
 
 export type MinimalSidebarLiveBotSnapshot = {
@@ -105,7 +107,9 @@ export function createMinimalSidebarLiveBotCache(): MinimalSidebarLiveBotCache {
         alreadyLive &&
         prev &&
         prev.items === entry.items &&
-        prev.seenEventId === entry.seenEventId
+        prev.seenEventId === entry.seenEventId &&
+        prev.nextClosedCursor === entry.nextClosedCursor &&
+        prev.current === entry.current
       ) {
         return
       }
@@ -176,12 +180,18 @@ function BotItemsSubscriber({
   botKey: string
   cache: MinimalSidebarLiveBotCache
 }): null {
-  const { read } = useBotItems(bot, MINIMAL_SIDEBAR_ITEMS_KINDS)
+  const { read, landed, pending, refreshFailed } = useBotItems(bot, MINIMAL_SIDEBAR_ITEMS_KINDS)
+  const current = landed && !pending && !refreshFailed
   useEffect(() => {
     if (read !== null) {
-      cache.setItems(botKey, { items: read.items, seenEventId: read.seenEventId })
+      cache.setItems(botKey, {
+        items: read.items,
+        seenEventId: read.seenEventId,
+        nextClosedCursor: read.nextClosedCursor,
+        current
+      })
     }
-  }, [botKey, cache, read])
+  }, [botKey, cache, current, read])
   useLayoutEffect(
     () => () => {
       cache.markItemsFolded(botKey)
@@ -236,10 +246,7 @@ export const MinimalSidebarBotSubscriptions = React.memo(function MinimalSidebar
     <>
       {bots.map((entry) => {
         const paused = entry.paused ?? entry.bot.paused
-        const mountItems =
-          !paused &&
-          !entry.offline &&
-          (itemsSubscribedBotKeys.has(entry.botKey) || entry.listedNeedsOwner > 0)
+        const mountItems = !paused && !entry.offline && itemsSubscribedBotKeys.has(entry.botKey)
         const mountChats = chatSubscribedBotKeys.has(entry.botKey)
         if (!mountItems && !mountChats) {
           return null

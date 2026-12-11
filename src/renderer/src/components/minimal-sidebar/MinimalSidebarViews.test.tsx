@@ -234,7 +234,12 @@ describe('MinimalSidebar v2 views (Reqs 1, 2, 3, 5, 6, 7)', () => {
   it('expands & opens bot on name click, keeps expanded on repeat click, toggles fold only on chevron click, and renders Plan B pixel avatars, corner dots, status tags, and hover peek (Req 5 + Req 6 + Req 7 + Req 8)', () => {
     const collapsedBot = makeBotGroup('bot-a', 'Alpha Bot', {
       active: false,
-      dotStatus: 'working'
+      dotStatus: 'working',
+      rows: [
+        makeRow({ id: 'c1', kind: 'chat', title: 'Main thread' }),
+        makeRow({ id: 'i1', kind: 'item', title: 'Review PR' }),
+        makeRow({ id: 'w1', kind: 'worktree', title: 'Temp worker' })
+      ]
     })
     const expandedActiveBot = makeBotGroup('bot-b', 'Beta Bot', { active: true })
     const pausedBot = makeBotGroup('bot-c', 'Gamma Bot', { paused: true })
@@ -298,14 +303,14 @@ describe('MinimalSidebar v2 views (Reqs 1, 2, 3, 5, 6, 7)', () => {
     expect(alphaBtn.querySelector('.orca-ms-avatar-dot.is-working')).not.toBeNull()
     expect(screen.getByText('Working')).toBeTruthy()
 
-    // Hovering a Bot row triggers hover peek with bot metadata.
+    // Hovering a Bot row triggers hover peek distinguishing real chat vs item counts (excluding worktrees).
     fireEvent.mouseEnter(alphaBtn.closest('.orca-ms-row')!)
     expect(onHoverStart).toHaveBeenCalledWith(
       expect.objectContaining({
         id: `bot-group:${collapsedBot.bot.botKey}`,
         title: 'Alpha Bot',
         status: 'working',
-        contextLabel: '0 chats'
+        contextLabel: '1 chats · 1 items'
       }),
       expect.any(HTMLElement)
     )

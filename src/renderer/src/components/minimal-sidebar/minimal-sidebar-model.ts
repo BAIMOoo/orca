@@ -10,7 +10,13 @@ import type {
   MinimalUrgentTone
 } from './minimal-sidebar-types'
 
-export { isMinimalBotItemUnread, pickPendingAgentPane } from './minimal-sidebar-row-classification'
+import { minimalSidebarRowSettlementKey } from './minimal-sidebar-row-classification'
+
+export {
+  isMinimalBotItemUnread,
+  minimalSidebarRowSettlementKey,
+  pickPendingAgentPane
+} from './minimal-sidebar-row-classification'
 
 export {
   buildBotViewGroups,
@@ -100,30 +106,68 @@ export function urgentToneFromCounts(counts: MinimalStatusCounts): MinimalUrgent
 
 /** True when a row was explicitly settled and no newer activity arrived after `settledAt`. */
 export function isMinimalRowSettled(
-  row: Pick<MinimalSidebarRow, 'id' | 'status' | 'lastActivityAt'>,
+  row: Pick<
+    MinimalSidebarRow,
+    'id' | 'settlementKey' | 'kind' | 'botKey' | 'origin' | 'target' | 'status' | 'lastActivityAt'
+  >,
   settledRows?: Readonly<Record<string, number>>
 ): boolean {
   if (row.status === 'failed' || row.status === 'needs_you' || row.status === 'working') {
     return false
   }
-  const settledAt = settledRows?.[row.id]
+  const settledAt = settledRows?.[minimalSidebarRowSettlementKey(row)]
   return settledAt !== undefined && row.lastActivityAt <= settledAt
 }
 
 /** True when an idle row is still held in "Done · to settle" because the user opened or restored it. */
 export function isMinimalRowHeldUnsettled(
-  row: Pick<MinimalSidebarRow, 'id' | 'status' | 'lastActivityAt'>,
+  row: Pick<
+    MinimalSidebarRow,
+    'id' | 'settlementKey' | 'kind' | 'botKey' | 'origin' | 'target' | 'status' | 'lastActivityAt'
+  >,
   settlement?: MinimalSidebarSettlementMaps
 ): boolean {
   if (row.status !== 'idle') {
     return false
   }
-  const unsettledAt = settlement?.unsettledRows?.[row.id]
+  const key = minimalSidebarRowSettlementKey(row)
+  const unsettledAt = settlement?.unsettledRows?.[key]
   if (unsettledAt === undefined) {
     return false
   }
-  const settledAt = settlement?.settledRows?.[row.id]
+  const settledAt = settlement?.settledRows?.[key]
   return settledAt === undefined || unsettledAt > settledAt
+}
+
+/** Collects settled rows that observed fresh active work or newer completion so stale settledRows entries are evicted. */
+export function collectResurfacedSettlementKeys(
+  rows: readonly MinimalSidebarRow[],
+  settledRows: Readonly<Record<string, number>>
+): readonly { readonly key: string; readonly timestamp: number }[] {
+  const resurfaced: { key: string; timestamp: number }[] = []
+  const seen = new Set<string>()
+  for (const row of rows) {
+    const key = minimalSidebarRowSettlementKey(row)
+    const settledAt = settledRows[key]
+    if (settledAt === undefined || seen.has(key)) {
+      continue
+    }
+    const hasNewActivity =
+      row.status === 'failed' ||
+      row.status === 'needs_you' ||
+      row.status === 'working' ||
+      (row.status === 'done_unread' && row.lastActivityAt > settledAt)
+    if (hasNewActivity) {
+      seen.add(key)
+      // Stay below fresh done_unread lastActivityAt so new completions render as 'unread' until clicked.
+      const timestamp = Math.max(
+        1,
+        row.lastActivityAt > 1 ? Math.min(settledAt, row.lastActivityAt - 1) : 1
+      )
+      resurfaced.push({ key, timestamp })
+    }
+  }
+  return resurfaced
 }
 
 export function summarizeStatusCounts(
@@ -172,8 +216,9 @@ export function buildStatusViewBuckets(
   let needsYouCount = 0
 
   for (const row of rows) {
-    const settledAt = options.settledRows?.[row.id]
-    const unsettledAt = options.unsettledRows?.[row.id]
+    const key = minimalSidebarRowSettlementKey(row)
+    const settledAt = options.settledRows?.[key]
+    const unsettledAt = options.unsettledRows?.[key]
     if (row.status === 'failed') {
       failedCount += 1
       attention.push(row)

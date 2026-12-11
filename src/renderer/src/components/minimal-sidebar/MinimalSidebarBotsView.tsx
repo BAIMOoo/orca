@@ -49,12 +49,18 @@ function buildBotPeekRow(group: MinimalSidebarBotGroup, t: Translate): MinimalSi
     : bot.offline
       ? t('minimalSidebar.botOffline', 'Offline')
       : ''
+  const chatCount = rows.filter((row) => row.kind === 'chat' || row.kind === 'bot_home').length
+  const itemCount = rows.filter((row) => row.kind === 'item').length
+  const countsParts = [t('minimalSidebar.botChatCount', '{{amount}} chats', { amount: chatCount })]
+  if (itemCount > 0) {
+    countsParts.push(t('minimalSidebar.botItemCount', '{{amount}} items', { amount: itemCount }))
+  }
   return {
     id: `bot-group:${bot.botKey}`,
     kind: 'bot_home',
     isTemporaryWorktree: false,
     origin: 'home',
-    contextLabel: t('minimalSidebar.botChatCount', '{{amount}} chats', { amount: rows.length }),
+    contextLabel: countsParts.join(' · '),
     botKey: bot.botKey,
     botName: bot.name,
     hostId: bot.hostId,
@@ -68,7 +74,7 @@ function buildBotPeekRow(group: MinimalSidebarBotGroup, t: Translate): MinimalSi
     branch: '',
     path: lead?.path ?? '',
     selected: bot.active,
-    target: { kind: 'bot_home', bot: bot.bot, preferLastActiveTab: true }
+    target: { kind: 'bot_home', bot: bot.bot }
   }
 }
 

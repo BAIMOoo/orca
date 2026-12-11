@@ -176,8 +176,8 @@ export function resolveDefaultOpenBotKey(groups: readonly MinimalSidebarBotGroup
 }
 
 /**
- * Selects up to `maxCount` online, non-paused bots in sidebar order for lightweight `['items']` subscriptions.
- * Independent of bot fold state and search query so folding/typing never churns item subscriptions.
+ * Selects up to `maxCount` online, non-paused bots in device scope for lightweight `['items']` subscriptions.
+ * Bots with `listedNeedsOwner > 0` take priority inside the cap; independent of fold state and search query.
  */
 export function resolveMinimalSidebarItemSubscribedBotKeys(
   botsInDeviceScope: readonly MinimalSidebarBotSummary[],
@@ -185,7 +185,11 @@ export function resolveMinimalSidebarItemSubscribedBotKeys(
 ): ReadonlySet<string> {
   const eligible = botsInDeviceScope
     .filter((bot) => !bot.offline && !(bot.paused ?? bot.bot.paused))
-    .toSorted((left, right) => left.sidebarIndex - right.sidebarIndex)
+    .toSorted(
+      (left, right) =>
+        Number(right.listedNeedsOwner > 0) - Number(left.listedNeedsOwner > 0) ||
+        left.sidebarIndex - right.sidebarIndex
+    )
   const keys = new Set<string>()
   for (const bot of eligible) {
     if (keys.size >= maxCount) {
@@ -229,13 +233,16 @@ export function resolveMinimalSidebarExpandedBotKeys(input: {
   readonly view: MinimalSidebarView
   readonly query: string
   readonly onlyAttention: boolean
+  readonly filterCollapsedBotKeys?: ReadonlySet<string>
 }): ReadonlySet<string> {
   const keys = new Set(input.subscribedBotKeys)
   const autoExpandMatches =
     input.view === 'bots' && (input.query.trim().length > 0 || input.onlyAttention)
   if (autoExpandMatches) {
     for (const group of input.groups) {
-      if (group.rows.length > 0) {
+      if (input.filterCollapsedBotKeys?.has(group.bot.botKey)) {
+        keys.delete(group.bot.botKey)
+      } else if (group.rows.length > 0) {
         keys.add(group.bot.botKey)
       }
     }

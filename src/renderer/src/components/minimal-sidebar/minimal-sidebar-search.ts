@@ -1,4 +1,5 @@
 import { listHiddenByRailPage } from '@/components/app-rail/app-rail-navigation'
+import { minimalSidebarRowSettlementKey } from './minimal-sidebar-row-classification'
 import type {
   MinimalSidebarDeviceScope,
   MinimalSidebarRow,
@@ -40,12 +41,13 @@ function isRowAttentionVisible(
   if (row.status === 'failed' || row.status === 'needs_you') {
     return true
   }
-  const settledAt = settlement?.settledRows?.[row.id]
+  const key = minimalSidebarRowSettlementKey(row)
+  const settledAt = settlement?.settledRows?.[key]
   if (row.status === 'done_unread') {
     return settledAt === undefined || row.lastActivityAt > settledAt
   }
   if (row.status === 'idle') {
-    const unsettledAt = settlement?.unsettledRows?.[row.id]
+    const unsettledAt = settlement?.unsettledRows?.[key]
     return unsettledAt !== undefined && (settledAt === undefined || unsettledAt > settledAt)
   }
   return false

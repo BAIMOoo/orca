@@ -34,6 +34,7 @@ const markBotItemsSeenSpy = vi.fn<(...args: unknown[]) => Promise<void>>(() => P
 const readBotItemsSeenSpy = vi.fn<(_bot: Bot) => number>(() => 10)
 const applyBotItemActivityMarksSpy = vi.fn()
 const setWorkspaceUnreadByUserSpy = vi.fn()
+const acknowledgeAgentsSpy = vi.fn()
 let storeBotItemActivityMarks: BotItemActivityMarks = {}
 
 vi.mock('@/store/index', () => ({
@@ -45,6 +46,9 @@ vi.mock('@/store/index', () => ({
       },
       setWorkspaceUnreadByUser: (...args: unknown[]) => {
         setWorkspaceUnreadByUserSpy(...args)
+      },
+      acknowledgeAgents: (...args: unknown[]) => {
+        acknowledgeAgentsSpy(...args)
       }
     })
   }
@@ -279,27 +283,24 @@ describe('minimal-sidebar review regressions (B4-B12 + v2 settle & theme contras
     }
   })
 
-  it('opens bot header via openBotFromSidebar when preferLastActiveTab is set and never auto-clears unread on open', () => {
+  it('opens bot_home directly via openBotHomeTab without bouncing to stale terminal/file tabs and never auto-clears unread on open (#6)', () => {
     const bot = makeBot('cto', 'runtime:mac-mini', 'fw-cto', { chatSessionId: 'sess-home' })
     const afterOpen = vi.fn()
-    openMinimalSidebarTarget({ kind: 'bot_home', bot, preferLastActiveTab: true }, afterOpen)
-
-    expect(openBotFromSidebarSpy).toHaveBeenCalledWith(bot, afterOpen)
-    expect(openBotHomeTabSpy).not.toHaveBeenCalled()
-    expect(setWorkspaceUnreadByUserSpy).not.toHaveBeenCalled()
-    expect(callBotRpcSpy).not.toHaveBeenCalled()
-
     openMinimalSidebarTarget({ kind: 'bot_home', bot }, afterOpen)
+
     expect(openBotHomeTabSpy).toHaveBeenCalledWith(bot)
+    expect(openBotFromSidebarSpy).not.toHaveBeenCalled()
     expect(setWorkspaceUnreadByUserSpy).not.toHaveBeenCalled()
+    expect(acknowledgeAgentsSpy).not.toHaveBeenCalled()
+    expect(callBotRpcSpy).not.toHaveBeenCalled()
+    expect(afterOpen).toHaveBeenCalledTimes(1)
   })
 
-  it('clears native unread across all 4 target kinds ONLY on explicit settle and never clears needs_you/failed/working', () => {
+  it('guards item cursor advance against pagination/unlanded reads (#1), acks per-pane chat turns without clobbering sibling unread topics (#2), and blocks needs_you/failed/working', () => {
     const bot = makeBot('cto', 'runtime:mac-mini', 'fw-cto', { chatSessionId: 'sess-home' })
     const botKey = botRefKey(bot)
     const liveCache = createMinimalSidebarLiveBotCache()
 
-    // 1. Bot Item: marks item read and advances host cursor ONLY when no other unread tracked item remains.
     // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: minimal BotItem fixtures for settle tests.
     const doneItem = {
       uid: 'item-done',
@@ -313,7 +314,8 @@ describe('minimal-sidebar review regressions (B4-B12 + v2 settle & theme contras
       othersLastEventId: 'e15'
     } as unknown as BotItem
 
-    liveCache.setItems(botKey, { items: [doneItem, pendingItem], seenEventId: 'e10' })
+    // #1a: Unlanded / stale read (current: false) writes item mark only and does NOT advance bot cursor.
+    liveCache.setItems(botKey, { items: [doneItem], seenEventId: 'e10', current: false })
     clearMinimalSidebarTargetUnread(
       { kind: 'item', bot, uid: doneItem.uid, item: doneItem },
       { status: 'done_unread', unread: true, liveCache }
@@ -321,12 +323,40 @@ describe('minimal-sidebar review regressions (B4-B12 + v2 settle & theme contras
     expect(applyBotItemActivityMarksSpy).toHaveBeenCalledWith({
       [`${botKey}\u0000item-done`]: { seen: 12 }
     })
-    // Pending needs_you item is still unread, so bot seen cursor must NOT advance.
     expect(markBotItemsSeenSpy).not.toHaveBeenCalled()
 
-    // When all tracked items are read, advancing cursor fires markBotItemsSeen.
+    // #1b: Paginated list with nextClosedCursor writes item mark only and does NOT advance bot cursor.
     vi.clearAllMocks()
-    liveCache.setItems(botKey, { items: [doneItem], seenEventId: 'e10' })
+    liveCache.setItems(botKey, {
+      items: [doneItem],
+      seenEventId: 'e10',
+      nextClosedCursor: 'cursor-page-2',
+      current: true
+    })
+    clearMinimalSidebarTargetUnread(
+      { kind: 'item', bot, uid: doneItem.uid, item: doneItem },
+      { status: 'done_unread', unread: true, liveCache }
+    )
+    expect(applyBotItemActivityMarksSpy).toHaveBeenCalledTimes(1)
+    expect(markBotItemsSeenSpy).not.toHaveBeenCalled()
+
+    // #1c: Another unread needs_you item blocks advancing bot cursor.
+    vi.clearAllMocks()
+    liveCache.setItems(botKey, {
+      items: [doneItem, pendingItem],
+      seenEventId: 'e10',
+      current: true
+    })
+    clearMinimalSidebarTargetUnread(
+      { kind: 'item', bot, uid: doneItem.uid, item: doneItem },
+      { status: 'done_unread', unread: true, liveCache }
+    )
+    expect(applyBotItemActivityMarksSpy).toHaveBeenCalledTimes(1)
+    expect(markBotItemsSeenSpy).not.toHaveBeenCalled()
+
+    // #1d: Fresh complete list (current: true, no nextClosedCursor) with all tracked items read advances cursor.
+    vi.clearAllMocks()
+    liveCache.setItems(botKey, { items: [doneItem], seenEventId: 'e10', current: true })
     clearMinimalSidebarTargetUnread(
       { kind: 'item', bot, uid: doneItem.uid, item: doneItem },
       { status: 'done_unread', unread: true, liveCache }
@@ -334,7 +364,7 @@ describe('minimal-sidebar review regressions (B4-B12 + v2 settle & theme contras
     expect(applyBotItemActivityMarksSpy).toHaveBeenCalledTimes(1)
     expect(markBotItemsSeenSpy).toHaveBeenCalledWith(bot, 'e12')
 
-    // 2. Chat (closed + home origin): optimistic cache clear + bots.chats.seen + home workspace unread clear.
+    // #2a: Topic chat settle acks its own turnDone.paneKey + bots.chats.seen + optimistic cache (no workspace clear).
     vi.clearAllMocks()
     const unreadHomeChat: BotChatTreeChat = {
       chatId: 'sess-home',
@@ -344,45 +374,67 @@ describe('minimal-sidebar review regressions (B4-B12 + v2 settle & theme contras
       lastActiveAt: 1_000,
       unread: true,
       unseen: true,
-      closed: true,
+      turnDone: { paneKey: 'chat:sess-home', at: 1_000 },
+      closed: false,
       running: [],
       runningTotal: 0,
       finished: [],
       finishedTotal: 0,
       failedTotal: 0
     }
-    liveCache.setChats(botKey, [unreadHomeChat])
+    const unreadTopicChat: BotChatTreeChat = {
+      ...unreadHomeChat,
+      chatId: 'sess-topic',
+      title: 'Topic chat',
+      origin: 'side',
+      turnDone: { paneKey: 'chat:sess-topic', at: 1_050 }
+    }
+    liveCache.setChats(botKey, [unreadHomeChat, unreadTopicChat])
+
+    clearMinimalSidebarTargetUnread(
+      { kind: 'chat', bot, chat: unreadTopicChat },
+      { status: 'done_unread', unread: true, liveCache }
+    )
+    expect(acknowledgeAgentsSpy).toHaveBeenCalledWith(['chat:sess-topic'], undefined, 'explicit')
+    expect(callBotRpcSpy).toHaveBeenCalledWith(bot, 'bots.chats.seen', {
+      sessionIds: ['sess-topic']
+    })
+    expect(setWorkspaceUnreadByUserSpy).not.toHaveBeenCalled()
+    expect(liveCache.getSnapshot().chatsByBotKey.get(botKey)?.[1]?.unread).toBe(false)
+    expect(liveCache.getSnapshot().chatsByBotKey.get(botKey)?.[0]?.unread).toBe(true)
+
+    // #2b: Settling Home chat while another Topic chat is STILL unread acks ONLY Home pane and skips blanket workspace clear.
+    vi.clearAllMocks()
+    liveCache.setChats(botKey, [unreadHomeChat, unreadTopicChat])
     clearMinimalSidebarTargetUnread(
       { kind: 'chat', bot, chat: unreadHomeChat },
       { status: 'done_unread', unread: true, liveCache }
     )
-    expect(liveCache.getSnapshot().chatsByBotKey.get(botKey)?.[0]?.unread).toBe(false)
-    expect(liveCache.getSnapshot().chatsByBotKey.get(botKey)?.[0]?.unseen).toBe(false)
+    expect(acknowledgeAgentsSpy).toHaveBeenCalledWith(['chat:sess-home'], undefined, 'explicit')
     expect(callBotRpcSpy).toHaveBeenCalledWith(bot, 'bots.chats.seen', {
       sessionIds: ['sess-home']
     })
-    expect(setWorkspaceUnreadByUserSpy).toHaveBeenCalledWith(
-      'folder:fw-cto',
-      false,
-      'runtime:mac-mini'
-    )
+    expect(setWorkspaceUnreadByUserSpy).not.toHaveBeenCalled()
+    expect(liveCache.getSnapshot().chatsByBotKey.get(botKey)?.[1]?.unread).toBe(true)
 
-    // 3. Bot Home target: clears workspace unread + sends bots.chats.seen for chatSessionId.
+    // #2c: Settling Home chat when NO other unread chat remains clears workspace unread too.
     vi.clearAllMocks()
+    liveCache.setChats(botKey, [
+      unreadHomeChat,
+      { ...unreadTopicChat, unread: false, unseen: false }
+    ])
     clearMinimalSidebarTargetUnread(
-      { kind: 'bot_home', bot },
+      { kind: 'chat', bot, chat: unreadHomeChat },
       { status: 'done_unread', unread: true, liveCache }
     )
+    expect(acknowledgeAgentsSpy).toHaveBeenCalledWith(['chat:sess-home'], undefined, 'explicit')
     expect(setWorkspaceUnreadByUserSpy).toHaveBeenCalledWith(
       'folder:fw-cto',
       false,
       'runtime:mac-mini'
     )
-    expect(callBotRpcSpy).toHaveBeenCalledWith(bot, 'bots.chats.seen', {
-      sessionIds: ['sess-home']
-    })
 
-    // 4. Worktree target: clears workspace unread on host.
+    // #2d: Worktree target clears workspace unread on host.
     vi.clearAllMocks()
     clearMinimalSidebarTargetUnread(
       { kind: 'worktree', worktreeId: 'repo::wt-1', hostId: 'runtime:mac-mini' },
@@ -416,6 +468,7 @@ describe('minimal-sidebar review regressions (B4-B12 + v2 settle & theme contras
     }
     expect(applyBotItemActivityMarksSpy).not.toHaveBeenCalled()
     expect(markBotItemsSeenSpy).not.toHaveBeenCalled()
+    expect(acknowledgeAgentsSpy).not.toHaveBeenCalled()
     expect(callBotRpcSpy).not.toHaveBeenCalled()
     expect(setWorkspaceUnreadByUserSpy).not.toHaveBeenCalled()
   })
@@ -684,10 +737,25 @@ describe('minimal-sidebar review regressions (B4-B12 + v2 settle & theme contras
     }
     const nativeLight = parseCssVars(mainLightMatch)
     const nativeDark = parseCssVars(mainDarkMatch)
+    // Dark-blue accent palette from ThemeSelection.fixture.tsx:20-47 (#222429 / #293F65).
+    const nativeDarkBlue: Record<string, string> = {
+      ...nativeDark,
+      '--background': '#222429',
+      '--foreground': '#D1D3DA',
+      '--card': '#26282D',
+      '--ring': '#4781EE',
+      '--worktree-sidebar': '#222429',
+      '--worktree-sidebar-foreground': '#D1D3DA',
+      '--worktree-sidebar-border': '#3A3E46',
+      '--worktree-sidebar-ring': '#4781EE',
+      '--worktree-sidebar-accent': '#293F65',
+      '--worktree-sidebar-accent-foreground': '#D1D3DA'
+    }
 
     for (const [label, nativeTokens, msTokens] of [
       ['light', nativeLight, parseCssVars(lightRootBlock)],
-      ['dark', nativeDark, parseCssVars(darkRootBlock)]
+      ['dark', nativeDark, parseCssVars(darkRootBlock)],
+      ['dark-blue', nativeDarkBlue, parseCssVars(darkRootBlock)]
     ] as const) {
       const merged = { ...nativeTokens, ...msTokens }
       const surfaces = [
@@ -705,6 +773,14 @@ describe('minimal-sidebar review regressions (B4-B12 + v2 settle & theme contras
           const ratio = contrastRatioRgb(inkRgb, surfaceRgb)
           expect(ratio, `${label} ${inkName} on ${surfaceName}`).toBeGreaterThanOrEqual(4.5)
         }
+      }
+      // #8: Focus ring meets WCAG 2.1 SC 1.4.11 non-text contrast (>= 3:1) on every surface.
+      const focusRingRgb = resolveCssRgb(merged['--ms-focus-ring']!, merged)
+      for (const [surfaceName, surfaceRgb] of surfaces) {
+        expect(
+          contrastRatioRgb(focusRingRgb, surfaceRgb),
+          `${label} --ms-focus-ring on ${surfaceName}`
+        ).toBeGreaterThanOrEqual(3)
       }
       for (const tone of ['yellow', 'green', 'blue', 'red'] as const) {
         const textRgb = resolveCssRgb(merged[`--mo-${tone}-text`]!, merged)

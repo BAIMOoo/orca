@@ -16,6 +16,7 @@ import {
   toggleMinimalSidebarSectionFold,
   toggleMinimalSidebarTempWorktrees
 } from './minimal-sidebar-prefs'
+import { minimalSidebarRowSettlementKey } from './minimal-sidebar-row-classification'
 import type { MinimalSidebarLiveBotCache } from './MinimalSidebarBotSubscriptions'
 import type {
   MinimalSidebarBotGroup,
@@ -33,6 +34,8 @@ export function useMinimalSidebarActions(input: {
   readonly inactiveBotKeys: ReadonlySet<string>
   readonly inactiveBotsFoldOpen: boolean
   readonly defaultOpenBotKey: string | null
+  readonly isFilterAutoExpandActive: boolean
+  readonly setFilterBotCollapsed: (botKey: string, collapsed: boolean) => void
   readonly setQuery: (nextQuery: string) => void
 }) {
   const openModal = useAppStore((s) => s.openModal)
@@ -44,6 +47,8 @@ export function useMinimalSidebarActions(input: {
     inactiveBotKeys,
     inactiveBotsFoldOpen,
     defaultOpenBotKey,
+    isFilterAutoExpandActive,
+    setFilterBotCollapsed,
     setQuery
   } = input
 
@@ -51,7 +56,10 @@ export function useMinimalSidebarActions(input: {
     (row: MinimalSidebarRow) => {
       hidePeekImmediate()
       if (row.status !== 'idle' || row.settledState === 'viewed') {
-        markMinimalSidebarRowUnsettled(row.id, Math.max(row.lastActivityAt, Date.now()))
+        markMinimalSidebarRowUnsettled(
+          minimalSidebarRowSettlementKey(row),
+          Math.max(row.lastActivityAt, Date.now())
+        )
       }
       openMinimalSidebarTarget(row.target, onOpenTarget)
     },
@@ -64,7 +72,10 @@ export function useMinimalSidebarActions(input: {
       if (row.status === 'failed' || row.status === 'needs_you' || row.status === 'working') {
         return
       }
-      settleMinimalSidebarRow(row.id, Math.max(row.lastActivityAt, Date.now()))
+      settleMinimalSidebarRow(
+        minimalSidebarRowSettlementKey(row),
+        Math.max(row.lastActivityAt, Date.now())
+      )
       clearMinimalSidebarTargetUnread(row.target, {
         status: row.status,
         unread: row.unread,
@@ -77,7 +88,10 @@ export function useMinimalSidebarActions(input: {
   const handleRestoreRow = useCallback(
     (row: MinimalSidebarRow) => {
       hidePeekImmediate()
-      markMinimalSidebarRowUnsettled(row.id, Math.max(row.lastActivityAt, Date.now()))
+      markMinimalSidebarRowUnsettled(
+        minimalSidebarRowSettlementKey(row),
+        Math.max(row.lastActivityAt, Date.now())
+      )
     },
     [hidePeekImmediate]
   )
@@ -96,33 +110,52 @@ export function useMinimalSidebarActions(input: {
       if (!currentlyOpen && inactiveBotKeys.has(botKey) && !inactiveBotsFoldOpen) {
         toggleMinimalSidebarSectionFold('inactiveBots')
       }
+      if (isFilterAutoExpandActive) {
+        setFilterBotCollapsed(botKey, currentlyOpen)
+        if (!currentlyOpen) {
+          setMinimalSidebarBotOpen(botKey, true, defaultOpenBotKey)
+        }
+        return
+      }
       toggleMinimalSidebarBotFold(botKey, currentlyOpen, defaultOpenBotKey)
     },
-    [defaultOpenBotKey, hidePeekImmediate, inactiveBotKeys, inactiveBotsFoldOpen]
+    [
+      defaultOpenBotKey,
+      hidePeekImmediate,
+      inactiveBotKeys,
+      inactiveBotsFoldOpen,
+      isFilterAutoExpandActive,
+      setFilterBotCollapsed
+    ]
   )
 
   const handleSelectBot = useCallback(
-    (group: MinimalSidebarBotGroup, currentlyOpen: boolean) => {
+    (group: MinimalSidebarBotGroup, _currentlyOpen: boolean) => {
       hidePeekImmediate()
-      if (!currentlyOpen) {
-        if (inactiveBotKeys.has(group.bot.botKey) && !inactiveBotsFoldOpen) {
-          toggleMinimalSidebarSectionFold('inactiveBots')
-        }
-        setMinimalSidebarBotOpen(group.bot.botKey, true, defaultOpenBotKey)
+      const { botKey } = group.bot
+      setFilterBotCollapsed(botKey, false)
+      if (inactiveBotKeys.has(botKey) && !inactiveBotsFoldOpen) {
+        toggleMinimalSidebarSectionFold('inactiveBots')
       }
+      // Persist open even when currently expanded only by search/filter auto-expand.
+      setMinimalSidebarBotOpen(botKey, true, defaultOpenBotKey)
       const homeRow = scopedAllRows.find(
         (row) =>
-          row.botKey === group.bot.botKey &&
-          (row.kind === 'bot_home' || (row.kind === 'chat' && row.origin === 'home')) &&
-          row.status !== 'idle'
+          row.botKey === botKey &&
+          (row.kind === 'bot_home' ||
+            (row.kind === 'chat' &&
+              row.origin === 'home' &&
+              row.target.kind === 'chat' &&
+              !row.target.chat.closed)) &&
+          (row.status !== 'idle' || row.settledState === 'viewed')
       )
       if (homeRow) {
-        markMinimalSidebarRowUnsettled(homeRow.id, Math.max(homeRow.lastActivityAt, Date.now()))
+        markMinimalSidebarRowUnsettled(
+          minimalSidebarRowSettlementKey(homeRow),
+          Math.max(homeRow.lastActivityAt, Date.now())
+        )
       }
-      openMinimalSidebarTarget(
-        { kind: 'bot_home', bot: group.bot.bot, preferLastActiveTab: true },
-        onOpenTarget
-      )
+      openMinimalSidebarTarget({ kind: 'bot_home', bot: group.bot.bot }, onOpenTarget)
     },
     [
       defaultOpenBotKey,
@@ -130,7 +163,8 @@ export function useMinimalSidebarActions(input: {
       inactiveBotKeys,
       inactiveBotsFoldOpen,
       onOpenTarget,
-      scopedAllRows
+      scopedAllRows,
+      setFilterBotCollapsed
     ]
   )
 

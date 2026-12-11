@@ -20,8 +20,32 @@ import type { Worktree } from '../../../../shared/worktree/types'
 import type { MinimalSidebarActiveSelection } from './minimal-sidebar-rows'
 import type {
   MinimalSidebarAgentPaneRef,
+  MinimalSidebarRow,
   MinimalSidebarWorkspaceKind
 } from './minimal-sidebar-types'
+
+/** Canonical settlement key that stays identical across folded Bot Home and loaded live Home chat. */
+export function minimalSidebarRowSettlementKey(
+  row: Pick<MinimalSidebarRow, 'id' | 'settlementKey' | 'kind' | 'botKey' | 'origin' | 'target'>
+): string {
+  if (row.settlementKey) {
+    return row.settlementKey
+  }
+  if (row.botKey) {
+    if (row.kind === 'bot_home') {
+      return `bot-home:${row.botKey}`
+    }
+    if (
+      row.kind === 'chat' &&
+      row.origin === 'home' &&
+      row.target.kind === 'chat' &&
+      !row.target.chat.closed
+    ) {
+      return `bot-home:${row.botKey}`
+    }
+  }
+  return row.id
+}
 
 export function isMinimalBotItemUnread(
   item: BotItem,

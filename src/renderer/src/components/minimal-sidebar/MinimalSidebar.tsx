@@ -38,7 +38,7 @@ export default function MinimalSidebar({
   return (
     <div ref={rootRef} className="orca-ms-root" data-minimal-sidebar="">
       <MinimalSidebarBotSubscriptions
-        bots={ctrl.bots}
+        bots={ctrl.botsInDeviceScope}
         itemsSubscribedBotKeys={ctrl.itemsSubscribedBotKeys}
         chatSubscribedBotKeys={ctrl.chatSubscribedBotKeys}
         cache={ctrl.liveCache}
@@ -60,7 +60,11 @@ export default function MinimalSidebar({
         onOpenPalette={ctrl.handleOpenPalette}
       />
 
-      <div className="orca-ms-scroll" onMouseLeave={handleHoverEnd} onScroll={hidePeekImmediate}>
+      <div
+        className="orca-ms-scroll scrollbar-sleek"
+        onMouseLeave={handleHoverEnd}
+        onScroll={hidePeekImmediate}
+      >
         {ctrl.prefs.view === 'status' ? (
           <MinimalSidebarStatusView
             buckets={ctrl.statusBuckets}

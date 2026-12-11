@@ -13,8 +13,13 @@ const useBotItemsSpy = vi.fn<
   (
     bot: Bot | null,
     kinds?: readonly BotChangeKind[]
-  ) => { read: { items: readonly BotItem[]; seenEventId: string } | null }
->(() => ({ read: null }))
+  ) => {
+    read: { items: readonly BotItem[]; seenEventId: string; nextClosedCursor?: string } | null
+    landed: boolean
+    pending: boolean
+    refreshFailed: boolean
+  }
+>(() => ({ read: null, landed: true, pending: false, refreshFailed: false }))
 const useBotOwnChatTreeSpy = vi.fn<
   (bot: Bot | null) => { state: string; chats: readonly BotChatTreeChat[] }
 >(() => ({
@@ -72,7 +77,12 @@ describe('MinimalSidebarBotSubscriptions (Two-tier subscriptions + Req 5 & Req 7
   afterEach(() => {
     cleanup()
     useBotItemsSpy.mockReset()
-    useBotItemsSpy.mockReturnValue({ read: null })
+    useBotItemsSpy.mockReturnValue({
+      read: null,
+      landed: true,
+      pending: false,
+      refreshFailed: false
+    })
     useBotOwnChatTreeSpy.mockReset()
     useBotOwnChatTreeSpy.mockReturnValue({ state: 'ready', chats: [] })
   })
@@ -112,8 +122,13 @@ describe('MinimalSidebarBotSubscriptions (Two-tier subscriptions + Req 5 & Req 7
     const workingItem = { uid: 'item-231', number: 231, status: 'working' } as unknown as BotItem
     useBotItemsSpy.mockImplementation((bot) =>
       bot?.id === 'douta2-cto'
-        ? { read: { items: [workingItem], seenEventId: 'e1' } }
-        : { read: null }
+        ? {
+            read: { items: [workingItem], seenEventId: 'e1', nextClosedCursor: 'p2' },
+            landed: true,
+            pending: false,
+            refreshFailed: false
+          }
+        : { read: null, landed: true, pending: false, refreshFailed: false }
     )
     useBotItemsSpy.mockClear()
     useBotOwnChatTreeSpy.mockClear()
@@ -137,20 +152,40 @@ describe('MinimalSidebarBotSubscriptions (Two-tier subscriptions + Req 5 & Req 7
         cache={cache}
       />
     )
-    // After re-collapsing, liveItemBotKeys stays true so working item status never flickers back to idle.
+    // After re-collapsing, liveItemBotKeys stays true and caches nextClosedCursor + current freshness (#1).
     expect(cache.getSnapshot().liveItemBotKeys.has(doutaBot.botKey)).toBe(true)
-    expect(cache.getSnapshot().itemsByBotKey.get(doutaBot.botKey)?.items).toEqual([workingItem])
+    expect(cache.getSnapshot().itemsByBotKey.get(doutaBot.botKey)).toEqual({
+      items: [workingItem],
+      seenEventId: 'e1',
+      nextClosedCursor: 'p2',
+      current: true
+    })
   })
 
-  it('caps lightweight items subscriptions at KEPT_ITEM_LISTS (20) and blocks collapsed inactive bots from chatTree (Req 5 + Req 7)', () => {
+  it('prioritizes listedNeedsOwner > 0 within the 20-bot cap and never bypasses itemsSubscribedBotKeys (#5)', () => {
     const bots = Array.from({ length: 24 }, (_, index) =>
-      makeSummary(`bot-${index}`, 'local', 0, { sidebarIndex: index })
+      makeSummary(`bot-${index}`, 'local', index === 22 ? 3 : 0, { sidebarIndex: index })
     )
     const itemKeys = resolveMinimalSidebarItemSubscribedBotKeys(bots)
     expect(itemKeys.size).toBe(20)
+    // Bot #22 with listedNeedsOwner > 0 is prioritized inside the 20-bot cap, evicting bot #19.
+    expect(itemKeys.has(bots[22]!.botKey)).toBe(true)
     expect(itemKeys.has(bots[0]!.botKey)).toBe(true)
-    expect(itemKeys.has(bots[19]!.botKey)).toBe(true)
-    expect(itemKeys.has(bots[20]!.botKey)).toBe(false)
+    expect(itemKeys.has(bots[19]!.botKey)).toBe(false)
+
+    // MinimalSidebarBotSubscriptions strictly obeys itemsSubscribedBotKeys (no listedNeedsOwner bypass for out-of-scope bots).
+    const outOfScopeBot = makeSummary('remote-needs', 'runtime:other', 5, { sidebarIndex: 0 })
+    const cache = createMinimalSidebarLiveBotCache()
+    render(
+      <MinimalSidebarBotSubscriptions
+        bots={[bots[0]!, outOfScopeBot]}
+        itemsSubscribedBotKeys={new Set([bots[0]!.botKey])}
+        chatSubscribedBotKeys={new Set()}
+        cache={cache}
+      />
+    )
+    expect(useBotItemsSpy.mock.calls.map(([bot]) => bot?.id)).toEqual(['bot-0'])
+    expect(useBotItemsSpy.mock.calls.map(([bot]) => bot?.id)).not.toContain('remote-needs')
 
     // Even if an inactive bot was previously expanded in prefs, collapsing the Inactive Bots drawer excludes it from chatTree.
     const inactiveKey = bots[2]!.botKey

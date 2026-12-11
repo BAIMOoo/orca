@@ -1,9 +1,10 @@
-import { useEffect, useMemo, useState, type RefObject } from 'react'
+import { useCallback, useEffect, useMemo, useState, type RefObject } from 'react'
 import { useAppStore } from '@/store/index'
 import { selectWorkspaceListOpen } from '@/components/app-rail/app-rail-layout'
 import {
   buildBotViewGroups,
   buildStatusViewBuckets,
+  collectResurfacedSettlementKeys,
   filterMinimalSidebarRows,
   summarizeStatusCounts
 } from './minimal-sidebar-model'
@@ -14,12 +15,14 @@ import {
   resolveMinimalSidebarItemSubscribedBotKeys,
   resolveMinimalSidebarSubscribedBotKeys
 } from './minimal-sidebar-bot-groups'
-import { useMinimalSidebarPrefs } from './minimal-sidebar-prefs'
+import { resurfaceMinimalSidebarRows, useMinimalSidebarPrefs } from './minimal-sidebar-prefs'
 import { canHandleMinimalSidebarSlashShortcut } from './minimal-sidebar-search'
 import { createMinimalSidebarLiveBotCache } from './MinimalSidebarBotSubscriptions'
 import { useMinimalSidebarActions } from './use-minimal-sidebar-actions'
 import { useMinimalSidebarData } from './use-minimal-sidebar-data'
 import { useMinimalSidebarPeek } from './use-minimal-sidebar-peek'
+
+const EMPTY_STRING_SET: ReadonlySet<string> = new Set()
 
 export function useMinimalSidebarController(
   onOpenTarget: () => void,
@@ -30,12 +33,50 @@ export function useMinimalSidebarController(
   const prefs = useMinimalSidebarPrefs()
   const [query, setQuery] = useState('')
   const [liveCache] = useState(createMinimalSidebarLiveBotCache)
+  const filterCollapseKey = `${query.trim()}\u0000${prefs.onlyAttention ? '1' : '0'}`
+  const [filterCollapsed, setFilterCollapsed] = useState<{
+    readonly filterKey: string
+    readonly botKeys: readonly string[]
+  }>(() => ({ filterKey: '', botKeys: [] }))
+
+  const activeFilterCollapsedKeys = useMemo<ReadonlySet<string>>(
+    () =>
+      filterCollapsed.filterKey === filterCollapseKey && filterCollapsed.botKeys.length > 0
+        ? new Set(filterCollapsed.botKeys)
+        : EMPTY_STRING_SET,
+    [filterCollapsed, filterCollapseKey]
+  )
+
+  const setFilterBotCollapsed = useCallback(
+    (botKey: string, collapsed: boolean) => {
+      setFilterCollapsed((current) => {
+        const prev = current.filterKey === filterCollapseKey ? current.botKeys : []
+        const next = collapsed
+          ? prev.includes(botKey)
+            ? prev
+            : [...prev, botKey]
+          : prev.filter((key) => key !== botKey)
+        return { filterKey: filterCollapseKey, botKeys: next }
+      })
+    },
+    [filterCollapseKey]
+  )
 
   const settlement = useMemo(
     () => ({ unsettledRows: prefs.unsettledRows, settledRows: prefs.settledRows }),
     [prefs.unsettledRows, prefs.settledRows]
   )
   const { bots, rows, devices, now } = useMinimalSidebarData(liveCache, settlement)
+
+  const resurfacedRows = useMemo(
+    () => collectResurfacedSettlementKeys(rows, prefs.settledRows),
+    [rows, prefs.settledRows]
+  )
+  useEffect(() => {
+    if (resurfacedRows.length > 0) {
+      resurfaceMinimalSidebarRows(resurfacedRows)
+    }
+  }, [resurfacedRows])
 
   const effectiveDevice = useMemo(() => {
     if (prefs.activeDevice === 'all') {
@@ -153,9 +194,17 @@ export function useMinimalSidebarController(
         groups: botView.groups,
         view: prefs.view,
         query,
-        onlyAttention: prefs.onlyAttention
+        onlyAttention: prefs.onlyAttention,
+        filterCollapsedBotKeys: activeFilterCollapsedKeys
       }),
-    [chatSubscribedBotKeys, botView.groups, prefs.view, query, prefs.onlyAttention]
+    [
+      chatSubscribedBotKeys,
+      botView.groups,
+      prefs.view,
+      query,
+      prefs.onlyAttention,
+      activeFilterCollapsedKeys
+    ]
   )
 
   const visibleRowIds = useMemo(
@@ -214,6 +263,8 @@ export function useMinimalSidebarController(
     inactiveBotKeys,
     inactiveBotsFoldOpen: prefs.folds.inactiveBots,
     defaultOpenBotKey,
+    isFilterAutoExpandActive: prefs.view === 'bots' && (hasSearchQuery || prefs.onlyAttention),
+    setFilterBotCollapsed,
     setQuery
   })
 
@@ -222,7 +273,6 @@ export function useMinimalSidebarController(
     prefs,
     query,
     hasSearchQuery,
-    bots,
     botsInDeviceScope,
     devices,
     now,

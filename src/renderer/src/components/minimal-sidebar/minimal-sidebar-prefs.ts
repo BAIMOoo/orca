@@ -233,6 +233,31 @@ export function settleMinimalSidebarRow(rowId: string, settledAt: number): void 
   })
 }
 
+export function resurfaceMinimalSidebarRows(
+  entries: readonly { readonly key: string; readonly timestamp: number }[]
+): void {
+  if (entries.length === 0) {
+    return
+  }
+  updatePrefs((current) => {
+    const evictKeys = new Set(entries.map((entry) => entry.key))
+    const nextSettled = Object.fromEntries(
+      Object.entries(current.settledRows).filter(([key]) => !evictKeys.has(key))
+    )
+    const nextUnsettled = { ...current.unsettledRows }
+    for (const entry of entries) {
+      const prev = nextUnsettled[entry.key]
+      const stamped = Math.max(1, entry.timestamp)
+      nextUnsettled[entry.key] = prev !== undefined ? Math.max(prev, stamped) : stamped
+    }
+    return {
+      ...current,
+      unsettledRows: capSettlementMap(Object.entries(nextUnsettled)),
+      settledRows: nextSettled
+    }
+  })
+}
+
 export function resetMinimalSidebarPrefsForTest(): void {
   enabledCache = null
   prefsCache = null

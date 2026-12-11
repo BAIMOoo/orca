@@ -37,7 +37,11 @@ export const MinimalSidebarBottomDrawer = React.memo(function MinimalSidebarBott
       </button>
 
       {open ? (
-        <div className="orca-ms-drawer-body" onScroll={onScroll} onMouseLeave={onMouseLeave}>
+        <div
+          className="orca-ms-drawer-body scrollbar-sleek"
+          onScroll={onScroll}
+          onMouseLeave={onMouseLeave}
+        >
           {count > 0 ? children : <div className="orca-ms-empty">{emptyText}</div>}
         </div>
       ) : null}

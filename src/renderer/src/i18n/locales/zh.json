@@ -31761,6 +31761,7 @@
     "botStatusDone": "已完成",
     "botStatusWorking": "干活中",
     "botChatCount": "{{amount}} 个对话",
+    "botItemCount": "{{amount}} 个待办",
     "titlebarToggleLabel": "切换极简侧边栏",
     "titlebarSwitchClassic": "切回原版侧边栏",
     "titlebarSwitchMinimal": "切换至极简侧边栏",

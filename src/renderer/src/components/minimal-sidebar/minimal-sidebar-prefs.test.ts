@@ -9,6 +9,7 @@ import {
   readMinimalSidebarEnabled,
   readMinimalSidebarPrefs,
   resetMinimalSidebarPrefsForTest,
+  resurfaceMinimalSidebarRows,
   selectMinimalSidebarDevice,
   setMinimalSidebarBotOpen,
   setMinimalSidebarEnabled,
@@ -186,5 +187,12 @@ describe('minimal-sidebar-prefs', () => {
     expect(settled[`lru-${MAX_MINIMAL_SIDEBAR_SETTLEMENT_ROWS + 5}`]).toBe(
       (MAX_MINIMAL_SIDEBAR_SETTLEMENT_ROWS + 5) * 10
     )
+
+    // #4: resurfaceMinimalSidebarRows atomically deletes stale settledRows entries and moves them to unsettledRows.
+    settleMinimalSidebarRow('resurface-target', 5_000)
+    expect(readMinimalSidebarPrefs().settledRows['resurface-target']).toBe(5_000)
+    resurfaceMinimalSidebarRows([{ key: 'resurface-target', timestamp: 5_000 }])
+    expect(readMinimalSidebarPrefs().settledRows['resurface-target']).toBeUndefined()
+    expect(readMinimalSidebarPrefs().unsettledRows['resurface-target']).toBe(5_000)
   })
 })

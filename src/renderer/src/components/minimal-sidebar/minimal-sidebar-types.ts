@@ -55,7 +55,7 @@ export type MinimalSidebarAgentPaneRef = {
 export type MinimalSidebarTarget =
   | { readonly kind: 'item'; readonly bot: Bot; readonly uid: string; readonly item: BotItem }
   | { readonly kind: 'chat'; readonly bot: Bot; readonly chat: BotChatTreeChat }
-  | { readonly kind: 'bot_home'; readonly bot: Bot; readonly preferLastActiveTab?: boolean }
+  | { readonly kind: 'bot_home'; readonly bot: Bot }
   | {
       readonly kind: 'worktree'
       readonly worktreeId: string
@@ -65,6 +65,7 @@ export type MinimalSidebarTarget =
 
 export type MinimalSidebarRow = {
   readonly id: string
+  readonly settlementKey?: string
   readonly kind: MinimalSidebarRowKind
   readonly workspaceKind?: MinimalSidebarWorkspaceKind
   readonly isTemporaryWorktree: boolean
