@@ -2,9 +2,13 @@ import React, { useEffect, useLayoutEffect } from 'react'
 import { useBotOwnChatTree } from '@/components/bots/use-bot-chat-tree'
 import { useBotItems } from '@/components/bots/items/use-bot-items'
 import type { Bot } from '../../../../shared/bot-types'
+import type { BotChangeKind } from '../../../../shared/bots/bot-change-scope'
 import type { BotChatTreeChat } from '../../../../shared/bots/bot-chat-tree'
 import type { BotItem } from '../../../../shared/bots/bot-items'
 import type { MinimalSidebarBotSummary } from './minimal-sidebar-types'
+
+// Subscribe only to item push notices (zero polling, shared app-wide read store).
+export const MINIMAL_SIDEBAR_ITEMS_KINDS: readonly BotChangeKind[] = ['items']
 
 export type MinimalSidebarBotItemsEntry = {
   readonly items: readonly BotItem[]
@@ -25,6 +29,7 @@ export type MinimalSidebarLiveBotCache = {
   readonly markItemsFolded: (botKey: string) => void
   readonly setChats: (botKey: string, chats: readonly BotChatTreeChat[]) => void
   readonly markChatsFolded: (botKey: string) => void
+  readonly markChatSeenOptimistic: (botKey: string, chatId: string) => void
 }
 
 /** Strips volatile live/unread flags when retaining folded chat entries as searchable history. */
@@ -136,6 +141,28 @@ export function createMinimalSidebarLiveBotCache(): MinimalSidebarLiveBotCache {
       if (changed) {
         emit()
       }
+    },
+    markChatSeenOptimistic: (botKey, chatId) => {
+      const cached = chatsByBotKey.get(botKey)
+      if (!cached) {
+        return
+      }
+      let changed = false
+      const next = cached.map((chat) => {
+        if (chat.chatId !== chatId || (!chat.unread && !chat.unseen)) {
+          return chat
+        }
+        changed = true
+        return {
+          ...chat,
+          unread: false,
+          ...(chat.unseen !== undefined ? { unseen: false } : {})
+        }
+      })
+      if (changed) {
+        chatsByBotKey.set(botKey, next)
+        emit()
+      }
     }
   }
 }
@@ -149,7 +176,7 @@ function BotItemsSubscriber({
   botKey: string
   cache: MinimalSidebarLiveBotCache
 }): null {
-  const { read } = useBotItems(bot)
+  const { read } = useBotItems(bot, MINIMAL_SIDEBAR_ITEMS_KINDS)
   useEffect(() => {
     if (read !== null) {
       cache.setItems(botKey, { items: read.items, seenEventId: read.seenEventId })
@@ -188,28 +215,41 @@ function BotChatsSubscriber({
   return null
 }
 
-/** Lazily mounts per-bot RPC subscribers only for explicitly expanded bots or bots with listed needs-owner items. */
+/**
+ * Two-tier per-bot subscriptions:
+ * - Lightweight items (`['items']` notices only) for online, non-paused bots in scope (capped by KEPT_ITEM_LISTS)
+ *   so collapsed bots keep live working/needs_you item status without remounting on fold/search.
+ * - Heavy chat-tree subscriptions strictly for user-expanded bots (`chatSubscribedBotKeys`).
+ */
 export const MinimalSidebarBotSubscriptions = React.memo(function MinimalSidebarBotSubscriptions({
   bots,
-  subscribedBotKeys,
+  itemsSubscribedBotKeys,
+  chatSubscribedBotKeys,
   cache
 }: {
   bots: readonly MinimalSidebarBotSummary[]
-  subscribedBotKeys: ReadonlySet<string>
+  itemsSubscribedBotKeys: ReadonlySet<string>
+  chatSubscribedBotKeys: ReadonlySet<string>
   cache: MinimalSidebarLiveBotCache
 }): React.JSX.Element {
   return (
     <>
       {bots.map((entry) => {
-        const isSubscribed = subscribedBotKeys.has(entry.botKey)
-        const needsItems = isSubscribed || entry.listedNeedsOwner > 0
-        if (!needsItems) {
+        const paused = entry.paused ?? entry.bot.paused
+        const mountItems =
+          !paused &&
+          !entry.offline &&
+          (itemsSubscribedBotKeys.has(entry.botKey) || entry.listedNeedsOwner > 0)
+        const mountChats = chatSubscribedBotKeys.has(entry.botKey)
+        if (!mountItems && !mountChats) {
           return null
         }
         return (
           <React.Fragment key={entry.botKey}>
-            <BotItemsSubscriber bot={entry.bot} botKey={entry.botKey} cache={cache} />
-            {isSubscribed ? (
+            {mountItems ? (
+              <BotItemsSubscriber bot={entry.bot} botKey={entry.botKey} cache={cache} />
+            ) : null}
+            {mountChats ? (
               <BotChatsSubscriber bot={entry.bot} botKey={entry.botKey} cache={cache} />
             ) : null}
           </React.Fragment>

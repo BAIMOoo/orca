@@ -1,10 +1,13 @@
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import type * as BotHostsModule from '@/lib/bot-hosts'
 import { botRefKey } from '@/lib/bot-hosts'
+import type { BotItemActivityMarks } from '@/components/activity/inbox/activity-inbox-bot-item-marks'
 import type { DashboardAgentRow } from '@/components/dashboard/rows/dashboard-agent-row'
 import type { Bot } from '../../../../shared/bot-types'
 import type { BotChatTreeChat } from '../../../../shared/bots/bot-chat-tree'
+import type { BotItem } from '../../../../shared/bots/bot-items'
 import type { ExecutionHostId } from '../../../../shared/execution-host/execution-host'
 import type { FolderWorkspace } from '../../../../shared/folder-workspaces/folder-workspace-types'
 import type { Repo } from '../../../../shared/repository/repo-types'
@@ -26,9 +29,39 @@ const activateWorktreeAgentPaneSpy = vi.fn()
 const activateWorktreeFromSidebarSpy = vi.fn<(...args: unknown[]) => Promise<boolean>>(() =>
   Promise.resolve(true)
 )
+const callBotRpcSpy = vi.fn<(...args: unknown[]) => Promise<unknown>>(() => Promise.resolve({}))
+const markBotItemsSeenSpy = vi.fn<(...args: unknown[]) => Promise<void>>(() => Promise.resolve())
+const readBotItemsSeenSpy = vi.fn<(_bot: Bot) => number>(() => 10)
+const applyBotItemActivityMarksSpy = vi.fn()
+const setWorkspaceUnreadByUserSpy = vi.fn()
+let storeBotItemActivityMarks: BotItemActivityMarks = {}
 
+vi.mock('@/store/index', () => ({
+  useAppStore: {
+    getState: () => ({
+      botItemActivityMarks: storeBotItemActivityMarks,
+      applyBotItemActivityMarks: (patch: Record<string, unknown>) => {
+        applyBotItemActivityMarksSpy(patch)
+      },
+      setWorkspaceUnreadByUser: (...args: unknown[]) => {
+        setWorkspaceUnreadByUserSpy(...args)
+      }
+    })
+  }
+}))
 vi.mock('@/lib/bot-catalog', () => ({
   openBotHomeTab: (bot: Bot) => openBotHomeTabSpy(bot)
+}))
+vi.mock('@/lib/bot-hosts', async (importOriginal) => {
+  const actual = await importOriginal<typeof BotHostsModule>()
+  return {
+    ...actual,
+    callBotRpc: (...args: unknown[]) => callBotRpcSpy(...args)
+  }
+})
+vi.mock('@/lib/bot-items-seen', () => ({
+  markBotItemsSeen: (...args: unknown[]) => markBotItemsSeenSpy(...args),
+  readBotItemsSeen: (bot: Bot) => readBotItemsSeenSpy(bot)
 }))
 vi.mock('@/components/bots/BotRow', () => ({
   openBotFromSidebar: (bot: Bot, cb: () => void) => openBotFromSidebarSpy(bot, cb),
@@ -48,7 +81,11 @@ vi.mock('@/lib/workspace/activation/sidebar-worktree-activation', () => ({
   activateWorktreeFromSidebar: (...args: unknown[]) => activateWorktreeFromSidebarSpy(...args)
 }))
 
-import { openMinimalSidebarTarget } from './minimal-sidebar-navigation'
+import {
+  clearMinimalSidebarTargetUnread,
+  openMinimalSidebarTarget
+} from './minimal-sidebar-navigation'
+import { createMinimalSidebarLiveBotCache } from './MinimalSidebarBotSubscriptions'
 import { buildBotSummaries, buildHostScopedBotPreviewFacts } from './minimal-sidebar-bot-summaries'
 import {
   buildDeviceDescriptors,
@@ -60,9 +97,22 @@ import {
 import { pickPendingAgentPane } from './minimal-sidebar-row-classification'
 import { collectChildWorktreeIdentities } from './use-minimal-sidebar-hosts'
 
-function makeBot(id: string, hostId: ExecutionHostId, folderWorkspaceId: string): Bot {
+function makeBot(
+  id: string,
+  hostId: ExecutionHostId,
+  folderWorkspaceId: string,
+  extra: Partial<Bot> = {}
+): Bot {
   // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: minimal bot fixture for cross-host tests.
-  return { id, name: id, hostId, folderWorkspaceId, paused: false } as unknown as Bot
+  return {
+    id,
+    name: id,
+    hostId,
+    folderWorkspaceId,
+    paused: false,
+    chatSessionId: null,
+    ...extra
+  } as unknown as Bot
 }
 
 function makeFolder(id: string, isUnread = false): FolderWorkspace {
@@ -70,32 +120,113 @@ function makeFolder(id: string, isUnread = false): FolderWorkspace {
   return { id, name: id, isUnread } as unknown as FolderWorkspace
 }
 
-function hexLuminance(hex: string): number {
+type Rgb = readonly [number, number, number]
+
+function parseHexColor(hex: string): Rgb {
   const clean = hex.replace('#', '')
-  const channels = [0, 2, 4].map((offset) => {
-    const srgb = Number.parseInt(clean.slice(offset, offset + 2), 16) / 255
-    return srgb <= 0.03928 ? srgb / 12.92 : ((srgb + 0.055) / 1.055) ** 2.4
-  })
-  return 0.2126 * channels[0]! + 0.7152 * channels[1]! + 0.0722 * channels[2]!
+  const full =
+    clean.length === 3
+      ? `${clean[0]}${clean[0]}${clean[1]}${clean[1]}${clean[2]}${clean[2]}`
+      : clean
+  return [
+    Number.parseInt(full.slice(0, 2), 16),
+    Number.parseInt(full.slice(2, 4), 16),
+    Number.parseInt(full.slice(4, 6), 16)
+  ]
 }
 
-function contrastRatio(fgHex: string, bgHex: string): number {
-  const l1 = hexLuminance(fgHex)
-  const l2 = hexLuminance(bgHex)
+function mixRgb(left: Rgb, right: Rgb, leftPercent: number): Rgb {
+  const weight = leftPercent / 100
+  return [
+    left[0] * weight + right[0] * (1 - weight),
+    left[1] * weight + right[1] * (1 - weight),
+    left[2] * weight + right[2] * (1 - weight)
+  ]
+}
+
+function rgbLuminance([r, g, b]: Rgb): number {
+  const linear = [r, g, b].map((channel) => {
+    const srgb = channel / 255
+    return srgb <= 0.03928 ? srgb / 12.92 : ((srgb + 0.055) / 1.055) ** 2.4
+  })
+  return 0.2126 * linear[0]! + 0.7152 * linear[1]! + 0.0722 * linear[2]!
+}
+
+function contrastRatioRgb(fg: Rgb, bg: Rgb): number {
+  const l1 = rgbLuminance(fg)
+  const l2 = rgbLuminance(bg)
   return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05)
 }
 
-function extractCssVar(block: string, varName: string): string {
-  const match = new RegExp(`${varName}:\\s*(#[0-9a-fA-F]{6})`).exec(block)
-  if (!match) {
-    throw new Error(`Missing CSS token ${varName}`)
+function parseCssVars(block: string): Record<string, string> {
+  const result: Record<string, string> = {}
+  const pattern = /(--[a-z0-9-]+):\s*([^;]+);/gi
+  for (const match of block.matchAll(pattern)) {
+    result[match[1]!] = match[2]!.replace(/\s+/g, ' ').trim()
   }
-  return match[1]!
+  return result
 }
 
-describe('minimal-sidebar review regressions (B4-B12)', () => {
+function splitTopLevelArgs(input: string): string[] {
+  const parts: string[] = []
+  let depth = 0
+  let start = 0
+  for (let i = 0; i < input.length; i += 1) {
+    const ch = input[i]
+    if (ch === '(') {
+      depth += 1
+    } else if (ch === ')') {
+      depth -= 1
+    } else if (ch === ',' && depth === 0) {
+      parts.push(input.slice(start, i).trim())
+      start = i + 1
+    }
+  }
+  parts.push(input.slice(start).trim())
+  return parts
+}
+
+function resolveCssRgb(expr: string, tokens: Record<string, string>, depth = 0): Rgb {
+  if (depth > 12) {
+    throw new Error(`Circular CSS var resolution for ${expr}`)
+  }
+  const trimmed = expr.trim()
+  if (/^#([0-9a-f]{3}|[0-9a-f]{6})$/i.test(trimmed)) {
+    return parseHexColor(trimmed)
+  }
+  if (trimmed.startsWith('var(') && trimmed.endsWith(')')) {
+    const [varName, fallback] = splitTopLevelArgs(trimmed.slice(4, -1))
+    if (varName && tokens[varName] !== undefined) {
+      return resolveCssRgb(tokens[varName], tokens, depth + 1)
+    }
+    if (fallback) {
+      return resolveCssRgb(fallback, tokens, depth + 1)
+    }
+    throw new Error(`Unresolved CSS var ${trimmed}`)
+  }
+  if (trimmed.startsWith('color-mix(') && trimmed.endsWith(')')) {
+    const [, first, second] = splitTopLevelArgs(trimmed.slice(10, -1))
+    if (!first || !second) {
+      throw new Error(`Invalid color-mix ${trimmed}`)
+    }
+    const pctMatch = /(.*)\s+(\d+(?:\.\d+)?)%$/.exec(first)
+    if (!pctMatch) {
+      throw new Error(`Expected percentage on first color-mix arg: ${first}`)
+    }
+    return mixRgb(
+      resolveCssRgb(pctMatch[1]!, tokens, depth + 1),
+      resolveCssRgb(second, tokens, depth + 1),
+      Number.parseFloat(pctMatch[2]!)
+    )
+  }
+  throw new Error(`Unsupported CSS color expression: ${trimmed}`)
+}
+
+describe('minimal-sidebar review regressions (B4-B12 + v2 settle & theme contrast)', () => {
   afterEach(() => {
     vi.clearAllMocks()
+    storeBotItemActivityMarks = {}
+    readBotItemsSeenSpy.mockReturnValue(10)
   })
 
   it('admits target Bot Home before opening closed or run chats on both remote and local hosts (B4)', () => {
@@ -146,6 +277,147 @@ describe('minimal-sidebar review regressions (B4-B12)', () => {
       expect(openBotFromSidebarSpy).toHaveBeenLastCalledWith(bot, expect.any(Function))
       expect(openWorkspaceChatRowSpy).toHaveBeenLastCalledWith(bot, chat)
     }
+  })
+
+  it('opens bot header via openBotFromSidebar when preferLastActiveTab is set and never auto-clears unread on open', () => {
+    const bot = makeBot('cto', 'runtime:mac-mini', 'fw-cto', { chatSessionId: 'sess-home' })
+    const afterOpen = vi.fn()
+    openMinimalSidebarTarget({ kind: 'bot_home', bot, preferLastActiveTab: true }, afterOpen)
+
+    expect(openBotFromSidebarSpy).toHaveBeenCalledWith(bot, afterOpen)
+    expect(openBotHomeTabSpy).not.toHaveBeenCalled()
+    expect(setWorkspaceUnreadByUserSpy).not.toHaveBeenCalled()
+    expect(callBotRpcSpy).not.toHaveBeenCalled()
+
+    openMinimalSidebarTarget({ kind: 'bot_home', bot }, afterOpen)
+    expect(openBotHomeTabSpy).toHaveBeenCalledWith(bot)
+    expect(setWorkspaceUnreadByUserSpy).not.toHaveBeenCalled()
+  })
+
+  it('clears native unread across all 4 target kinds ONLY on explicit settle and never clears needs_you/failed/working', () => {
+    const bot = makeBot('cto', 'runtime:mac-mini', 'fw-cto', { chatSessionId: 'sess-home' })
+    const botKey = botRefKey(bot)
+    const liveCache = createMinimalSidebarLiveBotCache()
+
+    // 1. Bot Item: marks item read and advances host cursor ONLY when no other unread tracked item remains.
+    // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: minimal BotItem fixtures for settle tests.
+    const doneItem = {
+      uid: 'item-done',
+      status: 'done',
+      othersLastEventId: 'e12'
+    } as unknown as BotItem
+    // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: minimal unread needs_you BotItem fixture.
+    const pendingItem = {
+      uid: 'item-needs',
+      status: 'needs_you',
+      othersLastEventId: 'e15'
+    } as unknown as BotItem
+
+    liveCache.setItems(botKey, { items: [doneItem, pendingItem], seenEventId: 'e10' })
+    clearMinimalSidebarTargetUnread(
+      { kind: 'item', bot, uid: doneItem.uid, item: doneItem },
+      { status: 'done_unread', unread: true, liveCache }
+    )
+    expect(applyBotItemActivityMarksSpy).toHaveBeenCalledWith({
+      [`${botKey}\u0000item-done`]: { seen: 12 }
+    })
+    // Pending needs_you item is still unread, so bot seen cursor must NOT advance.
+    expect(markBotItemsSeenSpy).not.toHaveBeenCalled()
+
+    // When all tracked items are read, advancing cursor fires markBotItemsSeen.
+    vi.clearAllMocks()
+    liveCache.setItems(botKey, { items: [doneItem], seenEventId: 'e10' })
+    clearMinimalSidebarTargetUnread(
+      { kind: 'item', bot, uid: doneItem.uid, item: doneItem },
+      { status: 'done_unread', unread: true, liveCache }
+    )
+    expect(applyBotItemActivityMarksSpy).toHaveBeenCalledTimes(1)
+    expect(markBotItemsSeenSpy).toHaveBeenCalledWith(bot, 'e12')
+
+    // 2. Chat (closed + home origin): optimistic cache clear + bots.chats.seen + home workspace unread clear.
+    vi.clearAllMocks()
+    const unreadHomeChat: BotChatTreeChat = {
+      chatId: 'sess-home',
+      title: 'Home chat',
+      origin: 'home',
+      live: 'idle',
+      lastActiveAt: 1_000,
+      unread: true,
+      unseen: true,
+      closed: true,
+      running: [],
+      runningTotal: 0,
+      finished: [],
+      finishedTotal: 0,
+      failedTotal: 0
+    }
+    liveCache.setChats(botKey, [unreadHomeChat])
+    clearMinimalSidebarTargetUnread(
+      { kind: 'chat', bot, chat: unreadHomeChat },
+      { status: 'done_unread', unread: true, liveCache }
+    )
+    expect(liveCache.getSnapshot().chatsByBotKey.get(botKey)?.[0]?.unread).toBe(false)
+    expect(liveCache.getSnapshot().chatsByBotKey.get(botKey)?.[0]?.unseen).toBe(false)
+    expect(callBotRpcSpy).toHaveBeenCalledWith(bot, 'bots.chats.seen', {
+      sessionIds: ['sess-home']
+    })
+    expect(setWorkspaceUnreadByUserSpy).toHaveBeenCalledWith(
+      'folder:fw-cto',
+      false,
+      'runtime:mac-mini'
+    )
+
+    // 3. Bot Home target: clears workspace unread + sends bots.chats.seen for chatSessionId.
+    vi.clearAllMocks()
+    clearMinimalSidebarTargetUnread(
+      { kind: 'bot_home', bot },
+      { status: 'done_unread', unread: true, liveCache }
+    )
+    expect(setWorkspaceUnreadByUserSpy).toHaveBeenCalledWith(
+      'folder:fw-cto',
+      false,
+      'runtime:mac-mini'
+    )
+    expect(callBotRpcSpy).toHaveBeenCalledWith(bot, 'bots.chats.seen', {
+      sessionIds: ['sess-home']
+    })
+
+    // 4. Worktree target: clears workspace unread on host.
+    vi.clearAllMocks()
+    clearMinimalSidebarTargetUnread(
+      { kind: 'worktree', worktreeId: 'repo::wt-1', hostId: 'runtime:mac-mini' },
+      { status: 'done_unread', unread: true, liveCache }
+    )
+    expect(setWorkspaceUnreadByUserSpy).toHaveBeenCalledWith(
+      'repo::wt-1',
+      false,
+      'runtime:mac-mini'
+    )
+
+    // Safety guard: never clears unread for needs_you, failed, or working rows.
+    vi.clearAllMocks()
+    for (const blockedStatus of ['needs_you', 'failed', 'working'] as const) {
+      clearMinimalSidebarTargetUnread(
+        { kind: 'item', bot, uid: doneItem.uid, item: doneItem },
+        { status: blockedStatus, unread: true, liveCache }
+      )
+      clearMinimalSidebarTargetUnread(
+        { kind: 'chat', bot, chat: unreadHomeChat },
+        { status: blockedStatus, unread: true, liveCache }
+      )
+      clearMinimalSidebarTargetUnread(
+        { kind: 'bot_home', bot },
+        { status: blockedStatus, unread: true, liveCache }
+      )
+      clearMinimalSidebarTargetUnread(
+        { kind: 'worktree', worktreeId: 'repo::wt-1', hostId: 'local' },
+        { status: blockedStatus, unread: true, liveCache }
+      )
+    }
+    expect(applyBotItemActivityMarksSpy).not.toHaveBeenCalled()
+    expect(markBotItemsSeenSpy).not.toHaveBeenCalled()
+    expect(callBotRpcSpy).not.toHaveBeenCalled()
+    expect(setWorkspaceUnreadByUserSpy).not.toHaveBeenCalled()
   })
 
   it('picks the highest-priority pending agent pane and opens it via activateWorktreeAgentPane (B7)', () => {
@@ -228,7 +500,6 @@ describe('minimal-sidebar review regressions (B4-B12)', () => {
         repoIndex
       )?.displayName
     ).toBe('Remote Orca')
-    // B12: paired HUB SSH worktrees keep ssh:* hostId while repo records live under runtime:<hub>.
     expect(
       lookupWorktreeRepo(
         { hostId: 'ssh:ssh-node-a', repoId: 'repo-hub', runtimeOwnerEnvironmentId: 'hub-1' },
@@ -308,7 +579,6 @@ describe('minimal-sidebar review regressions (B4-B12)', () => {
     expect(previews.get(botRefKey(localBot))?.status).toBe('inactive')
     expect(previews.get(botRefKey(remoteBot))?.status).toBe('permission')
 
-    // N3: child worker permission rolls into fallbackStatus (for Bots group dot) without polluting homeStatus.
     // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: minimal worker worktree fixture.
     const workerWt = { id: 'repo::worker-1', repoId: 'r1', hostId: 'local' } as unknown as Worktree
     const workerPreviews = buildHostScopedBotPreviewFacts({
@@ -378,45 +648,72 @@ describe('minimal-sidebar review regressions (B4-B12)', () => {
     ])
   })
 
-  it('meets WCAG 1.4.3 AA (>= 4.5:1) contrast for light/dark muted, faint, and offline device pills without low opacity (B10)', () => {
+  it('derives all surfaces from Orca native theme tokens and meets WCAG AA (>= 4.5:1) over Orca light/dark themes', () => {
     const css = readFileSync(resolve(__dirname, 'minimal-sidebar.css'), 'utf8')
-    const [lightBlock, darkBlock] = css.split('.dark .orca-ms-root')
-    if (!lightBlock || !darkBlock) {
-      throw new Error('Expected light and dark token blocks in minimal-sidebar.css')
+    const mainCss = readFileSync(resolve(__dirname, '../../assets/main.css'), 'utf8')
+
+    const lightRootBlock = /\.orca-ms-root\s*\{([^}]*)\}/.exec(css)?.[1]
+    const darkRootBlock = /\.dark \.orca-ms-root\s*\{([^}]*)\}/.exec(css)?.[1]
+    const peekBlock = /\.orca-ms-peek\s*\{([^}]*)\}/.exec(css)?.[1]
+    if (!lightRootBlock || !darkRootBlock || !peekBlock) {
+      throw new Error('Expected .orca-ms-root, .dark .orca-ms-root, and .orca-ms-peek blocks')
     }
 
+    // Native Orca theme derivation checks (Requirement 4).
+    const compactLightRoot = lightRootBlock.replace(/\s+/g, '')
+    const compactDarkRoot = darkRootBlock.replace(/\s+/g, '')
+    const compactPeek = peekBlock.replace(/\s+/g, '')
+    expect(compactLightRoot).toContain('var(--worktree-sidebar')
+    expect(compactLightRoot).toContain('var(--worktree-sidebar-foreground')
+    expect(compactLightRoot).toContain('var(--worktree-sidebar-accent')
+    expect(compactLightRoot).toContain('var(--worktree-sidebar-border')
+    expect(compactDarkRoot).toContain('var(--worktree-sidebar')
+    expect(compactDarkRoot).toContain('var(--worktree-sidebar-foreground')
+    expect(compactPeek).toContain('var(--floating-surface')
+    expect(compactPeek).toContain('var(--floating-border')
+    expect(compactPeek).toContain('var(--popover-foreground')
+
     const offlinePillRule = /\.orca-ms-dev-pill\.is-offline\s*\{([^}]*)\}/.exec(css)?.[1]
-    expect(offlinePillRule).toBeDefined()
     expect(offlinePillRule).not.toContain('opacity')
     expect(offlinePillRule).toContain('--ms-offline')
 
-    const offlineDotRule = /\.orca-ms-dev-dot\.is-off\s*\{([^}]*)\}/.exec(css)?.[1]
-    expect(offlineDotRule).toContain('background: transparent')
-    expect(offlineDotRule).toContain('border:')
+    const mainLightMatch = /:root\s*\{([^}]*--worktree-sidebar:[^}]*)\}/.exec(mainCss)?.[1]
+    const mainDarkMatch = /\.dark\s*\{([^}]*--worktree-sidebar:[^}]*)\}/.exec(mainCss)?.[1]
+    if (!mainLightMatch || !mainDarkMatch) {
+      throw new Error('Expected :root and .dark theme blocks in main.css')
+    }
+    const nativeLight = parseCssVars(mainLightMatch)
+    const nativeDark = parseCssVars(mainDarkMatch)
 
-    const lightSidebar = extractCssVar(lightBlock, '--ms-sidebar')
-    const lightCanvas = extractCssVar(lightBlock, '--ms-canvas')
-    const lightFaint = extractCssVar(lightBlock, '--ms-faint')
-    const lightMuted = extractCssVar(lightBlock, '--ms-muted')
-    const lightOffline = extractCssVar(lightBlock, '--ms-offline')
-    expect(contrastRatio(lightFaint, lightSidebar)).toBeGreaterThanOrEqual(4.5)
-    expect(contrastRatio(lightFaint, lightCanvas)).toBeGreaterThanOrEqual(4.5)
-    expect(contrastRatio(lightMuted, lightSidebar)).toBeGreaterThanOrEqual(4.5)
-    expect(contrastRatio(lightOffline, lightSidebar)).toBeGreaterThanOrEqual(4.5)
-    expect(contrastRatio(lightOffline, lightCanvas)).toBeGreaterThanOrEqual(4.5)
-
-    const darkSidebar = extractCssVar(darkBlock, '--ms-sidebar')
-    const darkCanvas = extractCssVar(darkBlock, '--ms-canvas')
-    const darkSelected = extractCssVar(darkBlock, '--ms-selected-bg')
-    const darkFaint = extractCssVar(darkBlock, '--ms-faint')
-    const darkMuted = extractCssVar(darkBlock, '--ms-muted')
-    const darkOffline = extractCssVar(darkBlock, '--ms-offline')
-    expect(contrastRatio(darkFaint, darkSidebar)).toBeGreaterThanOrEqual(4.5)
-    expect(contrastRatio(darkFaint, darkCanvas)).toBeGreaterThanOrEqual(4.5)
-    expect(contrastRatio(darkFaint, darkSelected)).toBeGreaterThanOrEqual(4.5)
-    expect(contrastRatio(darkMuted, darkSelected)).toBeGreaterThanOrEqual(4.5)
-    expect(contrastRatio(darkOffline, darkSidebar)).toBeGreaterThanOrEqual(4.5)
-    expect(contrastRatio(darkOffline, darkCanvas)).toBeGreaterThanOrEqual(4.5)
-    expect(contrastRatio(darkOffline, darkSelected)).toBeGreaterThanOrEqual(4.5)
+    for (const [label, nativeTokens, msTokens] of [
+      ['light', nativeLight, parseCssVars(lightRootBlock)],
+      ['dark', nativeDark, parseCssVars(darkRootBlock)]
+    ] as const) {
+      const merged = { ...nativeTokens, ...msTokens }
+      const surfaces = [
+        '--ms-sidebar',
+        '--ms-surface-2',
+        '--ms-canvas',
+        '--ms-selected-bg',
+        '--ms-drawer-bg'
+      ].map((name) => [name, resolveCssRgb(merged[name]!, merged)] as const)
+      const inks = ['--ms-ink', '--ms-ink-2', '--ms-muted', '--ms-faint', '--ms-offline'].map(
+        (name) => [name, resolveCssRgb(merged[name]!, merged)] as const
+      )
+      for (const [inkName, inkRgb] of inks) {
+        for (const [surfaceName, surfaceRgb] of surfaces) {
+          const ratio = contrastRatioRgb(inkRgb, surfaceRgb)
+          expect(ratio, `${label} ${inkName} on ${surfaceName}`).toBeGreaterThanOrEqual(4.5)
+        }
+      }
+      for (const tone of ['yellow', 'green', 'blue', 'red'] as const) {
+        const textRgb = resolveCssRgb(merged[`--mo-${tone}-text`]!, merged)
+        const bgRgb = resolveCssRgb(merged[`--mo-${tone}-bg`]!, merged)
+        expect(
+          contrastRatioRgb(textRgb, bgRgb),
+          `${label} --mo-${tone}-text on --mo-${tone}-bg`
+        ).toBeGreaterThanOrEqual(4.5)
+      }
+    }
   })
 })

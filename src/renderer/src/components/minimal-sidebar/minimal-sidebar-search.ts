@@ -1,6 +1,8 @@
+import { listHiddenByRailPage } from '@/components/app-rail/app-rail-navigation'
 import type {
   MinimalSidebarDeviceScope,
   MinimalSidebarRow,
+  MinimalSidebarSettlementMaps,
   MinimalSidebarStatus
 } from './minimal-sidebar-types'
 
@@ -31,19 +33,39 @@ export function matchesMinimalSidebarQuery(row: MinimalSidebarRow, query: string
   return tokens.every((token) => haystack.includes(token))
 }
 
+function isRowAttentionVisible(
+  row: MinimalSidebarRow,
+  settlement?: MinimalSidebarSettlementMaps
+): boolean {
+  if (row.status === 'failed' || row.status === 'needs_you') {
+    return true
+  }
+  const settledAt = settlement?.settledRows?.[row.id]
+  if (row.status === 'done_unread') {
+    return settledAt === undefined || row.lastActivityAt > settledAt
+  }
+  if (row.status === 'idle') {
+    const unsettledAt = settlement?.unsettledRows?.[row.id]
+    return unsettledAt !== undefined && (settledAt === undefined || unsettledAt > settledAt)
+  }
+  return false
+}
+
 export function filterMinimalSidebarRows(
   rows: readonly MinimalSidebarRow[],
   options: {
     readonly activeDevice: MinimalSidebarDeviceScope
     readonly onlyAttention: boolean
     readonly query: string
+    readonly unsettledRows?: Readonly<Record<string, number>>
+    readonly settledRows?: Readonly<Record<string, number>>
   }
 ): readonly MinimalSidebarRow[] {
   return rows.filter((row) => {
     if (options.activeDevice !== 'all' && row.hostId !== options.activeDevice) {
       return false
     }
-    if (options.onlyAttention && !isUrgentStatus(row.status)) {
+    if (options.onlyAttention && !isRowAttentionVisible(row, options)) {
       return false
     }
     return matchesMinimalSidebarQuery(row, options.query)
@@ -99,4 +121,37 @@ export function formatCompactRelativeTime(timestamp: number, now = Date.now()): 
   }
   const days = Math.round(hours / 24)
   return `${days}d`
+}
+
+function isEditableElement(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) {
+    return false
+  }
+  const tag = target.tagName
+  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable
+}
+
+export function canHandleMinimalSidebarSlashShortcut(
+  event: KeyboardEvent,
+  root: HTMLElement | null,
+  workspaceListOpen: boolean,
+  hiddenByRailPage = listHiddenByRailPage()
+): boolean {
+  if (
+    !workspaceListOpen ||
+    hiddenByRailPage ||
+    event.defaultPrevented ||
+    event.key !== '/' ||
+    event.metaKey ||
+    event.ctrlKey ||
+    event.altKey ||
+    isEditableElement(event.target)
+  ) {
+    return false
+  }
+  return (
+    root !== null &&
+    root.closest('[inert]') === null &&
+    root.closest('[aria-hidden="true"]') === null
+  )
 }

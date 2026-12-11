@@ -20,7 +20,8 @@ import type {
   MinimalSidebarBotSummary,
   MinimalSidebarDevice,
   MinimalSidebarDeviceDescriptor,
-  MinimalSidebarRow
+  MinimalSidebarRow,
+  MinimalSidebarSettlementMaps
 } from './minimal-sidebar-types'
 
 export type MinimalSidebarRepoIndex = {
@@ -214,9 +215,10 @@ export function buildDevicePills(
   descriptors: readonly MinimalSidebarDeviceDescriptor[],
   rows: readonly MinimalSidebarRow[],
   allLabel: string,
-  allFullName: string
+  allFullName: string,
+  settlement?: MinimalSidebarSettlementMaps
 ): readonly MinimalSidebarDevice[] {
-  const allCounts = summarizeStatusCounts(rows)
+  const allCounts = summarizeStatusCounts(rows, settlement)
   const allPill: MinimalSidebarDevice = {
     id: 'all',
     label: allLabel,
@@ -231,7 +233,10 @@ export function buildDevicePills(
   return [
     allPill,
     ...descriptors.map((descriptor): MinimalSidebarDevice => {
-      const counts = summarizeStatusCounts(rows.filter((row) => row.hostId === descriptor.id))
+      const counts = summarizeStatusCounts(
+        rows.filter((row) => row.hostId === descriptor.id),
+        settlement
+      )
       const dotTone: MinimalDeviceDotTone =
         counts.failed > 0
           ? 'red'

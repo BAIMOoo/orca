@@ -1,11 +1,13 @@
 import type { Bot } from '../../../../shared/bot-types'
 import type { BotChatOrigin, BotChatTreeChat } from '../../../../shared/bots/bot-chat-tree'
-import type { BotItemStatus } from '../../../../shared/bots/bot-items'
+import type { BotItem, BotItemStatus } from '../../../../shared/bots/bot-items'
 import type { ExecutionHostId } from '../../../../shared/execution-host/execution-host'
 
 export type MinimalSidebarView = 'status' | 'bots'
 
 export type MinimalSidebarStatus = 'failed' | 'needs_you' | 'done_unread' | 'working' | 'idle'
+
+export type MinimalSidebarRowSettledState = 'unread' | 'viewed' | 'settled'
 
 export type MinimalSidebarRowKind = 'item' | 'chat' | 'bot_home' | 'worktree'
 
@@ -51,9 +53,9 @@ export type MinimalSidebarAgentPaneRef = {
 }
 
 export type MinimalSidebarTarget =
-  | { readonly kind: 'item'; readonly bot: Bot; readonly uid: string }
+  | { readonly kind: 'item'; readonly bot: Bot; readonly uid: string; readonly item: BotItem }
   | { readonly kind: 'chat'; readonly bot: Bot; readonly chat: BotChatTreeChat }
-  | { readonly kind: 'bot_home'; readonly bot: Bot }
+  | { readonly kind: 'bot_home'; readonly bot: Bot; readonly preferLastActiveTab?: boolean }
   | {
       readonly kind: 'worktree'
       readonly worktreeId: string
@@ -78,6 +80,7 @@ export type MinimalSidebarRow = {
   readonly summary: string
   readonly question?: string
   readonly status: MinimalSidebarStatus
+  readonly settledState?: MinimalSidebarRowSettledState
   readonly unread: boolean
   readonly lastActivityAt: number
   readonly repoName: string
@@ -94,6 +97,8 @@ export type MinimalSidebarBotSummary = {
   readonly hostId: ExecutionHostId
   readonly hostLabel: string
   readonly offline: boolean
+  readonly paused?: boolean
+  readonly lastActivityAt?: number
   readonly sidebarIndex: number
   readonly listedNeedsOwner: number
   readonly fallbackStatus: MinimalSidebarStatus
@@ -109,6 +114,7 @@ export type MinimalSidebarBotGroup = {
   readonly dotStatus: MinimalSidebarStatus
   readonly countTone: MinimalUrgentTone | null
   readonly priority: number
+  readonly lastActivityAt: number
 }
 
 export type MinimalSidebarStatusBuckets = {
@@ -120,21 +126,30 @@ export type MinimalSidebarStatusBuckets = {
   readonly archive: readonly MinimalSidebarRow[]
 }
 
-export type MinimalSidebarSectionFoldKey = 'needs' | 'done' | 'working' | 'archive'
+export type MinimalSidebarSectionFoldKey = 'needs' | 'done' | 'working' | 'archive' | 'inactiveBots'
 
 export type MinimalSidebarFolds = {
   readonly needs: boolean
   readonly done: boolean
   readonly working: boolean
   readonly archive: boolean
+  readonly inactiveBots: boolean
   readonly openBotKeys: Readonly<Record<string, boolean>>
   readonly hasExplicitBotFolds: boolean
 }
 
+export type MinimalSidebarSettlementMaps = {
+  readonly unsettledRows?: Readonly<Record<string, number>>
+  readonly settledRows?: Readonly<Record<string, number>>
+}
+
 export type MinimalSidebarPrefs = {
+  readonly version?: number
   readonly view: MinimalSidebarView
   readonly onlyAttention: boolean
   readonly showTempWorktrees: boolean
   readonly activeDevice: MinimalSidebarDeviceScope
   readonly folds: MinimalSidebarFolds
+  readonly unsettledRows: Readonly<Record<string, number>>
+  readonly settledRows: Readonly<Record<string, number>>
 }

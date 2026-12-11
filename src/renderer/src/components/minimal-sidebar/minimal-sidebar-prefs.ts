@@ -1,95 +1,29 @@
 import { useSyncExternalStore } from 'react'
-import { parseExecutionHostId } from '../../../../shared/execution-host/execution-host'
+import {
+  capSettlementMap,
+  DEFAULT_MINIMAL_SIDEBAR_PREFS,
+  MAX_MINIMAL_SIDEBAR_SETTLEMENT_ROWS,
+  MINIMAL_SIDEBAR_PREFS_VERSION,
+  parseMinimalSidebarEnabled,
+  parseMinimalSidebarPrefs
+} from './minimal-sidebar-prefs-codec'
 import type {
   MinimalSidebarDeviceScope,
-  MinimalSidebarFolds,
   MinimalSidebarPrefs,
   MinimalSidebarSectionFoldKey,
   MinimalSidebarView
 } from './minimal-sidebar-types'
 
+export { MAX_MINIMAL_SIDEBAR_SETTLEMENT_ROWS, MINIMAL_SIDEBAR_PREFS_VERSION }
+
 export const MINIMAL_SIDEBAR_ENABLED_KEY = 'orca.minimalSidebar.enabled'
 export const MINIMAL_SIDEBAR_PREFS_KEY = 'orca.minimalSidebar.prefs'
-
-const DEFAULT_FOLDS: MinimalSidebarFolds = {
-  needs: true,
-  done: true,
-  working: false,
-  archive: true,
-  openBotKeys: {},
-  hasExplicitBotFolds: false
-}
-
-const DEFAULT_PREFS: MinimalSidebarPrefs = {
-  view: 'status',
-  onlyAttention: false,
-  showTempWorktrees: false,
-  activeDevice: 'all',
-  folds: DEFAULT_FOLDS
-}
 
 let enabledCache: boolean | null = null
 let prefsCache: MinimalSidebarPrefs | null = null
 let storageListenerCount = 0
 const enabledListeners = new Set<() => void>()
 const prefsListeners = new Set<() => void>()
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
-}
-
-function parseEnabled(raw: string | null): boolean {
-  return raw === 'true'
-}
-
-function parseDeviceScope(value: unknown): MinimalSidebarDeviceScope {
-  if (typeof value !== 'string' || value === 'all') {
-    return 'all'
-  }
-  return parseExecutionHostId(value)?.id ?? 'all'
-}
-
-function parseOpenBotKeys(value: unknown): Readonly<Record<string, boolean>> {
-  if (!isRecord(value)) {
-    return {}
-  }
-  const result: Record<string, boolean> = {}
-  for (const [key, entry] of Object.entries(value)) {
-    if (typeof entry === 'boolean') {
-      result[key] = entry
-    }
-  }
-  return result
-}
-
-function parsePrefs(raw: string | null): MinimalSidebarPrefs {
-  if (!raw) {
-    return DEFAULT_PREFS
-  }
-  try {
-    const parsed: unknown = JSON.parse(raw)
-    if (!isRecord(parsed)) {
-      return DEFAULT_PREFS
-    }
-    const rawFolds = isRecord(parsed.folds) ? parsed.folds : {}
-    return {
-      view: parsed.view === 'bots' ? 'bots' : 'status',
-      onlyAttention: parsed.onlyAttention === true,
-      showTempWorktrees: parsed.showTempWorktrees === true,
-      activeDevice: parseDeviceScope(parsed.activeDevice),
-      folds: {
-        needs: typeof rawFolds.needs === 'boolean' ? rawFolds.needs : DEFAULT_FOLDS.needs,
-        done: typeof rawFolds.done === 'boolean' ? rawFolds.done : DEFAULT_FOLDS.done,
-        working: typeof rawFolds.working === 'boolean' ? rawFolds.working : DEFAULT_FOLDS.working,
-        archive: typeof rawFolds.archive === 'boolean' ? rawFolds.archive : DEFAULT_FOLDS.archive,
-        openBotKeys: parseOpenBotKeys(rawFolds.openBotKeys),
-        hasExplicitBotFolds: rawFolds.hasExplicitBotFolds === true
-      }
-    }
-  } catch {
-    return DEFAULT_PREFS
-  }
-}
 
 function readStorageItem(key: string): string | null | undefined {
   if (typeof window === 'undefined') {
@@ -118,7 +52,7 @@ const notify = (listeners: Set<() => void>): void => listeners.forEach((listener
 function onStorageEvent(event: StorageEvent): void {
   if (event.key === null || event.key === MINIMAL_SIDEBAR_ENABLED_KEY) {
     const raw = readStorageItem(MINIMAL_SIDEBAR_ENABLED_KEY)
-    const next = parseEnabled(raw === undefined ? event.newValue : raw)
+    const next = parseMinimalSidebarEnabled(raw === undefined ? event.newValue : raw)
     if (enabledCache !== next) {
       enabledCache = next
       notify(enabledListeners)
@@ -126,7 +60,7 @@ function onStorageEvent(event: StorageEvent): void {
   }
   if (event.key === null || event.key === MINIMAL_SIDEBAR_PREFS_KEY) {
     const raw = readStorageItem(MINIMAL_SIDEBAR_PREFS_KEY)
-    prefsCache = parsePrefs(raw === undefined ? event.newValue : raw)
+    prefsCache = parseMinimalSidebarPrefs(raw === undefined ? event.newValue : raw)
     notify(prefsListeners)
   }
 }
@@ -161,7 +95,7 @@ const subscribePrefs = (listener: () => void): (() => void) =>
 export function readMinimalSidebarEnabled(): boolean {
   if (enabledCache === null) {
     const raw = readStorageItem(MINIMAL_SIDEBAR_ENABLED_KEY)
-    enabledCache = raw === undefined ? false : parseEnabled(raw)
+    enabledCache = raw === undefined ? false : parseMinimalSidebarEnabled(raw)
   }
   return enabledCache
 }
@@ -185,7 +119,7 @@ export function useMinimalSidebarEnabled(): boolean {
 export function readMinimalSidebarPrefs(): MinimalSidebarPrefs {
   if (prefsCache === null) {
     const raw = readStorageItem(MINIMAL_SIDEBAR_PREFS_KEY)
-    prefsCache = raw === undefined ? DEFAULT_PREFS : parsePrefs(raw)
+    prefsCache = raw === undefined ? DEFAULT_MINIMAL_SIDEBAR_PREFS : parseMinimalSidebarPrefs(raw)
   }
   return prefsCache
 }
@@ -196,13 +130,18 @@ function updatePrefs(updater: (current: MinimalSidebarPrefs) => MinimalSidebarPr
   if (next === current) {
     return
   }
-  prefsCache = next
-  writeStorageItem(MINIMAL_SIDEBAR_PREFS_KEY, JSON.stringify(next))
+  const normalized: MinimalSidebarPrefs = { ...next, version: MINIMAL_SIDEBAR_PREFS_VERSION }
+  prefsCache = normalized
+  writeStorageItem(MINIMAL_SIDEBAR_PREFS_KEY, JSON.stringify(normalized))
   notify(prefsListeners)
 }
 
 export function useMinimalSidebarPrefs(): MinimalSidebarPrefs {
-  return useSyncExternalStore(subscribePrefs, readMinimalSidebarPrefs, () => DEFAULT_PREFS)
+  return useSyncExternalStore(
+    subscribePrefs,
+    readMinimalSidebarPrefs,
+    () => DEFAULT_MINIMAL_SIDEBAR_PREFS
+  )
 }
 
 export function setMinimalSidebarView(view: MinimalSidebarView): void {
@@ -232,9 +171,9 @@ export function toggleMinimalSidebarSectionFold(section: MinimalSidebarSectionFo
   }))
 }
 
-export function toggleMinimalSidebarBotFold(
+export function setMinimalSidebarBotOpen(
   botKey: string,
-  currentlyOpen: boolean,
+  open: boolean,
   defaultOpenBotKey: string | null
 ): void {
   updatePrefs((current) => {
@@ -243,10 +182,53 @@ export function toggleMinimalSidebarBotFold(
       : defaultOpenBotKey
         ? { [defaultOpenBotKey]: true }
         : {}
-    baseOpen[botKey] = !currentlyOpen
+    if (current.folds.hasExplicitBotFolds && baseOpen[botKey] === open) {
+      return current
+    }
+    baseOpen[botKey] = open
     return {
       ...current,
       folds: { ...current.folds, openBotKeys: baseOpen, hasExplicitBotFolds: true }
+    }
+  })
+}
+
+export function toggleMinimalSidebarBotFold(
+  botKey: string,
+  currentlyOpen: boolean,
+  defaultOpenBotKey: string | null
+): void {
+  setMinimalSidebarBotOpen(botKey, !currentlyOpen, defaultOpenBotKey)
+}
+
+export function markMinimalSidebarRowUnsettled(rowId: string, timestamp = Date.now()): void {
+  const stamped = Math.max(1, timestamp)
+  updatePrefs((current) => {
+    const nextUnsettled = { ...current.unsettledRows, [rowId]: stamped }
+    const hadSettled = Object.hasOwn(current.settledRows, rowId)
+    const nextSettled = hadSettled
+      ? Object.fromEntries(Object.entries(current.settledRows).filter(([key]) => key !== rowId))
+      : current.settledRows
+    return {
+      ...current,
+      unsettledRows: capSettlementMap(Object.entries(nextUnsettled)),
+      settledRows: nextSettled
+    }
+  })
+}
+
+export function settleMinimalSidebarRow(rowId: string, settledAt: number): void {
+  const stamped = Math.max(1, settledAt)
+  updatePrefs((current) => {
+    const hadUnsettled = Object.hasOwn(current.unsettledRows, rowId)
+    const nextUnsettled = hadUnsettled
+      ? Object.fromEntries(Object.entries(current.unsettledRows).filter(([key]) => key !== rowId))
+      : current.unsettledRows
+    const nextSettled = { ...current.settledRows, [rowId]: stamped }
+    return {
+      ...current,
+      unsettledRows: nextUnsettled,
+      settledRows: capSettlementMap(Object.entries(nextSettled))
     }
   })
 }

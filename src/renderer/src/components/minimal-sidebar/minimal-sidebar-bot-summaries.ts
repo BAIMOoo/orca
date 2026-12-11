@@ -67,18 +67,34 @@ export function buildBotSummaries(input: {
   readonly hostLabels: ReadonlyMap<ExecutionHostId, string>
   readonly localDeviceLabel: string
   readonly offlineHostIds: ReadonlySet<ExecutionHostId>
+  readonly homeByBotKey?: ReadonlyMap<string, FolderWorkspace>
+  readonly activityAtByWorktreeIdentity?: ReadonlyMap<string, number>
 }): readonly MinimalSidebarBotSummary[] {
   const parsedMeta = input.botMetaSnapshot ? input.botMetaSnapshot.split('|') : []
   return input.orderedBots.map((bot, index) => {
     const botKey = botRefKey(bot)
     const [downFlag = '0', needsRaw = '0', askFlag = '0'] = (parsedMeta[index] ?? '').split(':')
+    const paused = Boolean(bot.paused)
     const fact = input.previewByBotKey.get(botKey)
     const baseStatus = fact ? mapWorktreeStatusToMinimal(fact.status, fact.unread) : 'idle'
-    const fallbackStatus = askFlag === '1' ? maxMinimalStatus(baseStatus, 'needs_you') : baseStatus
+    const fallbackStatus = paused
+      ? 'idle'
+      : askFlag === '1'
+        ? maxMinimalStatus(baseStatus, 'needs_you')
+        : baseStatus
     // Keep Bot Home row scoped to the bot's own Home session so child worker prompts are not double-counted.
     const ownBaseStatus = fact ? mapWorktreeStatusToMinimal(fact.ownStatus, fact.unread) : 'idle'
-    const homeStatus =
-      askFlag === '1' ? maxMinimalStatus(ownBaseStatus, 'needs_you') : ownBaseStatus
+    const homeStatus = paused
+      ? 'idle'
+      : askFlag === '1'
+        ? maxMinimalStatus(ownBaseStatus, 'needs_you')
+        : ownBaseStatus
+    const home = input.homeByBotKey?.get(botKey)
+    const homeActivityAt = home
+      ? (input.activityAtByWorktreeIdentity?.get(
+          composeWorktreeHostIdentity(bot.hostId, folderWorkspaceKey(home.id))
+        ) ?? home.lastActivityAt)
+      : (bot.createdAt ?? 0)
     return {
       botKey,
       bot,
@@ -86,11 +102,13 @@ export function buildBotSummaries(input: {
       hostId: bot.hostId,
       hostLabel: resolveDeviceLabel(bot.hostId, input.hostLabels, input.localDeviceLabel),
       offline: downFlag === '1' || input.offlineHostIds.has(bot.hostId),
+      paused,
+      lastActivityAt: homeActivityAt,
       sidebarIndex: index,
-      listedNeedsOwner: Number.parseInt(needsRaw, 10) || 0,
+      listedNeedsOwner: paused ? 0 : Number.parseInt(needsRaw, 10) || 0,
       fallbackStatus,
       homeStatus,
-      fallbackUnread: fact?.unread ?? false,
+      fallbackUnread: paused ? false : (fact?.unread ?? false),
       active:
         input.activeSelection.activeWorktreeId === folderWorkspaceKey(bot.folderWorkspaceId) &&
         (input.activeSelection.activeWorkspaceExecutionHostId === null ||

@@ -8,16 +8,13 @@ import type { FolderWorkspace } from '../../../../shared/folder-workspaces/folde
 import type { WorktreeStatus } from '../../../../shared/worktree/row-display/worktree-status-rollup'
 import type { Worktree } from '../../../../shared/worktree/types'
 import { composeWorktreeHostIdentity } from '../../../../shared/worktree/host-qualified-identity'
-import {
-  folderWorkspaceKey,
-  workspaceKeyOfRow
-} from '../../../../shared/workspace/identity/workspace-scope'
-import { isActiveSidebarWorkspace } from '../../../../shared/sidebar-list/selection/active-workspace'
+import { folderWorkspaceKey } from '../../../../shared/workspace/identity/workspace-scope'
 import {
   classifyWorkspaceRow,
   isBotHomeSelected,
   isChatSelected,
   isMinimalBotItemUnread,
+  isWorktreeSelected,
   summarizeBotItem
 } from './minimal-sidebar-row-classification'
 import {
@@ -80,6 +77,8 @@ export function assembleMinimalSidebarRows(input: {
   readonly active: MinimalSidebarActiveSelection
   readonly labels: MinimalSidebarRowLabels
   readonly now: number
+  readonly unsettledRows?: Readonly<Record<string, number>>
+  readonly settledRows?: Readonly<Record<string, number>>
 }): readonly MinimalSidebarRow[] {
   const rows: MinimalSidebarRow[] = []
 
@@ -93,7 +92,8 @@ export function assembleMinimalSidebarRows(input: {
         ) ?? home.lastActivityAt)
       : (bot.createdAt ?? 0)
 
-    const isItemsLiveSubscribed = input.liveItemBotKeys.has(botKey)
+    const isBotPaused = Boolean(botSummary.paused ?? bot.paused)
+    const isItemsLiveSubscribed = !isBotPaused && input.liveItemBotKeys.has(botKey)
     let hasLoadedNeedsYou = false
     const itemEntry = input.itemsByBotKey.get(botKey)
     const botSeenCursor = input.botSeenCursorByBotKey.get(botKey)
@@ -105,16 +105,23 @@ export function assembleMinimalSidebarRows(input: {
         continue
       }
       const mark = readBotItemMark(input.botItemActivityMarks, bot, item)
-      const itemUnread = isMinimalBotItemUnread(item, {
-        seenEventId: itemEntry?.seenEventId,
-        botSeenCursor,
-        mark
-      })
-      let status = mapBotItemToMinimalStatus(item, itemUnread)
+      const itemUnread = isBotPaused
+        ? false
+        : isMinimalBotItemUnread(item, {
+            seenEventId: itemEntry?.seenEventId,
+            botSeenCursor,
+            mark
+          })
+      let status: MinimalSidebarStatus = isBotPaused
+        ? 'idle'
+        : mapBotItemToMinimalStatus(item, itemUnread)
       if (!isItemsLiveSubscribed && (status === 'needs_you' || status === 'working')) {
         status = 'idle'
       }
-      if (item.status === 'done' && status === 'idle') {
+      const rowId = `item:${botKey}:${item.uid}`
+      const trackedByUser =
+        input.unsettledRows?.[rowId] !== undefined || input.settledRows?.[rowId] !== undefined
+      if (item.status === 'done' && status === 'idle' && !trackedByUser) {
         continue
       }
       if (status === 'needs_you') {
@@ -123,7 +130,7 @@ export function assembleMinimalSidebarRows(input: {
       const { summary, question } = summarizeBotItem(item)
       const contextLabel = item.chat.title?.trim() || undefined
       rows.push({
-        id: `item:${botKey}:${item.uid}`,
+        id: rowId,
         kind: 'item',
         isTemporaryWorktree: false,
         itemNumber: item.number,
@@ -143,17 +150,19 @@ export function assembleMinimalSidebarRows(input: {
         branch: '',
         path: homePath,
         selected: false,
-        target: { kind: 'item', bot, uid: item.uid }
+        target: { kind: 'item', bot, uid: item.uid, item }
       })
     }
 
-    const liveHomeStatus: MinimalSidebarStatus =
-      botSummary.listedNeedsOwner > 0 && !hasLoadedNeedsYou
+    const liveHomeStatus: MinimalSidebarStatus = isBotPaused
+      ? 'idle'
+      : botSummary.listedNeedsOwner > 0 && !hasLoadedNeedsYou
         ? maxMinimalStatus(botSummary.homeStatus, 'needs_you')
         : botSummary.homeStatus
     const liveHomeUnread =
-      botSummary.fallbackUnread || liveHomeStatus === 'needs_you' || liveHomeStatus === 'failed'
-    const isChatTreeLiveSubscribed = input.liveChatBotKeys.has(botKey)
+      !isBotPaused &&
+      (botSummary.fallbackUnread || liveHomeStatus === 'needs_you' || liveHomeStatus === 'failed')
+    const isChatTreeLiveSubscribed = !isBotPaused && input.liveChatBotKeys.has(botKey)
     const loadedChats = input.chatsByBotKey.get(botKey)
     const buildBotHomeRow = (): MinimalSidebarRow => ({
       id: `bot-home:${botKey}`,
@@ -248,27 +257,7 @@ export function assembleMinimalSidebarRows(input: {
     )
     const repo = lookupWorktreeRepo(worktree, hostId, input.repoIndex)
     const agentPane = input.pendingAgentPaneByWorktreeIdentity.get(identity)
-    const activeWorkspace = {
-      worktreeId: input.active.activeWorktreeId,
-      hostId: input.active.activeWorkspaceExecutionHostId
-    }
-    const selected =
-      isActiveSidebarWorkspace(
-        {
-          id: worktree.id,
-          hostId,
-          runtimeOwnerEnvironmentId: worktree.runtimeOwnerEnvironmentId
-        },
-        activeWorkspace
-      ) ||
-      isActiveSidebarWorkspace(
-        {
-          id: workspaceKeyOfRow(worktree.id),
-          hostId,
-          runtimeOwnerEnvironmentId: worktree.runtimeOwnerEnvironmentId
-        },
-        activeWorkspace
-      )
+    const selected = isWorktreeSelected(worktree, hostId, input.active)
     rows.push({
       id: `wt:${identity}`,
       kind: 'worktree',

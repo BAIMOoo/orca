@@ -40,7 +40,8 @@ import type { MinimalSidebarLiveBotCache } from './MinimalSidebarBotSubscription
 import type {
   MinimalSidebarBotSummary,
   MinimalSidebarDevice,
-  MinimalSidebarRow
+  MinimalSidebarRow,
+  MinimalSidebarSettlementMaps
 } from './minimal-sidebar-types'
 
 const EMPTY_GROUPS: readonly BotGroup[] = []
@@ -61,7 +62,10 @@ export type MinimalSidebarData = {
   readonly now: number
 }
 
-export function useMinimalSidebarData(liveCache: MinimalSidebarLiveBotCache): MinimalSidebarData {
+export function useMinimalSidebarData(
+  liveCache: MinimalSidebarLiveBotCache,
+  settlement?: MinimalSidebarSettlementMaps
+): MinimalSidebarData {
   const t = useTranslate()
   const now = useNow(60_000)
   const botsEnabled = useBotsEnabled()
@@ -158,39 +162,18 @@ export function useMinimalSidebarData(liveCache: MinimalSidebarLiveBotCache): Mi
     repoIndex
   )
 
-  const localDeviceLabel = t('minimalSidebar.deviceLocal', 'Local')
-  const allDevicesLabel = t('minimalSidebar.deviceAll', 'All')
-  const allDevicesFullLabel = t('minimalSidebar.deviceAllTooltip', 'All devices')
-  const homeChatLabel = t('minimalSidebar.homeChat', 'Home chat')
-  const untitledChatLabel = t('minimalSidebar.untitledChat', 'New chat')
-  const botHomeSummaryLabel = t('minimalSidebar.botHomeSummary', 'Bot home conversation')
-
-  const bots = useMemo(
-    () =>
-      buildBotSummaries({
-        orderedBots,
-        botMetaSnapshot: botWorkers.botMetaSnapshot,
-        previewByBotKey,
-        activeSelection,
-        hostLabels,
-        localDeviceLabel,
-        offlineHostIds
-      }),
-    [
-      orderedBots,
-      botWorkers.botMetaSnapshot,
-      previewByBotKey,
-      activeSelection,
-      hostLabels,
-      localDeviceLabel,
-      offlineHostIds
-    ]
+  const labels = useMemo(
+    () => ({
+      localDevice: t('minimalSidebar.deviceLocal', 'Local'),
+      allDevices: t('minimalSidebar.deviceAll', 'All'),
+      allDevicesFull: t('minimalSidebar.deviceAllTooltip', 'All devices'),
+      homeChat: t('minimalSidebar.homeChat', 'Home chat'),
+      untitledChat: t('minimalSidebar.untitledChat', 'New chat'),
+      botHomeSummary: t('minimalSidebar.botHomeSummary', 'Bot home conversation')
+    }),
+    [t]
   )
 
-  const botByWorktreeIdentity = useMemo(
-    () => indexBotsByWorktreeIdentity(bots, botWorkers.pairs, botWorkers.workersByHome, repoIndex),
-    [bots, botWorkers.pairs, botWorkers.workersByHome, repoIndex]
-  )
   const activityAtByWorktreeIdentity = useMemo(
     () =>
       buildWorktreeActivityMap(
@@ -200,6 +183,37 @@ export function useMinimalSidebarData(liveCache: MinimalSidebarLiveBotCache): Mi
         repoIndex
       ),
     [allWorktrees, botWorkers.pairs, worktreeActivityStamps, folderActivityStamps, repoIndex]
+  )
+
+  const bots = useMemo(
+    () =>
+      buildBotSummaries({
+        orderedBots,
+        botMetaSnapshot: botWorkers.botMetaSnapshot,
+        previewByBotKey,
+        activeSelection,
+        hostLabels,
+        localDeviceLabel: labels.localDevice,
+        offlineHostIds,
+        homeByBotKey: botWorkers.homeByBotKey,
+        activityAtByWorktreeIdentity
+      }),
+    [
+      orderedBots,
+      botWorkers.botMetaSnapshot,
+      previewByBotKey,
+      activeSelection,
+      hostLabels,
+      labels.localDevice,
+      offlineHostIds,
+      botWorkers.homeByBotKey,
+      activityAtByWorktreeIdentity
+    ]
+  )
+
+  const botByWorktreeIdentity = useMemo(
+    () => indexBotsByWorktreeIdentity(bots, botWorkers.pairs, botWorkers.workersByHome, repoIndex),
+    [bots, botWorkers.pairs, botWorkers.workersByHome, repoIndex]
   )
 
   const rows = useMemo(
@@ -222,13 +236,10 @@ export function useMinimalSidebarData(liveCache: MinimalSidebarLiveBotCache): Mi
         repoIndex,
         hostLabels,
         active: activeSelection,
-        labels: {
-          localDevice: localDeviceLabel,
-          homeChat: homeChatLabel,
-          untitledChat: untitledChatLabel,
-          botHomeSummary: botHomeSummaryLabel
-        },
-        now
+        labels,
+        now,
+        unsettledRows: settlement?.unsettledRows,
+        settledRows: settlement?.settledRows
       }),
     [
       bots,
@@ -248,11 +259,10 @@ export function useMinimalSidebarData(liveCache: MinimalSidebarLiveBotCache): Mi
       repoIndex,
       hostLabels,
       activeSelection,
-      localDeviceLabel,
-      homeChatLabel,
-      untitledChatLabel,
-      botHomeSummaryLabel,
-      now
+      labels,
+      now,
+      settlement?.unsettledRows,
+      settlement?.settledRows
     ]
   )
 
@@ -267,11 +277,12 @@ export function useMinimalSidebarData(liveCache: MinimalSidebarLiveBotCache): Mi
           repoIndex,
           hostLabels,
           offlineHostIds,
-          localDeviceLabel
+          localDeviceLabel: labels.localDevice
         }),
         rows,
-        allDevicesLabel,
-        allDevicesFullLabel
+        labels.allDevices,
+        labels.allDevicesFull,
+        settlement
       ),
     [
       runtimeEnvironments,
@@ -281,10 +292,9 @@ export function useMinimalSidebarData(liveCache: MinimalSidebarLiveBotCache): Mi
       repoIndex,
       hostLabels,
       offlineHostIds,
-      localDeviceLabel,
+      labels,
       rows,
-      allDevicesLabel,
-      allDevicesFullLabel
+      settlement
     ]
   )
 

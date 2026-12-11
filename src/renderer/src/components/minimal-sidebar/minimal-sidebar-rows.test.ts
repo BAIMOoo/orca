@@ -412,4 +412,198 @@ describe('minimal-sidebar row assembly regressions (B12, N1, N2, N3)', () => {
     expect(botView.groups[0]!.counts.needsYou).toBe(1)
     expect(botView.groups[0]!.dotStatus).toBe('needs_you')
   })
+
+  it('keeps working item status consistent for collapsed Douta2-style bots and keeps paused bots muted collapsed or expanded (Req 7)', () => {
+    const now = 10_000_000
+    const doutaBot = makeBot('douta2', 'Douta2 CTO', 'local')
+    // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: minimal paused bot fixture.
+    const pausedBot = { ...makeBot('paused-cto', 'Paused CTO', 'local'), paused: true } as Bot
+    const doutaSummary = makeBotSummary(doutaBot, {
+      sidebarIndex: 0,
+      lastActivityAt: now - 48 * 3_600_000
+    })
+    const pausedSummary = makeBotSummary(pausedBot, {
+      sidebarIndex: 1,
+      paused: true,
+      fallbackStatus: 'idle',
+      homeStatus: 'idle',
+      lastActivityAt: now - 1_000
+    })
+    // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: minimal working BotItem fixture.
+    const workingItem = {
+      uid: 'item-231',
+      number: 231,
+      title: 'Compile release',
+      status: 'working',
+      chat: { id: 'c-home', kind: 'home', title: 'Home' },
+      owner: { botId: doutaBot.id, name: doutaBot.name },
+      question: null,
+      wait: null,
+      links: [],
+      othersLastEventId: 'e1',
+      snoozedUntil: null,
+      lastActivityAt: now - 1_000,
+      createdAt: now - 2_000,
+      updatedAt: now - 1_000,
+      closedAt: null
+    } as unknown as BotItem
+    const staleUrgentChat: BotChatTreeChat = {
+      chatId: 'c-paused',
+      title: 'Old alert',
+      origin: 'home',
+      live: 'needs-you',
+      lastActiveAt: now - 1_000,
+      unread: true,
+      unseen: true,
+      closed: false,
+      running: [],
+      runningTotal: 1,
+      finished: [],
+      finishedTotal: 0,
+      failedTotal: 0
+    }
+
+    // Collapsed (chatTree NOT subscribed, items IS live-subscribed for online non-paused Douta2).
+    const collapsedRows = assembleMinimalSidebarRows({
+      bots: [doutaSummary, pausedSummary],
+      homeByBotKey: new Map([
+        [doutaSummary.botKey, makeHome(doutaBot, false)],
+        [pausedSummary.botKey, makeHome(pausedBot, true)]
+      ]),
+      itemsByBotKey: new Map([
+        [doutaSummary.botKey, { items: [workingItem], seenEventId: 'e1' }],
+        [pausedSummary.botKey, { items: [workingItem], seenEventId: 'e1' }]
+      ]),
+      liveItemBotKeys: new Set([doutaSummary.botKey]),
+      botSeenCursorByBotKey: new Map(),
+      botItemActivityMarks: {},
+      chatsByBotKey: new Map([[pausedSummary.botKey, [staleUrgentChat]]]),
+      liveChatBotKeys: new Set(),
+      worktrees: [],
+      botByWorktreeIdentity: new Map(),
+      childWorktreeIdentities: new Set(),
+      statusByWorktreeIdentity: new Map(),
+      pendingAgentPaneByWorktreeIdentity: new Map(),
+      activityAtByWorktreeIdentity: new Map(),
+      repoIndex: buildMinimalSidebarRepoIndex([]),
+      hostLabels: new Map(),
+      active: EMPTY_ACTIVE,
+      labels: ROW_LABELS,
+      now
+    })
+
+    const collapsedView = buildBotViewGroups(
+      [doutaSummary, pausedSummary],
+      collapsedRows,
+      collapsedRows,
+      { activeDevice: 'all', onlyAttention: false, query: '', showTempWorktrees: false, now }
+    )
+    expect(collapsedView.activeGroups.map((g) => [g.bot.bot.id, g.dotStatus])).toEqual([
+      ['douta2', 'working']
+    ])
+    expect(collapsedView.inactiveGroups.map((g) => [g.bot.bot.id, g.dotStatus])).toEqual([
+      ['paused-cto', 'idle']
+    ])
+    expect(
+      buildStatusViewBuckets(collapsedRows, { query: '', showTempWorktrees: false }).working.map(
+        (r) => r.id
+      )
+    ).toEqual([`item:${doutaSummary.botKey}:item-231`])
+
+    // Expanded (chatTree subscribed for both): Douta2 stays working, paused bot STILL stays idle.
+    const expandedRows = assembleMinimalSidebarRows({
+      bots: [doutaSummary, pausedSummary],
+      homeByBotKey: new Map([
+        [doutaSummary.botKey, makeHome(doutaBot, false)],
+        [pausedSummary.botKey, makeHome(pausedBot, true)]
+      ]),
+      itemsByBotKey: new Map([
+        [doutaSummary.botKey, { items: [workingItem], seenEventId: 'e1' }],
+        [pausedSummary.botKey, { items: [workingItem], seenEventId: 'e1' }]
+      ]),
+      liveItemBotKeys: new Set([doutaSummary.botKey, pausedSummary.botKey]),
+      botSeenCursorByBotKey: new Map(),
+      botItemActivityMarks: {},
+      chatsByBotKey: new Map([[pausedSummary.botKey, [staleUrgentChat]]]),
+      liveChatBotKeys: new Set([doutaSummary.botKey, pausedSummary.botKey]),
+      worktrees: [],
+      botByWorktreeIdentity: new Map(),
+      childWorktreeIdentities: new Set(),
+      statusByWorktreeIdentity: new Map(),
+      pendingAgentPaneByWorktreeIdentity: new Map(),
+      activityAtByWorktreeIdentity: new Map(),
+      repoIndex: buildMinimalSidebarRepoIndex([]),
+      hostLabels: new Map(),
+      active: EMPTY_ACTIVE,
+      labels: ROW_LABELS,
+      now
+    })
+
+    const expandedView = buildBotViewGroups(
+      [doutaSummary, pausedSummary],
+      expandedRows,
+      expandedRows,
+      { activeDevice: 'all', onlyAttention: false, query: '', showTempWorktrees: false, now }
+    )
+    expect(expandedView.activeGroups.map((g) => [g.bot.bot.id, g.dotStatus])).toEqual([
+      ['douta2', 'working']
+    ])
+    expect(expandedView.inactiveGroups.map((g) => [g.bot.bot.id, g.dotStatus])).toEqual([
+      ['paused-cto', 'idle']
+    ])
+    expect(
+      expandedRows
+        .filter((r) => r.botKey === pausedSummary.botKey)
+        .every((r) => r.status === 'idle')
+    ).toBe(true)
+  })
+
+  it('retains user-tracked done items in assembleMinimalSidebarRows after mark-read so they appear in Settled drawer', () => {
+    const bot = makeBot('cto', 'Orca CTO', 'local')
+    const summary = makeBotSummary(bot)
+    const rowId = `item:${summary.botKey}:done-1`
+    // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: minimal finished BotItem fixture.
+    const doneItem = {
+      uid: 'done-1',
+      number: 12,
+      title: 'Release notes',
+      status: 'done',
+      chat: { id: 'c-home', kind: 'home', title: 'Home' },
+      owner: { botId: bot.id, name: bot.name },
+      question: null,
+      wait: null,
+      links: [],
+      othersLastEventId: 'e10',
+      snoozedUntil: null,
+      lastActivityAt: 900,
+      createdAt: 800,
+      updatedAt: 900,
+      closedAt: 900
+    } as unknown as BotItem
+
+    const rows = assembleMinimalSidebarRows({
+      bots: [summary],
+      homeByBotKey: new Map([[summary.botKey, makeHome(bot, false)]]),
+      itemsByBotKey: new Map([[summary.botKey, { items: [doneItem], seenEventId: 'e10' }]]),
+      liveItemBotKeys: new Set([summary.botKey]),
+      botSeenCursorByBotKey: new Map([[summary.botKey, 10]]),
+      botItemActivityMarks: { [`${summary.botKey}\u0000done-1`]: { seen: 10 } },
+      chatsByBotKey: new Map(),
+      liveChatBotKeys: new Set(),
+      worktrees: [],
+      botByWorktreeIdentity: new Map(),
+      childWorktreeIdentities: new Set(),
+      statusByWorktreeIdentity: new Map(),
+      pendingAgentPaneByWorktreeIdentity: new Map(),
+      activityAtByWorktreeIdentity: new Map(),
+      repoIndex: buildMinimalSidebarRepoIndex([]),
+      hostLabels: new Map(),
+      active: EMPTY_ACTIVE,
+      labels: ROW_LABELS,
+      now: 1_000,
+      settledRows: { [rowId]: 950 }
+    })
+
+    expect(rows.some((r) => r.id === rowId && r.status === 'idle')).toBe(true)
+  })
 })

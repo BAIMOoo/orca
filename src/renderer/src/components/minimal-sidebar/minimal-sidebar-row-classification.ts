@@ -9,9 +9,12 @@ import type { BotChatTreeChat } from '../../../../shared/bots/bot-chat-tree'
 import type { BotItemActivityMark } from '../../../../shared/bots/bot-item-activity-marks'
 import { isBotItemUnseen } from '../../../../shared/bots/bot-item-groups'
 import { parseBotItemEventId, type BotItem } from '../../../../shared/bots/bot-items'
+import type { ExecutionHostId } from '../../../../shared/execution-host/execution-host'
+import { isActiveSidebarWorkspace } from '../../../../shared/sidebar-list/selection/active-workspace'
 import {
   folderWorkspaceKey,
-  parseWorkspaceKey
+  parseWorkspaceKey,
+  workspaceKeyOfRow
 } from '../../../../shared/workspace/identity/workspace-scope'
 import type { Worktree } from '../../../../shared/worktree/types'
 import type { MinimalSidebarActiveSelection } from './minimal-sidebar-rows'
@@ -139,4 +142,33 @@ export function isChatSelected(
     return active.activeSessionId === chat.chatId || active.activeSessionId === chat.liveSessionId
   }
   return chat.origin === 'home' && !chat.closed && isBotHomeSelected(bot, active)
+}
+
+export function isWorktreeSelected(
+  worktree: Pick<Worktree, 'id' | 'runtimeOwnerEnvironmentId'>,
+  hostId: ExecutionHostId,
+  active: MinimalSidebarActiveSelection
+): boolean {
+  const activeWorkspace = {
+    worktreeId: active.activeWorktreeId,
+    hostId: active.activeWorkspaceExecutionHostId
+  }
+  return (
+    isActiveSidebarWorkspace(
+      {
+        id: worktree.id,
+        hostId,
+        runtimeOwnerEnvironmentId: worktree.runtimeOwnerEnvironmentId
+      },
+      activeWorkspace
+    ) ||
+    isActiveSidebarWorkspace(
+      {
+        id: workspaceKeyOfRow(worktree.id),
+        hostId,
+        runtimeOwnerEnvironmentId: worktree.runtimeOwnerEnvironmentId
+      },
+      activeWorkspace
+    )
+  )
 }

@@ -18,6 +18,7 @@ export const MinimalSidebarStatusView = React.memo(function MinimalSidebarStatus
   now,
   onToggleSection,
   onSelectRow,
+  onSettleRow,
   onHoverStart,
   onHoverEnd
 }: {
@@ -28,6 +29,7 @@ export const MinimalSidebarStatusView = React.memo(function MinimalSidebarStatus
   now: number
   onToggleSection: (section: MinimalSidebarSectionFoldKey) => void
   onSelectRow: (row: MinimalSidebarRow) => void
+  onSettleRow: (row: MinimalSidebarRow) => void
   onHoverStart: (row: MinimalSidebarRow, element: HTMLElement) => void
   onHoverEnd: () => void
 }): React.JSX.Element {
@@ -88,7 +90,7 @@ export const MinimalSidebarStatusView = React.memo(function MinimalSidebarStatus
             aria-hidden="true"
             className={cn('orca-ms-chev', folds.done && 'is-open')}
           />
-          <span>{t('minimalSidebar.sectionDoneUnread', 'Finished & unread')}</span>
+          <span>{t('minimalSidebar.sectionDoneUnread', 'Done · to settle')}</span>
         </span>
         <span className="orca-ms-sec-pill is-green">{buckets.doneUnread.length}</span>
       </button>
@@ -101,15 +103,15 @@ export const MinimalSidebarStatusView = React.memo(function MinimalSidebarStatus
               row={row}
               query={query}
               now={now}
+              action="settle"
               onSelect={onSelectRow}
+              onSettle={onSettleRow}
               onHoverStart={onHoverStart}
               onHoverEnd={onHoverEnd}
             />
           ))
         ) : (
-          <div className="orca-ms-empty">
-            {t('minimalSidebar.emptyDoneUnread', 'All caught up')}
-          </div>
+          <div className="orca-ms-empty">{t('minimalSidebar.emptyDoneUnread', 'All settled')}</div>
         )
       ) : null}
 
@@ -152,46 +154,6 @@ export const MinimalSidebarStatusView = React.memo(function MinimalSidebarStatus
                 />
               ))
             : null}
-        </>
-      ) : null}
-
-      {!onlyAttention ? (
-        <>
-          <button
-            type="button"
-            className="orca-ms-sec-hd"
-            aria-expanded={folds.archive}
-            onClick={() => onToggleSection('archive')}
-          >
-            <span className="orca-ms-sec-hd-left">
-              <ChevronRight
-                aria-hidden="true"
-                className={cn('orca-ms-chev', folds.archive && 'is-open')}
-              />
-              <span>{t('minimalSidebar.sectionRecent', 'Recent chats')}</span>
-            </span>
-            <span className="orca-ms-sec-pill">{buckets.archive.length}</span>
-          </button>
-
-          {folds.archive ? (
-            buckets.archive.length > 0 ? (
-              buckets.archive.map((row) => (
-                <MinimalSidebarRowItem
-                  key={row.id}
-                  row={row}
-                  query={query}
-                  now={now}
-                  onSelect={onSelectRow}
-                  onHoverStart={onHoverStart}
-                  onHoverEnd={onHoverEnd}
-                />
-              ))
-            ) : (
-              <div className="orca-ms-empty">
-                {t('minimalSidebar.emptyRecent', 'No recent conversations')}
-              </div>
-            )
-          ) : null}
         </>
       ) : null}
     </>

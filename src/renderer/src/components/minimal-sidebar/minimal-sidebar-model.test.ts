@@ -12,12 +12,15 @@ import {
   buildStatusViewBuckets,
   filterMinimalSidebarRows,
   formatCompactRelativeTime,
+  INACTIVE_BOT_THRESHOLD_MS,
+  isMinimalBotGroupActive,
   isMinimalBotItemUnread,
   mapBotChatToMinimalStatus,
   mapBotItemToMinimalStatus,
   mapWorktreeStatusToMinimal,
   resolveDefaultOpenBotKey,
-  splitHighlightSegments
+  splitHighlightSegments,
+  summarizeStatusCounts
 } from './minimal-sidebar-model'
 import { buildDevicePills, buildMinimalSidebarRepoIndex } from './minimal-sidebar-devices'
 import { assembleMinimalSidebarRows, classifyWorkspaceRow } from './minimal-sidebar-rows'
@@ -641,5 +644,173 @@ describe('minimal-sidebar-model', () => {
     expect(rows[3]!.branch).toBe('feat/sidebar')
     expect(rows[3]!.isTemporaryWorktree).toBe(true)
     expect(rows[3]!.workspaceKind).toBe('temp')
+  })
+
+  it('keeps opened done_unread rows in Done · to settle until explicitly settled, supports restore, and auto-resurfaces on new activity (Revised Req 2)', () => {
+    const doneRow = makeRow({
+      id: 'chat:local\u0000b1:c1',
+      status: 'done_unread',
+      unread: true,
+      lastActivityAt: 1_000
+    })
+    const idleClearedRow = makeRow({
+      id: 'wt:local\u0000repo::main',
+      kind: 'worktree',
+      status: 'idle',
+      unread: false,
+      lastActivityAt: 1_000
+    })
+
+    // 1. After clicking, both a still-unread row and a store-cleared idle row stay in doneUnread as 'viewed'.
+    const afterOpenBuckets = buildStatusViewBuckets([doneRow, idleClearedRow], {
+      query: '',
+      showTempWorktrees: false,
+      unsettledRows: { [doneRow.id]: 1_200, [idleClearedRow.id]: 1_200 },
+      settledRows: {}
+    })
+    expect(afterOpenBuckets.doneUnread.map((r) => [r.id, r.settledState])).toEqual([
+      [doneRow.id, 'viewed'],
+      [idleClearedRow.id, 'viewed']
+    ])
+    expect(afterOpenBuckets.archive).toEqual([])
+    expect(
+      filterMinimalSidebarRows([doneRow, idleClearedRow], {
+        activeDevice: 'all',
+        onlyAttention: true,
+        query: '',
+        unsettledRows: { [doneRow.id]: 1_200, [idleClearedRow.id]: 1_200 },
+        settledRows: {}
+      }).map((r) => r.id)
+    ).toEqual([doneRow.id, idleClearedRow.id])
+
+    // 2. Explicit settle moves rows into archive immediately (even while raw done_unread is still in-flight).
+    const settledRows = { [doneRow.id]: 1_500, [idleClearedRow.id]: 1_500 }
+    const afterSettleBuckets = buildStatusViewBuckets([doneRow, idleClearedRow], {
+      query: '',
+      showTempWorktrees: false,
+      unsettledRows: {},
+      settledRows
+    })
+    expect(afterSettleBuckets.doneUnread).toEqual([])
+    expect(afterSettleBuckets.archive.map((r) => [r.id, r.status, r.settledState])).toEqual([
+      [doneRow.id, 'idle', 'settled'],
+      [idleClearedRow.id, 'idle', 'settled']
+    ])
+    expect(summarizeStatusCounts([doneRow, idleClearedRow], { settledRows }).doneUnread).toBe(0)
+
+    // 3. Explicit restore moves row back from archive to doneUnread as 'viewed'.
+    const afterRestoreBuckets = buildStatusViewBuckets([idleClearedRow], {
+      query: '',
+      showTempWorktrees: false,
+      unsettledRows: { [idleClearedRow.id]: 1_800 },
+      settledRows: {}
+    })
+    expect(afterRestoreBuckets.doneUnread.map((r) => [r.id, r.settledState])).toEqual([
+      [idleClearedRow.id, 'viewed']
+    ])
+    expect(afterRestoreBuckets.archive).toEqual([])
+
+    // 4. Auto-resurface when newer activity arrives (lastActivityAt > settledAt) or active status resumes.
+    const newerDone = { ...doneRow, lastActivityAt: 2_000 }
+    const resumedWorking = { ...idleClearedRow, status: 'working' as const, lastActivityAt: 1_200 }
+    const resumedNeedsYou = makeRow({
+      id: 'settled-needs',
+      status: 'needs_you',
+      lastActivityAt: 1_000
+    })
+    const resurfaced = buildStatusViewBuckets([newerDone, resumedWorking, resumedNeedsYou], {
+      query: '',
+      showTempWorktrees: false,
+      unsettledRows: {},
+      settledRows: { ...settledRows, 'settled-needs': 9_999 }
+    })
+    expect(resurfaced.doneUnread.map((r) => [r.id, r.settledState])).toEqual([
+      [newerDone.id, 'unread']
+    ])
+    expect(resurfaced.working.map((r) => r.id)).toEqual([resumedWorking.id])
+    expect(resurfaced.attention.map((r) => r.id)).toEqual(['settled-needs'])
+    expect(resurfaced.archive).toEqual([])
+  })
+
+  it('partitions active vs inactive bots by 24h threshold, status, selection, offline, and paused (Req 5 + Req 7)', () => {
+    const now = 10 * INACTIVE_BOT_THRESHOLD_MS
+    const recentBot = makeBot('recent', 'Recent Bot', 'local')
+    const workingOldBot = makeBot('working-old', 'Douta2 CTO', 'local')
+    const selectedOldBot = makeBot('selected-old', 'Selected Old', 'local')
+    const staleBot = makeBot('stale', 'Stale Bot', 'local')
+    const offlineBot = makeBot('offline', 'Offline Bot', 'runtime:box')
+    const pausedBot = makeBot('paused', 'Paused Bot', 'local')
+
+    const summaries: MinimalSidebarBotSummary[] = [
+      makeBotSummary(recentBot, { sidebarIndex: 0, lastActivityAt: now - 3_600_000 }),
+      makeBotSummary(workingOldBot, {
+        sidebarIndex: 1,
+        lastActivityAt: now - 3 * INACTIVE_BOT_THRESHOLD_MS
+      }),
+      makeBotSummary(selectedOldBot, {
+        sidebarIndex: 2,
+        active: true,
+        lastActivityAt: now - 5 * INACTIVE_BOT_THRESHOLD_MS
+      }),
+      makeBotSummary(staleBot, {
+        sidebarIndex: 3,
+        lastActivityAt: now - INACTIVE_BOT_THRESHOLD_MS - 1
+      }),
+      makeBotSummary(offlineBot, {
+        sidebarIndex: 4,
+        offline: true,
+        lastActivityAt: now - 1_000
+      }),
+      makeBotSummary(pausedBot, {
+        sidebarIndex: 5,
+        paused: true,
+        active: true,
+        fallbackStatus: 'working',
+        lastActivityAt: now - 1_000
+      })
+    ]
+
+    const rows: MinimalSidebarRow[] = [
+      makeRow({
+        id: `item:${summaries[1]!.botKey}:231`,
+        kind: 'item',
+        botKey: summaries[1]!.botKey,
+        status: 'working',
+        lastActivityAt: now - 2 * INACTIVE_BOT_THRESHOLD_MS
+      }),
+      makeRow({
+        id: `chat:${summaries[5]!.botKey}:c1`,
+        kind: 'chat',
+        botKey: summaries[5]!.botKey,
+        status: 'needs_you',
+        lastActivityAt: now - 500
+      })
+    ]
+
+    const view = buildBotViewGroups(summaries, rows, rows, {
+      activeDevice: 'all',
+      onlyAttention: false,
+      query: '',
+      showTempWorktrees: false,
+      now
+    })
+
+    expect(view.activeGroups.map((g) => g.bot.bot.id)).toEqual([
+      'working-old',
+      'recent',
+      'selected-old'
+    ])
+    expect(view.inactiveGroups.map((g) => g.bot.bot.id)).toEqual(['stale', 'offline', 'paused'])
+
+    // Paused bot suppresses active alert colors and stays idle in inactiveGroups.
+    const pausedGroup = view.inactiveGroups.find((g) => g.bot.bot.id === 'paused')
+    expect(pausedGroup?.dotStatus).toBe('idle')
+    expect(pausedGroup?.counts.urgent).toBe(0)
+    expect(isMinimalBotGroupActive(pausedGroup!, now)).toBe(false)
+
+    // Group lastActivityAt reflects max of Home activity and child row activity.
+    const workingGroup = view.activeGroups.find((g) => g.bot.bot.id === 'working-old')
+    expect(workingGroup?.dotStatus).toBe('working')
+    expect(workingGroup?.lastActivityAt).toBe(now - 2 * INACTIVE_BOT_THRESHOLD_MS)
   })
 })

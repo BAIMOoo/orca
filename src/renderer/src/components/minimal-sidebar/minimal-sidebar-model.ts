@@ -2,10 +2,8 @@ import type { BotChatTreeChat } from '../../../../shared/bots/bot-chat-tree'
 import type { BotItem } from '../../../../shared/bots/bot-items'
 import type { WorktreeStatus } from '../../../../shared/worktree/row-display/worktree-status-rollup'
 import type {
-  MinimalSidebarBotGroup,
-  MinimalSidebarBotSummary,
-  MinimalSidebarDeviceScope,
   MinimalSidebarRow,
+  MinimalSidebarSettlementMaps,
   MinimalSidebarStatus,
   MinimalSidebarStatusBuckets,
   MinimalStatusCounts,
@@ -13,6 +11,13 @@ import type {
 } from './minimal-sidebar-types'
 
 export { isMinimalBotItemUnread, pickPendingAgentPane } from './minimal-sidebar-row-classification'
+
+export {
+  buildBotViewGroups,
+  INACTIVE_BOT_THRESHOLD_MS,
+  isMinimalBotGroupActive,
+  resolveDefaultOpenBotKey
+} from './minimal-sidebar-bot-groups'
 
 export {
   filterMinimalSidebarRows,
@@ -93,7 +98,38 @@ export function urgentToneFromCounts(counts: MinimalStatusCounts): MinimalUrgent
   return counts.doneUnread > 0 ? 'green' : null
 }
 
-export function summarizeStatusCounts(rows: readonly MinimalSidebarRow[]): MinimalStatusCounts {
+/** True when a row was explicitly settled and no newer activity arrived after `settledAt`. */
+export function isMinimalRowSettled(
+  row: Pick<MinimalSidebarRow, 'id' | 'status' | 'lastActivityAt'>,
+  settledRows?: Readonly<Record<string, number>>
+): boolean {
+  if (row.status === 'failed' || row.status === 'needs_you' || row.status === 'working') {
+    return false
+  }
+  const settledAt = settledRows?.[row.id]
+  return settledAt !== undefined && row.lastActivityAt <= settledAt
+}
+
+/** True when an idle row is still held in "Done · to settle" because the user opened or restored it. */
+export function isMinimalRowHeldUnsettled(
+  row: Pick<MinimalSidebarRow, 'id' | 'status' | 'lastActivityAt'>,
+  settlement?: MinimalSidebarSettlementMaps
+): boolean {
+  if (row.status !== 'idle') {
+    return false
+  }
+  const unsettledAt = settlement?.unsettledRows?.[row.id]
+  if (unsettledAt === undefined) {
+    return false
+  }
+  const settledAt = settlement?.settledRows?.[row.id]
+  return settledAt === undefined || unsettledAt > settledAt
+}
+
+export function summarizeStatusCounts(
+  rows: readonly MinimalSidebarRow[],
+  settlement?: MinimalSidebarSettlementMaps
+): MinimalStatusCounts {
   let failed = 0
   let needsYou = 0
   let doneUnread = 0
@@ -104,7 +140,9 @@ export function summarizeStatusCounts(rows: readonly MinimalSidebarRow[]): Minim
     } else if (row.status === 'needs_you') {
       needsYou += 1
     } else if (row.status === 'done_unread') {
-      doneUnread += 1
+      if (!isMinimalRowSettled(row, settlement?.settledRows)) {
+        doneUnread += 1
+      }
     } else if (row.status === 'working') {
       working += 1
     }
@@ -118,7 +156,12 @@ function compareByActivityDesc(left: MinimalSidebarRow, right: MinimalSidebarRow
 
 export function buildStatusViewBuckets(
   rows: readonly MinimalSidebarRow[],
-  options: { readonly query: string; readonly showTempWorktrees: boolean }
+  options: {
+    readonly query: string
+    readonly showTempWorktrees: boolean
+    readonly unsettledRows?: Readonly<Record<string, number>>
+    readonly settledRows?: Readonly<Record<string, number>>
+  }
 ): MinimalSidebarStatusBuckets {
   const includeEndedWorktrees = options.query.trim().length > 0 || options.showTempWorktrees
   const attention: MinimalSidebarRow[] = []
@@ -129,18 +172,32 @@ export function buildStatusViewBuckets(
   let needsYouCount = 0
 
   for (const row of rows) {
+    const settledAt = options.settledRows?.[row.id]
+    const unsettledAt = options.unsettledRows?.[row.id]
     if (row.status === 'failed') {
       failedCount += 1
       attention.push(row)
     } else if (row.status === 'needs_you') {
       needsYouCount += 1
       attention.push(row)
-    } else if (row.status === 'done_unread') {
-      doneUnread.push(row)
     } else if (row.status === 'working') {
       working.push(row)
-    } else if (includeEndedWorktrees || !row.isTemporaryWorktree) {
-      archive.push(row)
+    } else if (row.status === 'done_unread') {
+      if (isMinimalRowSettled(row, options.settledRows)) {
+        if (includeEndedWorktrees || !row.isTemporaryWorktree || settledAt !== undefined) {
+          archive.push({ ...row, status: 'idle', unread: false, settledState: 'settled' })
+        }
+      } else {
+        const isViewed = unsettledAt !== undefined && unsettledAt >= row.lastActivityAt
+        doneUnread.push({
+          ...row,
+          settledState: isViewed ? 'viewed' : 'unread'
+        })
+      }
+    } else if (isMinimalRowHeldUnsettled(row, options)) {
+      doneUnread.push({ ...row, settledState: 'viewed' })
+    } else if (includeEndedWorktrees || !row.isTemporaryWorktree || settledAt !== undefined) {
+      archive.push({ ...row, settledState: 'settled' })
     }
   }
 
@@ -154,106 +211,4 @@ export function buildStatusViewBuckets(
   archive.sort(compareByActivityDesc)
 
   return { attention, failedCount, needsYouCount, doneUnread, working, archive }
-}
-
-export function buildBotViewGroups(
-  bots: readonly MinimalSidebarBotSummary[],
-  scopedAllRows: readonly MinimalSidebarRow[],
-  filteredRows: readonly MinimalSidebarRow[],
-  options: {
-    readonly activeDevice: MinimalSidebarDeviceScope
-    readonly onlyAttention: boolean
-    readonly query: string
-    readonly showTempWorktrees: boolean
-  }
-): {
-  readonly groups: readonly MinimalSidebarBotGroup[]
-  readonly standaloneRows: readonly MinimalSidebarRow[]
-} {
-  const queryTrimmed = options.query.trim().toLowerCase()
-  const showWorktrees = queryTrimmed.length > 0 || options.showTempWorktrees
-  const groups: MinimalSidebarBotGroup[] = []
-
-  for (const bot of bots) {
-    if (options.activeDevice !== 'all' && bot.hostId !== options.activeDevice) {
-      continue
-    }
-    const rawCounts = summarizeStatusCounts(
-      scopedAllRows.filter((row) => row.botKey === bot.botKey)
-    )
-    const visibleRows = filteredRows
-      .filter(
-        (row) =>
-          row.botKey === bot.botKey &&
-          (showWorktrees ||
-            !row.isTemporaryWorktree ||
-            row.status === 'failed' ||
-            row.status === 'needs_you')
-      )
-      .toSorted(
-        (left, right) =>
-          statusPriority(right.status) - statusPriority(left.status) ||
-          compareByActivityDesc(left, right)
-      )
-
-    const needsYou = Math.max(rawCounts.needsYou, bot.listedNeedsOwner)
-    const doneUnread = rawCounts.doneUnread > 0 || !bot.fallbackUnread ? rawCounts.doneUnread : 1
-    const counts: MinimalStatusCounts = {
-      failed: rawCounts.failed,
-      needsYou,
-      doneUnread,
-      working: rawCounts.working,
-      urgent: rawCounts.failed + needsYou + doneUnread
-    }
-    const countStatus: MinimalSidebarStatus =
-      counts.failed > 0
-        ? 'failed'
-        : counts.needsYou > 0
-          ? 'needs_you'
-          : counts.doneUnread > 0
-            ? 'done_unread'
-            : counts.working > 0
-              ? 'working'
-              : 'idle'
-    const dotStatus = maxMinimalStatus(bot.fallbackStatus, countStatus)
-    const nameMatchesQuery =
-      queryTrimmed.length > 0 && bot.name.toLowerCase().includes(queryTrimmed)
-    if (
-      (!queryTrimmed && !options.onlyAttention) ||
-      visibleRows.length > 0 ||
-      (!options.onlyAttention && nameMatchesQuery)
-    ) {
-      groups.push({
-        bot,
-        rows: visibleRows,
-        counts,
-        dotStatus,
-        countTone: urgentToneFromCounts(counts),
-        priority: statusPriority(dotStatus)
-      })
-    }
-  }
-
-  groups.sort(
-    (left, right) =>
-      right.priority - left.priority || left.bot.sidebarIndex - right.bot.sidebarIndex
-  )
-
-  const standaloneRows = filteredRows
-    .filter(
-      (row) =>
-        row.botKey === null &&
-        (showWorktrees || row.status === 'failed' || row.status === 'needs_you')
-    )
-    .toSorted(
-      (left, right) =>
-        statusPriority(right.status) - statusPriority(left.status) ||
-        compareByActivityDesc(left, right)
-    )
-
-  return { groups, standaloneRows }
-}
-
-export function resolveDefaultOpenBotKey(groups: readonly MinimalSidebarBotGroup[]): string | null {
-  return groups.find((group) => group.bot.active)?.bot.botKey ?? groups[0]?.bot.botKey ?? null
 }

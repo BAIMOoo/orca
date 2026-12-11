@@ -97,7 +97,7 @@ export const MinimalSidebarHeader = React.memo(function MinimalSidebarHeader({
             className={cn('orca-ms-view-btn', view === 'status' && 'is-active')}
             onClick={() => onSelectView('status')}
           >
-            <span>{t('minimalSidebar.viewTodos', 'To-do')}</span>
+            <span>{t('minimalSidebar.viewTodos', 'Sessions')}</span>
             <span className={cn('orca-ms-view-cnt', urgentCount > 0 && 'is-alert')}>
               {urgentCount}
             </span>

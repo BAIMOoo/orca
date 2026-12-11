@@ -11,6 +11,9 @@ export type MinimalSidebarPeekState = {
 }
 
 function statusCopy(row: MinimalSidebarRow, t: Translate): string {
+  if (row.settledState === 'viewed') {
+    return t('minimalSidebar.statusDoneViewed', 'Viewed · to settle')
+  }
   if (row.kind === 'item') {
     if (row.itemStatus === 'planned') {
       return t('minimalSidebar.statusPlanned', 'Planned')
