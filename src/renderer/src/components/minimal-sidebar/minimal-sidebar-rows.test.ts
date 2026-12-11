@@ -9,6 +9,7 @@ import type { ProjectGroup } from '../../../../shared/project/groups/project-gro
 import type { Repo } from '../../../../shared/repository/repo-types'
 import { composeWorktreeHostIdentity } from '../../../../shared/worktree/host-qualified-identity'
 import type { Worktree } from '../../../../shared/worktree/types'
+import { sumBotGroupStatusCounts } from './minimal-sidebar-bot-subscriptions-plan'
 import { buildMinimalSidebarRepoIndex } from './minimal-sidebar-devices'
 import { buildBotViewGroups, summarizeStatusCounts } from './minimal-sidebar-model'
 import {
@@ -22,7 +23,10 @@ import {
   type MinimalSidebarActiveSelection,
   type MinimalSidebarWorkspaceTabSnapshot
 } from './minimal-sidebar-rows'
-import type { MinimalSidebarBotSummary } from './minimal-sidebar-types'
+import type {
+  MinimalSidebarAttributedItem,
+  MinimalSidebarBotSummary
+} from './minimal-sidebar-types'
 
 const EMPTY_ACTIVE: MinimalSidebarActiveSelection = {
   activeWorktreeId: null,
@@ -599,15 +603,24 @@ describe('minimal-sidebar v3 project tree, zero ghost worktrees, Bot fusion & Bo
       homeStatus: 'idle',
       fallbackStatus: 'idle'
     })
+    const unloadedItem: BotItem = {
+      ...workingItem,
+      uid: 'item-unloaded',
+      status: 'needs_you',
+      chat: { id: 'c-unloaded', kind: 'chat', title: 'Topic T' },
+      owner: { botId: unassignedBot.id, name: unassignedBot.name }
+    }
+    const unassignedOut = new Map<string, readonly MinimalSidebarAttributedItem[]>()
     const unassignedRows = assembleBotConversationRows({
       bots: [unassignedSummary],
       homeByBotKey: new Map([[unassignedSummary.botKey, makeHome(unassignedBot, false)]]),
-      itemsByBotKey: new Map(),
-      liveItemBotKeys: new Set(),
+      itemsByBotKey: new Map([[unassignedSummary.botKey, { items: [unloadedItem] }]]),
+      liveItemBotKeys: new Set([unassignedSummary.botKey]),
       botSeenCursorByBotKey: new Map(),
       botItemActivityMarks: {},
       chatsByBotKey: new Map(),
       liveChatBotKeys: new Set(),
+      unassignedItemsOut: unassignedOut,
       active: EMPTY_ACTIVE,
       labels: ROW_LABELS,
       now
@@ -622,5 +635,16 @@ describe('minimal-sidebar v3 project tree, zero ghost worktrees, Bot fusion & Bo
     expect(unassignedView.activeGroups[0]!.dotStatus).toBe('needs_you')
     expect(unassignedView.activeGroups[0]!.counts.needsYou).toBe(2)
     expect(unassignedView.activeGroups[0]!.homeRow?.status).toBe('idle')
+    expect(unassignedRows[0]?.attributedItems).toBeUndefined()
+    expect(unassignedOut.get(unassignedSummary.botKey)?.[0]?.uid).toBe('item-unloaded')
+    const rolledUp = buildBotViewGroups([makeBotSummary(unassignedBot)], unassignedRows, {
+      activeDevice: 'all',
+      query: '',
+      now,
+      unassignedItemsByBotKey: unassignedOut
+    })
+    expect(rolledUp.groups[0]?.unassignedItems?.map((item) => item.uid)).toEqual(['item-unloaded'])
+    expect(rolledUp.groups[0]?.dotStatus).toBe('needs_you')
+    expect(sumBotGroupStatusCounts(rolledUp.groups).needsYou).toBe(1)
   })
 })
