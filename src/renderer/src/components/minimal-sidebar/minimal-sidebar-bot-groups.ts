@@ -210,9 +210,13 @@ export function resolveMinimalSidebarSubscribedBotKeys(input: {
   readonly inactiveDrawerOpen: boolean
   readonly folds: MinimalSidebarFolds
   readonly defaultOpenBotKey: string | null
+  readonly filterCollapsedBotKeys?: ReadonlySet<string>
 }): ReadonlySet<string> {
   const keys = new Set<string>()
   for (const bot of input.botsInDeviceScope) {
+    if (input.filterCollapsedBotKeys?.has(bot.botKey)) {
+      continue
+    }
     const isCollapsedInactive = input.inactiveBotKeys.has(bot.botKey) && !input.inactiveDrawerOpen
     if (isCollapsedInactive) {
       continue

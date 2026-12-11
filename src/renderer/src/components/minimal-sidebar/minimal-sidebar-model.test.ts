@@ -801,7 +801,7 @@ describe('minimal-sidebar-model', () => {
     ])
     expect(afterLoadBuckets.archive.map((r) => r.id)).toEqual([closedHomeRow.id])
 
-    // #4: Settled rows observing working/needs_you/newer done_unread are collected for real settledRows eviction.
+    // #4: Settled rows observing working/needs_you/newer done_unread stamp fresh activity/clock time instead of old settledAt.
     const workingResurface = makeRow({
       id: 'wt-1',
       status: 'working',
@@ -813,28 +813,28 @@ describe('minimal-sidebar-model', () => {
       unread: true,
       lastActivityAt: 2_000
     })
-    const resurfaced = collectResurfacedSettlementKeys([workingResurface, freshDoneResurface], {
-      'wt-1': 1_200,
-      'chat-2': 1_200
-    })
+    const resurfaced = collectResurfacedSettlementKeys(
+      [workingResurface, freshDoneResurface],
+      {
+        'wt-1': 1_200,
+        'chat-2': 1_200
+      },
+      50_000
+    )
     expect(resurfaced).toEqual([
-      { key: 'wt-1', timestamp: 1_200 },
-      { key: 'chat-2', timestamp: 1_200 }
+      { key: 'wt-1', timestamp: 50_000 },
+      { key: 'chat-2', timestamp: 50_000 }
     ])
-    // Even after resurfacing writes unsettledRows with timestamp < lastActivityAt, fresh done_unread stays 'unread'.
     const bucketsAfterEvict = buildStatusViewBuckets(
       [{ ...workingResurface, status: 'idle', lastActivityAt: 1_600 }, freshDoneResurface],
       {
         query: '',
         showTempWorktrees: false,
-        unsettledRows: { 'wt-1': 1_200, 'chat-2': 1_200 },
+        unsettledRows: { 'wt-1': 50_000, 'chat-2': 50_000 },
         settledRows: {}
       }
     )
-    expect(bucketsAfterEvict.doneUnread.map((r) => [r.id, r.settledState])).toEqual([
-      ['chat-2', 'unread'],
-      ['wt-1', 'viewed']
-    ])
+    expect(bucketsAfterEvict.doneUnread.map((r) => r.id)).toEqual(['chat-2', 'wt-1'])
     expect(bucketsAfterEvict.archive).toEqual([])
   })
 })

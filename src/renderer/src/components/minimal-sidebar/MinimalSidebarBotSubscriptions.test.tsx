@@ -2,6 +2,7 @@
 import { cleanup, render } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { botRefKey } from '@/lib/bot-hosts'
+import type { BotItemsRead } from '@/components/bots/items/use-bot-items'
 import type { Bot } from '../../../../shared/bot-types'
 import type { BotChangeKind } from '../../../../shared/bots/bot-change-scope'
 import type { BotChatTreeChat } from '../../../../shared/bots/bot-chat-tree'
@@ -14,7 +15,7 @@ const useBotItemsSpy = vi.fn<
     bot: Bot | null,
     kinds?: readonly BotChangeKind[]
   ) => {
-    read: { items: readonly BotItem[]; seenEventId: string; nextClosedCursor?: string } | null
+    read: BotItemsRead | null
     landed: boolean
     pending: boolean
     refreshFailed: boolean
@@ -120,10 +121,16 @@ describe('MinimalSidebarBotSubscriptions (Two-tier subscriptions + Req 5 & Req 7
     // Expanding and re-collapsing douta2-cto only toggles chatTree and never unmounts its items subscription.
     // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: minimal working BotItem fixture.
     const workingItem = { uid: 'item-231', number: 231, status: 'working' } as unknown as BotItem
+    const workingRead: BotItemsRead = {
+      items: [workingItem],
+      counts: { working: 1 },
+      seenEventId: 'e1',
+      nextClosedCursor: 'p2'
+    }
     useBotItemsSpy.mockImplementation((bot) =>
       bot?.id === 'douta2-cto'
         ? {
-            read: { items: [workingItem], seenEventId: 'e1', nextClosedCursor: 'p2' },
+            read: workingRead,
             landed: true,
             pending: false,
             refreshFailed: false
@@ -152,14 +159,15 @@ describe('MinimalSidebarBotSubscriptions (Two-tier subscriptions + Req 5 & Req 7
         cache={cache}
       />
     )
-    // After re-collapsing, liveItemBotKeys stays true and caches nextClosedCursor + current freshness (#1).
+    // After re-collapsing, liveItemBotKeys stays true and caches raw BotItemsRead source for live freshness re-checks (#1).
     expect(cache.getSnapshot().liveItemBotKeys.has(doutaBot.botKey)).toBe(true)
-    expect(cache.getSnapshot().itemsByBotKey.get(doutaBot.botKey)).toEqual({
+    const cachedEntry = cache.getSnapshot().itemsByBotKey.get(doutaBot.botKey)
+    expect(cachedEntry).toEqual({
       items: [workingItem],
       seenEventId: 'e1',
-      nextClosedCursor: 'p2',
-      current: true
+      source: workingRead
     })
+    expect(cachedEntry?.source).toBe(workingRead)
   })
 
   it('prioritizes listedNeedsOwner > 0 within the 20-bot cap and never bypasses itemsSubscribedBotKeys (#5)', () => {
@@ -280,5 +288,62 @@ describe('MinimalSidebarBotSubscriptions (Two-tier subscriptions + Req 5 & Req 7
     expect(cache.getSnapshot().liveChatBotKeys.has(bot.botKey)).toBe(false)
     expect(cache.getSnapshot().chatsByBotKey.get(bot.botKey)?.[0]?.chatId).toBe('topic-urgent')
     unsub()
+  })
+
+  it('unmounts heavy chatTree subscription immediately when a bot is collapsed via Chevron during search/filter', () => {
+    const bot = makeSummary('bot-filtered', 'local', 0, { sidebarIndex: 0 })
+    const folds = {
+      needs: true,
+      done: true,
+      working: false,
+      archive: false,
+      inactiveBots: false,
+      openBotKeys: { [bot.botKey]: true },
+      hasExplicitBotFolds: true
+    }
+    const itemsSubscribedBotKeys = resolveMinimalSidebarItemSubscribedBotKeys([bot])
+    const openChatKeys = resolveMinimalSidebarSubscribedBotKeys({
+      botsInDeviceScope: [bot],
+      inactiveBotKeys: new Set(),
+      inactiveDrawerOpen: false,
+      folds,
+      defaultOpenBotKey: bot.botKey
+    })
+    expect(openChatKeys.has(bot.botKey)).toBe(true)
+
+    const cache = createMinimalSidebarLiveBotCache()
+    const { rerender } = render(
+      <MinimalSidebarBotSubscriptions
+        bots={[bot]}
+        itemsSubscribedBotKeys={itemsSubscribedBotKeys}
+        chatSubscribedBotKeys={openChatKeys}
+        cache={cache}
+      />
+    )
+    expect(cache.getSnapshot().liveChatBotKeys.has(bot.botKey)).toBe(true)
+
+    // Collapsing via Chevron during search/filter subtracts the bot from chatSubscribedBotKeys without touching prefs.
+    const collapsedInFilterChatKeys = resolveMinimalSidebarSubscribedBotKeys({
+      botsInDeviceScope: [bot],
+      inactiveBotKeys: new Set(),
+      inactiveDrawerOpen: false,
+      folds,
+      defaultOpenBotKey: bot.botKey,
+      filterCollapsedBotKeys: new Set([bot.botKey])
+    })
+    expect(collapsedInFilterChatKeys.has(bot.botKey)).toBe(false)
+    expect(folds.openBotKeys[bot.botKey]).toBe(true)
+
+    useBotOwnChatTreeSpy.mockClear()
+    rerender(
+      <MinimalSidebarBotSubscriptions
+        bots={[bot]}
+        itemsSubscribedBotKeys={itemsSubscribedBotKeys}
+        chatSubscribedBotKeys={collapsedInFilterChatKeys}
+        cache={cache}
+      />
+    )
+    expect(useBotOwnChatTreeSpy).not.toHaveBeenCalled()
+    expect(cache.getSnapshot().liveChatBotKeys.has(bot.botKey)).toBe(false)
   })
 })

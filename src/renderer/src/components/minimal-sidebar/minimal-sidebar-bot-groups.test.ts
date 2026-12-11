@@ -5,7 +5,7 @@ import { botRefKey } from '@/lib/bot-hosts'
 import type { Bot } from '../../../../shared/bot-types'
 import type { ExecutionHostId } from '../../../../shared/execution-host/execution-host'
 
-const openBotHomeTab = vi.fn()
+const openBotHomeTab = vi.fn<(_bot: Bot) => Promise<boolean>>(() => Promise.resolve(true))
 const openModal = vi.fn()
 
 vi.mock('@/store/index', () => ({
@@ -17,7 +17,7 @@ vi.mock('@/store/index', () => ({
   )
 }))
 vi.mock('@/lib/bot-home-open', () => ({
-  openBotHomeTab: (...args: unknown[]) => openBotHomeTab(...args)
+  openBotHomeTab: (bot: Bot) => openBotHomeTab(bot)
 }))
 vi.mock('@/components/sidebar/sidebar-worktree-actions', () => ({
   activateWorktreeAgentPane: vi.fn(),
@@ -116,6 +116,7 @@ describe('minimal-sidebar-bot-groups & filter-fold actions', () => {
     window.localStorage.clear()
     resetMinimalSidebarPrefsForTest()
     openBotHomeTab.mockReset()
+    openBotHomeTab.mockResolvedValue(true)
     openModal.mockReset()
   })
 
@@ -199,7 +200,7 @@ describe('minimal-sidebar-bot-groups & filter-fold actions', () => {
     expect(workingGroup?.lastActivityAt).toBe(now - 2 * INACTIVE_BOT_THRESHOLD_MS)
   })
 
-  it('lets Chevron collapse during search/filter without clobbering prefs and persists open when clicking Bot name (#6 + #7)', () => {
+  it('lets Chevron collapse during search/filter without clobbering prefs and marks Bot Home viewed only after openBotHomeTab resolves true (#6 + #7)', async () => {
     const bot = makeBot('cto', 'Orca CTO', 'local')
     const botKey = botRefKey(bot)
     const summary = makeBotSummary(bot)
@@ -268,14 +269,25 @@ describe('minimal-sidebar-bot-groups & filter-fold actions', () => {
     expect(setFilterBotCollapsed).toHaveBeenCalledWith(botKey, true)
     expect(readMinimalSidebarPrefs().folds.openBotKeys[botKey]).toBe(false)
 
-    // Clicking Bot name even when currentlyOpen=true (auto-expanded by search) persists openBotKeys=true and opens Bot Home directly.
-    act(() => {
+    // Clicking Bot name when openBotHomeTab cancels (returns false) does NOT mark viewed or call onOpenTarget (#6).
+    openBotHomeTab.mockResolvedValueOnce(false)
+    await act(async () => {
       result.current.handleSelectBot(botView.groups[0]!, true)
+      await Promise.resolve()
     })
     expect(setFilterBotCollapsed).toHaveBeenCalledWith(botKey, false)
     expect(readMinimalSidebarPrefs().folds.openBotKeys[botKey]).toBe(true)
-    expect(readMinimalSidebarPrefs().unsettledRows[`bot-home:${botKey}`]).toBeGreaterThan(0)
+    expect(readMinimalSidebarPrefs().unsettledRows[`bot-home:${botKey}`]).toBeUndefined()
     expect(openBotHomeTab).toHaveBeenCalledWith(bot)
+    expect(onOpenTarget).not.toHaveBeenCalled()
+
+    // Clicking Bot name when openBotHomeTab succeeds (returns true) marks viewed and calls onOpenTarget (#6).
+    openBotHomeTab.mockResolvedValueOnce(true)
+    await act(async () => {
+      result.current.handleSelectBot(botView.groups[0]!, true)
+      await Promise.resolve()
+    })
+    expect(readMinimalSidebarPrefs().unsettledRows[`bot-home:${botKey}`]).toBeGreaterThan(0)
     expect(onOpenTarget).toHaveBeenCalledTimes(1)
   })
 })

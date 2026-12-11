@@ -234,7 +234,8 @@ export function settleMinimalSidebarRow(rowId: string, settledAt: number): void 
 }
 
 export function resurfaceMinimalSidebarRows(
-  entries: readonly { readonly key: string; readonly timestamp: number }[]
+  entries: readonly { readonly key: string; readonly timestamp: number }[],
+  now = Date.now()
 ): void {
   if (entries.length === 0) {
     return
@@ -247,7 +248,7 @@ export function resurfaceMinimalSidebarRows(
     const nextUnsettled = { ...current.unsettledRows }
     for (const entry of entries) {
       const prev = nextUnsettled[entry.key]
-      const stamped = Math.max(1, entry.timestamp)
+      const stamped = Math.max(1, entry.timestamp, now)
       nextUnsettled[entry.key] = prev !== undefined ? Math.max(prev, stamped) : stamped
     }
     return {

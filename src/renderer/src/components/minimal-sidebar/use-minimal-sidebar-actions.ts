@@ -55,13 +55,16 @@ export function useMinimalSidebarActions(input: {
   const handleSelectRow = useCallback(
     (row: MinimalSidebarRow) => {
       hidePeekImmediate()
-      if (row.status !== 'idle' || row.settledState === 'viewed') {
-        markMinimalSidebarRowUnsettled(
-          minimalSidebarRowSettlementKey(row),
-          Math.max(row.lastActivityAt, Date.now())
-        )
-      }
-      openMinimalSidebarTarget(row.target, onOpenTarget)
+      const onOpened =
+        row.status !== 'idle' || row.settledState === 'viewed'
+          ? () => {
+              markMinimalSidebarRowUnsettled(
+                minimalSidebarRowSettlementKey(row),
+                Math.max(row.lastActivityAt, Date.now())
+              )
+            }
+          : undefined
+      openMinimalSidebarTarget(row.target, onOpenTarget, onOpened)
     },
     [hidePeekImmediate, onOpenTarget]
   )
@@ -149,13 +152,15 @@ export function useMinimalSidebarActions(input: {
               !row.target.chat.closed)) &&
           (row.status !== 'idle' || row.settledState === 'viewed')
       )
-      if (homeRow) {
-        markMinimalSidebarRowUnsettled(
-          minimalSidebarRowSettlementKey(homeRow),
-          Math.max(homeRow.lastActivityAt, Date.now())
-        )
-      }
-      openMinimalSidebarTarget({ kind: 'bot_home', bot: group.bot.bot }, onOpenTarget)
+      const onOpened = homeRow
+        ? () => {
+            markMinimalSidebarRowUnsettled(
+              minimalSidebarRowSettlementKey(homeRow),
+              Math.max(homeRow.lastActivityAt, Date.now())
+            )
+          }
+        : undefined
+      openMinimalSidebarTarget({ kind: 'bot_home', bot: group.bot.bot }, onOpenTarget, onOpened)
     },
     [
       defaultOpenBotKey,

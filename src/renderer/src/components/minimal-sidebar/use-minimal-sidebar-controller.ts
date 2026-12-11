@@ -74,7 +74,7 @@ export function useMinimalSidebarController(
   )
   useEffect(() => {
     if (resurfacedRows.length > 0) {
-      resurfaceMinimalSidebarRows(resurfacedRows)
+      resurfaceMinimalSidebarRows(resurfacedRows, Date.now())
     }
   }, [resurfacedRows])
 
@@ -172,6 +172,11 @@ export function useMinimalSidebarController(
     botView.inactiveGroups.length > 0 &&
     (prefs.folds.inactiveBots || hasSearchQuery)
 
+  const isFilterAutoExpandActive = prefs.view === 'bots' && (hasSearchQuery || prefs.onlyAttention)
+  const effectiveFilterCollapsedKeys = isFilterAutoExpandActive
+    ? activeFilterCollapsedKeys
+    : EMPTY_STRING_SET
+
   const itemsSubscribedBotKeys = useMemo(
     () => resolveMinimalSidebarItemSubscribedBotKeys(botsInDeviceScope),
     [botsInDeviceScope]
@@ -183,9 +188,16 @@ export function useMinimalSidebarController(
         inactiveBotKeys,
         inactiveDrawerOpen: prefs.folds.inactiveBots,
         folds: prefs.folds,
-        defaultOpenBotKey
+        defaultOpenBotKey,
+        filterCollapsedBotKeys: effectiveFilterCollapsedKeys
       }),
-    [botsInDeviceScope, inactiveBotKeys, prefs.folds, defaultOpenBotKey]
+    [
+      botsInDeviceScope,
+      inactiveBotKeys,
+      prefs.folds,
+      defaultOpenBotKey,
+      effectiveFilterCollapsedKeys
+    ]
   )
   const expandedBotKeys = useMemo(
     () =>
@@ -195,7 +207,7 @@ export function useMinimalSidebarController(
         view: prefs.view,
         query,
         onlyAttention: prefs.onlyAttention,
-        filterCollapsedBotKeys: activeFilterCollapsedKeys
+        filterCollapsedBotKeys: effectiveFilterCollapsedKeys
       }),
     [
       chatSubscribedBotKeys,
@@ -203,7 +215,7 @@ export function useMinimalSidebarController(
       prefs.view,
       query,
       prefs.onlyAttention,
-      activeFilterCollapsedKeys
+      effectiveFilterCollapsedKeys
     ]
   )
 
@@ -263,7 +275,7 @@ export function useMinimalSidebarController(
     inactiveBotKeys,
     inactiveBotsFoldOpen: prefs.folds.inactiveBots,
     defaultOpenBotKey,
-    isFilterAutoExpandActive: prefs.view === 'bots' && (hasSearchQuery || prefs.onlyAttention),
+    isFilterAutoExpandActive,
     setFilterBotCollapsed,
     setQuery
   })

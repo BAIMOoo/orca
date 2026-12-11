@@ -1,6 +1,6 @@
 import React, { useEffect, useLayoutEffect } from 'react'
 import { useBotOwnChatTree } from '@/components/bots/use-bot-chat-tree'
-import { useBotItems } from '@/components/bots/items/use-bot-items'
+import { useBotItems, type BotItemsRead } from '@/components/bots/items/use-bot-items'
 import type { Bot } from '../../../../shared/bot-types'
 import type { BotChangeKind } from '../../../../shared/bots/bot-change-scope'
 import type { BotChatTreeChat } from '../../../../shared/bots/bot-chat-tree'
@@ -13,8 +13,7 @@ export const MINIMAL_SIDEBAR_ITEMS_KINDS: readonly BotChangeKind[] = ['items']
 export type MinimalSidebarBotItemsEntry = {
   readonly items: readonly BotItem[]
   readonly seenEventId?: string
-  readonly nextClosedCursor?: string
-  readonly current?: boolean
+  readonly source?: BotItemsRead
 }
 
 export type MinimalSidebarLiveBotSnapshot = {
@@ -108,8 +107,7 @@ export function createMinimalSidebarLiveBotCache(): MinimalSidebarLiveBotCache {
         prev &&
         prev.items === entry.items &&
         prev.seenEventId === entry.seenEventId &&
-        prev.nextClosedCursor === entry.nextClosedCursor &&
-        prev.current === entry.current
+        prev.source === entry.source
       ) {
         return
       }
@@ -180,18 +178,16 @@ function BotItemsSubscriber({
   botKey: string
   cache: MinimalSidebarLiveBotCache
 }): null {
-  const { read, landed, pending, refreshFailed } = useBotItems(bot, MINIMAL_SIDEBAR_ITEMS_KINDS)
-  const current = landed && !pending && !refreshFailed
+  const { read } = useBotItems(bot, MINIMAL_SIDEBAR_ITEMS_KINDS)
   useEffect(() => {
     if (read !== null) {
       cache.setItems(botKey, {
         items: read.items,
         seenEventId: read.seenEventId,
-        nextClosedCursor: read.nextClosedCursor,
-        current
+        source: read
       })
     }
-  }, [botKey, cache, current, read])
+  }, [botKey, cache, read])
   useLayoutEffect(
     () => () => {
       cache.markItemsFolded(botKey)

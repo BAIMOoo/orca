@@ -142,7 +142,8 @@ export function isMinimalRowHeldUnsettled(
 /** Collects settled rows that observed fresh active work or newer completion so stale settledRows entries are evicted. */
 export function collectResurfacedSettlementKeys(
   rows: readonly MinimalSidebarRow[],
-  settledRows: Readonly<Record<string, number>>
+  settledRows: Readonly<Record<string, number>>,
+  now?: number
 ): readonly { readonly key: string; readonly timestamp: number }[] {
   const resurfaced: { key: string; timestamp: number }[] = []
   const seen = new Set<string>()
@@ -159,11 +160,8 @@ export function collectResurfacedSettlementKeys(
       (row.status === 'done_unread' && row.lastActivityAt > settledAt)
     if (hasNewActivity) {
       seen.add(key)
-      // Stay below fresh done_unread lastActivityAt so new completions render as 'unread' until clicked.
-      const timestamp = Math.max(
-        1,
-        row.lastActivityAt > 1 ? Math.min(settledAt, row.lastActivityAt - 1) : 1
-      )
+      // Stamp with fresh activity/clock time rather than stale settledAt so 200-entry LRU keeps resurfaced rows.
+      const timestamp = Math.max(1, row.lastActivityAt, now ?? 0)
       resurfaced.push({ key, timestamp })
     }
   }

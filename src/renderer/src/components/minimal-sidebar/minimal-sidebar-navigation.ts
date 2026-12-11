@@ -13,12 +13,14 @@ export {
 
 export function openMinimalSidebarTarget(
   target: MinimalSidebarTarget,
-  onAfterOpen: () => void
+  onAfterOpen: () => void,
+  onOpened?: () => void
 ): void {
   switch (target.kind) {
     case 'item': {
       openBotHomePanelFromSidebar(target.bot, () => {
         openBotItem(target.bot, target.uid)
+        onOpened?.()
         onAfterOpen()
       })
       return
@@ -28,21 +30,38 @@ export function openMinimalSidebarTarget(
         // Admit target Bot Home on every host (local or remote) so history/run lookup targets the right host.
         openBotFromSidebar(target.bot, () => {
           openWorkspaceChatRow(target.bot, target.chat)
+          onOpened?.()
           onAfterOpen()
         })
         return
       }
       if (target.chat.origin === 'home') {
-        void openBotHomeTab(target.bot)
-      } else {
-        openBotSession(target.bot, target.chat.chatId)
+        void openBotHomeTab(target.bot).then(
+          (opened) => {
+            if (opened) {
+              onOpened?.()
+              onAfterOpen()
+            }
+          },
+          () => undefined
+        )
+        return
       }
+      openBotSession(target.bot, target.chat.chatId)
+      onOpened?.()
       onAfterOpen()
       return
     }
     case 'bot_home': {
-      void openBotHomeTab(target.bot)
-      onAfterOpen()
+      void openBotHomeTab(target.bot).then(
+        (opened) => {
+          if (opened) {
+            onOpened?.()
+            onAfterOpen()
+          }
+        },
+        () => undefined
+      )
       return
     }
     case 'worktree': {
@@ -57,6 +76,7 @@ export function openMinimalSidebarTarget(
       } else {
         void activateWorktreeFromSidebar(target.worktreeId, target.hostId)
       }
+      onOpened?.()
       onAfterOpen()
     }
   }
