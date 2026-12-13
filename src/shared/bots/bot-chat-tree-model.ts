@@ -18,8 +18,15 @@ import {
   type BotChatHostFacts,
   type BotChatHostTree
 } from './bot-chat-tree-homes'
-import { CHAT_TREE_CAPS, type BotChatTreeChat, type BotChatTreeWorker } from './bot-chat-tree'
+import {
+  CHAT_TREE_CAPS,
+  type BotChatTreeChat,
+  type BotChatTreeWorker,
+  type BotChatTurnVerdict
+} from './bot-chat-tree'
 import { botWorkspaceChats } from './bot-workspace-chats'
+
+export type { BotChatTurnVerdict }
 
 /** A chat's own facts, before its workers are placed. */
 export type BotChatFacts = Omit<

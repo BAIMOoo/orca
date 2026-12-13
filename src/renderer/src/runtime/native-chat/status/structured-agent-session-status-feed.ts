@@ -38,6 +38,8 @@ export type StructuredAgentSessionStatusFeedOwner = {
   getSessionSleepState: (sessionId: string) => number | null | undefined
   getNamingActive: (sessionId: string) => boolean | null
   getSessionObservation: (sessionId: string) => 'live' | 'unverifiable'
+  /** Replica-local first receipt time for a paired-host summary; absent for local hosts. */
+  getSessionEvidenceReceivedAt?: (sessionId: string) => number | undefined
   /** Host-wide readers; each update says which sessions it touched. */
   subscribe: (listener: (change: StructuredAgentSessionStatusChange) => void) => () => void
   /** Per-chat readers wake only for updates touching their session. */
@@ -47,7 +49,10 @@ export type StructuredAgentSessionStatusFeedOwner = {
 const RECONNECT_MAX_DELAY_MS = 5_000
 
 /** `stop` is the map's own teardown, not part of the owner contract callers hold. */
-type OwnedStatusFeed = StructuredAgentSessionStatusFeedOwner & { stop: () => void }
+type OwnedStatusFeed = StructuredAgentSessionStatusFeedOwner & {
+  stop: () => void
+  receiptFor: (sessionId: string, authorityAt: number) => number | undefined
+}
 
 const owners = new Map<string, OwnedStatusFeed>()
 
@@ -63,8 +68,17 @@ function createOwner(target: RuntimeClientTarget): OwnedStatusFeed {
   const associations = new AgentSessionAssociationObservation()
   let namingActiveSessionIds: Set<string> | null = null
   const confirmedSessions = new Set<string>()
+  const receipts = new Map<string, { authorityAt: number; receivedAt: number }>()
   // Disconnect revokes live execution, but each chat's last Sleep answer still holds.
   const knownSleep = new Map<string, number | null>()
+  const recordReceipt = (session: AgentSessionStatusSummary): void => {
+    if (
+      target.kind !== 'local' &&
+      receipts.get(session.sessionId)?.authorityAt !== session.updatedAt
+    ) {
+      receipts.set(session.sessionId, { authorityAt: session.updatedAt, receivedAt: Date.now() })
+    }
+  }
   const dispatch = createStructuredAgentSessionStatusDispatch()
   const emit = dispatch.emit
   const activations = new Set<symbol>()
@@ -100,14 +114,17 @@ function createOwner(target: RuntimeClientTarget): OwnedStatusFeed {
       for (const session of event.sessions) {
         confirmedSessions.add(session.sessionId)
         knownSleep.set(session.sessionId, agentSessionStatusSleptAt(session))
+        recordReceipt(session)
       }
     } else if (event.type === 'status') {
       confirmedSessions.add(event.session.sessionId)
       knownSleep.set(event.session.sessionId, agentSessionStatusSleptAt(event.session))
+      recordReceipt(event.session)
     } else if (event.type === 'removed' && Array.isArray(event.sessionIds)) {
       for (const sessionId of event.sessionIds) {
         confirmedSessions.delete(sessionId)
         knownSleep.delete(sessionId)
+        receipts.delete(sessionId)
       }
     } else {
       return
@@ -270,6 +287,11 @@ function createOwner(target: RuntimeClientTarget): OwnedStatusFeed {
     getNamingActive: (sessionId) => namingActiveSessionIds?.has(sessionId) ?? null,
     getSessionObservation: (sessionId) =>
       confirmedSessions.has(sessionId) ? 'live' : 'unverifiable',
+    getSessionEvidenceReceivedAt: (sessionId) => receipts.get(sessionId)?.receivedAt,
+    receiptFor: (sessionId, authorityAt) =>
+      receipts.get(sessionId)?.authorityAt === authorityAt
+        ? receipts.get(sessionId)?.receivedAt
+        : undefined,
     subscribe: dispatch.subscribe,
     subscribeSession: dispatch.subscribeSession,
     stop
@@ -286,6 +308,14 @@ export function getStructuredAgentSessionStatusFeed(
     owners.set(key, owner)
   }
   return owner
+}
+
+export function readStructuredAgentSessionEvidenceReceivedAt(
+  hostKey: string,
+  sessionId: string,
+  authorityAt: number
+): number | undefined {
+  return owners.get(hostKey)?.receiptFor(sessionId, authorityAt)
 }
 
 export function resetStructuredAgentSessionStatusFeedsForTests(): void {

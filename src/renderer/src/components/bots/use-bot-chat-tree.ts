@@ -183,13 +183,29 @@ function useChangeUnread(bot: Bot | null): boolean {
  *  Pass null to read nothing, for a surface that shows no chats (a folded bot, say). */
 const NO_TABS: string[] = []
 
+/** Client-local unread state: non-success terminal verdicts never yield completion unread; older hosts lacking `turnVerdict` stay compatible. */
+export function resolveBotChatClientUnread(
+  chat: Pick<BotChatTreeChat, 'unread' | 'turnDone' | 'turnVerdict'>,
+  ackOf: ReadonlyMap<string, number>
+): boolean {
+  if (chat.turnVerdict !== undefined && chat.turnVerdict !== 'success') {
+    return false
+  }
+  return chat.turnDone ? (ackOf.get(chat.turnDone.paneKey) ?? 0) < chat.turnDone.at : chat.unread
+}
+
 export function useBotChatTree(bot: Bot | null): BotChatTree {
   const read = useBotHostRead(chatTreeRead, bot)
   const { state, refreshFailed, landed, retry } = useBotHostReadState(chatTreeRead, bot)
   const changeUnread = useChangeUnread(bot)
   // Only this bot's finished turns' acks, so focusing a pane elsewhere doesn't re-render it.
   const turnPanes = useMemo(
-    () => (read?.chats ?? []).flatMap((chat) => (chat.turnDone ? [chat.turnDone.paneKey] : [])),
+    () =>
+      (read?.chats ?? []).flatMap((chat) =>
+        chat.turnDone && (chat.turnVerdict === undefined || chat.turnVerdict === 'success')
+          ? [chat.turnDone.paneKey]
+          : []
+      ),
     [read]
   )
   const acks = useAppStore(
@@ -223,11 +239,10 @@ export function useBotChatTree(bot: Bot | null): BotChatTree {
     return orderBotChats(
       entries.map((chat) => {
         const loaded = byChat[chat.chatId]
-        const { turnDone } = chat
         return {
           ...chat,
           // The host can't see this client's acks, so unread is read against them here.
-          unread: turnDone ? (ackOf.get(turnDone.paneKey) ?? 0) < turnDone.at : chat.unread,
+          unread: resolveBotChatClientUnread(chat, ackOf),
           ...(loaded
             ? {
                 finished: mergeShownFinished(chat.finished, loaded, runningKeys)

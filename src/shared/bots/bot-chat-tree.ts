@@ -1,8 +1,19 @@
 // A bot's chats with the workers each one started nested under it: the Activity panel's and sidebar's one list.
+import {
+  isAgentTurnOutcome,
+  type AgentTurnOutcome
+} from '../agent-status/lifecycle/agent-turn-outcome'
 import { isBotGroupMemberSession } from './bot-group'
 
 /** What a chat row's icon shows: Home Chat, an outside thread's mark, an automation or a side chat. */
 export type BotChatOrigin = 'home' | 'slack' | 'linear' | 'github' | 'automation' | 'side'
+
+/** A chat's own main-agent terminal verdict; absent when live, unknown, or from older hosts. */
+export type BotChatTurnVerdict = AgentTurnOutcome | 'sessionBoundary'
+
+export function isBotChatTurnVerdict(value: unknown): value is BotChatTurnVerdict {
+  return value === 'sessionBoundary' || isAgentTurnOutcome(value)
+}
 
 export type BotChatTreeWorker = {
   key: string
@@ -62,8 +73,12 @@ export type BotChatTreeChat = {
   lastActiveAt: number
   /** Filled by each client from its own acks against `turnDone`; the host can't know them. */
   unread: boolean
-  /** The chat's finished turn still showing: its status row's pane key and when it finished. */
+  /** The chat's finished turn still showing (genuine completion only): its status row's pane key and when it finished. */
   turnDone?: { paneKey: string; at: number }
+  /** The chat's own main-agent terminal verdict (including failure/interruption while children run). Absent when unknown or from older hosts. */
+  turnVerdict?: BotChatTurnVerdict
+  /** Host timestamp (ms) of `turnVerdict`. Absent when unknown or from older hosts. */
+  turnVerdictAt?: number
   closed: boolean
   closedAt?: number
   /** Its tab is open where it is viewed: the host's own tabs for the owner; a teammate's client fills

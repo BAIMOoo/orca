@@ -30,6 +30,15 @@ import type { AgentStatusBatchTransaction } from '@/store/slices/agent-status/co
 import type { StructuredTab } from './structured-agent-session-tabs'
 import { chatPaneKey } from '../../../../../../shared/agent-session/view/structured-agent-session-projection'
 import type { AgentStatusEntry } from '../../../../../../shared/agent-status/contracts/agent-status-types'
+import { parseRoutableExecutionHostId } from '../../../../../../shared/execution-host/execution-host'
+
+function resolveMirroredHostKey(tab: StructuredTab, hostKey?: string | null): string | null {
+  if (hostKey !== undefined) {
+    return hostKey && hostKey !== 'local' ? hostKey : null
+  }
+  const parsed = parseRoutableExecutionHostId(tab.executionHostId)
+  return parsed?.kind === 'runtime' ? `environment:${parsed.environmentId}` : null
+}
 
 /** Copy modern child views verbatim; convert legacy host task lists and retain the legacy live-agent roster. */
 function childWorkFor(summary: AgentSessionStatusSummary): {
@@ -114,7 +123,8 @@ export function projectStatus(
   tab: StructuredTab,
   summary: AgentSessionStatusSummary | null,
   observation: 'live' | 'unverifiable',
-  launchFailedAt: number | null
+  launchFailedAt: number | null,
+  hostKey?: string | null
 ): void {
   const paneKey = chatPaneKey(tab.entityId)
   const store = transaction.getState()
@@ -150,6 +160,10 @@ export function projectStatus(
     summary.updatedAt
   )
   const effectiveAgent = summary.agent || tab.agentSessionAgent
+  const mirroredHostKey = resolveMirroredHostKey(tab, hostKey)
+  // Lost transport contact leaves nonterminal live claims unverifiable without fabricating completion.
+  const unconfirmedLive = observation === 'unverifiable' && agentStatus.state !== 'done'
+  const structuredHostOwned = observation === 'live' ? summary.hostExecutionOwned : undefined
   const desired = {
     state: agentStatus.state,
     ...(agentStatus.workingMode ? { workingMode: agentStatus.workingMode } : {}),
@@ -166,8 +180,27 @@ export function projectStatus(
     ...(subagents ? { subagents } : {}),
     ...(children ? { children } : {}),
     ...(subagents || children ? { subagentObservation: observation } : {}),
+    ...(unconfirmedLive ? { restoredUnconfirmed: true } : {}),
+    ...(mirroredHostKey
+      ? {
+          observation: {
+            origin: 'structured' as const,
+            authorityId: mirroredHostKey,
+            incarnation: 0,
+            revision: 0,
+            observedAt: summary.updatedAt
+          }
+        }
+      : {}),
     sessionBoundary: opened
   } as const
+  const sameMirroredObservation =
+    mirroredHostKey === null
+      ? current?.observation === undefined && current?.mirroredEvidenceReceivedAt === undefined
+      : current?.observation?.origin === 'structured' &&
+        current.observation.authorityId === mirroredHostKey &&
+        current.observation.observedAt === summary.updatedAt &&
+        current.mirroredEvidenceReceivedAt !== undefined
   if (
     current?.state === desired.state &&
     current.workingMode === desired.workingMode &&
@@ -182,13 +215,15 @@ export function projectStatus(
     agentSubagentsEqual(current.subagents, subagents) &&
     agentChildWorkViewsEqual(current.children, children) &&
     current.subagentObservation === desired.subagentObservation &&
+    Boolean(current.restoredUnconfirmed) === unconfirmedLive &&
+    sameMirroredObservation &&
     current.sessionBoundary === desired.sessionBoundary &&
     current.updatedAt === summary.updatedAt &&
     current.terminalTitle === tab.label &&
     current.tabId === tab.id &&
     current.worktreeId === tab.worktreeId &&
     current.terminalResumeEligible === false &&
-    current.structuredHostOwned === summary.hostExecutionOwned &&
+    current.structuredHostOwned === structuredHostOwned &&
     agentProviderSessionsEqual(effectiveAgent, current.providerSession, summary.providerSession)
   ) {
     return
@@ -205,14 +240,17 @@ export function projectStatus(
         structuredAgentSessionRowStateStartedAt(desired, summary) ??
         keptRowStateStartedAt(current, desired) ??
         summary.updatedAt,
-      // Child-only work outlives the lead’s journal clock; date its evidence by local observation, as host ingest does.
-      evidenceObservedAt: isAgentStatusHeldOpenByChildWork(desired) ? Date.now() : summary.updatedAt
+      // Child-only work outlives the lead's journal clock; keep paired hosts on authority time so receipt calibration compares stably.
+      evidenceObservedAt:
+        isAgentStatusHeldOpenByChildWork(desired) && !mirroredHostKey
+          ? Date.now()
+          : summary.updatedAt
     },
     routing: { tabId: tab.id, worktreeId: tab.worktreeId },
     metadata: {
       ...(summary.providerSession ? { providerSession: summary.providerSession } : {}),
       terminalResumeEligible: false,
-      ...(summary.hostExecutionOwned ? { structuredHostOwned: true as const } : {})
+      ...(structuredHostOwned ? { structuredHostOwned: true as const } : {})
     }
   })
 }

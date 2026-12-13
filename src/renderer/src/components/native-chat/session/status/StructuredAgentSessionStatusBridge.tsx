@@ -161,7 +161,8 @@ function installStatusProjection(): () => void {
         }
         for (const input of dirty) {
           if (current(input)) {
-            projectStatus(transaction, input.tab, input.summary, input.observation, input.failedAt)
+            const { tab, summary, observation, failedAt, member } = input
+            projectStatus(transaction, tab, summary, observation, failedAt, member.hostKey)
           }
         }
         transaction.afterCommit(clean)
