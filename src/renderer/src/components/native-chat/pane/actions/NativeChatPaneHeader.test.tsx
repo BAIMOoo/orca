@@ -9,7 +9,7 @@ import {
 import { publishBots, setBotHostListing } from '@/lib/bot-catalog-snapshot'
 import { useAppStore } from '@/store'
 import { chatPaneKey } from '../../../../../../shared/agent-session/view/chat-pane-address'
-import type { BotChatTreeChat } from '../../../../../../shared/bots/bot-chat-tree'
+import type { BotChatTreeChat, BotChatTreeRead } from '../../../../../../shared/bots/bot-chat-tree'
 import { makeTestBot } from '../../../../../../shared/bots/bot.test-fixture'
 import { LOCAL_EXECUTION_HOST_ID } from '../../../../../../shared/execution-host/execution-host'
 import { createGlobalSettingsFixture } from '../../../../../../shared/settings/global-settings-test-fixture'
@@ -18,22 +18,25 @@ import type { Tab } from '../../../../../../shared/workspace-layout/tab-groups/t
 import { BOT_MASCOT_URLS } from '../../../bots/bot-mascots'
 import { getBotPixelAvatarDataUri } from '../../../bots/bot-pixel-avatars'
 
-const hostMocks = vi.hoisted(() => ({
-  ownChatsByBotKey: new Map<string, readonly { paneKey: string; title: string }[]>(),
-  treeChatsByBotKey: new Map<string, readonly BotChatTreeChat[]>()
-}))
+const hostMocks = vi.hoisted(
+  (): {
+    ownChatsByBotKey: Map<string, readonly { paneKey: string; title: string }[]>
+    paginatedChatTree: BotChatTreeRead | null
+  } => ({
+    ownChatsByBotKey: new Map(),
+    paginatedChatTree: null
+  })
+)
 
 vi.mock('@/lib/bot-own-work', () => ({
   useBotOwnChats: (bot: { hostId: string; id: string } | null) =>
     bot ? hostMocks.ownChatsByBotKey.get(`${bot.hostId}\u0000${bot.id}`) : undefined
 }))
-vi.mock('../../../bots/use-bot-chat-tree', () => ({
-  useBotOwnChatTree: (bot: { hostId: string; id: string } | null) => ({
-    chats: bot ? (hostMocks.treeChatsByBotKey.get(`${bot.hostId}\u0000${bot.id}`) ?? []) : []
-  })
-}))
 vi.mock('@/runtime/rpc/calls/runtime-rpc-call', () => ({
-  callRuntimeRpc: () => new Promise(() => {})
+  callRuntimeRpc: (_target: unknown, method: string) =>
+    method === 'bots.chatTree' && hostMocks.paginatedChatTree
+      ? Promise.resolve(hostMocks.paginatedChatTree)
+      : new Promise(() => {})
 }))
 vi.mock('./use-structured-chat-pane-actions', () => ({
   useStructuredChatPaneActions: () => ({ onSplitRight: vi.fn() })
@@ -46,6 +49,8 @@ import { NativeChatPaneHeader } from './NativeChatPaneHeader'
 
 const BOT_HOME = folderWorkspaceKey('atlas-home')
 const USER_WORKTREE = 'repo:orca::main'
+
+const flush = () => act(async () => new Promise((resolve) => setTimeout(resolve, 0)))
 
 const atlasBot = makeTestBot({
   id: 'atlas-bot',
@@ -90,7 +95,7 @@ function makeTreeChat(overrides: Partial<BotChatTreeChat> & { chatId: string }):
 
 beforeEach(() => {
   hostMocks.ownChatsByBotKey.clear()
-  hostMocks.treeChatsByBotKey.clear()
+  hostMocks.paginatedChatTree = null
   window.localStorage.clear()
   resetMinimalSidebarPrefsForTest()
   useAppStore.setState(
@@ -104,7 +109,7 @@ beforeEach(() => {
           makeTab('home-cleared-tab', BOT_HOME, 'atlas-home-cleared'),
           makeTab('topic-tab', BOT_HOME, 'atlas-topic-session'),
           makeTab('leaf-worker-tab', BOT_HOME, 'atlas-leaf-worker'),
-          makeTab('nested-worker-tab', BOT_HOME, 'atlas-nested-worker')
+          makeTab('evicted-nested-worker-tab', BOT_HOME, 'atlas-nested-evicted')
         ],
         [USER_WORKTREE]: [makeTab('project-tab', USER_WORKTREE, 'project-session')]
       }
@@ -121,7 +126,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup()
   hostMocks.ownChatsByBotKey.clear()
-  hostMocks.treeChatsByBotKey.clear()
+  hostMocks.paginatedChatTree = null
   window.localStorage.clear()
   resetMinimalSidebarPrefsForTest()
   setBotHostListing({
@@ -170,7 +175,7 @@ describe('NativeChatPaneHeader Bot Home, Topic Chat, and Worker identity', () =>
     )
   })
 
-  it('keeps Home Chat and old-host /clear Home continuations on BotHomeBanner without a Topic badge', () => {
+  it('keeps Home Chat on BotHomeBanner and never mislabels an unindexed /clear continuation as Topic', () => {
     setMinimalSidebarEnabled(true)
     const home = renderHeader('home-tab', BOT_HOME, 'atlas-home-session')
     expect(
@@ -181,60 +186,77 @@ describe('NativeChatPaneHeader Bot Home, Topic Chat, and Worker identity', () =>
     expect(home.container.querySelector('[data-bot-topic-badge]')).toBeNull()
     home.unmount()
 
-    hostMocks.treeChatsByBotKey.set(`${LOCAL_EXECUTION_HOST_ID}\u0000atlas-bot`, [
-      makeTreeChat({
-        chatId: 'atlas-home-session',
-        liveSessionId: 'atlas-home-cleared',
-        origin: 'home'
-      })
-    ])
     const clearedHome = renderHeader('home-cleared-tab', BOT_HOME, 'atlas-home-cleared')
-    expect(clearedHome.container.querySelector('[data-bot-home-banner]')).not.toBeNull()
     expect(clearedHome.container.querySelector('[data-bot-topic-badge]')).toBeNull()
   })
 
-  it('never renders a Bot banner or Topic badge on leaf or nested structured workers in Bot Home (B4)', () => {
+  it('never renders a Bot banner or Topic badge on leaf or page-evicted nested structured workers in Bot Home (B4)', async () => {
     hostMocks.ownChatsByBotKey.set(`${LOCAL_EXECUTION_HOST_ID}\u0000atlas-bot`, [
       { paneKey: chatPaneKey('atlas-topic-session'), title: 'Release topic' }
     ])
-    hostMocks.treeChatsByBotKey.set(`${LOCAL_EXECUTION_HOST_ID}\u0000atlas-bot`, [
-      makeTreeChat({
-        chatId: 'atlas-home-session',
-        origin: 'home',
-        running: [
-          {
-            key: 'worker:leaf',
-            title: 'Leaf worker',
-            state: 'running',
-            startedAt: 1,
-            paneKey: chatPaneKey('atlas-leaf-worker')
-          },
-          {
-            key: 'worker:nested',
-            title: 'Nested worker',
-            state: 'running',
-            startedAt: 2,
-            paneKey: chatPaneKey('atlas-nested-worker')
-          }
-        ],
-        runningTotal: 2
-      }),
-      makeTreeChat({ chatId: 'atlas-nested-worker', origin: 'side' }),
-      makeTreeChat({ chatId: 'atlas-topic-session', origin: 'side' })
-    ])
+    hostMocks.paginatedChatTree = {
+      workspaceChats: {},
+      chats: [
+        makeTreeChat({
+          chatId: 'atlas-home-session',
+          origin: 'home',
+          finished: [
+            {
+              key: 'worker:newer-4',
+              title: 'Newer 4',
+              state: 'done',
+              startedAt: 40,
+              settledAt: 41,
+              paneKey: chatPaneKey('atlas-worker-4')
+            },
+            {
+              key: 'worker:newer-3',
+              title: 'Newer 3',
+              state: 'done',
+              startedAt: 30,
+              settledAt: 31,
+              paneKey: chatPaneKey('atlas-worker-3')
+            }
+          ],
+          finishedTotal: 4
+        }),
+        makeTreeChat({
+          chatId: 'atlas-nested-evicted',
+          origin: 'side',
+          finished: [
+            {
+              key: 'worker:sub-1',
+              title: 'Sub worker',
+              state: 'done',
+              startedAt: 11,
+              settledAt: 12,
+              paneKey: chatPaneKey('atlas-sub-1')
+            }
+          ],
+          finishedTotal: 1
+        }),
+        makeTreeChat({ chatId: 'atlas-topic-session', origin: 'side' })
+      ]
+    }
 
     for (const minimal of [false, true]) {
       setMinimalSidebarEnabled(minimal)
 
       const leaf = renderHeader('leaf-worker-tab', BOT_HOME, 'atlas-leaf-worker')
+      const evictedNested = renderHeader(
+        'evicted-nested-worker-tab',
+        BOT_HOME,
+        'atlas-nested-evicted'
+      )
+      await flush()
+
       expect(leaf.container.querySelector('[data-bot-home-banner]')).toBeNull()
       expect(leaf.container.querySelector('[data-bot-topic-badge]')).toBeNull()
-      leaf.unmount()
+      expect(evictedNested.container.querySelector('[data-bot-home-banner]')).toBeNull()
+      expect(evictedNested.container.querySelector('[data-bot-topic-badge]')).toBeNull()
 
-      const nested = renderHeader('nested-worker-tab', BOT_HOME, 'atlas-nested-worker')
-      expect(nested.container.querySelector('[data-bot-home-banner]')).toBeNull()
-      expect(nested.container.querySelector('[data-bot-topic-badge]')).toBeNull()
-      nested.unmount()
+      leaf.unmount()
+      evictedNested.unmount()
     }
   })
 
