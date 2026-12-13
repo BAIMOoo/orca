@@ -204,7 +204,7 @@ export function assembleBotConversationRows(input: {
             rootEntry.state === 'done' &&
             (rootVerdict === 'interrupted' || rootVerdict === 'unconfirmed')) ||
           (!rootEntry &&
-            isChatTreeLiveSubscribed &&
+            (isChatTreeLiveSubscribed || isTopic) &&
             botChatTurnVerdictSuppressesUnread(chat.turnVerdict))
         )
         const chatFaultAt = isChatTreeLiveSubscribed ? botChatFaultVerdictAt(chat) : 0

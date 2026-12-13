@@ -3,7 +3,10 @@ import { useBotOwnChatTree } from '@/components/bots/use-bot-chat-tree'
 import { useBotItems, type BotItemsRead } from '@/components/bots/items/use-bot-items'
 import type { Bot } from '../../../../shared/bot-types'
 import type { BotChangeKind } from '../../../../shared/bots/bot-change-scope'
-import type { BotChatTreeChat } from '../../../../shared/bots/bot-chat-tree'
+import {
+  botChatTurnVerdictSuppressesUnread,
+  type BotChatTreeChat
+} from '../../../../shared/bots/bot-chat-tree'
 import type { BotItem } from '../../../../shared/bots/bot-items'
 import type { MinimalSidebarBotSummary } from './minimal-sidebar-types'
 
@@ -42,14 +45,15 @@ export type MinimalSidebarLiveBotCache = {
   readonly markChatSeenOptimistic: (botKey: string, chatId: string) => void
 }
 
-/** Strips volatile live/unread flags when retaining folded chat entries as searchable history. */
+/** Strips volatile live/unread/alert state when retaining folded chats, preserving non-completion suppression verdicts. */
 export function stripLiveBotChatState(chat: BotChatTreeChat): BotChatTreeChat {
+  const preserveSuppressedVerdict = botChatTurnVerdictSuppressesUnread(chat.turnVerdict)
   if (
     chat.live === 'idle' &&
     !chat.unread &&
     !chat.unseen &&
-    chat.turnVerdict === undefined &&
-    chat.turnVerdictAt === undefined &&
+    (preserveSuppressedVerdict ||
+      (chat.turnVerdict === undefined && chat.turnVerdictAt === undefined)) &&
     chat.running.length === 0 &&
     chat.runningTotal === 0 &&
     chat.failedTotal === 0
@@ -58,7 +62,7 @@ export function stripLiveBotChatState(chat: BotChatTreeChat): BotChatTreeChat {
   }
   const { turnVerdict: _turnVerdict, turnVerdictAt: _turnVerdictAt, ...rest } = chat
   return {
-    ...rest,
+    ...(preserveSuppressedVerdict ? chat : rest),
     live: 'idle',
     unread: false,
     ...(chat.unseen !== undefined ? { unseen: false } : {}),
