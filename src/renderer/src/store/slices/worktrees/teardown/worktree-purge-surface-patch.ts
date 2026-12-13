@@ -1,3 +1,4 @@
+import { clearBotChatLocalAcknowledgements } from '../../../../../../shared/bots/bot-chat-client-unread'
 import type { AppState } from '../../../types'
 import type { createWorktreePurgeOmitters } from './worktree-purge-omitters'
 
@@ -36,6 +37,21 @@ export function buildWorktreePurgeSurfacePatch(
   const nextAgentStatusByPaneKey = s.agentStatusByPaneKey.replace(
     Array.from(removedStatusKeys, (key) => [key, null] as const)
   )
+  const nextLocalAcks = omitByPaneKey(s.acknowledgedAgentsLocalAtByPaneKey)
+  const purgedLocalAckKeys = new Set(removedStatusKeys)
+  if (
+    nextLocalAcks !== s.acknowledgedAgentsLocalAtByPaneKey &&
+    s.acknowledgedAgentsLocalAtByPaneKey
+  ) {
+    for (const key of Object.keys(s.acknowledgedAgentsLocalAtByPaneKey)) {
+      if (!Object.hasOwn(nextLocalAcks, key)) {
+        purgedLocalAckKeys.add(key)
+      }
+    }
+  }
+  if (purgedLocalAckKeys.size > 0) {
+    clearBotChatLocalAcknowledgements(purgedLocalAckKeys)
+  }
   return {
     localOnlyScrollbackByTabId: omitByTabId(s.localOnlyScrollbackByTabId),
     runtimePaneTitlesByTabId: omitByTabId(s.runtimePaneTitlesByTabId),
@@ -69,6 +85,7 @@ export function buildWorktreePurgeSurfacePatch(
       : {}),
     agentLaunchConfigByPaneKey: sleeping.agentLaunchConfigByPaneKey,
     acknowledgedAgentsByPaneKey: omitReadMarksByPaneKey('acknowledgedAgentsByPaneKey'),
+    acknowledgedAgentsLocalAtByPaneKey: nextLocalAcks,
     activityClearedAtByPaneKey: omitReadMarksByPaneKey('activityClearedAtByPaneKey'),
     manuallyUnreadTurnsByPaneKey: omitReadMarksByPaneKey('manuallyUnreadTurnsByPaneKey'),
     paneForegroundAgentByPaneKey: omitByPaneKey(s.paneForegroundAgentByPaneKey),

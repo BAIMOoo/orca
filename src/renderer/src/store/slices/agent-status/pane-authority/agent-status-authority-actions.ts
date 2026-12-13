@@ -8,6 +8,10 @@ import {
   transferAgentPaneAuthorityAlias
 } from './agent-pane-authority'
 import {
+  clearBotChatLocalAcknowledgements,
+  moveBotChatLocalAcknowledgement
+} from '../../../../../../shared/bots/bot-chat-client-unread'
+import {
   boundRecentlyRetiredAgentStatusPaneKeys,
   editRemoteHostRecords,
   movePaneKeyedRecord,
@@ -93,6 +97,14 @@ export function createAgentStatusAuthorityActions(
               s.acknowledgedAgentsByPaneKey,
               retiredPaneKeySet
             ),
+            ...(s.acknowledgedAgentsLocalAtByPaneKey
+              ? {
+                  acknowledgedAgentsLocalAtByPaneKey: removePaneKeys(
+                    s.acknowledgedAgentsLocalAtByPaneKey,
+                    retiredPaneKeySet
+                  )
+                }
+              : {}),
             activityClearedAtByPaneKey: removePaneKeys(
               s.activityClearedAtByPaneKey,
               retiredPaneKeySet
@@ -128,6 +140,7 @@ export function createAgentStatusAuthorityActions(
         })
       )
       terminalInputActivityStoreFor(storeOwner).deleteKeys(retiredPaneKeys)
+      clearBotChatLocalAcknowledgements(retiredPaneKeys)
       if (hadLive) {
         freshness.scheduleDeferred()
       }
@@ -232,6 +245,15 @@ export function createAgentStatusAuthorityActions(
             })
           ),
           acknowledgedAgentsByPaneKey: movePaneKeyedRecord(s.acknowledgedAgentsByPaneKey, from, to),
+          ...(s.acknowledgedAgentsLocalAtByPaneKey
+            ? {
+                acknowledgedAgentsLocalAtByPaneKey: movePaneKeyedRecord(
+                  s.acknowledgedAgentsLocalAtByPaneKey,
+                  from,
+                  to
+                )
+              }
+            : {}),
           activityClearedAtByPaneKey: movePaneKeyedRecord(s.activityClearedAtByPaneKey, from, to),
           manuallyUnreadTurnsByPaneKey: movePaneKeyedRecord(
             s.manuallyUnreadTurnsByPaneKey,
@@ -256,6 +278,7 @@ export function createAgentStatusAuthorityActions(
         inputStore.delete(from)
         inputStore.set(to, liveFromInput)
       }
+      moveBotChatLocalAcknowledgement(from, to)
       if (typeof window !== 'undefined') {
         window.api?.agentStatus?.transferPaneAuthority?.({
           fromPaneKey: from,

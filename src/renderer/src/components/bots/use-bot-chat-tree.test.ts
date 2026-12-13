@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { acknowledgeViewedAutoAckTarget } from '@/attention/agent-auto-ack-surfaces'
 import { projectStatus } from '@/components/native-chat/session/status/structured-agent-session-status-projection'
 import type { StructuredTab } from '@/components/native-chat/session/status/structured-agent-session-tabs'
+import { applyReceivedActivityMarks } from '@/runtime/activity-marks/activity-mark-host-sync'
 import { useAppStore } from '@/store'
 import { makeStructuredChatTab } from '@/store/slices/tabs/tab-group.test-fixture'
 import type { AgentSessionStatusSummary } from '../../../../shared/agent-session/agent-session-wire'
@@ -255,6 +256,157 @@ describe('resolveBotChatClientUnread', () => {
         { sharedViewer: true }
       )
     ).toBe(false)
+  })
+
+  it('removes acknowledgedAgentsLocalAtByPaneKey alongside acknowledgedAgentsByPaneKey on removeAgentStatus without zombie revival (B4)', () => {
+    vi.useFakeTimers()
+    const offsetMs = 30_000
+    const worktreeId = 'wt-b4-retire'
+    const hostId: ExecutionHostId = 'runtime:peer-b4-retire'
+    try {
+      const t0 = Date.UTC(2026, 0, 15, 12, 0, 0)
+      vi.setSystemTime(t0)
+      useAppStore.setState({
+        acknowledgedAgentsByPaneKey: {},
+        acknowledgedAgentsLocalAtByPaneKey: {},
+        unifiedTabsByWorktree: {}
+      })
+
+      let firstPaneKey = ''
+      let firstPriorHostAt = 0
+      for (let i = 0; i < 40; i += 1) {
+        const chatId = `chat-b4-retire-${i}`
+        const paneKey = chatPaneKey(chatId)
+        const tab = makeRemoteStructuredTab(chatId, worktreeId, hostId)
+        const priorHostAt = t0 - 1_000 + offsetMs + i
+        if (i === 0) {
+          firstPaneKey = paneKey
+          firstPriorHostAt = priorHostAt
+        }
+        useAppStore.setState({ unifiedTabsByWorktree: { [worktreeId]: [tab] } })
+        projectRemoteSummary(tab, {
+          status: 'idle',
+          turnOutcome: 'success',
+          statusStartedAt: priorHostAt,
+          updatedAt: priorHostAt
+        })
+        useAppStore.getState().acknowledgeAgents([paneKey])
+        expect(useAppStore.getState().acknowledgedAgentsByPaneKey[paneKey]).toBe(priorHostAt)
+        expect(useAppStore.getState().acknowledgedAgentsLocalAtByPaneKey[paneKey]).toEqual({
+          mixedAck: priorHostAt,
+          localAck: t0
+        })
+
+        // Same retirement path as StructuredAgentSessionStatusBridge when the last tab closes.
+        useAppStore.getState().transactAgentStatuses((tx) => {
+          tx.getState().removeAgentStatus(paneKey)
+        })
+        expect(useAppStore.getState().agentStatusByPaneKey.get(paneKey)).toBeUndefined()
+        expect(useAppStore.getState().acknowledgedAgentsByPaneKey[paneKey]).toBeUndefined()
+        expect(useAppStore.getState().acknowledgedAgentsLocalAtByPaneKey[paneKey]).toBeUndefined()
+      }
+
+      expect(Object.keys(useAppStore.getState().acknowledgedAgentsByPaneKey)).toHaveLength(0)
+      expect(Object.keys(useAppStore.getState().acknowledgedAgentsLocalAtByPaneKey)).toHaveLength(0)
+
+      // Restoring the same mixed ack via host sync must not revive a retired local ack entry.
+      applyReceivedActivityMarks({
+        acknowledgedAgentsByPaneKey: { [firstPaneKey]: firstPriorHostAt }
+      })
+      expect(useAppStore.getState().acknowledgedAgentsByPaneKey[firstPaneKey]).toBe(
+        firstPriorHostAt
+      )
+      expect(
+        useAppStore.getState().acknowledgedAgentsLocalAtByPaneKey[firstPaneKey]
+      ).toBeUndefined()
+      // Because the retired local ack was also cleared from module cache, mixedAck is used directly (not stale T0).
+      vi.setSystemTime(t0 + 10_000)
+      expect(
+        resolveBotChatClientUnread(
+          chat({
+            chatId: 'chat-b4-retire-0',
+            unread: true,
+            tab: false,
+            turnVerdict: 'failure',
+            turnVerdictAt: t0 + 40_000
+          }),
+          ackMapFor(firstPaneKey),
+          { hostId, sharedViewer: false }
+        )
+      ).toBe(false)
+    } finally {
+      useAppStore.setState({
+        acknowledgedAgentsByPaneKey: {},
+        acknowledgedAgentsLocalAtByPaneKey: {},
+        unifiedTabsByWorktree: {}
+      })
+      vi.useRealTimers()
+    }
+  })
+
+  it('purges acknowledgedAgentsLocalAtByPaneKey alongside acknowledgedAgentsByPaneKey on worktree purge (B4)', () => {
+    vi.useFakeTimers()
+    const offsetMs = 30_000
+    const worktreeId = 'wt-b4-purge'
+    const survivingWorktreeId = 'wt-b4-keep'
+    const hostId: ExecutionHostId = 'runtime:peer-b4-purge'
+    const doomedChatId = 'chat-b4-purge-doomed'
+    const survivingChatId = 'chat-b4-purge-keep'
+    const doomedPaneKey = chatPaneKey(doomedChatId)
+    const survivingPaneKey = chatPaneKey(survivingChatId)
+    const doomedTab = makeRemoteStructuredTab(doomedChatId, worktreeId, hostId)
+    const survivingTab = makeRemoteStructuredTab(survivingChatId, survivingWorktreeId, hostId)
+    try {
+      const t0 = Date.UTC(2026, 0, 15, 12, 0, 0)
+      vi.setSystemTime(t0)
+      useAppStore.setState({
+        acknowledgedAgentsByPaneKey: {},
+        acknowledgedAgentsLocalAtByPaneKey: {},
+        unifiedTabsByWorktree: {
+          [worktreeId]: [doomedTab],
+          [survivingWorktreeId]: [survivingTab]
+        }
+      })
+
+      const priorHostAt = t0 - 1_000 + offsetMs
+      projectRemoteSummary(doomedTab, {
+        status: 'idle',
+        turnOutcome: 'success',
+        statusStartedAt: priorHostAt,
+        updatedAt: priorHostAt
+      })
+      projectRemoteSummary(survivingTab, {
+        status: 'idle',
+        turnOutcome: 'success',
+        statusStartedAt: priorHostAt,
+        updatedAt: priorHostAt
+      })
+      useAppStore.getState().acknowledgeAgents([doomedPaneKey, survivingPaneKey])
+      expect(useAppStore.getState().acknowledgedAgentsLocalAtByPaneKey[doomedPaneKey]).toBeDefined()
+      expect(
+        useAppStore.getState().acknowledgedAgentsLocalAtByPaneKey[survivingPaneKey]
+      ).toBeDefined()
+
+      useAppStore.getState().purgeWorktreeTerminalState([worktreeId])
+
+      expect(useAppStore.getState().acknowledgedAgentsByPaneKey[doomedPaneKey]).toBeUndefined()
+      expect(
+        useAppStore.getState().acknowledgedAgentsLocalAtByPaneKey[doomedPaneKey]
+      ).toBeUndefined()
+      expect(useAppStore.getState().acknowledgedAgentsByPaneKey[survivingPaneKey]).toBe(priorHostAt)
+      expect(useAppStore.getState().acknowledgedAgentsLocalAtByPaneKey[survivingPaneKey]).toEqual({
+        mixedAck: priorHostAt,
+        localAck: t0
+      })
+    } finally {
+      projectRemoteSummary(survivingTab, null)
+      useAppStore.setState({
+        acknowledgedAgentsByPaneKey: {},
+        acknowledgedAgentsLocalAtByPaneKey: {},
+        unifiedTabsByWorktree: {}
+      })
+      vi.useRealTimers()
+    }
   })
 
   it.each([

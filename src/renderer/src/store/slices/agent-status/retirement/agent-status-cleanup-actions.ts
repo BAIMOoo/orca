@@ -16,6 +16,10 @@ import type { AgentStatusRuntime } from '../status-ownership/agent-status-runtim
 import { collectWorktreeIdsForConnection } from './agent-status-connection-worktree-scope'
 import { pruneMigrationUnsupportedEntries } from './agent-status-migration-unsupported-entries'
 import {
+  clearBotChatLocalAcknowledgement,
+  clearBotChatLocalAcknowledgements
+} from '../../../../../../shared/bots/bot-chat-client-unread'
+import {
   removePaneKeys,
   removePaneKeysByTabPrefix
 } from '../pane-authority/agent-status-pane-keyed-records'
@@ -81,12 +85,14 @@ export function createAgentStatusCleanupActions(
     },
 
     removeAgentStatus: (paneKey) => {
+      clearBotChatLocalAcknowledgement(paneKey)
       const current = get()
       // Transient PTY loss removes occupancy; conversation identity survives until explicit pane retirement.
       if (
         !current.agentStatusByPaneKey.has(paneKey) &&
         !(paneKey in current.agentLaunchConfigByPaneKey) &&
         !hasChatReadMark(current, paneKey) &&
+        !Object.hasOwn(current.acknowledgedAgentsLocalAtByPaneKey ?? {}, paneKey) &&
         !Object.values(current.migrationUnsupportedByPtyId).some(
           (entry) => entry.paneKey === paneKey
         )
@@ -107,6 +113,9 @@ export function createAgentStatusCleanupActions(
           'acknowledgedAgentsByPaneKey',
           paneKey
         )
+        const nextLocalAck = s.acknowledgedAgentsLocalAtByPaneKey
+          ? removePaneKeys(s.acknowledgedAgentsLocalAtByPaneKey, new Set([paneKey]))
+          : s.acknowledgedAgentsLocalAtByPaneKey
         const nextClearedAt = removeChatReadMark(
           s.activityClearedAtByPaneKey,
           'activityClearedAtByPaneKey',
@@ -122,6 +131,9 @@ export function createAgentStatusCleanupActions(
           ...processRetirement.patch,
           ...(nextAck !== s.acknowledgedAgentsByPaneKey
             ? { acknowledgedAgentsByPaneKey: nextAck }
+            : {}),
+          ...(nextLocalAck !== s.acknowledgedAgentsLocalAtByPaneKey
+            ? { acknowledgedAgentsLocalAtByPaneKey: nextLocalAck }
             : {}),
           ...(nextClearedAt !== s.activityClearedAtByPaneKey
             ? { activityClearedAtByPaneKey: nextClearedAt }
@@ -148,11 +160,17 @@ export function createAgentStatusCleanupActions(
       const hasMigrationUnsupported = Object.values(current.migrationUnsupportedByPtyId).some(
         (entry) => entry.paneKey?.startsWith(prefix)
       )
-      const hasPaneActivityState = [
-        current.acknowledgedAgentsByPaneKey,
-        current.activityClearedAtByPaneKey,
-        current.manuallyUnreadTurnsByPaneKey
-      ].some((record) => Object.keys(record).some((key) => key.startsWith(prefix)))
+      const localAckKeys = Object.keys(current.acknowledgedAgentsLocalAtByPaneKey ?? {}).filter(
+        (key) => key.startsWith(prefix)
+      )
+      const hasPaneActivityState =
+        localAckKeys.length > 0 ||
+        [
+          current.acknowledgedAgentsByPaneKey,
+          current.activityClearedAtByPaneKey,
+          current.manuallyUnreadTurnsByPaneKey
+        ].some((record) => Object.keys(record).some((key) => key.startsWith(prefix)))
+      clearBotChatLocalAcknowledgements([...toRemove, ...localAckKeys])
       if (
         toRemove.length === 0 &&
         launchConfigKeys.length === 0 &&
@@ -175,6 +193,9 @@ export function createAgentStatusCleanupActions(
           (entry) => entry.paneKey?.startsWith(prefix) ?? false
         )
         const nextAck = removePaneKeysByTabPrefix(s.acknowledgedAgentsByPaneKey, tabIdPrefix)
+        const nextLocalAck = s.acknowledgedAgentsLocalAtByPaneKey
+          ? removePaneKeysByTabPrefix(s.acknowledgedAgentsLocalAtByPaneKey, tabIdPrefix)
+          : s.acknowledgedAgentsLocalAtByPaneKey
         const nextClearedAt = removePaneKeysByTabPrefix(s.activityClearedAtByPaneKey, tabIdPrefix)
         const nextManualUnread = removePaneKeysByTabPrefix(
           s.manuallyUnreadTurnsByPaneKey,
@@ -186,6 +207,9 @@ export function createAgentStatusCleanupActions(
           migrationUnsupportedByPtyId: migrationUnsupported.next,
           ...(nextAck !== s.acknowledgedAgentsByPaneKey
             ? { acknowledgedAgentsByPaneKey: nextAck }
+            : {}),
+          ...(nextLocalAck !== s.acknowledgedAgentsLocalAtByPaneKey
+            ? { acknowledgedAgentsLocalAtByPaneKey: nextLocalAck }
             : {}),
           ...(nextClearedAt !== s.activityClearedAtByPaneKey
             ? { activityClearedAtByPaneKey: nextClearedAt }

@@ -19,6 +19,7 @@ import {
   getTabIdFromPaneKey,
   isRecentlyClosedAgentStatusTab
 } from '../pane-authority/agent-status-pane-key-tab-binding'
+import { clearBotChatLocalAcknowledgements } from '../../../../../../shared/bots/bot-chat-client-unread'
 import { removePaneKeys } from '../pane-authority/agent-status-pane-keyed-records'
 import {
   invocationLaunchConfig,
@@ -172,6 +173,14 @@ export function createAgentStatusProviderSessionActions(
               s.acknowledgedAgentsByPaneKey,
               retiredPaneKeys
             ),
+            ...(s.acknowledgedAgentsLocalAtByPaneKey
+              ? {
+                  acknowledgedAgentsLocalAtByPaneKey: removePaneKeys(
+                    s.acknowledgedAgentsLocalAtByPaneKey,
+                    retiredPaneKeys
+                  )
+                }
+              : {}),
             // Pane survives, so preserve cutoff/manual-unread against heartbeat history replay; retirement owns cleanup.
             unreadAgentCompletionPanes: removePaneKeys(
               s.unreadAgentCompletionPanes,
@@ -182,6 +191,7 @@ export function createAgentStatusProviderSessionActions(
           }
         })
       )
+      clearBotChatLocalAcknowledgements([paneKey])
       if (removedLiveStatus) {
         requestFreshness(true)
       }

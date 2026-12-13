@@ -127,6 +127,11 @@ export function createUiActivityActions(set: UISliceSet, _get: UISliceGet): Acti
           }
         }
         const nextAck = ack.finish()
+        for (const existingKey of Object.keys(baseLocalAck)) {
+          if (!Object.hasOwn(nextAck, existingKey)) {
+            localAck.delete(existingKey)
+          }
+        }
         const nextLocalAck = localAck.finish()
         const nextManual = manual.finish()
         if (
@@ -177,6 +182,11 @@ export function createUiActivityActions(set: UISliceSet, _get: UISliceGet): Acti
           }
         }
         const nextAck = ack.finish()
+        for (const existingKey of Object.keys(baseLocalAck)) {
+          if (!Object.hasOwn(nextAck, existingKey)) {
+            localAck.delete(existingKey)
+          }
+        }
         const nextLocalAck = localAck.finish()
         const nextManual = manual.finish()
         return nextAck === s.acknowledgedAgentsByPaneKey &&

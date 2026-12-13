@@ -179,6 +179,45 @@ export function clearBotChatLocalAcknowledgement(paneKey: string): void {
   localAckByPaneKey.delete(paneKey)
 }
 
+export function clearBotChatLocalAcknowledgements(paneKeys: Iterable<string>): void {
+  for (const paneKey of paneKeys) {
+    localAckByPaneKey.delete(paneKey)
+  }
+}
+
+/** Drop local ack entries whose paired mixed ack was removed or replaced by an external sync. */
+export function pruneStaleBotChatLocalAcknowledgements(
+  localAcks: Record<string, BotChatLocalAckRecord> | undefined,
+  mixedAcks: Readonly<Record<string, number>>,
+  candidateKeys?: Iterable<string>
+): Record<string, BotChatLocalAckRecord> | undefined {
+  if (!localAcks) {
+    return localAcks
+  }
+  let next: Record<string, BotChatLocalAckRecord> | null = null
+  for (const key of candidateKeys ?? Object.keys(localAcks)) {
+    const entry = localAcks[key]
+    if (entry !== undefined && entry.mixedAck !== mixedAcks[key]) {
+      localAckByPaneKey.delete(key)
+      next ??= { ...localAcks }
+      delete next[key]
+    }
+  }
+  return next ?? localAcks
+}
+
+export function moveBotChatLocalAcknowledgement(fromPaneKey: string, toPaneKey: string): void {
+  if (fromPaneKey === toPaneKey) {
+    return
+  }
+  const existing = localAckByPaneKey.get(fromPaneKey)
+  if (!existing) {
+    return
+  }
+  localAckByPaneKey.delete(fromPaneKey)
+  setBoundedEntry(localAckByPaneKey, toPaneKey, existing)
+}
+
 /** Latest local receipt stamped for a paired/shared bot chat fault on this pane, so ack advances past prior-turn stamps. */
 export function latestBotChatFaultReceiptAt(paneKey: string): number {
   return latestFaultReceiptByPaneKey.get(paneKey) ?? 0

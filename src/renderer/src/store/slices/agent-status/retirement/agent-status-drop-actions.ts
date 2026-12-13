@@ -1,3 +1,7 @@
+import {
+  clearBotChatLocalAcknowledgement,
+  clearBotChatLocalAcknowledgements
+} from '../../../../../../shared/bots/bot-chat-client-unread'
 import { removeChatReadMark } from '../structured-sessions/chat-read-mark-aliases'
 import type {
   DropAgentStatusByTabPrefixOptions,
@@ -60,6 +64,7 @@ export function createAgentStatusDropActions(
   }
   return {
     dropAgentStatus: (paneKey, opts?: DropAgentStatusOptions) => {
+      clearBotChatLocalAcknowledgement(paneKey)
       let liveExisted = false
       set((s, changedPaneKeys) => {
         const hasLive = s.agentStatusByPaneKey.has(paneKey)
@@ -73,6 +78,9 @@ export function createAgentStatusDropActions(
           'acknowledgedAgentsByPaneKey',
           paneKey
         )
+        const nextLocalAck = s.acknowledgedAgentsLocalAtByPaneKey
+          ? removePaneKeys(s.acknowledgedAgentsLocalAtByPaneKey, new Set([paneKey]))
+          : s.acknowledgedAgentsLocalAtByPaneKey
         // Dismissal preserves cutoff/manual-unread because live panes can republish cleared history.
         const nextClearedAt = opts?.paneRemoved
           ? removeChatReadMark(s.activityClearedAtByPaneKey, 'activityClearedAtByPaneKey', paneKey)
@@ -103,6 +111,9 @@ export function createAgentStatusDropActions(
             ...(nextAck !== s.acknowledgedAgentsByPaneKey
               ? { acknowledgedAgentsByPaneKey: nextAck }
               : {}),
+            ...(nextLocalAck !== s.acknowledgedAgentsLocalAtByPaneKey
+              ? { acknowledgedAgentsLocalAtByPaneKey: nextLocalAck }
+              : {}),
             ...(nextClearedAt !== s.activityClearedAtByPaneKey
               ? { activityClearedAtByPaneKey: nextClearedAt }
               : {}),
@@ -126,6 +137,9 @@ export function createAgentStatusDropActions(
           ...(nextAck !== s.acknowledgedAgentsByPaneKey
             ? { acknowledgedAgentsByPaneKey: nextAck }
             : {}),
+          ...(nextLocalAck !== s.acknowledgedAgentsLocalAtByPaneKey
+            ? { acknowledgedAgentsLocalAtByPaneKey: nextLocalAck }
+            : {}),
           activityClearedAtByPaneKey: nextClearedAt,
           manuallyUnreadTurnsByPaneKey: nextManualUnread,
           agentStatusEpoch:
@@ -144,6 +158,7 @@ export function createAgentStatusDropActions(
     dropAgentStatusByTabPrefix: (tabIdPrefix, opts?: DropAgentStatusByTabPrefixOptions) => {
       const retiredAliasPaneKeys = retireAgentPaneAuthorityAliasesByOwnerTab(tabIdPrefix)
       let hadLive = false
+      const droppedLocalAckKeys: string[] = []
       set((s, changedPaneKeys) => {
         const dropped = buildAgentStatusTabPrefixDropPatch(
           s,
@@ -155,8 +170,10 @@ export function createAgentStatusDropActions(
         for (const key of dropped.removedPaneKeys) {
           changedPaneKeys.add(key)
         }
+        droppedLocalAckKeys.push(...dropped.removedPaneKeys, ...dropped.removedLocalAckKeys)
         return dropped.patch
       })
+      clearBotChatLocalAcknowledgements(droppedLocalAckKeys)
       if (hadLive) {
         freshness.scheduleDeferred()
       }
