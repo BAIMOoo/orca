@@ -14,6 +14,10 @@ import type {
   AgentSessionStatusSummary
 } from '../../../../../shared/agent-session/agent-session-wire'
 import {
+  matchingLiveBotChatFaultReceiptAt,
+  resolveBotChatClientUnread
+} from '../../../../../shared/bots/bot-chat-client-unread'
+import {
   getStructuredAgentSessionStatusFeed,
   readStructuredAgentSessionEvidenceReceivedAt,
   resetStructuredAgentSessionStatusFeedsForTests,
@@ -234,7 +238,7 @@ describe('structured-agent-session-status-feed mirrored receipt & disconnect obs
     release()
   })
 
-  it('prevents 2048+ normal sessions from evicting a removed failure receipt and never evicts live entries in oversized snapshots (B2)', async () => {
+  it('retains fault receipts across oversized snapshots, reconnect with a delayed tree, and normal-session churn', async () => {
     const target = { kind: 'environment' as const, environmentId: 'peer-b2-evict' }
     const hostKey = structuredAgentSessionStatusFeedKey(target)
     const feed = getStructuredAgentSessionStatusFeed(target)
@@ -277,6 +281,30 @@ describe('structured-agent-session-status-feed mirrored receipt & disconnect obs
       statusStartedAt: skewedFailureAt
     })
 
+    const treeUnread = (turnVerdictAt: number) => {
+      const state = useAppStore.getState()
+      const chat = {
+        chatId: tab.entityId,
+        closed: false,
+        tab: true,
+        unread: true,
+        turnVerdict: 'failure' as const,
+        turnVerdictAt
+      }
+      return resolveBotChatClientUnread(
+        chat,
+        new Map([[paneKey, state.acknowledgedAgentsByPaneKey[paneKey] ?? 0]]),
+        {
+          hostId: 'runtime:peer-b2-evict',
+          liveReceiptAt: matchingLiveBotChatFaultReceiptAt(
+            state.agentStatusByPaneKey,
+            chat,
+            hostKey
+          )
+        }
+      )
+    }
+
     // 1. Oversized snapshot (>2048 entries): first failed entry must retain its receipt before projection.
     const oversizedSessions: AgentSessionStatusSummary[] = [failedSummary]
     for (let i = 0; i < 2_200; i += 1) {
@@ -296,6 +324,18 @@ describe('structured-agent-session-status-feed mirrored receipt & disconnect obs
     ).toBe(firstLocalNow)
     const fromOversized = projectFromFeed()
     expect(fromOversized?.mirroredEvidenceReceivedAt).toBe(firstLocalNow)
+
+    useAppStore.getState().acknowledgeAgents([paneKey])
+    vi.setSystemTime(firstLocalNow + 10_000)
+    const disconnected = streams.get(hostKey)!
+    disconnected.onClose()
+    expect(feed.getSessionObservation(tab.entityId)).toBe('unverifiable')
+    await vi.advanceTimersByTimeAsync(300)
+    const reconnected = streams.get(hostKey)!
+    reconnected.onEvent({ type: 'snapshot', sessions: oversizedSessions })
+    expect(feed.getSessionObservation(tab.entityId)).toBe('live')
+    expect(projectFromFeed()?.mirroredEvidenceReceivedAt).toBe(firstLocalNow)
+    expect(treeUnread(skewedFailureAt)).toBe(false)
 
     // 2. After removed + 2048+ normal healthy sessions passing through feed, replaying same failure at T0+31m stays stale.
     streams.get(hostKey)!.onEvent({ type: 'removed', sessionIds: [tab.entityId] })
@@ -325,6 +365,18 @@ describe('structured-agent-session-status-feed mirrored receipt & disconnect obs
     expect(
       useAppStore.getState().agentStatusByPaneKey.projection.summary(tab.worktreeId).hasFailed
     ).toBe(false)
+
+    useAppStore.getState().acknowledgeAgents([paneKey])
+    const newerFailureAt = skewedFailureAt + 60_000
+    vi.setSystemTime(expiredNow + 60_000)
+    reconnected.onEvent({
+      type: 'status',
+      session: { ...failedSummary, updatedAt: newerFailureAt, statusStartedAt: newerFailureAt }
+    })
+    expect(projectFromFeed()?.mirroredEvidenceReceivedAt).toBe(expiredNow + 60_000)
+    expect(treeUnread(newerFailureAt)).toBe(true)
+
+    useAppStore.getState().transactAgentStatuses((tx) => tx.getState().removeAgentStatus(paneKey))
 
     release()
   })

@@ -600,11 +600,20 @@ it.each([
     expect(readMinimalSidebarPrefs().settledRows[topic.id]).toBeUndefined()
 
     if (reappears) {
+      useAppStore.setState({
+        unifiedTabsByWorktree: { [workspaceId]: [{ ...tab, executionHostId: 'runtime:other' }] }
+      })
+      held.releaseRecoveredRows([observed], liveChatBotKeys, useAppStore.getState())
+      expect(held.read().get(topic.id)?.phase).toBe('recovery')
       useAppStore.setState({ unifiedTabsByWorktree: { [workspaceId]: [tab] } })
     }
     held.releaseRecoveredRows([observed], liveChatBotKeys, useAppStore.getState())
     expect(held.read().has(topic.id)).toBe(false)
     if (reappears) {
+      expect(planMinimalSidebarNativeSettle(observed)).toMatchObject({
+        kind: 'close',
+        target: { tabId: tab.id }
+      })
       useAppStore.setState({
         unifiedTabsByWorktree: { [workspaceId]: [{ ...tab, isPinned: true }] }
       })

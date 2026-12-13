@@ -4,11 +4,9 @@ import { projectStatus } from '@/components/native-chat/session/status/structure
 import type { StructuredTab } from '@/components/native-chat/session/status/structured-agent-session-tabs'
 import { applyReceivedActivityMarks } from '@/runtime/activity-marks/activity-mark-host-sync'
 import { useAppStore } from '@/store'
-import { makeStructuredChatTab } from '@/store/slices/tabs/tab-group.test-fixture'
 import type { AgentSessionStatusSummary } from '../../../../shared/agent-session/agent-session-wire'
 import { chatPaneKey } from '../../../../shared/agent-session/view/structured-agent-session-projection'
-import { isStructuredTab } from '../../../../shared/agent-session/view/structured-agent-session-tab'
-import type { BotChatTreeChat, BotChatTurnVerdict } from '../../../../shared/bots/bot-chat-tree'
+import type { BotChatTurnVerdict } from '../../../../shared/bots/bot-chat-tree'
 import {
   clearBotChatLocalAcknowledgement,
   moveBotChatLocalAcknowledgement,
@@ -16,25 +14,7 @@ import {
 } from '../../../../shared/bots/bot-chat-client-unread'
 import type { ExecutionHostId } from '../../../../shared/execution-host/execution-host'
 import { resolveBotChatClientUnread } from './use-bot-chat-tree'
-
-function makeRemoteStructuredTab(
-  chatId: string,
-  worktreeId: string,
-  executionHostId: ExecutionHostId
-): StructuredTab {
-  const tab = makeStructuredChatTab({
-    id: `tab-${chatId}`,
-    entityId: chatId,
-    worktreeId,
-    executionHostId,
-    agentSessionAgent: 'claude',
-    label: 'Claude'
-  })
-  if (!isStructuredTab(tab)) {
-    throw new Error('fixture is not a structured chat tab')
-  }
-  return tab
-}
+import { chat, makeRemoteStructuredTab } from './use-bot-chat-tree.test-fixture'
 
 function projectRemoteSummary(
   tab: StructuredTab,
@@ -63,24 +43,6 @@ function projectRemoteSummary(
 
 function ackMapFor(paneKey: string): Map<string, number> {
   return new Map([[paneKey, useAppStore.getState().acknowledgedAgentsByPaneKey[paneKey] ?? 0]])
-}
-
-function chat(overrides: Partial<BotChatTreeChat> = {}): BotChatTreeChat {
-  return {
-    chatId: 'chat-1',
-    title: 'Topic',
-    origin: 'side',
-    live: 'idle',
-    lastActiveAt: 1_000,
-    unread: false,
-    closed: false,
-    running: [],
-    runningTotal: 0,
-    finished: [],
-    finishedTotal: 0,
-    failedTotal: 0,
-    ...overrides
-  }
 }
 
 describe('resolveBotChatClientUnread', () => {
@@ -470,6 +432,7 @@ describe('resolveBotChatClientUnread', () => {
       useAppStore.setState({
         acknowledgedAgentsByPaneKey: {},
         acknowledgedAgentsLocalAtByPaneKey: {},
+        activityClearedAtByPaneKey: {},
         unifiedTabsByWorktree: {
           [worktreeId]: [doomedTab],
           [survivingWorktreeId]: [survivingTab]
@@ -490,6 +453,10 @@ describe('resolveBotChatClientUnread', () => {
         updatedAt: priorHostAt
       })
       useAppStore.getState().acknowledgeAgents([doomedPaneKey, survivingPaneKey])
+      useAppStore.getState().applyActivityClearedAt({
+        [doomedPaneKey]: priorHostAt,
+        [survivingPaneKey]: priorHostAt
+      })
       expect(useAppStore.getState().acknowledgedAgentsLocalAtByPaneKey[doomedPaneKey]).toBeDefined()
       expect(
         useAppStore.getState().acknowledgedAgentsLocalAtByPaneKey[survivingPaneKey]
@@ -506,11 +473,33 @@ describe('resolveBotChatClientUnread', () => {
         mixedAck: priorHostAt,
         localAck: t0
       })
+      expect(useAppStore.getState().activityClearedAtByPaneKey).toEqual({
+        [survivingPaneKey]: priorHostAt
+      })
+      expect(useAppStore.getState().agentStatusByPaneKey.has(doomedPaneKey)).toBe(false)
+
+      applyReceivedActivityMarks({ acknowledgedAgentsByPaneKey: { [doomedPaneKey]: priorHostAt } })
+      vi.setSystemTime(t0 + 10_000)
+      const isTreeFaultUnread = (chatId: string) =>
+        resolveBotChatClientUnread(
+          chat({
+            chatId,
+            unread: true,
+            tab: false,
+            turnVerdict: 'failure',
+            turnVerdictAt: t0 + 40_000
+          }),
+          ackMapFor(chatPaneKey(chatId)),
+          { hostId, sharedViewer: false }
+        )
+      expect(isTreeFaultUnread(doomedChatId)).toBe(false)
+      expect(isTreeFaultUnread(survivingChatId)).toBe(true)
     } finally {
       projectRemoteSummary(survivingTab, null)
       useAppStore.setState({
         acknowledgedAgentsByPaneKey: {},
         acknowledgedAgentsLocalAtByPaneKey: {},
+        activityClearedAtByPaneKey: {},
         unifiedTabsByWorktree: {}
       })
       vi.useRealTimers()
@@ -732,7 +721,8 @@ describe('resolveBotChatClientUnread', () => {
   it.each([
     { label: '0s same clock', offsetMs: 0 },
     { label: '-31m slow host', offsetMs: -31 * 60_000 },
-    { label: '+30s fast host', offsetMs: 30_000 }
+    { label: '+30s fast host', offsetMs: 30_000 },
+    { label: '+31m fast host', offsetMs: 31 * 60_000 }
   ])(
     'keeps unread false when live fault status lands at +50ms, viewed auto-ack runs at +75ms, and tree arrives at +200ms ($label) (B4)',
     ({ offsetMs }) => {

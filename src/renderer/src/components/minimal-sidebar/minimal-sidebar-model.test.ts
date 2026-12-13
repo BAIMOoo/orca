@@ -27,6 +27,7 @@ import {
   urgentToneFromCounts
 } from './minimal-sidebar-model'
 import { buildDevicePills } from './minimal-sidebar-devices'
+import { makeChat } from './minimal-sidebar-model.test-fixture'
 import { pickPendingAgentPane } from './minimal-sidebar-row-classification'
 import { assembleBotConversationRows } from './minimal-sidebar-rows'
 import {
@@ -95,24 +96,6 @@ function makeDescriptor(
     fullName: label,
     hasAlias: false,
     online
-  }
-}
-
-function makeChat(overrides: Partial<BotChatTreeChat> = {}): BotChatTreeChat {
-  return {
-    chatId: 'c1',
-    title: 'Chat',
-    origin: 'side',
-    live: 'idle',
-    lastActiveAt: 100,
-    unread: false,
-    closed: false,
-    running: [],
-    runningTotal: 0,
-    finished: [],
-    finishedTotal: 0,
-    failedTotal: 0,
-    ...overrides
   }
 }
 
@@ -862,17 +845,30 @@ describe('minimal-sidebar-model (Invariant 3 unified 5-state + Invariant 2 settl
       snoozedUntil: null,
       lastActivityAt: 1_400
     } as unknown as BotItem
-    const cancelled = { ...baseChat, turnVerdict: 'cancellation' as const, turnVerdictAt: 1_200 }
+    const cancelled = {
+      ...baseChat,
+      turnVerdict: 'cancellation' as const,
+      turnVerdictAt: 1_200,
+      unread: true,
+      unseen: true,
+      turnDone: { paneKey: 'chat:topic-remote', at: 1_100 }
+    }
     for (const method of ['markChatsUnfresh', 'markChatsFolded'] as const) {
       const cache = createMinimalSidebarLiveBotCache()
       cache.setChats(botKey, [homeBase, cancelled])
       cache[method](botKey)
+      expect(projectCache(cache, held)).toEqual([true, 'idle', 'idle', 0, 0, 0])
       cache.setItems(botKey, { items: [topicDoneItem], seenEventId: 'e1' })
-      const { projected, group } = readCache(cache)
+      const { projected, group } = readCache(cache, held)
       const { status, unread, settledState } = projected
       const { doneUnread, urgent } = group.counts
       const actual = [status, unread, settledState, doneUnread, urgent]
       expect(actual).toEqual(['done_unread', true, 'unread', 1, 1])
+
+      cache.setItems(botKey, { items: [topicDoneItem], seenEventId: 'e10' })
+      expect(projectCache(cache, held)).toEqual([true, 'idle', 'idle', 0, 0, 0])
+      cache.setChats(botKey, [homeBase, cancelled])
+      expect(projectCache(cache, held)).toEqual([true, 'idle', 'idle', 0, 0, 0])
     }
   })
 })
