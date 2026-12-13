@@ -3,9 +3,13 @@ import { createPortal } from 'react-dom'
 import { useTranslate, type Translate } from '@/i18n/use-translate'
 import { cn } from '@/lib/class-names'
 import type { Bot } from '../../../../shared/bot-types'
-import { statusDotClassName } from './MinimalSidebarRow'
+import {
+  minimalSidebarConversationStatusLabel,
+  minimalSidebarStatusAccessibleLabel,
+  statusDotClassName
+} from './MinimalSidebarRow'
 import { clampPeekTop } from './use-minimal-sidebar-peek'
-import type { MinimalSidebarRow, MinimalSidebarStatus } from './minimal-sidebar-types'
+import type { MinimalSidebarRow } from './minimal-sidebar-types'
 
 export type MinimalSidebarPeekState = {
   readonly row: MinimalSidebarRow
@@ -15,28 +19,6 @@ export type MinimalSidebarPeekState = {
 }
 
 const MAX_PEEK_ATTRIBUTED_ITEMS = 6
-
-function statusCopyFromValue(status: MinimalSidebarStatus, t: Translate): string {
-  switch (status) {
-    case 'needs_you':
-      return t('minimalSidebar.statusNeedsYou', 'Needs you')
-    case 'failed':
-      return t('minimalSidebar.statusFailed', 'Error')
-    case 'working':
-      return t('minimalSidebar.statusWorking', 'Working')
-    case 'done_unread':
-      return t('minimalSidebar.statusDoneUnread', 'Ready to settle')
-    case 'idle':
-      return t('minimalSidebar.statusIdle', 'Idle')
-  }
-}
-
-function statusCopy(row: MinimalSidebarRow, t: Translate): string {
-  if (row.settledState === 'viewed') {
-    return t('minimalSidebar.statusDoneViewed', 'Viewed · to settle')
-  }
-  return statusCopyFromValue(row.status, t)
-}
 
 function kindCopy(row: MinimalSidebarRow, t: Translate): string {
   if (row.kind === 'bot_home' || row.isHomeChat || row.origin === 'home') {
@@ -130,7 +112,7 @@ export function MinimalSidebarHoverPeek({
         <span>
           {ownerLabel} · {kindCopy(row, t)}
         </span>
-        <span>{statusCopy(row, t)}</span>
+        <span>{minimalSidebarConversationStatusLabel(row, t)}</span>
       </div>
       <div className="orca-ms-peek-title">{row.title}</div>
       {detailText ? <div className="orca-ms-peek-summary">{detailText}</div> : null}
@@ -161,7 +143,7 @@ export function MinimalSidebarHoverPeek({
               <span className="orca-ms-peek-item-num">#{entry.number}</span>
               <span className="orca-ms-peek-item-title">{entry.title}</span>
               <span className="orca-ms-peek-item-status">
-                {statusCopyFromValue(entry.status, t)}
+                {minimalSidebarStatusAccessibleLabel(entry, t)}
               </span>
             </button>
           ))}

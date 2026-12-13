@@ -350,32 +350,6 @@
   box-shadow: 0 1px 1.5px rgb(0 0 0 / 0.025);
 }
 
-.orca-ms-fusion-btn {
-  appearance: none;
-  border: 1px solid var(--ms-border);
-  background: var(--ms-canvas);
-  color: var(--ms-muted);
-  width: 29px;
-  height: 29px;
-  border-radius: 6.5px;
-  cursor: pointer;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex: 0 0 29px;
-}
-
-.orca-ms-fusion-btn:hover {
-  color: var(--ms-ink);
-  background: var(--ms-surface-2);
-}
-
-.orca-ms-fusion-btn.is-active {
-  background: var(--mo-blue-bg);
-  border-color: var(--mo-blue-border);
-  color: var(--mo-blue-text);
-}
-
 .orca-ms-search-wrap:focus-within {
   border-color: var(--ms-focus-ring);
   box-shadow: 0 0 0 1px var(--ms-focus-ring);
@@ -580,7 +554,7 @@
 }
 
 .orca-ms-dot.is-done-viewed {
-  background: var(--mo-green-bg);
+  background: transparent;
   border: 1.5px solid var(--mo-green);
 }
 
@@ -702,8 +676,8 @@
   opacity: 1;
 }
 
-.orca-ms-row.is-actionable:not(.is-badge-only):hover .orca-ms-row-time,
-.orca-ms-row.is-actionable:not(.is-badge-only):focus-within .orca-ms-row-time {
+.orca-ms-row[data-has-row-action]:hover .orca-ms-row-time,
+.orca-ms-row[data-has-row-action]:focus-within .orca-ms-row-time {
   opacity: 0;
 }
 
@@ -734,8 +708,8 @@
     opacity: 1;
   }
 
-  .orca-ms-row.is-actionable:hover .orca-ms-row-time,
-  .orca-ms-row.is-actionable:focus-within .orca-ms-row-time {
+  .orca-ms-row[data-has-row-action]:hover .orca-ms-row-time,
+  .orca-ms-row[data-has-row-action]:focus-within .orca-ms-row-time {
     opacity: 1;
   }
 }
@@ -751,7 +725,6 @@
 .orca-ms-drawer-hd:focus-visible,
 .orca-ms-view-btn:focus-visible,
 .orca-ms-add-btn:focus-visible,
-.orca-ms-fusion-btn:focus-visible,
 .orca-ms-dev-pill:focus-visible,
 .orca-ms-sec-hd:focus-visible,
 .orca-ms-running-bar:focus-visible,
@@ -1008,8 +981,30 @@
 }
 
 .orca-ms-proj-icon {
-  color: var(--ms-faint);
-  flex: 0 0 auto;
+  display: inline-grid;
+  place-items: center;
+  width: 14px;
+  flex: 0 0 14px;
+}
+
+.orca-ms-fallback {
+  margin-top: 6px;
+  padding-top: 4px;
+  border-top: 1px solid var(--ms-border-soft);
+}
+
+.orca-ms-fallback-header {
+  gap: 6px;
+}
+
+.orca-ms-fallback-header .orca-ms-sec-hd-left {
+  flex: 1 1 auto;
+}
+
+.orca-ms-fallback[data-fallback-group='personalProjectSessions'] .orca-ms-trail-tag {
+  padding: 0 5px;
+  border-radius: var(--radius-sm);
+  background: var(--ms-surface-2);
 }
 
 .orca-ms-proj-name {
@@ -1332,6 +1327,103 @@
   overflow-y: auto;
   padding: 2px 8px 8px;
   border-top: 1px solid var(--ms-border-soft);
+}
+
+.orca-ms-drag-item {
+  position: relative;
+}
+
+.orca-ms-drag-item[data-dragging] {
+  opacity: 0.45;
+}
+
+.orca-ms-drag-item[data-insert]::after {
+  position: absolute;
+  z-index: 1;
+  inset-inline: 4px;
+  height: 2px;
+  border-radius: var(--radius-sm);
+  background: var(--ms-faint);
+  pointer-events: none;
+  content: '';
+}
+
+.orca-ms-drag-item[data-insert='before']::after {
+  top: 0;
+}
+
+.orca-ms-drag-item[data-insert='after']::after {
+  bottom: 0;
+}
+
+[data-ms-drag-handle] {
+  opacity: 0;
+}
+
+.orca-ms-row:hover > [data-ms-drag-handle],
+.orca-ms-row:focus-within > [data-ms-drag-handle],
+.orca-ms-proj-row:hover > [data-ms-drag-handle],
+.orca-ms-proj-row:focus-within > [data-ms-drag-handle] {
+  opacity: 1;
+}
+
+@media (hover: none) {
+  [data-ms-drag-handle] {
+    opacity: 1;
+  }
+}
+
+.orca-ms-drag-preview {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 28px;
+  padding: 4px 8px;
+  border: 1px solid var(--ms-border);
+  border-radius: var(--radius-md);
+  background: var(--ms-sidebar);
+  color: var(--ms-ink);
+  box-shadow: var(--shadow-floating);
+}
+
+.orca-ms-root [data-drop-tone='allowed'] {
+  background: var(--mo-green-bg);
+  box-shadow: inset 0 0 0 1px var(--mo-green-border);
+}
+
+.orca-ms-root [data-drop-tone='blocked'] {
+  background: var(--mo-red-bg);
+  box-shadow: inset 0 0 0 1px var(--mo-red-border);
+}
+
+.orca-ms-drop-hint {
+  min-width: 0;
+  padding: 1px 6px;
+  overflow: hidden;
+  border-radius: var(--radius-sm);
+  font-size: var(--text-2xs);
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.orca-ms-drop-hint.allowed {
+  background: var(--mo-green-bg);
+  color: var(--mo-green-text);
+}
+
+.orca-ms-drop-hint.blocked {
+  background: var(--mo-red-bg);
+  color: var(--mo-red-text);
+}
+
+.orca-ms-active-drop-hint {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  height: 0;
+  text-align: center;
+  pointer-events: none;
 }
 
 .orca-ms-footer {
