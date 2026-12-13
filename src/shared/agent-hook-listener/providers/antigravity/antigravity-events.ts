@@ -173,8 +173,10 @@ export function normalizeAntigravityEvent(
     conversationId &&
     !state.antigravityChildWorkByPaneKey.get(paneKey)?.subagentParent &&
     lastStatus?.payload.agentType === 'antigravity' &&
+    lastStatus.restoredUnconfirmed === true &&
     lastStatus.providerSession?.id === conversationId &&
     lastStatus.payload.workingMode !== 'monitoring' &&
+    lastStatus.payload.mainAgent?.outcome === undefined &&
     isAgentStatusHeldOpenByChildWork(lastStatus.payload)
   ) {
     const work = antigravityChildWork(state, paneKey)

@@ -260,7 +260,8 @@ export function dispatchTerminalNotification(
   // Why: per-worktree mute stops at the interruptions (OS banner, sound, mobile
   // push, tray dot); the unread writes above the delivery still run.
   const deliveryMuted = isWorktreeNotificationDeliveryMuted(state, worktreeId)
-  const endedOnPurpose = agentStatus?.state === 'done' && agentTurnEndedOnPurpose(agentStatus)
+  const endedOnPurpose =
+    turnState === 'done' && agentStatus !== undefined && agentTurnEndedOnPurpose(agentStatus)
   applyAgentAttention(endedOnPurpose ? { ...attentionDecision, unread: null } : attentionDecision, {
     unread: state.markAgentAttentionUnread,
     requestDelivery: deliveryMuted ? () => {} : requestDelivery

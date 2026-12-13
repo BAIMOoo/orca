@@ -47,17 +47,39 @@ const doneSnapshot = (): AgentCompletionStatusSnapshot => ({
   stateStartedAt: NOW - 1_000
 })
 
-it('sends an approval title over a done hook row as needs input', () => {
-  dispatchTerminalNotification('wt-1', {
-    source: 'agent-task-complete',
-    paneKey,
-    terminalTitle: approvalTitle,
-    agentStatusSnapshot: doneSnapshot()
-  })
+it.each([
+  [approvalTitle, 'blocked', true],
+  ['Claude Code', 'done', false]
+] as const)(
+  'uses the title %s over a cancelled hook row for %s with unread = %s',
+  (terminalTitle, agentState, unread) => {
+    const state = useAppStore.getState()
+    useAppStore.setState({
+      folderWorkspaces: [makeFolderWorkspace({ id: 'wt-1' })],
+      unreadAgentCompletionPanes: {},
+      workspaceUnreadRaisedByMarkers: {},
+      updateFolderWorkspace: async () => true
+    })
+    try {
+      dispatchTerminalNotification(folderWorkspaceKey('wt-1'), {
+        source: 'agent-task-complete',
+        paneKey,
+        terminalTitle,
+        agentStatusSnapshot: doneSnapshot()
+      })
 
-  expect(delivered).toHaveLength(1)
-  expect(delivered[0]).toMatchObject({ agentState: 'blocked', agentPrompt: 'fix the parser' })
-})
+      expect(delivered).toHaveLength(1)
+      expect(delivered[0]).toMatchObject({
+        agentState,
+        agentPrompt: 'fix the parser',
+        agentTurnOutcome: 'cancellation'
+      })
+      expect(useAppStore.getState().folderWorkspaces[0]?.isUnread).toBe(unread)
+    } finally {
+      useAppStore.setState(state)
+    }
+  }
+)
 
 it('sends an approval title without a hook row as the title agent needing input', () => {
   dispatchTerminalNotification('wt-1', {

@@ -3,7 +3,10 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { expect, it } from 'vitest'
-import { AGENT_STATUS_PERSISTED_HYDRATION_MODE } from '../../../agent-status/transport/agent-status-legacy-adapter'
+import {
+  AGENT_STATUS_2A_CURRENT_PRODUCER_MODE,
+  AGENT_STATUS_PERSISTED_HYDRATION_MODE
+} from '../../../agent-status/transport/agent-status-legacy-adapter'
 import { admitLegacyAgentStatus, createHookListenerState } from '../../listener-state'
 import { normalizeHookPayload } from '../../normalization/normalize-hook-payload'
 import { normalizeAntigravityEvent } from './antigravity-events'
@@ -491,6 +494,50 @@ it('recovers subagentParent across restarts from a restored helper-held row or c
     mainAgent: { state: 'done', outcome: 'failure', failure: { message: '429 rate limited' } }
   })
 })
+
+it.each([
+  ['ERROR', 'failure', true],
+  ['USER_CANCELED', 'cancellation', false]
+] as const)(
+  'keeps a root background command in monitoring after a busy %s Stop',
+  (terminationReason, outcome, startsWithCommand) => {
+    const state = createHookListenerState()
+    const paneKey = 'tab-cmd:11111111-1111-4111-8111-111111111111'
+    const conversationId = 'root-cmd'
+    const send = (event: string, fields: Record<string, unknown> = {}) =>
+      normalizeAntigravityEvent(state, event, '', paneKey, { conversationId, ...fields })
+    const toolCall = { name: 'run_command', args: { CommandLine: 'sleep 60' } }
+    if (startsWithCommand) {
+      send('PreToolUse', { stepIdx: 1, toolCall })
+    }
+    const stopped = send('Stop', { fullyIdle: false, terminationReason })
+    expect(stopped).toMatchObject({ state: 'working', mainAgent: { state: 'done', outcome } })
+    expect(
+      admitLegacyAgentStatus(
+        state,
+        'main-status-update',
+        {
+          paneKey,
+          connectionId: null,
+          providerSession: { key: 'conversation_id', id: conversationId },
+          payload: stopped!
+        },
+        AGENT_STATUS_2A_CURRENT_PRODUCER_MODE
+      )
+    ).toBe(true)
+
+    if (startsWithCommand) {
+      send('PostToolUse', { stepIdx: 1, toolCall })
+    }
+    send('PreInvocation')
+    expect(state.antigravityChildWorkByPaneKey.get(paneKey)?.subagentParent).toBeUndefined()
+    send('PreToolUse', { stepIdx: 2, toolCall })
+    expect(send('Stop', { fullyIdle: false, terminationReason: 'NO_TOOL_CALL' })).toMatchObject({
+      state: 'working',
+      workingMode: 'monitoring'
+    })
+  }
+)
 
 it('drops /btw side conversations via presence locks while admitting subagents, /new, /resume, and new processes', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'orca-agy-btw-'))
