@@ -18,6 +18,7 @@ import type { Bot } from '../../../../../../shared/bot-types'
 import type { BotGroup } from '../../../../../../shared/bots/bot-group-record-schema'
 import type { AgentSessionExecutionLocation } from '../../../../../../shared/agent-session/lifecycle/agent-session-record'
 import type { AgentSessionStatusSummary } from '../../../../../../shared/agent-session/agent-session-wire'
+import type { AgentJournalTurnOutcome } from '../../../../../../shared/agent-status/lifecycle/agent-turn-outcome'
 import type { BotRowLineChat } from '../../../../../../shared/bots/bot-row-line'
 import { chatPaneKey } from '../../../../../../shared/agent-session/view/structured-agent-session-projection'
 import { folderWorkspaceKey } from '../../../../../../shared/workspace/identity/workspace-scope'
@@ -188,7 +189,7 @@ const scope: AgentSessionExecutionLocation = {
 /** Whether the turn left its home's headline bold; it must be delivered either way. */
 function boldsHeadline(
   tab: StructuredTab,
-  edge: { prompt: true } | { awaitingUser?: true; outcome?: 'success' | 'failure' } = {}
+  edge: { prompt: true } | { awaitingUser?: true; outcome?: AgentJournalTurnOutcome } = {}
 ): boolean {
   useAppStore.setState((s) => ({
     unreadAgentCompletionPanes: {},
@@ -221,6 +222,14 @@ function boldsHeadline(
   expect(delivered).toEqual([tab.worktreeId])
   return homeFlag(tab.worktreeId)
 }
+
+it.each(['cancellation', 'superseded'] as const)(
+  'leaves an offscreen chat read after %s while still delivering its notification',
+  (outcome) => {
+    expect(boldsHeadline(opened, { outcome })).toBe(false)
+    expect(boldsHeadline(opened, { outcome: 'failure' })).toBe(true)
+  }
+)
 
 it("a bot's tabless thread that settles leaves its headline plain; anything else, or unknown ownership, bolds it", async () => {
   // The sidebar row reads which chats are the person's; until its host answers, every chat is theirs.

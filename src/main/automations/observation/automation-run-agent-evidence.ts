@@ -1,5 +1,6 @@
 import type { AutomationRun } from '../../../shared/automations/history/automation-run'
 import type { ParsedAgentStatusPayload } from '../../../shared/agent-status/contracts/agent-status-types'
+import { agentMainAgentVerdict } from '../../../shared/agent-status/lifecycle/agent-main-agent-verdict'
 import { mainAgentDoneAt } from '../../../shared/agent-status/lifecycle/main-agent-status'
 import {
   describeTerminalExitCause,
@@ -33,24 +34,67 @@ export type AutomationRunAgentEvidence = {
   agentCommandsForRun(run: AutomationRun): readonly string[]
 }
 
+type FailedRunVerdict = { kind: 'failed' } & AutomationRunFailure
+
 export type IdleRunVerdict =
   | { kind: 'completed' }
-  | ({ kind: 'failed' } & AutomationRunFailure)
+  | FailedRunVerdict
   /** An idle shell that may not have started the agent yet. */
   | { kind: 'wait' }
 
+function reportedRunFailure(
+  rows: readonly AutomationRunStatusRow[],
+  sentAt: number
+): FailedRunVerdict | null {
+  let endedEarly: FailedRunVerdict | null = null
+  for (const row of rows) {
+    const endedAt = row.mainAgent?.outcome ? mainAgentDoneAt(row) : row.stateStartedAt
+    if (
+      row.providerSessionOnly ||
+      row.sessionBoundary ||
+      endedAt === undefined ||
+      endedAt < sentAt
+    ) {
+      continue
+    }
+    const outcome = agentMainAgentVerdict(row)
+    if (outcome === 'failure') {
+      return {
+        kind: 'failed',
+        error: row.mainAgent?.failure?.message || 'The agent reported a failure during this run.'
+      }
+    }
+    if (outcome === 'interruption' || outcome === 'cancellation') {
+      endedEarly ??= {
+        kind: 'failed',
+        ...automationRunFailure(
+          row.mainAgent?.outcome === 'cancellation' ? 'runCancelled' : 'agentInterrupted'
+        )
+      }
+    } else if (outcome === 'superseded') {
+      endedEarly ??= { kind: 'failed', error: 'The agent turn was superseded during this run.' }
+    }
+  }
+  return endedEarly
+}
+
 export function judgeIdleRun(
-  evidence: AutomationRunAgentEvidence,
-  run: AutomationRun,
+  judged: JudgedRun,
   tail: readonly string[],
   runStartedAt: number,
   now: number
 ): IdleRunVerdict {
+  const { evidence, run } = judged
+  const rows = run.terminalPaneKey ? evidence.getAgentStatusRowsForPane(run.terminalPaneKey) : []
+  const sentAt = run.dispatchedAt ?? runStartedAt
+  const failure = reportedRunFailure(rows, sentAt) ?? judged.turn()?.failure
+  if (failure) {
+    return failure
+  }
   const verdict = judgeIdleAgentTurn(
     {
-      rows: run.terminalPaneKey ? evidence.getAgentStatusRowsForPane(run.terminalPaneKey) : [],
-      // Ignore completion evidence from before this run’s prompt.
-      sentAt: run.dispatchedAt ?? runStartedAt,
+      rows,
+      sentAt,
       tail,
       readAgentCommands: () => evidence.agentCommandsForRun(run)
     },
@@ -61,9 +105,6 @@ export function judgeIdleRun(
       kind: 'failed',
       error: `Automation agent did not start; this host could not run its command (${verdict.missingCommandLine}).`
     }
-  }
-  if (verdict.kind === 'completed' && verdict.interrupted) {
-    return { kind: 'failed', ...automationRunFailure('agentInterrupted') }
   }
   return verdict.kind === 'completed' ? { kind: 'completed' } : verdict
 }
@@ -87,15 +128,13 @@ export function judgeHeldRunTurn(
   ) {
     return null
   }
-  return done.some((row) => row.interrupted === true)
-    ? { kind: 'failed', ...automationRunFailure('agentInterrupted') }
-    : { kind: 'completed' }
+  return reportedRunFailure(rows, sentAt) ?? { kind: 'completed' }
 }
 
 export type RunAgentReply = { text: string; truncated: boolean }
 
-/** This run's latest finished turn: whether it was cut off, and what the agent answered. */
-export type RunAgentTurn = { interrupted: boolean; reply: RunAgentReply | null }
+/** This run's latest finished turn: any failure and what the agent answered. */
+export type RunAgentTurn = { failure: FailedRunVerdict | null; reply: RunAgentReply | null }
 
 /** A run watched with its agent's status evidence; `turn` is its latest captured finished turn. */
 export type JudgedRun = {
@@ -112,23 +151,27 @@ export function runAgentTurn(
   runStartedAt: number
 ): RunAgentTurn | null {
   const paneKey = run.terminalPaneKey
-  const sentAt = run.dispatchedAt ?? runStartedAt
-  const row = (paneKey ? evidence.getAgentStatusRowsForPane(paneKey) : [])
-    .filter((entry) => isTurnDoneSince(entry, sentAt))
-    .toSorted((left, right) => right.stateStartedAt - left.stateStartedAt)[0]
-  if (!paneKey || !row) {
+  if (!paneKey) {
     return null
   }
-  const interrupted = row.interrupted === true
+  const sentAt = run.dispatchedAt ?? runStartedAt
+  const rows = evidence.getAgentStatusRowsForPane(paneKey)
+  const failure = reportedRunFailure(rows, sentAt)
+  const row = rows
+    .filter((entry) => isTurnDoneSince(entry, sentAt))
+    .toSorted((left, right) => right.stateStartedAt - left.stateStartedAt)[0]
+  if (!row) {
+    return failure ? { failure, reply: null } : null
+  }
   const leadTurnKey = mainAgentDoneAt(row)
   const accepted =
     leadTurnKey === undefined ? undefined : evidence.getAcceptedReply(paneKey, leadTurnKey)
   if (accepted?.trim()) {
-    return { interrupted, reply: { text: accepted, truncated: false } }
+    return { failure, reply: { text: accepted, truncated: false } }
   }
   // Tool stdout is not the agent's answer.
   const preview = row.lastAssistantMessageIsToolOutput ? undefined : row.lastAssistantMessage
-  return { interrupted, reply: preview?.trim() ? { text: preview, truncated: true } : null }
+  return { failure, reply: preview?.trim() ? { text: preview, truncated: true } : null }
 }
 
 /** Holds this run's latest finished turn as its status changes, so the clear when the agent exits
@@ -139,21 +182,30 @@ export function captureRunAgentTurn(
   runStartedAt: number
 ): JudgedRun & { stop: () => void } {
   let latest = runAgentTurn(evidence, run, runStartedAt)
+  const turn = (): RunAgentTurn | null => {
+    const current = runAgentTurn(evidence, run, runStartedAt)
+    if (current) {
+      // A combined done without a verdict can follow a failed lead while children drain.
+      latest = { ...current, failure: current.failure ?? latest?.failure ?? null }
+    }
+    return latest
+  }
   const stop = evidence.subscribeStatusChanges((paneKey) => {
     if (paneKey === run.terminalPaneKey) {
-      latest = runAgentTurn(evidence, run, runStartedAt) ?? latest
+      turn()
     }
   })
-  return { evidence, run, turn: () => runAgentTurn(evidence, run, runStartedAt) ?? latest, stop }
+  return { evidence, run, turn, stop }
 }
 
-/** A proven agent exit's verdict: exit 0 completes the run unless its latest turn was cut off. */
+/** A proven agent exit's verdict respects the observed turn even after its row clears. */
 export function judgeRunExit(
   exit: TerminalExitCause,
   judged: JudgedRun | null
 ): Exclude<IdleRunVerdict, { kind: 'wait' }> {
-  if (judged?.turn()?.interrupted) {
-    return { kind: 'failed', ...automationRunFailure('agentInterrupted') }
+  const failure = judged?.turn()?.failure
+  if (failure) {
+    return failure
   }
   return exit.kind === 'exited' && exit.exitCode === 0
     ? { kind: 'completed' }

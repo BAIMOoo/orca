@@ -85,7 +85,11 @@ it('distinguishes a quota stop from a successful turn that mentions the same err
   expect(stop({ ...quotaStop, fullyIdle: false })).toMatchObject({
     state: 'working',
     model: 'gemini-4-neon-high',
-    mainAgent: undefined
+    mainAgent: {
+      state: 'done',
+      outcome: 'failure',
+      failure: { error: 'error', message: quotaStop.error }
+    }
   })
   expect(stop({ ...quotaStop, fullyIdle: true })).toMatchObject({
     state: 'done',
@@ -106,6 +110,19 @@ it('distinguishes a quota stop from a successful turn that mentions the same err
       last_assistant_message: quotaStop.error
     })
   ).toMatchObject({ state: 'done', lastAssistantMessage: quotaStop.error, mainAgent: undefined })
+})
+
+it.each([true, false])('retains explicit root cancellation when fullyIdle = %s', (fullyIdle) => {
+  const payload = normalizeAntigravityEvent(createHookListenerState(), 'Stop', '', 'pane', {
+    terminationReason: 'user_canceled',
+    fullyIdle
+  })
+
+  expect(payload).toMatchObject({
+    state: fullyIdle ? 'done' : 'working',
+    interrupted: fullyIdle ? true : undefined,
+    mainAgent: { state: 'done', outcome: 'cancellation' }
+  })
 })
 
 it('keeps the pane working when the coordinator parks on swarm_wait and drops swarm worker Stops', () => {
@@ -309,7 +326,11 @@ it('keeps the pane working when the coordinator parks on swarm_wait and drops sw
         fullyIdle: true,
         terminationReason: 'USER_CANCELED'
       })
-    ).toMatchObject({ state: 'done' })
+    ).toMatchObject({
+      state: 'done',
+      interrupted: true,
+      mainAgent: { state: 'done', outcome: 'cancellation' }
+    })
 
     // A proven new root conversation on the same pane is admitted even without lastUserInput
     // while the previous root still owns subagentParent.
@@ -369,7 +390,7 @@ it('recovers subagentParent across restarts from a restored helper-held row or c
     })
   ).toMatchObject({ state: 'working', mainAgent: { state: 'done' } })
 
-  // A transient error Stop(fullyIdle=false) must not falsely claim mainAgent done.
+  // The lead failed while its subagents still run.
   expect(
     normalizeAntigravityEvent(state, 'Stop', '', paneKey, {
       conversationId: 'root-1',
@@ -377,7 +398,10 @@ it('recovers subagentParent across restarts from a restored helper-held row or c
       terminationReason: 'ERROR',
       error: '429 rate limited'
     })
-  ).toMatchObject({ state: 'working', mainAgent: undefined })
+  ).toMatchObject({
+    state: 'working',
+    mainAgent: { state: 'done', outcome: 'failure', failure: { message: '429 rate limited' } }
+  })
 
   // Final fullyIdle Stop clears child work and completes the run.
   expect(
@@ -447,7 +471,7 @@ it('recovers subagentParent across restarts from a restored helper-held row or c
   ).toMatchObject({ state: 'done' })
   expect(state.antigravityChildWorkByPaneKey.get(nestedPane)).toBeUndefined()
 
-  // A failed busy Stop with a pending background command must not claim mainAgent done or monitoring.
+  // A background command can keep the pane working after the lead failed.
   const cmdPane = 'tab-cmd:11111111-1111-4111-8111-111111111111'
   normalizeAntigravityEvent(state, 'PreToolUse', '', cmdPane, {
     conversationId: 'root-cmd',
@@ -461,7 +485,11 @@ it('recovers subagentParent across restarts from a restored helper-held row or c
       terminationReason: 'ERROR',
       error: '429 rate limited'
     })
-  ).toMatchObject({ state: 'working', workingMode: undefined, mainAgent: undefined })
+  ).toMatchObject({
+    state: 'working',
+    workingMode: undefined,
+    mainAgent: { state: 'done', outcome: 'failure', failure: { message: '429 rate limited' } }
+  })
 })
 
 it('drops /btw side conversations via presence locks while admitting subagents, /new, /resume, and new processes', async () => {

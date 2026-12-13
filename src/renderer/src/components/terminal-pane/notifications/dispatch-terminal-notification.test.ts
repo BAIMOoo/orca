@@ -1,4 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { useAppStore } from '@/store'
+import { makeFolderWorkspace } from '@/store/folder-workspaces/folder-workspace.test-fixture'
+import { folderWorkspaceKey } from '../../../../../shared/workspace/identity/workspace-scope'
 import type { NotificationDispatchRequest } from '../../../../../shared/notifications/notification-settings-types'
 import type { AgentCompletionStatusSnapshot } from '../agent-completion/agent-completion-coordinator-types'
 import { dispatchTerminalNotification } from './dispatch-terminal-notification'
@@ -67,17 +70,48 @@ it('sends an approval title without a hook row as the title agent needing input'
   expect(delivered[0]).toMatchObject({ agentState: 'blocked', agentType: 'claude' })
 })
 
-it('keeps a plain title over a done hook row as done', () => {
-  dispatchTerminalNotification('wt-1', {
-    source: 'agent-task-complete',
-    paneKey,
-    terminalTitle: 'Claude Code',
-    agentStatusSnapshot: doneSnapshot()
-  })
+it.each([
+  ['cancellation', false],
+  ['superseded', false],
+  ['failure', true],
+  ['success', true]
+] as const)(
+  'keeps an offscreen terminal notification for %s with unread = %s',
+  (outcome, unread) => {
+    const state = useAppStore.getState()
+    const persisted: (boolean | undefined)[] = []
+    useAppStore.setState({
+      folderWorkspaces: [makeFolderWorkspace({ id: 'wt-1' })],
+      unreadAgentCompletionPanes: {},
+      workspaceUnreadRaisedByMarkers: {},
+      updateFolderWorkspace: async (_id, updates) => {
+        persisted.push(updates.isUnread)
+        return true
+      }
+    })
+    try {
+      dispatchTerminalNotification(folderWorkspaceKey('wt-1'), {
+        source: 'agent-task-complete',
+        paneKey,
+        terminalTitle: 'Claude Code',
+        agentStatusSnapshot: {
+          state: 'done',
+          agentType: 'claude',
+          prompt: 'fix the parser',
+          stateStartedAt: NOW - 1_000,
+          mainAgent: { state: 'done', outcome, stateStartedAt: NOW - 1_000 }
+        }
+      })
 
-  expect(delivered).toHaveLength(1)
-  expect(delivered[0]).toMatchObject({ agentState: 'done', agentTurnOutcome: 'cancellation' })
-})
+      expect(delivered).toHaveLength(1)
+      expect(delivered[0]).toMatchObject({ agentState: 'done', agentTurnOutcome: outcome })
+      expect(useAppStore.getState().folderWorkspaces[0]?.isUnread).toBe(unread)
+      expect(persisted).toEqual(unread ? [true] : [])
+    } finally {
+      useAppStore.setState(state)
+    }
+  }
+)
 
 it('sends a bell under an approval title without an agent state', () => {
   dispatchTerminalNotification('wt-1', {

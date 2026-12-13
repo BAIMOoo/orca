@@ -74,9 +74,7 @@ async function judgeIdleTail(
   judged: JudgedRun,
   runStartedAt: number
 ): Promise<AutomationRunCompletionObservation | null> {
-  const verdict: IdleRunVerdict = judged.turn()?.interrupted
-    ? { kind: 'failed', ...automationRunFailure('agentInterrupted') }
-    : judgeIdleRun(judged.evidence, judged.run, tail, runStartedAt, Date.now())
+  const verdict = judgeIdleRun(judged, tail, runStartedAt, Date.now())
   return verdict.kind === 'wait' ? null : observationOf(verdict, tail, judged)
 }
 
@@ -85,14 +83,15 @@ function observationOf(
   tail: readonly string[],
   judged: JudgedRun | null
 ): AutomationRunCompletionObservation {
-  if (verdict.kind === 'completed') {
+  const failed = verdict.kind === 'failed' ? verdict : judged?.turn()?.failure
+  if (!failed) {
     return {
       status: 'completed',
       outputSnapshot: completedSnapshot(tail, judged),
       error: null
     }
   }
-  const { kind: _kind, ...failure } = verdict
+  const { kind: _kind, ...failure } = failed
   return { status: 'dispatch_failed', outputSnapshot: snapshotOf(tail), ...failure }
 }
 

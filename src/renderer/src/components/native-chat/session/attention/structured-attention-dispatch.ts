@@ -167,7 +167,8 @@ function dispatchStructuredAttention(
     ? 'Home'
     : readStructuredChatTabName(tab, state)
   const sound = readAgentAttentionNotificationSound(state.settings ?? {})
-  applyAgentAttention(decision, {
+  const endedOnPurpose = news.outcome === 'cancellation' || news.outcome === 'superseded'
+  applyAgentAttention(endedOnPurpose ? { ...decision, unread: null } : decision, {
     unread: state.markAgentAttentionUnread,
     requestDelivery: (request) => {
       // Unread writes can synchronously cause a genuine read before delivery.
