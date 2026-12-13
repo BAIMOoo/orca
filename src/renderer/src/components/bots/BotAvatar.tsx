@@ -9,6 +9,7 @@ import { BOT_MASCOT_URLS } from './bot-mascots'
 import type { BotOutfitArt, BotPictureSize } from './bot-mascot-look'
 import type { BotOutfitSprite } from './bot-outfit-art'
 import { useBotPictureGenerating } from './avatar-generation-requests'
+import { isBotPixelAvatarDataUri } from './bot-pixel-avatars'
 
 /** The bot's picture, else its emoji, else its initial; veiled with a spinner while a new one is being
  *  made for it, from a picker open or closed. */
@@ -75,18 +76,28 @@ export function BotAvatarTile({
   /** A new picture is being made: a light veil with a spinner, the current face still showing. */
   generating?: boolean
 }): React.JSX.Element {
+  const pixel = isBotPixelAvatarDataUri(src)
   return (
     <span
       aria-hidden
       style={style}
+      data-pixel-avatar-tile={pixel ? '' : undefined}
       className={cn(
         'relative flex size-6 shrink-0 items-center justify-center overflow-hidden rounded-md border border-border bg-muted text-xs font-semibold text-foreground',
         src && 'border-0 bg-transparent',
+        pixel &&
+          'after:pointer-events-none after:absolute after:inset-0 after:rounded-[inherit] after:inset-ring after:inset-ring-foreground/12',
         className
       )}
     >
       {src ? (
-        <img src={src} alt="" draggable={false} className="size-full object-cover" />
+        <img
+          src={src}
+          alt=""
+          draggable={false}
+          style={pixel ? { imageRendering: 'pixelated' } : undefined}
+          className={cn('size-full object-cover', pixel && '[image-rendering:pixelated]')}
+        />
       ) : (
         fallback
       )}

@@ -9,6 +9,8 @@ import type { Bot } from '../../../../shared/bot-types'
 import { wornBotOutfit } from '../../../../shared/bots/bot-avatar-outfit'
 import type { ExecutionHostId } from '../../../../shared/execution-host/execution-host'
 import { useBotMascotLayers, type BotOutfitArt, type BotPictureSize } from './bot-mascot-look'
+import { useMinimalSidebarEnabled } from '../minimal-sidebar/minimal-sidebar-prefs-store'
+import { getBotPixelAvatarDataUri, shouldUseBotPixelAvatar } from './bot-pixel-avatars'
 
 /** A read that failed (its host away or unreachable) says nothing about the picture, so it never
  *  replaces one already shown; one that answered null means the host has no picture for the bot. */
@@ -117,6 +119,27 @@ export function useBotAvatarLook(
   bot: AvatarBot,
   size: BotPictureSize = 'small'
 ): { src: string | null; outfit: BotOutfitArt | null } {
+  const minimalEnabled = useMinimalSidebarEnabled()
+  const parsed = parseBotAvatar(bot.avatar)
+  const pixel = minimalEnabled && shouldUseBotPixelAvatar(bot.id, parsed)
+  const mascot = useBotMascotLayers(
+    !pixel && parsed?.kind === 'mascot' ? parsed.id : null,
+    bot.avatarColor,
+    wornBotOutfit(bot.avatarOutfit),
+    size
+  )
+  const upload = useUploadSrc(bot)
+  if (pixel) {
+    return { src: getBotPixelAvatarDataUri(bot.id), outfit: null }
+  }
+  return mascot ?? { src: upload, outfit: null }
+}
+
+/** The bot's stored picture (mascot or upload), bypassing client-side pixel presentation for editors. */
+export function useBotOriginalAvatarLook(
+  bot: AvatarBot,
+  size: BotPictureSize = 'small'
+): { src: string | null; outfit: BotOutfitArt | null } {
   const parsed = parseBotAvatar(bot.avatar)
   const mascot = useBotMascotLayers(
     parsed?.kind === 'mascot' ? parsed.id : null,
@@ -126,6 +149,11 @@ export function useBotAvatarLook(
   )
   const upload = useUploadSrc(bot)
   return mascot ?? { src: upload, outfit: null }
+}
+
+/** The bot's uploaded picture if present, independent of pixel or mascot presentation. */
+export function useBotAvatarUploadSrc(bot: AvatarBot): string | null {
+  return useUploadSrc(bot)
 }
 
 function useUploadSrc(bot: AvatarBot): string | null {

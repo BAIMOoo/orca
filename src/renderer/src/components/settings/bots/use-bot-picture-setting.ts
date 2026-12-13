@@ -1,7 +1,7 @@
 // The bot settings picture: a step shows at once; one save at a time follows the latest choice.
 import { useEffect, useEffectEvent, useRef, useState } from 'react'
 import type { BotPictureCustom, BotPictureValue } from '@/components/bots/BotPicturePicker'
-import { useBotAvatarLook } from '@/components/bots/bot-avatar-image'
+import { useBotOriginalAvatarLook } from '@/components/bots/bot-avatar-image'
 import { botFallback } from '../../../../../shared/bots/bot-avatar-fallback'
 import { useTranslate } from '@/i18n/use-translate'
 import { readBotAvatarPng, readHostBots } from '@/lib/bot-catalog'
@@ -61,7 +61,7 @@ export function useBotPictureSetting(
   const t = useTranslate()
   const [kept, setKeptState] = useState(() => keptFrom(bot.avatar, 0, -1))
   const [shown, setShown] = useState(() => savedChoice(bot.avatar))
-  const keptSrc = useBotAvatarLook({
+  const keptSrc = useBotOriginalAvatarLook({
     id: bot.id,
     hostId: bot.hostId,
     avatar: kept?.png ? null : (kept?.avatar ?? null)

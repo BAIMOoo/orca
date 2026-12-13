@@ -12,6 +12,7 @@ import { useDocumentDarkTheme } from '@/hooks/theme/use-document-dark-theme'
 import { useStructuredChatPaneActions } from './use-structured-chat-pane-actions'
 import { NativeChatResumeInCliButton } from './NativeChatResumeInCliButton'
 import { useBotForChatTab } from '../../../bots/bot-workspace'
+import { BotAvatar } from '../../../bots/BotAvatar'
 import { BotHomeBanner } from '../../../bots/home-chat/BotHomeBanner'
 import { botHomeOfSession, botSharePersonName } from '../../../../../../shared/bots/bot-home-of'
 import { useSharedBotHostOf } from '@/runtime/hosts/shared-bot-hosts/shared-bot-host-catalog'
@@ -74,7 +75,9 @@ export function NativeChatPaneHeader({
     'Hand off to agent'
   )
   // Whose Home this chat is: on a shared agent the Home slot is the viewer's own.
-  const homeOf = hostedChat && homeRule && bot ? botHomeOfSession(bot, nativeChat.sessionId) : null
+  const sessionHomeOf = hostedChat && bot ? botHomeOfSession(bot, nativeChat.sessionId) : null
+  const homeOf = homeRule ? sessionHomeOf : null
+  const topicBot = hostedChat && bot !== null && sessionHomeOf === null ? bot : null
   const sharedHost = useSharedBotHostOf(bot?.hostId ?? LOCAL_EXECUTION_HOST_ID)
   const homeNote =
     homeOf === null || !bot
@@ -96,6 +99,20 @@ export function NativeChatPaneHeader({
     >
       {homeOf !== null && bot ? (
         <BotHomeBanner bot={bot} note={homeNote} opensPage={sharedHost === null} />
+      ) : topicBot ? (
+        <div
+          data-bot-topic-badge=""
+          title={topicBot.name}
+          className="pointer-events-auto mr-2 ml-1.5 flex max-w-44 min-w-0 items-center gap-1.5 overflow-hidden"
+        >
+          <BotAvatar bot={topicBot} className="size-4 shrink-0 rounded text-3xs" />
+          <span
+            data-bot-topic-badge-name=""
+            className="min-w-0 truncate text-2xs font-medium text-chat-foreground-faint"
+          >
+            {topicBot.name}
+          </span>
+        </div>
       ) : null}
       <div className="pane-title-actions ml-auto flex shrink-0 items-center gap-0">
         {handOff && focused ? (

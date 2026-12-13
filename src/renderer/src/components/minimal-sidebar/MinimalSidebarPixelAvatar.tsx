@@ -1,64 +1,91 @@
-import React, { useMemo } from 'react'
+import React, { useCallback, useMemo, useSyncExternalStore } from 'react'
 import { cn } from '@/lib/class-names'
-import { ANIME_PIXEL_SPRITES } from './minimal-sidebar-pixel-sprites'
+import { readBots, subscribeToBotChanges } from '@/lib/bot-catalog-snapshot'
+import type { BotOnHost } from '@/lib/bot-hosts'
+import type { Bot } from '../../../../shared/bot-types'
+import {
+  LOCAL_EXECUTION_HOST_ID,
+  type ExecutionHostId
+} from '../../../../shared/execution-host/execution-host'
+import { useBotAvatarUploadSrc } from '../bots/bot-avatar-image'
+import { resolvePixelAvatarSpec } from '../bots/bot-pixel-avatars'
 
-type PixelRect = {
-  readonly x: number
-  readonly y: number
-  readonly width: number
-  readonly fill: string
+export { resolvePixelAvatarSpec }
+
+type MinimalSidebarAvatarBot = Pick<Bot, 'id' | 'avatar' | 'avatarColor' | 'avatarOutfit'> &
+  BotOnHost
+
+const NO_UPLOAD_BOT: MinimalSidebarAvatarBot = {
+  id: '',
+  hostId: LOCAL_EXECUTION_HOST_ID,
+  avatar: null
 }
 
-function hashBotId(seed: string): number {
-  let hash = 2166136261
-  for (let i = 0; i < seed.length; i += 1) {
-    hash ^= seed.charCodeAt(i)
-    hash = Math.imul(hash, 16777619)
+const subscribeNothing = (): (() => void) => () => {}
+
+function findCatalogBot(bots: readonly Bot[], botId: string, hostId?: ExecutionHostId): Bot | null {
+  if (!botId) {
+    return null
   }
-  return hash >>> 0
-}
-
-export function resolvePixelAvatarSpec(botId: string): {
-  readonly spriteId: string
-  readonly spriteIndex: number
-  readonly bg: string
-  readonly rects: readonly PixelRect[]
-} {
-  const spriteIndex = hashBotId(botId || 'bot') % ANIME_PIXEL_SPRITES.length
-  const sprite = ANIME_PIXEL_SPRITES[spriteIndex]!
-  const bg = sprite.palette['.'] ?? '#eef3fb'
-  const rows = sprite.grid.split('|')
-  const rects: PixelRect[] = []
-
-  for (let y = 0; y < rows.length; y += 1) {
-    const row = rows[y]!
-    let x = 0
-    while (x < row.length) {
-      const cell = row[x]!
-      const fill = cell === '.' ? undefined : sprite.palette[cell]
-      let end = x + 1
-      while (end < row.length && row[end] === cell) {
-        end += 1
-      }
-      if (fill) {
-        rects.push({ x, y, width: end - x, fill })
-      }
-      x = end
+  if (hostId) {
+    return bots.find((entry) => entry.id === botId && entry.hostId === hostId) ?? null
+  }
+  let match: Bot | null = null
+  for (const entry of bots) {
+    if (entry.id !== botId) {
+      continue
     }
+    if (match !== null) {
+      return null
+    }
+    match = entry
   }
-  return { spriteId: sprite.id, spriteIndex, bg, rects }
+  return match
 }
 
 export const MinimalSidebarPixelAvatar = React.memo(function MinimalSidebarPixelAvatar({
   botId,
+  bot,
+  hostId,
   size = 24,
   muted = false
 }: {
   botId: string
+  bot?: MinimalSidebarAvatarBot
+  hostId?: ExecutionHostId
   size?: 16 | 20 | 24
   muted?: boolean
 }): React.JSX.Element {
+  const getCatalogBot = useCallback(
+    () => (bot ? null : findCatalogBot(readBots(), botId, hostId)),
+    [bot, botId, hostId]
+  )
+  const catalogBot = useSyncExternalStore(
+    bot ? subscribeNothing : subscribeToBotChanges,
+    getCatalogBot,
+    getCatalogBot
+  )
+  const resolvedBot = bot ?? catalogBot
+  const uploadSrc = useBotAvatarUploadSrc(resolvedBot ?? NO_UPLOAD_BOT)
   const spec = useMemo(() => resolvePixelAvatarSpec(botId), [botId])
+
+  if (uploadSrc) {
+    return (
+      <img
+        src={uploadSrc}
+        alt=""
+        aria-hidden="true"
+        draggable={false}
+        width={size}
+        height={size}
+        style={{ width: size, height: size, objectFit: 'cover', imageRendering: 'auto' }}
+        className={cn('orca-ms-pixel-avatar', muted && 'is-muted')}
+        data-pixel-avatar={botId}
+        data-avatar-source="upload"
+      />
+    )
+  }
+
   return (
     <svg
       aria-hidden="true"

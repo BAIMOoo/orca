@@ -29,7 +29,13 @@ vi.mock('@/runtime/rpc/calls/runtime-rpc-call', () => ({
   callRuntimeRpc: () => new Promise(() => {})
 }))
 
-import { useBotAvatarLook } from './bot-avatar-image'
+import {
+  resetMinimalSidebarPrefsForTest,
+  setMinimalSidebarEnabled
+} from '@/components/minimal-sidebar/minimal-sidebar-prefs-store'
+import { useBotAvatarLook, useBotOriginalAvatarLook } from './bot-avatar-image'
+import { BOT_MASCOT_URLS } from './bot-mascots'
+import { getBotPixelAvatarDataUri } from './bot-pixel-avatars'
 
 const HOST = 'runtime:m4'
 const CONNECTED: RuntimeEnvironmentStatus = {
@@ -59,10 +65,16 @@ function mountAvatar(avatar = 'upload:v1', id = `bot-${++nextBot}`) {
 beforeEach(() => {
   avatars.reads = []
   avatars.answer = null
+  window.localStorage.clear()
+  resetMinimalSidebarPrefsForTest()
   setBotHostListing({ hosts: [{ hostId: 'local', state: 'live' }], updateNeeded: [] })
 })
 
-afterEach(() => cleanup())
+afterEach(() => {
+  cleanup()
+  window.localStorage.clear()
+  resetMinimalSidebarPrefsForTest()
+})
 
 describe('useBotAvatarLook on a paired server', () => {
   it('shows an uploaded picture once its away server comes back', async () => {
@@ -159,5 +171,66 @@ describe('useBotAvatarLook on a paired server', () => {
     await flush()
     expect(again.hook.result.current).toBe('data:image/png;base64,UE5H')
     expect(avatars.reads.filter((read) => read === first.id)).toHaveLength(1)
+  })
+})
+
+describe('useBotAvatarLook minimal mode pixel presentation', () => {
+  it('follows the minimal-mode toggle for default mascots and restores cleanly when disabled', () => {
+    const bot = { id: 'atlas-bot', hostId: 'local' as const, avatar: 'mascot:A1' }
+    const { result } = renderHook(() => useBotAvatarLook(bot))
+
+    expect(result.current.src).toBe(BOT_MASCOT_URLS.A1)
+
+    act(() => setMinimalSidebarEnabled(true))
+    expect(result.current).toEqual({
+      src: getBotPixelAvatarDataUri('atlas-bot'),
+      outfit: null
+    })
+
+    act(() => setMinimalSidebarEnabled(false))
+    expect(result.current.src).toBe(BOT_MASCOT_URLS.A1)
+  })
+
+  it('uses pixel avatars for null-avatar bots, preserves explicit emoji, and guards empty ids', () => {
+    setMinimalSidebarEnabled(true)
+
+    const defaultBot = renderHook(() =>
+      useBotAvatarLook({ id: 'plain-bot', hostId: 'local', avatar: null })
+    )
+    expect(defaultBot.result.current).toEqual({
+      src: getBotPixelAvatarDataUri('plain-bot'),
+      outfit: null
+    })
+
+    const emojiBot = renderHook(() =>
+      useBotAvatarLook({ id: 'emoji-bot', hostId: 'local', avatar: '🦊' })
+    )
+    expect(emojiBot.result.current).toEqual({ src: null, outfit: null })
+
+    const noBot = renderHook(() => useBotAvatarLook({ id: '', hostId: 'local', avatar: null }))
+    expect(noBot.result.current).toEqual({ src: null, outfit: null })
+  })
+
+  it('prioritizes uploaded images over pixel avatars in minimal mode', async () => {
+    setMinimalSidebarEnabled(true)
+    avatars.answer = () => 'UE5H'
+    hostIs(CONNECTED)
+    const { hook } = mountAvatar('upload:v1', 'uploaded-bot')
+    await flush()
+    expect(hook.result.current).toBe('data:image/png;base64,UE5H')
+  })
+
+  it('keeps useBotOriginalAvatarLook on stored assets even when minimal mode is enabled', () => {
+    setMinimalSidebarEnabled(true)
+
+    const mascot = renderHook(() =>
+      useBotOriginalAvatarLook({ id: 'atlas-bot', hostId: 'local', avatar: 'mascot:A1' })
+    )
+    expect(mascot.result.current.src).toBe(BOT_MASCOT_URLS.A1)
+
+    const empty = renderHook(() =>
+      useBotOriginalAvatarLook({ id: 'atlas-bot', hostId: 'local', avatar: null })
+    )
+    expect(empty.result.current).toEqual({ src: null, outfit: null })
   })
 })
