@@ -96,6 +96,20 @@ export function chatReadUnread(verdict: AgentListVerdict | undefined): boolean {
   return verdict?.unread === true
 }
 
+function validTimestamp(value: number | null | undefined): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : undefined
+}
+
+/** Earliest persisted completion/collection timestamp bounding a finalized run's own turn. */
+function terminalRunSettledAt(run: AutomationRun): number | undefined {
+  const snapshotAt = validTimestamp(run.outputSnapshot?.capturedAt)
+  const usageAt = validTimestamp(run.usage?.collectedAt)
+  if (snapshotAt !== undefined && usageAt !== undefined) {
+    return Math.min(snapshotAt, usageAt)
+  }
+  return snapshotAt ?? usageAt
+}
+
 /** Latest run per terminal pane so a reused pane's live verdict only attributes to its current run. */
 function latestTerminalRunIdByPaneKey(
   runs: readonly AutomationRun[],
@@ -147,12 +161,24 @@ export function terminalRunChats(
         ? chatTurnVerdict(paneRow)
         : undefined
     const rawPaneVerdictAt = chatTurnVerdictAt(paneRow, rawPaneVerdict)
-    // Only a live pane verdict at or after this run's dispatch belongs to this turn.
+    const runStartedAt = validTimestamp(run.startedAt)
+    const runStartAt =
+      runStartedAt !== undefined ? Math.min(lastActiveAt, runStartedAt) : lastActiveAt
+    const runSettledAt = running ? undefined : terminalRunSettledAt(run)
+    const paneTurnStartedAt = validTimestamp(paneRow?.turnStartedAt)
+    const paneTurnEndedAt = validTimestamp(paneRow?.turnEndedAt)
+    // Live pane verdicts belong to an active run after dispatch, or to a finalized run only when proved within its settled window.
     const paneBelongsToRun =
       rawPaneVerdict !== undefined &&
       rawPaneVerdict !== 'sessionBoundary' &&
       rawPaneVerdictAt !== undefined &&
-      rawPaneVerdictAt >= lastActiveAt
+      rawPaneVerdictAt >= lastActiveAt &&
+      (paneTurnStartedAt === undefined || paneTurnStartedAt >= runStartAt) &&
+      (running ||
+        (runSettledAt !== undefined &&
+          rawPaneVerdictAt <= runSettledAt &&
+          (paneTurnStartedAt === undefined || paneTurnStartedAt <= runSettledAt) &&
+          (paneTurnEndedAt === undefined || paneTurnEndedAt <= runSettledAt)))
     const currentPaneVerdict = paneBelongsToRun ? rawPaneVerdict : undefined
     const currentPaneVerdictAt = paneBelongsToRun ? rawPaneVerdictAt : undefined
     let turnVerdict: BotChatTurnVerdict | undefined

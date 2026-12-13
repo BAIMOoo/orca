@@ -26,6 +26,7 @@ import {
   membershipChanges,
   type StructuredAgentSessionStatusChange
 } from './structured-agent-session-status-dispatch'
+import { createStructuredAgentSessionStatusReceipts } from './structured-agent-session-status-receipts'
 
 export type StructuredAgentSessionStatusFeedOwner = {
   activate: () => () => void
@@ -45,7 +46,6 @@ export type StructuredAgentSessionStatusFeedOwner = {
 }
 
 const RECONNECT_MAX_DELAY_MS = 5_000
-const MAX_MIRRORED_RECEIPTS = 2_048
 
 /** `stop` is the map's own teardown, not part of the owner contract callers hold. */
 type OwnedStatusFeed = StructuredAgentSessionStatusFeedOwner & {
@@ -67,25 +67,14 @@ function createOwner(target: RuntimeClientTarget): OwnedStatusFeed {
   const associations = new AgentSessionAssociationObservation()
   let namingActiveSessionIds: Set<string> | null = null
   const confirmedSessions = new Set<string>()
-  const receipts = new Map<string, { authorityAt: number; receivedAt: number }>()
+  const receipts = createStructuredAgentSessionStatusReceipts()
   // Disconnect revokes live execution, but each chat's last Sleep answer still holds.
   const knownSleep = new Map<string, number | null>()
-  // Keep first local receipt across removed/reconnect replays; only strictly newer authority evidence starts a fresh lease.
   const observeSession = (session: AgentSessionStatusSummary): void => {
     confirmedSessions.add(session.sessionId)
     knownSleep.set(session.sessionId, agentSessionStatusSleptAt(session))
-    if (target.kind === 'local') {
-      return
-    }
-    const existing = receipts.get(session.sessionId)
-    const next =
-      existing && session.updatedAt <= existing.authorityAt
-        ? existing
-        : { authorityAt: session.updatedAt, receivedAt: Date.now() }
-    receipts.delete(session.sessionId)
-    receipts.set(session.sessionId, next)
-    if (receipts.size > MAX_MIRRORED_RECEIPTS) {
-      receipts.delete(receipts.keys().next().value ?? '')
+    if (target.kind !== 'local') {
+      receipts.observe(session)
     }
   }
   const dispatch = createStructuredAgentSessionStatusDispatch()
@@ -129,6 +118,7 @@ function createOwner(target: RuntimeClientTarget): OwnedStatusFeed {
       for (const sessionId of event.sessionIds) {
         confirmedSessions.delete(sessionId)
         knownSleep.delete(sessionId)
+        receipts.remove(sessionId)
       }
     } else {
       return
@@ -291,10 +281,7 @@ function createOwner(target: RuntimeClientTarget): OwnedStatusFeed {
     getNamingActive: (sessionId) => namingActiveSessionIds?.has(sessionId) ?? null,
     getSessionObservation: (sessionId) =>
       confirmedSessions.has(sessionId) ? 'live' : 'unverifiable',
-    receiptFor: (sessionId, authorityAt) => {
-      const existing = receipts.get(sessionId)
-      return existing && authorityAt <= existing.authorityAt ? existing.receivedAt : undefined
-    },
+    receiptFor: receipts.receiptFor,
     subscribe: dispatch.subscribe,
     subscribeSession: dispatch.subscribeSession,
     stop

@@ -4,7 +4,12 @@ import { useShallow } from 'zustand/react/shallow'
 import { useAppStore } from '@/store'
 import { botRefKey, callBotRpc, type BotRef } from '@/lib/bot-hosts'
 import type { Bot } from '../../../../shared/bot-types'
-import { chatPaneKey } from '../../../../shared/agent-session/view/structured-agent-session-projection'
+import { LOCAL_EXECUTION_HOST_ID } from '../../../../shared/execution-host/execution-host'
+import {
+  chatFailureAckPaneKey,
+  resolveBotChatClientUnread,
+  type BotChatClientUnreadOptions
+} from '../../../../shared/bots/bot-chat-client-unread'
 import {
   botChatTurnVerdictSuppressesUnread,
   botOwnChatTree,
@@ -185,51 +190,18 @@ function useChangeUnread(bot: Bot | null): boolean {
  *  Pass null to read nothing, for a surface that shows no chats (a folded bot, say). */
 const NO_TABS: string[] = []
 
-function chatFailureAckPaneKey(
-  chat: Pick<
-    BotChatTreeChat,
-    'chatId' | 'liveSessionId' | 'run' | 'unread' | 'turnVerdict' | 'turnVerdictAt'
-  >
-): string | null {
-  if (
-    !chat.unread ||
-    chat.run ||
-    (chat.turnVerdict !== 'failure' && chat.turnVerdict !== 'interruption') ||
-    chat.turnVerdictAt === undefined
-  ) {
-    return null
-  }
-  return chatPaneKey(chat.liveSessionId ?? chat.chatId)
-}
-
-/** Client-local unread state: genuine completion reads `turnDone` against local acks, real faults retain unread until locally acked, and cancelled/superseded/unconfirmed/boundary suppress unread. */
-export function resolveBotChatClientUnread(
-  chat: Pick<
-    BotChatTreeChat,
-    'chatId' | 'liveSessionId' | 'run' | 'unread' | 'turnDone' | 'turnVerdict' | 'turnVerdictAt'
-  >,
-  ackOf: ReadonlyMap<string, number>
-): boolean {
-  if (botChatTurnVerdictSuppressesUnread(chat.turnVerdict)) {
-    return false
-  }
-  if (chat.turnDone && (chat.turnVerdict === undefined || chat.turnVerdict === 'success')) {
-    return (ackOf.get(chat.turnDone.paneKey) ?? 0) < chat.turnDone.at
-  }
-  const failurePaneKey = chatFailureAckPaneKey(chat)
-  if (failurePaneKey !== null && chat.turnVerdictAt !== undefined) {
-    const ackedAt = ackOf.get(failurePaneKey)
-    if (ackedAt !== undefined && ackedAt >= chat.turnVerdictAt) {
-      return false
-    }
-  }
-  return chat.unread
-}
+export { resolveBotChatClientUnread, type BotChatClientUnreadOptions }
 
 export function useBotChatTree(bot: Bot | null): BotChatTree {
   const read = useBotHostRead(chatTreeRead, bot)
   const { state, refreshFailed, landed, retry } = useBotHostReadState(chatTreeRead, bot)
   const changeUnread = useChangeUnread(bot)
+  const hostId = bot?.hostId ?? LOCAL_EXECUTION_HOST_ID
+  // A shared agent's host lists its owner's tabs; this window's own say which of this account's
+  // chats have one.
+  const sharedHome =
+    bot && sharedBotHostOf(bot.hostId) ? folderWorkspaceKey(bot.folderWorkspaceId) : null
+  const sharedViewer = sharedHome !== null
   // Only this bot's finished turns' acks, so focusing a pane elsewhere doesn't re-render it.
   const turnPanes = useMemo(
     () =>
@@ -240,18 +212,14 @@ export function useBotChatTree(bot: Bot | null): BotChatTree {
         if (chat.turnDone && (chat.turnVerdict === undefined || chat.turnVerdict === 'success')) {
           return [chat.turnDone.paneKey]
         }
-        const failurePaneKey = chatFailureAckPaneKey(chat)
+        const failurePaneKey = chatFailureAckPaneKey(chat, sharedViewer)
         return failurePaneKey ? [failurePaneKey] : []
       }),
-    [read]
+    [read, sharedViewer]
   )
   const acks = useAppStore(
     useShallow((s) => turnPanes.map((paneKey) => s.acknowledgedAgentsByPaneKey[paneKey] ?? 0))
   )
-  // A shared agent's host lists its owner's tabs; this window's own say which of this account's
-  // chats have one.
-  const sharedHome =
-    bot && sharedBotHostOf(bot.hostId) ? folderWorkspaceKey(bot.folderWorkspaceId) : null
   const localTabs = useAppStore(
     useShallow((s) =>
       sharedHome
@@ -279,7 +247,7 @@ export function useBotChatTree(bot: Bot | null): BotChatTree {
         return {
           ...chat,
           // The host can't see this client's acks, so unread is read against them here.
-          unread: resolveBotChatClientUnread(chat, ackOf),
+          unread: resolveBotChatClientUnread(chat, ackOf, { hostId, sharedViewer }),
           ...(loaded
             ? {
                 finished: mergeShownFinished(chat.finished, loaded, runningKeys)
@@ -288,20 +256,20 @@ export function useBotChatTree(bot: Bot | null): BotChatTree {
         }
       })
     )
-  }, [read, byChat, turnPanes, acks, sharedHome, localTabs])
+  }, [read, byChat, turnPanes, acks, hostId, sharedHome, sharedViewer, localTabs])
   const loading = useRef(new Set<string>())
 
-  const hostId = bot?.hostId ?? null
+  const botHostId = bot?.hostId ?? null
   const botId = bot?.id ?? null
   const loadMore = useCallback(
     (chatId: string) => {
-      if (!hostId || !botId || loading.current.has(chatId)) {
+      if (!botHostId || !botId || loading.current.has(chatId)) {
         return
       }
       const shown = chats.find((chat) => chat.chatId === chatId)?.finished ?? []
       const last = shown.at(-1)
       loading.current.add(chatId)
-      void callBotRpc<BotChatTreeRead>({ hostId }, 'bots.chatTree', {
+      void callBotRpc<BotChatTreeRead>({ hostId: botHostId }, 'bots.chatTree', {
         botId,
         chatId,
         ...(last ? { finishedAfter: botChatTreeCursor(last) } : {})
@@ -319,7 +287,7 @@ export function useBotChatTree(bot: Bot | null): BotChatTree {
         .catch((error: unknown) => console.error('Failed to read more of a bot chat:', error))
         .finally(() => loading.current.delete(chatId))
     },
-    [hostId, botId, botKey, chats]
+    [botHostId, botId, botKey, chats]
   )
 
   return {

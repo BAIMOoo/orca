@@ -445,3 +445,75 @@ it('revokes live child claims on disconnect while retaining confirmed main-agent
     useAppStore.getState().agentStatusByPaneKey.projection.summary(remoteTab.worktreeId)
   ).toMatchObject({ hasLiveWorking: false, hasLiveDone: false, hasFailed: false })
 })
+
+it('drops unverifiable Codex awaitsAnswer on disconnect while preserving confirmed main-agent failure until original deadline (B3)', () => {
+  useAppStore.getState().transactAgentStatuses((transaction) => {
+    transaction.getState().removeAgentStatus(remotePaneKey)
+  })
+
+  const codexFailedAwaitingAnswer = remoteSummary({
+    agent: 'codex',
+    status: 'idle',
+    turnOutcome: 'failure',
+    awaitsAnswer: true,
+    hostExecutionOwned: true,
+    updatedAt: openedAt,
+    statusStartedAt: openedAt
+  })
+
+  // Online: permission/waiting retains priority over failure.
+  const liveRow = projectRemote(codexFailedAwaitingAnswer, 'live').get(remotePaneKey)
+  expect(liveRow?.state).toBe('waiting')
+  expect(liveRow?.mirroredEvidenceReceivedAt).toBe(openedAt)
+  expect(
+    useAppStore.getState().agentStatusByPaneKey.projection.summary(remoteTab.worktreeId)
+  ).toMatchObject({ hasPermission: true })
+
+  // Disconnected within freshness: unverifiable awaitsAnswer drops and confirmed failure surfaces without restoredUnconfirmed.
+  vi.setSystemTime(openedAt + 5 * 60_000)
+  const disconnected = projectRemote(
+    { ...codexFailedAwaitingAnswer, hostExecutionOwned: undefined },
+    'unverifiable'
+  ).get(remotePaneKey)
+  expect(disconnected?.state).toBe('done')
+  expect(disconnected?.mainAgent).toMatchObject({ state: 'done', outcome: 'failure' })
+  expect(disconnected?.restoredUnconfirmed).toBeUndefined()
+  expect(disconnected?.mirroredEvidenceReceivedAt).toBe(openedAt)
+  expect(disconnected && isAgentStatusFresh(disconnected, openedAt + 5 * 60_000)).toBe(true)
+  expect(
+    useAppStore.getState().agentStatusByPaneKey.projection.summary(remoteTab.worktreeId)
+  ).toMatchObject({ hasPermission: false, hasFailed: true })
+
+  // After original 30m receipt expires: failure expires cleanly.
+  const expiredNow = openedAt + AGENT_STATUS_STALE_AFTER_MS + 1
+  vi.setSystemTime(expiredNow)
+  expect(disconnected && isAgentStatusFresh(disconnected, expiredNow)).toBe(false)
+  const afterExpiry = projectRemote(
+    { ...codexFailedAwaitingAnswer, hostExecutionOwned: undefined },
+    'unverifiable'
+  ).get(remotePaneKey)
+  expect(afterExpiry?.mirroredEvidenceReceivedAt).toBe(openedAt)
+  expect(
+    useAppStore.getState().agentStatusByPaneKey.projection.summary(remoteTab.worktreeId)
+  ).toMatchObject({ hasPermission: false, hasFailed: false })
+
+  // Non-fault awaitsAnswer still becomes restoredUnconfirmed on disconnect rather than fabricating done.
+  vi.setSystemTime(openedAt + 6 * 60_000)
+  const codexSuccessAwaitingAnswer = remoteSummary({
+    agent: 'codex',
+    status: 'idle',
+    turnOutcome: 'success',
+    awaitsAnswer: true,
+    updatedAt: openedAt + 6 * 60_000,
+    statusStartedAt: openedAt + 6 * 60_000
+  })
+  projectRemote(codexSuccessAwaitingAnswer, 'live')
+  const disconnectedSuccess = projectRemote(codexSuccessAwaitingAnswer, 'unverifiable').get(
+    remotePaneKey
+  )
+  expect(disconnectedSuccess?.state).toBe('waiting')
+  expect(disconnectedSuccess?.restoredUnconfirmed).toBe(true)
+  expect(
+    useAppStore.getState().agentStatusByPaneKey.projection.summary(remoteTab.worktreeId)
+  ).toMatchObject({ hasPermission: false, hasLiveDone: false, hasFailed: false })
+})

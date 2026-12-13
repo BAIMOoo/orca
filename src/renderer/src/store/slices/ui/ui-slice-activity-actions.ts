@@ -8,6 +8,7 @@ import {
   readWebChatMark
 } from '../agent-status/structured-sessions/chat-read-mark-aliases'
 import type { UISlice, UISliceGet, UISliceSet } from './ui-slice-contract'
+import { latestBotChatFaultReceiptAt } from '../../../../../shared/bots/bot-chat-client-unread'
 import {
   collectAcknowledgedAgentNotificationId,
   latestAgentTurnTimestamp,
@@ -51,7 +52,7 @@ export function createUiActivityActions(set: UISliceSet, _get: UISliceGet): Acti
             delete nextUnreadCompletions[key]
           }
           const prev = s.acknowledgedAgentsByPaneKey[key] ?? 0
-          let known = 0
+          let known = latestBotChatFaultReceiptAt(key)
           const liveEntry = s.agentStatusByPaneKey.get(key)
           if (liveEntry) {
             collectAcknowledgedAgentNotificationId({
@@ -62,7 +63,7 @@ export function createUiActivityActions(set: UISliceSet, _get: UISliceGet): Acti
               stateStartedAt: liveEntry.stateStartedAt,
               previousAckAt: prev
             })
-            known = latestAgentTurnTimestamp(liveEntry)
+            known = Math.max(known, latestAgentTurnTimestamp(liveEntry))
           }
           for (const unsupported of migrationUnsupported) {
             if (unsupported.paneKey === key) {

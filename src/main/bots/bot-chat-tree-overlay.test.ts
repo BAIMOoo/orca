@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { chatPaneKey } from '../../shared/agent-session/view/structured-agent-session-projection'
 import type { AgentStatusIpcPayload } from '../../shared/agent-status/contracts/agent-status-ipc-payload'
 import type { AgentListVerdict } from '../../shared/agent-status/presentation/agent-list-status'
 import type { Automation } from '../../shared/automations/automation-definition'
@@ -6,6 +7,7 @@ import {
   AUTOMATION_RUN_CANCELLED_ERROR,
   type AutomationRun
 } from '../../shared/automations/history/automation-run'
+import { resolveBotChatClientUnread } from '../../shared/bots/bot-chat-client-unread'
 import { buildBotChatTree } from '../../shared/bots/bot-chat-tree-model'
 import { BotChatTreeReadSchema } from '../../shared/bots/bot-chat-tree-schema'
 import { makeTestBot } from './bot.test-fixture'
@@ -255,6 +257,22 @@ describe('overlayBotChats main-agent turnVerdict and turnDone gating', () => {
       unread: true
     })
     expect(parsedFailed?.turnDone).toBeUndefined()
+
+    // Team Share viewer path: botChatTreeForViewer strips owner unread/tab, and client unread stays true for real faults until ack without turnDone (B4).
+    const viewerWire = botChatTreeForViewer(
+      hostTree,
+      { bot, person: { accountId: 'acct-teammate' } },
+      { page: false }
+    )
+    const viewerFailed = viewerWire.chats.find((entry) => entry.chatId === 'failed')!
+    expect(viewerFailed.unread).toBe(false)
+    expect(viewerFailed.turnDone).toBeUndefined()
+    expect(resolveBotChatClientUnread(viewerFailed, new Map())).toBe(true)
+    expect(
+      resolveBotChatClientUnread(viewerFailed, new Map([[chatPaneKey('failed'), 2_100]]))
+    ).toBe(false)
+    const viewerCancelled = viewerWire.chats.find((entry) => entry.chatId === 'cancelled')!
+    expect(resolveBotChatClientUnread(viewerCancelled, new Map())).toBe(false)
   })
 
   it('emits turnDone and preserves unread for explicit success and legacy verdict-less done rows', () => {
@@ -392,7 +410,13 @@ describe('overlayBotChats main-agent turnVerdict and turnDone gating', () => {
             id: 'run-fail-live',
             status: 'dispatch_failed',
             terminalPaneKey: 'tab:dispatch-fail-live',
-            dispatchedAt: 4_000
+            dispatchedAt: 4_000,
+            outputSnapshot: {
+              format: 'plain_text',
+              content: 'failed',
+              capturedAt: 4_400,
+              truncated: false
+            }
           }),
           makeRun({
             id: 'run-cancel',
@@ -411,27 +435,51 @@ describe('overlayBotChats main-agent turnVerdict and turnDone gating', () => {
             id: 'run-completed-but-main-failed',
             status: 'completed',
             terminalPaneKey: 'tab:failed-turn',
-            dispatchedAt: 4_500
+            dispatchedAt: 4_500,
+            outputSnapshot: {
+              format: 'plain_text',
+              content: 'provider error',
+              capturedAt: 5_000,
+              truncated: false
+            }
           }),
           makeRun({
             id: 'run-completed-with-older-pane-fail',
             status: 'completed',
             terminalPaneKey: 'tab:stale-fail',
-            dispatchedAt: 4_500
+            dispatchedAt: 4_500,
+            outputSnapshot: {
+              format: 'plain_text',
+              content: 'done',
+              capturedAt: 4_600,
+              truncated: false
+            }
           }),
           makeRun({
             id: 'run-reused-older',
             status: 'completed',
             terminalPaneKey: 'tab:reused',
             dispatchedAt: 1_000,
-            createdAt: 1_000
+            createdAt: 1_000,
+            outputSnapshot: {
+              format: 'plain_text',
+              content: 'older',
+              capturedAt: 1_500,
+              truncated: false
+            }
           }),
           makeRun({
             id: 'run-reused-latest',
             status: 'completed',
             terminalPaneKey: 'tab:reused',
             dispatchedAt: 5_000,
-            createdAt: 5_000
+            createdAt: 5_000,
+            outputSnapshot: {
+              format: 'plain_text',
+              content: 'latest failed',
+              capturedAt: 5_600,
+              truncated: false
+            }
           })
         ]
       }),
@@ -495,5 +543,103 @@ describe('overlayBotChats main-agent turnVerdict and turnDone gating', () => {
       turnVerdict: 'failure',
       turnVerdictAt: 5_500
     })
+  })
+
+  it('never attributes a later manual turn failure on a retained terminal to a finished automation run (B6)', () => {
+    const auto = makeAutomation('auto-1', 'Nightly')
+    const t0 = 1_700_000_000_000
+    const completedAt = t0 + 1_000
+    const manualTurnStartedAt = t0 + 10 * 60_000
+    const manualFailureAt = t0 + 11 * 60_000
+
+    const settledRun = makeRun({
+      id: 'run-settled-manual-after',
+      status: 'completed',
+      terminalPaneKey: 'tab:retained',
+      startedAt: t0,
+      dispatchedAt: t0,
+      outputSnapshot: {
+        format: 'plain_text',
+        content: 'automation succeeded',
+        capturedAt: completedAt,
+        truncated: false
+      }
+    })
+    const weakSettledRun = makeRun({
+      id: 'run-weak-manual-after',
+      status: 'completed',
+      terminalPaneKey: 'tab:retained-weak',
+      startedAt: t0,
+      dispatchedAt: t0,
+      outputSnapshot: null
+    })
+
+    // Before manual turn: settled run with same-turn pane status keeps its turn verdict.
+    const sameTurnRow = statusRow('tab:retained', {
+      state: 'done',
+      turnStartedAt: t0,
+      stateStartedAt: completedAt,
+      turnEndedAt: completedAt,
+      mainAgent: { state: 'done', outcome: 'success', stateStartedAt: completedAt }
+    })
+    const beforeManual = overlayBotChats(
+      [],
+      baseInputs({
+        automationById: new Map([[auto.id, auto]]),
+        runs: [settledRun]
+      }),
+      {
+        rowByPaneKey: new Map([['tab:retained', sameTurnRow]]),
+        readVerdicts: undefined,
+        tabTitles: new Map(),
+        tabbed: new Set(),
+        unseen: new Set()
+      }
+    )
+    expect(
+      beforeManual.find((entry) => entry.chatId === 'run:run-settled-manual-after')
+    ).toMatchObject({
+      turnVerdict: 'success',
+      turnVerdictAt: completedAt
+    })
+
+    // At T0+11m: user runs a manual turn on the retained terminal and it fails.
+    const manualFailRow = (paneKey: string) =>
+      statusRow(paneKey, {
+        state: 'done',
+        turnStartedAt: manualTurnStartedAt,
+        stateStartedAt: manualFailureAt,
+        turnEndedAt: manualFailureAt,
+        mainAgent: { state: 'done', outcome: 'failure', stateStartedAt: manualFailureAt }
+      })
+    const afterManual = overlayBotChats(
+      [],
+      baseInputs({
+        automationById: new Map([[auto.id, auto]]),
+        runs: [settledRun, weakSettledRun]
+      }),
+      {
+        rowByPaneKey: new Map([
+          ['tab:retained', manualFailRow('tab:retained')],
+          ['tab:retained-weak', manualFailRow('tab:retained-weak')]
+        ]),
+        readVerdicts: undefined,
+        tabTitles: new Map(),
+        tabbed: new Set(),
+        unseen: new Set()
+      }
+    )
+
+    const settledAfterManual = afterManual.find(
+      (entry) => entry.chatId === 'run:run-settled-manual-after'
+    )
+    expect(settledAfterManual?.turnVerdict).toBeUndefined()
+    expect(settledAfterManual?.turnVerdictAt).toBeUndefined()
+
+    const weakAfterManual = afterManual.find(
+      (entry) => entry.chatId === 'run:run-weak-manual-after'
+    )
+    expect(weakAfterManual?.turnVerdict).toBeUndefined()
+    expect(weakAfterManual?.turnVerdictAt).toBeUndefined()
   })
 })

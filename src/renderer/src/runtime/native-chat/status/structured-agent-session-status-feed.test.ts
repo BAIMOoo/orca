@@ -233,4 +233,99 @@ describe('structured-agent-session-status-feed mirrored receipt & disconnect obs
 
     release()
   })
+
+  it('prevents 2048+ normal sessions from evicting a removed failure receipt and never evicts live entries in oversized snapshots (B2)', async () => {
+    const target = { kind: 'environment' as const, environmentId: 'peer-b2-evict' }
+    const hostKey = structuredAgentSessionStatusFeedKey(target)
+    const feed = getStructuredAgentSessionStatusFeed(target)
+    const release = feed.activate()
+    await vi.waitFor(() => expect(streams.has(hostKey)).toBe(true))
+
+    const rawTab = makeStructuredChatTab({
+      id: 'b2-evict-tab',
+      entityId: 'sess-b2-fail',
+      worktreeId: 'wt-b2-evict',
+      agentSessionAgent: 'claude',
+      label: 'Remote B2 Evict',
+      executionHostId: 'runtime:peer-b2-evict'
+    })
+    if (!isStructuredTab(rawTab)) {
+      throw new Error('fixture is not a chat tab')
+    }
+    const tab: StructuredTab = rawTab
+    const paneKey = chatPaneKey(tab.entityId)
+    useAppStore.setState({ unifiedTabsByWorktree: { [tab.worktreeId]: [tab] } })
+    useAppStore.getState().transactAgentStatuses((tx) => tx.getState().removeAgentStatus(paneKey))
+
+    const projectFromFeed = () => {
+      const current = feed.getSnapshot().get(tab.entityId) ?? null
+      useAppStore
+        .getState()
+        .transactAgentStatuses((tx) =>
+          projectStatus(tx, tab, current, feed.getSessionObservation(tab.entityId), null, hostKey)
+        )
+      return useAppStore.getState().agentStatusByPaneKey.get(paneKey)
+    }
+
+    const firstLocalNow = Date.now()
+    const skewedFailureAt = firstLocalNow - AGENT_STATUS_STALE_AFTER_MS - 60_000
+    const failedSummary = remoteSummary(tab.entityId, skewedFailureAt, {
+      workspaceId: tab.worktreeId,
+      status: 'idle',
+      turnOutcome: 'failure',
+      hostExecutionOwned: undefined,
+      statusStartedAt: skewedFailureAt
+    })
+
+    // 1. Oversized snapshot (>2048 entries): first failed entry must retain its receipt before projection.
+    const oversizedSessions: AgentSessionStatusSummary[] = [failedSummary]
+    for (let i = 0; i < 2_200; i += 1) {
+      oversizedSessions.push(
+        remoteSummary(`sess-bulk-${i}`, firstLocalNow + i, {
+          status: 'idle',
+          turnOutcome: 'success',
+          hostExecutionOwned: undefined
+        })
+      )
+    }
+    streams.get(hostKey)!.onEvent({ type: 'snapshot', sessions: oversizedSessions })
+    // Advance clock before projecting to verify projection reads feed receipt rather than renewing via `?? now`.
+    vi.setSystemTime(firstLocalNow + 5_000)
+    expect(
+      readStructuredAgentSessionEvidenceReceivedAt(hostKey, tab.entityId, skewedFailureAt)
+    ).toBe(firstLocalNow)
+    const fromOversized = projectFromFeed()
+    expect(fromOversized?.mirroredEvidenceReceivedAt).toBe(firstLocalNow)
+
+    // 2. After removed + 2048+ normal healthy sessions passing through feed, replaying same failure at T0+31m stays stale.
+    streams.get(hostKey)!.onEvent({ type: 'removed', sessionIds: [tab.entityId] })
+    expect(projectFromFeed()).toBeUndefined()
+
+    const normalIds: string[] = []
+    for (let i = 0; i < 2_200; i += 1) {
+      const id = `sess-normal-${i}`
+      normalIds.push(id)
+      streams.get(hostKey)!.onEvent({
+        type: 'status',
+        session: remoteSummary(id, firstLocalNow + 10_000 + i, {
+          status: 'idle',
+          turnOutcome: 'success',
+          hostExecutionOwned: undefined
+        })
+      })
+    }
+    streams.get(hostKey)!.onEvent({ type: 'removed', sessionIds: normalIds })
+
+    const expiredNow = firstLocalNow + AGENT_STATUS_STALE_AFTER_MS + 60_000
+    vi.setSystemTime(expiredNow)
+    streams.get(hostKey)!.onEvent({ type: 'snapshot', sessions: [failedSummary] })
+    const replayed = projectFromFeed()
+    expect(replayed?.mirroredEvidenceReceivedAt).toBe(firstLocalNow)
+    expect(replayed && isAgentStatusFresh(replayed, expiredNow)).toBe(false)
+    expect(
+      useAppStore.getState().agentStatusByPaneKey.projection.summary(tab.worktreeId).hasFailed
+    ).toBe(false)
+
+    release()
+  })
 })

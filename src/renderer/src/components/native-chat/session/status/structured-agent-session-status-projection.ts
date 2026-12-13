@@ -164,19 +164,18 @@ export function projectStatus(
   // Before its first request a chat reads as a TUI after SessionStart: an idle session boundary, not a finished turn.
   const opened = !summary.status
   const { children, subagents } = childWorkFor(summary)
-  // Disconnect revokes unverifiable live child claims without erasing a confirmed main-agent fault.
+  // Disconnect revokes unverifiable live child/question holds without erasing a confirmed main-agent fault.
   const leadFault =
     summary.status === 'idle' &&
-    summary.awaitsAnswer !== true &&
     (summary.turnOutcome === 'failure' || summary.turnOutcome === 'interruption')
+  const retainLiveHold = observation === 'live' || !leadFault
   // Shared with `worktree ps`, so the CLI and this row cannot disagree about one session.
   const agentStatus = structuredAgentSessionAgentStatus({
     status: summary.status ?? 'idle',
-    childWork:
-      observation === 'live' || !leadFault ? (children ?? summary.backgroundTasks) : undefined,
+    childWork: retainLiveHold ? (children ?? summary.backgroundTasks) : undefined,
     turnOutcome: summary.turnOutcome,
     ...(summary.stopping ? { stopping: summary.stopping } : {}),
-    ...(summary.awaitsAnswer ? { awaitsAnswer: summary.awaitsAnswer } : {}),
+    ...(retainLiveHold && summary.awaitsAnswer ? { awaitsAnswer: summary.awaitsAnswer } : {}),
     ...(summary.attentionAsksOnlyQuestions
       ? { attentionAsksOnlyQuestions: summary.attentionAsksOnlyQuestions }
       : {})
