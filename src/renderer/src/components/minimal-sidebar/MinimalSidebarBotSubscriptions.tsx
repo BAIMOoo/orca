@@ -48,14 +48,17 @@ export function stripLiveBotChatState(chat: BotChatTreeChat): BotChatTreeChat {
     chat.live === 'idle' &&
     !chat.unread &&
     !chat.unseen &&
+    chat.turnVerdict === undefined &&
+    chat.turnVerdictAt === undefined &&
     chat.running.length === 0 &&
     chat.runningTotal === 0 &&
     chat.failedTotal === 0
   ) {
     return chat
   }
+  const { turnVerdict: _turnVerdict, turnVerdictAt: _turnVerdictAt, ...rest } = chat
   return {
-    ...chat,
+    ...rest,
     live: 'idle',
     unread: false,
     ...(chat.unseen !== undefined ? { unseen: false } : {}),

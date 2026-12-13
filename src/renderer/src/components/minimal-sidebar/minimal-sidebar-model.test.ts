@@ -28,6 +28,8 @@ import {
 } from './minimal-sidebar-model'
 import { buildDevicePills } from './minimal-sidebar-devices'
 import { pickPendingAgentPane } from './minimal-sidebar-row-classification'
+import { assembleBotConversationRows } from './minimal-sidebar-rows'
+import { stripLiveBotChatState } from './MinimalSidebarBotSubscriptions'
 import type {
   MinimalSidebarBotSummary,
   MinimalSidebarDeviceDescriptor,
@@ -644,5 +646,197 @@ describe('minimal-sidebar-model (Invariant 3 unified 5-state + Invariant 2 settl
 
     expect(pickPendingAgentPane([rows[0]!])).toBeUndefined()
     expect(pickPendingAgentPane(rows)).toEqual({ tabId: 'tab-3', paneKey: 'tab-3:leaf-perm' })
+  })
+
+  it('consumes 1B BotChatTreeChat.turnVerdict without live panes, protects settlement via turnVerdictAt, and preserves legacy compatibility', () => {
+    const remoteBot = makeBot('remote-cto', 'Remote CTO', 'runtime:mac-mini')
+    const botKey = botRefKey(remoteBot)
+    const baseChat: BotChatTreeChat = {
+      chatId: 'topic-remote',
+      title: 'Remote Topic',
+      origin: 'side',
+      live: 'idle',
+      lastActiveAt: 1_000,
+      unread: false,
+      closed: false,
+      running: [],
+      runningTotal: 0,
+      finished: [],
+      finishedTotal: 0,
+      failedTotal: 0
+    }
+
+    // 1. Remote / unopened-tab fault verdicts (no turnDone, no live pane) paint red and outrank live children, below needs_you.
+    expect(
+      mapBotChatToMinimalStatus({ ...baseChat, turnVerdict: 'failure', turnVerdictAt: 1_200 })
+    ).toBe('failed')
+    expect(
+      mapBotChatToMinimalStatus({ ...baseChat, turnVerdict: 'interruption', turnVerdictAt: 1_200 })
+    ).toBe('failed')
+    expect(
+      mapBotChatToMinimalStatus({
+        ...baseChat,
+        live: 'replying',
+        turnVerdict: 'failure',
+        turnVerdictAt: 1_200
+      })
+    ).toBe('failed')
+    expect(
+      mapBotChatToMinimalStatus({
+        ...baseChat,
+        live: 'needs-you',
+        turnVerdict: 'failure',
+        turnVerdictAt: 1_200
+      })
+    ).toBe('needs_you')
+
+    // Stale local entry preceding turnVerdictAt yields to host verdict; newer local entry wins.
+    const staleDoneEntry = {
+      state: 'done' as const,
+      stateStartedAt: 900,
+      mainAgent: { state: 'done' as const, stateStartedAt: 900, outcome: 'success' as const }
+    }
+    const newerSuccessEntry = {
+      state: 'done' as const,
+      stateStartedAt: 1_500,
+      mainAgent: { state: 'done' as const, stateStartedAt: 1_500, outcome: 'success' as const }
+    }
+    const failedChat: BotChatTreeChat = {
+      ...baseChat,
+      turnVerdict: 'failure',
+      turnVerdictAt: 1_200
+    }
+    expect(isLocalRootEntryCurrentForBotChat(failedChat, staleDoneEntry)).toBe(false)
+    expect(mapBotChatToMinimalStatus(failedChat, staleDoneEntry)).toBe('failed')
+    expect(isLocalRootEntryCurrentForBotChat(failedChat, newerSuccessEntry)).toBe(true)
+    expect(mapBotChatToMinimalStatus(failedChat, newerSuccessEntry)).toBe('done_unread')
+
+    // 2. Suppressed verdicts never paint green or red, and clear held ready-to-settle state.
+    for (const verdict of [
+      'cancellation',
+      'superseded',
+      'unconfirmed',
+      'sessionBoundary'
+    ] as const) {
+      expect(
+        mapBotChatToMinimalStatus({
+          ...baseChat,
+          turnVerdict: verdict,
+          turnVerdictAt: 1_200,
+          unread: true,
+          unseen: true,
+          turnDone: { paneKey: 'chat:topic-remote', at: 1_100 }
+        })
+      ).toBe('idle')
+    }
+
+    // 3. `success` follows unread/turnDone semantics (including Home Chat read -> idle); `undefined` keeps legacy compatibility.
+    const homeBase: BotChatTreeChat = { ...baseChat, chatId: 'home-1', origin: 'home' }
+    expect(mapBotChatToMinimalStatus({ ...homeBase, turnVerdict: 'success', unread: false })).toBe(
+      'idle'
+    )
+    expect(mapBotChatToMinimalStatus({ ...homeBase, turnVerdict: 'success', unread: true })).toBe(
+      'done_unread'
+    )
+    expect(mapBotChatToMinimalStatus({ ...baseChat, unread: true })).toBe('done_unread')
+    expect(mapBotChatToMinimalStatus({ ...baseChat, failedTotal: 1, unread: false })).toBe('idle')
+
+    // 4. End-to-end row assembly + Bot group rollup + explicit settle + newer turnVerdictAt resurface.
+    const summary = makeBotSummary(remoteBot, {
+      fallbackStatus: 'failed',
+      homeStatus: 'idle',
+      lastActivityAt: 1_000
+    })
+    const assemble = (chats: readonly BotChatTreeChat[]) =>
+      assembleBotConversationRows({
+        bots: [summary],
+        homeByBotKey: new Map(),
+        itemsByBotKey: new Map(),
+        liveItemBotKeys: new Set(),
+        botSeenCursorByBotKey: new Map(),
+        botItemActivityMarks: {},
+        chatsByBotKey: new Map([[botKey, chats]]),
+        liveChatBotKeys: new Set([botKey]),
+        active: {
+          activeWorktreeId: null,
+          activeWorkspaceExecutionHostId: null,
+          selectedTabId: null,
+          activeSessionId: null,
+          activeSessionWorkspaceId: null,
+          activeSessionHostId: null
+        },
+        labels: {
+          localDevice: 'Local',
+          homeChat: 'Home chat',
+          untitledChat: 'New chat',
+          botHomeSummary: 'Bot home'
+        },
+        now: 2_500
+      })
+
+    // Suppressed verdict row clears old unsettled hold and stays idle in group counts.
+    const cancelledRows = assemble([
+      { ...homeBase, turnVerdict: 'success', unread: false },
+      { ...baseChat, turnVerdict: 'cancellation', turnVerdictAt: 1_200, unread: true }
+    ])
+    const cancelledTopic = cancelledRows.find((r) => r.id === `chat:${botKey}:topic-remote`)!
+    expect(cancelledTopic.status).toBe('idle')
+    expect(cancelledTopic.unread).toBe(false)
+    expect(cancelledTopic.endedWithoutCompletion).toBe(true)
+    expect(
+      applyRowSettlementState(cancelledTopic, { unsettledRows: { [cancelledTopic.id]: 1_500 } })
+        .status
+    ).toBe('idle')
+
+    // Unsettled remote failure paints topic & Bot group red.
+    const failedRows = assemble([homeBase, failedChat])
+    const failedTopic = failedRows.find((r) => r.id === `chat:${botKey}:topic-remote`)!
+    expect(failedTopic.status).toBe('failed')
+    expect(failedTopic.lastActivityAt).toBe(1_200)
+    const beforeSettle = buildBotViewGroups([summary], failedRows, {
+      activeDevice: 'all',
+      query: '',
+      now: 2_500
+    })
+    expect(beforeSettle.groups[0]?.dotStatus).toBe('failed')
+    expect(beforeSettle.groups[0]?.counts.failed).toBe(1)
+
+    // Explicit settle at 1_500 keeps the same failure settled without looping back to red (and deducts fallback failure credit).
+    const settledMap = { [failedTopic.id]: 1_500 }
+    expect(collectResurfacedSettlementKeys(failedRows, settledMap, 1_600)).toEqual([])
+    const afterSettle = buildBotViewGroups([summary], failedRows, {
+      activeDevice: 'all',
+      query: '',
+      now: 2_500,
+      settlement: { settledRows: settledMap }
+    })
+    expect(afterSettle.settledTopicChats.map((r) => r.id)).toEqual([failedTopic.id])
+    expect(afterSettle.groups[0]?.dotStatus).toBe('idle')
+    expect(afterSettle.groups[0]?.counts.failed).toBe(0)
+
+    // Newer turnVerdictAt resurfaces the failure as red even when chat.lastActiveAt did not advance.
+    const refailedRows = assemble([
+      homeBase,
+      { ...baseChat, lastActiveAt: 1_000, turnVerdict: 'failure', turnVerdictAt: 2_000 }
+    ])
+    expect(collectResurfacedSettlementKeys(refailedRows, settledMap, 2_100)).toEqual([
+      { key: failedTopic.id, timestamp: 2_100, promoteToUnsettled: false }
+    ])
+    const afterRefail = buildBotViewGroups([summary], refailedRows, {
+      activeDevice: 'all',
+      query: '',
+      now: 2_500,
+      settlement: { settledRows: settledMap }
+    })
+    expect(afterRefail.groups[0]?.dotStatus).toBe('failed')
+    expect(afterRefail.groups[0]?.counts.failed).toBe(1)
+    expect(afterRefail.groups[0]?.topicRows.map((r) => [r.id, r.status])).toEqual([
+      [failedTopic.id, 'failed']
+    ])
+
+    // Folded chat sanitization strips volatile turnVerdict fields.
+    const stripped = stripLiveBotChatState(failedChat)
+    expect(stripped.turnVerdict).toBeUndefined()
+    expect(stripped.turnVerdictAt).toBeUndefined()
   })
 })

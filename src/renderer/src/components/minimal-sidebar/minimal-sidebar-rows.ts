@@ -2,7 +2,10 @@ import type { BotItemActivityMarks } from '@/components/activity/inbox/activity-
 import { chatPaneKey } from '../../../../shared/agent-session/view/structured-agent-session-projection'
 import type { AgentStatusEntry } from '../../../../shared/agent-status/contracts/agent-status-types'
 import { agentVerdictDisplayMark } from '../../../../shared/agent-status/lifecycle/agent-main-agent-verdict'
-import type { BotChatTreeChat } from '../../../../shared/bots/bot-chat-tree'
+import {
+  botChatTurnVerdictSuppressesUnread,
+  type BotChatTreeChat
+} from '../../../../shared/bots/bot-chat-tree'
 import type { ExecutionHostId } from '../../../../shared/execution-host/execution-host'
 import type { FolderWorkspace } from '../../../../shared/folder-workspaces/folder-workspace-types'
 import {
@@ -11,6 +14,7 @@ import {
   isChatSelected
 } from './minimal-sidebar-row-classification'
 import {
+  botChatFaultVerdictAt,
   isLocalRootEntryCurrentForBotChat,
   mapBotChatToMinimalStatus,
   maxMinimalStatus
@@ -196,10 +200,14 @@ export function assembleBotConversationRows(input: {
           : undefined
         const rootVerdict = rootEntry ? agentVerdictDisplayMark(rootEntry) : null
         const endedWithoutCompletion = Boolean(
-          rootEntry &&
-          rootEntry.state === 'done' &&
-          (rootVerdict === 'interrupted' || rootVerdict === 'unconfirmed')
+          (rootEntry &&
+            rootEntry.state === 'done' &&
+            (rootVerdict === 'interrupted' || rootVerdict === 'unconfirmed')) ||
+          (!rootEntry &&
+            isChatTreeLiveSubscribed &&
+            botChatTurnVerdictSuppressesUnread(chat.turnVerdict))
         )
+        const chatFaultAt = isChatTreeLiveSubscribed ? botChatFaultVerdictAt(chat) : 0
         const rawChatStatus: MinimalSidebarStatus = isChatTreeLiveSubscribed
           ? mapBotChatToMinimalStatus(chat, rootEntry, input.now)
           : isLiveHome
@@ -242,6 +250,7 @@ export function assembleBotConversationRows(input: {
           unread,
           lastActivityAt: Math.max(
             chat.lastActiveAt || 0,
+            chatFaultAt,
             isLiveHome ? homeActivityAt : 0,
             itemFold.lastActivityAt
           ),

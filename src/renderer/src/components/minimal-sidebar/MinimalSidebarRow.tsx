@@ -163,9 +163,9 @@ export const MinimalSidebarRowItem = React.memo(function MinimalSidebarRowItem({
   const attributedItems = row.attributedItems ?? []
   const hasInteractiveBadge = attributedItems.length > 0
   const useSplitLayout = hasAction || hasInteractiveBadge || Boolean(dragHandle)
-  const isUnreadBold = row.settledState ? row.settledState === 'unread' : row.unread
-  const isMuted = row.settledState === 'settled' || (!row.settledState && row.status === 'idle')
   const { status, settledState } = conversationDisplayState(row)
+  const isUnreadBold = settledState ? settledState === 'unread' : row.unread
+  const isMuted = settledState === 'settled' || (!settledState && status === 'idle')
   const statusAccessibleLabel = minimalSidebarConversationStatusLabel(row, t)
   const rowClassName = cn(
     'orca-ms-row',

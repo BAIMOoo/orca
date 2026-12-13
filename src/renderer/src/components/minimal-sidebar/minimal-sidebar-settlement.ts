@@ -46,6 +46,18 @@ export function countMinimalSidebarReadyToSettle(rows: readonly MinimalSidebarRo
   }).length
 }
 
+function effectiveRowActivityAt(row: Pick<MinimalSidebarRow, 'lastActivityAt' | 'target'>): number {
+  const verdictAt =
+    row.target.kind === 'chat' &&
+    (row.target.chat.turnVerdict === 'failure' || row.target.chat.turnVerdict === 'interruption') &&
+    typeof row.target.chat.turnVerdictAt === 'number' &&
+    Number.isFinite(row.target.chat.turnVerdictAt) &&
+    row.target.chat.turnVerdictAt > 0
+      ? row.target.chat.turnVerdictAt
+      : 0
+  return Math.max(row.lastActivityAt, verdictAt)
+}
+
 /** True when a row was explicitly settled and no newer activity arrived after `settledAt`.
  *  Only active live states (`needs_you`, `working`) block settling; terminated `failed` turns can be settled (B20). */
 export function isMinimalRowSettled(
@@ -67,7 +79,7 @@ export function isMinimalRowSettled(
     return false
   }
   const settledAt = settledRows?.[minimalSidebarRowSettlementKey(row)]
-  return settledAt !== undefined && row.lastActivityAt <= settledAt
+  return settledAt !== undefined && effectiveRowActivityAt(row) <= settledAt
 }
 
 /** True when an idle row is held as ready_to_settle (viewed) because the user opened or restored it.
@@ -170,12 +182,13 @@ export function collectResurfacedSettlementKeys(
     if (settledAt === undefined || seen.has(key)) {
       continue
     }
+    const activityAt = effectiveRowActivityAt(row)
     const isLiveWork = row.status === 'needs_you' || row.status === 'working'
     const isNewTerminalAlert =
-      (row.status === 'done_unread' || row.status === 'failed') && row.lastActivityAt > settledAt
+      (row.status === 'done_unread' || row.status === 'failed') && activityAt > settledAt
     if (isLiveWork || isNewTerminalAlert) {
       seen.add(key)
-      const timestamp = Math.max(1, row.lastActivityAt, now ?? 0)
+      const timestamp = Math.max(1, activityAt, now ?? 0)
       resurfaced.push({ key, timestamp, promoteToUnsettled: isLiveWork })
     }
   }

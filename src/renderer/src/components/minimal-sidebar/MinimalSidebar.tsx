@@ -246,6 +246,13 @@ export default function MinimalSidebar({
           ) : null}
         </MinimalSidebarActiveDropZone>
 
+        <MinimalSidebarSettledDrawer
+          {...rowProps}
+          rows={ctrl.projectTree.settledRows}
+          open={sessionsView ? ctrl.archiveDrawerOpen : ctrl.settledBotChatsOpen}
+          onToggle={() => ctrl.handleToggleSection(sessionsView ? 'archive' : 'settledBotChats')}
+          onScroll={hidePeekImmediate}
+        />
         {!sessionsView ? (
           <MinimalSidebarBottomDrawer
             title={t('minimalSidebar.sectionInactiveBots', 'Inactive bots')}
@@ -276,13 +283,6 @@ export default function MinimalSidebar({
             />
           </MinimalSidebarBottomDrawer>
         ) : null}
-        <MinimalSidebarSettledDrawer
-          {...rowProps}
-          rows={ctrl.projectTree.settledRows}
-          open={sessionsView ? ctrl.archiveDrawerOpen : ctrl.settledBotChatsOpen}
-          onToggle={() => ctrl.handleToggleSection(sessionsView ? 'archive' : 'settledBotChats')}
-          onScroll={hidePeekImmediate}
-        />
       </MinimalSidebarDrag>
 
       <MinimalSidebarFooter counts={ctrl.scopedCounts} onExitToClassic={ctrl.handleExitToClassic} />

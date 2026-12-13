@@ -3,8 +3,10 @@ import type { AgentStatusEntry } from '../../../../shared/agent-status/contracts
 import { agentVerdictDisplayMark } from '../../../../shared/agent-status/lifecycle/agent-main-agent-verdict'
 import {
   botChatTreeWorkerIsWorking,
+  botChatTurnVerdictSuppressesUnread,
   chatRunningCount,
-  type BotChatTreeChat
+  type BotChatTreeChat,
+  type BotChatTurnVerdict
 } from '../../../../shared/bots/bot-chat-tree'
 import type { BotItem } from '../../../../shared/bots/bot-items'
 import type { WorktreeStatus } from '../../../../shared/worktree/row-display/worktree-status-rollup'
@@ -206,13 +208,30 @@ function hasActiveWorkingBotWorker(chat: BotChatTreeChat): boolean {
   )
 }
 
+export function isBotChatFaultVerdict(
+  verdict: BotChatTurnVerdict | undefined
+): verdict is 'failure' | 'interruption' {
+  return verdict === 'failure' || verdict === 'interruption'
+}
+
+export function botChatFaultVerdictAt(
+  chat: Pick<BotChatTreeChat, 'turnVerdict' | 'turnVerdictAt'>
+): number {
+  return isBotChatFaultVerdict(chat.turnVerdict) &&
+    typeof chat.turnVerdictAt === 'number' &&
+    Number.isFinite(chat.turnVerdictAt) &&
+    chat.turnVerdictAt > 0
+    ? chat.turnVerdictAt
+    : 0
+}
+
 /**
  * True only when a local `AgentStatusEntry` belongs to the Bot chat's current idle turn (B14):
  * - When the Bot tree already moved to `replying` or `needs-you`, never let an older local verdict override it.
- * - When the Bot tree has a newer `turnDone.at`, ignore any local entry whose `stateStartedAt` precedes it.
+ * - When the Bot tree has a newer `turnDone.at` or `turnVerdictAt`, ignore any local entry whose `stateStartedAt` precedes it.
  */
 export function isLocalRootEntryCurrentForBotChat(
-  chat: Pick<BotChatTreeChat, 'live' | 'turnDone'>,
+  chat: Pick<BotChatTreeChat, 'live' | 'turnDone' | 'turnVerdictAt'>,
   rootEntry?: MinimalSidebarAgentStatusInput
 ): boolean {
   if (!rootEntry || rootEntry.sessionBoundary || rootEntry.restoredUnconfirmed === true) {
@@ -221,9 +240,10 @@ export function isLocalRootEntryCurrentForBotChat(
   if (chat.live !== 'idle') {
     return false
   }
-  if (chat.turnDone?.at !== undefined) {
+  const chatStamp = Math.max(chat.turnDone?.at ?? 0, chat.turnVerdictAt ?? 0)
+  if (chatStamp > 0) {
     const rootStamp = rootEntry.stateStartedAt ?? rootEntry.turnEndedAt ?? rootEntry.updatedAt
-    if (rootStamp !== undefined && rootStamp < chat.turnDone.at) {
+    if (rootStamp !== undefined && rootStamp < chatStamp) {
       return false
     }
   }
@@ -234,7 +254,7 @@ export function isLocalRootEntryCurrentForBotChat(
  * Maps a BotChatTreeChat into the unified 5-state model (A3/B14):
  * - NEVER uses historical cumulative `failedTotal > 0` to paint current turns red.
  * - NEVER uses raw `runningTotal > 0` (which counts `unreachable`/`idle`/`asking-bot`) to paint blue.
- * - Decides strictly from current live chat/workers (plus current-turn authoritative root pane status).
+ * - Decides strictly from current live chat/workers (plus current-turn authoritative root pane status or host `turnVerdict`).
  */
 export function mapBotChatToMinimalStatus(
   chat: BotChatTreeChat,
@@ -244,6 +264,7 @@ export function mapBotChatToMinimalStatus(
   const usableRoot = isLocalRootEntryCurrentForBotChat(chat, rootEntry) ? rootEntry : undefined
   const rootStatus = usableRoot ? mapAgentEntryToMinimalStatus(usableRoot, false, now) : 'idle'
   const rootVerdict = usableRoot ? agentVerdictDisplayMark(usableRoot) : null
+  const chatFault = !usableRoot && isBotChatFaultVerdict(chat.turnVerdict)
 
   if (
     chat.live === 'needs-you' ||
@@ -252,13 +273,21 @@ export function mapBotChatToMinimalStatus(
   ) {
     return 'needs_you'
   }
-  if (rootStatus === 'failed' || chat.running.some((worker) => worker.state === 'failed')) {
+  if (
+    rootStatus === 'failed' ||
+    chatFault ||
+    chat.running.some((worker) => worker.state === 'failed')
+  ) {
     return 'failed'
   }
   if (chat.live === 'replying' || hasActiveWorkingBotWorker(chat) || rootStatus === 'working') {
     return 'working'
   }
-  if (rootVerdict === 'interrupted' || rootVerdict === 'unconfirmed') {
+  if (
+    rootVerdict === 'interrupted' ||
+    rootVerdict === 'unconfirmed' ||
+    (!usableRoot && botChatTurnVerdictSuppressesUnread(chat.turnVerdict))
+  ) {
     return 'idle'
   }
   // Never treat stale `unseen`-only idle threads without completion evidence (`turnDone`) as ready_to_settle (B10).
