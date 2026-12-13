@@ -64,6 +64,7 @@ export type MinimalSidebarData = {
   readonly closedSessions: readonly MinimalSidebarClosedSession[]
   readonly effectiveDevice: MinimalSidebarDeviceScope
   readonly liveChatsByBotKey: ReadonlyMap<string, readonly BotChatTreeChat[]>
+  readonly liveChatBotKeys: ReadonlySet<string>
   readonly freshChatBotKeys: ReadonlySet<string>
   readonly devices: readonly MinimalSidebarDevice[]
   readonly hiddenDevices: readonly MinimalSidebarDeviceDescriptor[]
@@ -307,6 +308,7 @@ export function useMinimalSidebarData(input: {
     closedSessions,
     effectiveDevice,
     liveChatsByBotKey: liveBotData.chatsByBotKey,
+    liveChatBotKeys: liveBotData.liveChatBotKeys,
     freshChatBotKeys: liveBotData.freshChatBotKeys,
     devices,
     hiddenDevices,

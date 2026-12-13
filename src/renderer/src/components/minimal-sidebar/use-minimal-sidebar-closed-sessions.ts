@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useSyncExternalStore } from 'react'
+import { useAppStore } from '@/store/index'
 import type { ExecutionHostId } from '../../../../shared/execution-host/execution-host'
 import { composeWorktreeHostIdentity } from '../../../../shared/worktree/host-qualified-identity'
 import type { Worktree } from '../../../../shared/worktree/types'
@@ -35,7 +36,8 @@ const EMPTY_STRING_SET: ReadonlySet<string> = new Set()
 
 export function useMinimalSidebarHeldCloseRows(
   sessionRows: readonly MinimalSidebarRow[],
-  botRows: readonly MinimalSidebarRow[]
+  botRows: readonly MinimalSidebarRow[],
+  liveChatBotKeys: ReadonlySet<string>
 ): {
   readonly sessionRows: readonly MinimalSidebarRow[]
   readonly botRows: readonly MinimalSidebarRow[]
@@ -46,10 +48,19 @@ export function useMinimalSidebarHeldCloseRows(
     minimalSidebarHeldCloses.read
   )
   useEffect(() => {
-    if (held.size > 0) {
-      minimalSidebarHeldCloses.releaseRecoveredRows([...sessionRows, ...botRows])
+    if (held.size === 0) {
+      return
     }
-  }, [held, sessionRows, botRows])
+    const rows = [...sessionRows, ...botRows]
+    const release = (state: ReturnType<typeof useAppStore.getState>) =>
+      minimalSidebarHeldCloses.releaseRecoveredRows(rows, liveChatBotKeys, state)
+    release(useAppStore.getState())
+    return useAppStore.subscribe((state, previous) => {
+      if (state.unifiedTabsByWorktree !== previous.unifiedTabsByWorktree) {
+        release(state)
+      }
+    })
+  }, [held, sessionRows, botRows, liveChatBotKeys])
   return useMemo(
     () => projectMinimalSidebarHeldCloses(held, sessionRows, botRows),
     [held, sessionRows, botRows]

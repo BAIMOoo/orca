@@ -6,6 +6,7 @@ import type { Bot } from '../../../../shared/bot-types'
 import type { ExecutionHostId } from '../../../../shared/execution-host/execution-host'
 import type { BotChatTreeChat } from '../../../../shared/bots/bot-chat-tree'
 import type { Tab } from '../../../../shared/workspace-layout/tab-groups/tab-types'
+import { createMinimalSidebarLiveBotCache } from './MinimalSidebarBotSubscriptions'
 import { buildBotViewGroups } from './minimal-sidebar-bot-groups'
 import { buildBotSummaries } from './minimal-sidebar-bot-summaries'
 import {
@@ -26,7 +27,11 @@ import {
 } from './minimal-sidebar-manual-order'
 import { parseMinimalSidebarPrefs } from './minimal-sidebar-prefs-codec'
 import { forgetMinimalSidebarSession } from './minimal-sidebar-prefs-governance'
-import { planMinimalSidebarNativeSettle } from './minimal-sidebar-native-settle'
+import { readMinimalSidebarPrefs } from './minimal-sidebar-prefs-store'
+import {
+  planMinimalSidebarNativeSettle,
+  settleMinimalSidebarConversation
+} from './minimal-sidebar-native-settle'
 import { uniqueProjectSessionRows } from './minimal-sidebar-project-membership'
 import { buildProjectTreeView, repoProjectKey } from './minimal-sidebar-project-tree'
 import { assembleBotConversationRows } from './minimal-sidebar-rows'
@@ -496,7 +501,7 @@ it('retains a valid project row after host refusal and requires another confirme
   ).toBe(false)
   expect(closed).toEqual([])
 
-  held.releaseRecoveredRows([row])
+  held.releaseRecoveredRows([row], new Set(), { unifiedTabsByWorktree: {} })
   const fresh = planMinimalSidebarSettleTabClose(row, [projectTab])
   expect(await held.settle(row, fresh, async () => 'closed', commit)).toBe(true)
   expect(closed).toEqual(['settled'])
@@ -515,15 +520,16 @@ it('clears a failed Topic when its host reports closure and cancels any late com
     closed.push('settled')
   }
   const held = minimalSidebarHeldCloses
+  const tabState = { unifiedTabsByWorktree: {} }
   try {
     expect(await held.settle(topic, plan, async () => 'unconfirmed', commit)).toBe(false)
-    held.releaseRecoveredRows([topic])
+    held.releaseRecoveredRows([topic], new Set(), tabState)
     expect(held.read().get(topic.id)?.phase).toBe('recovery')
     const observed = {
       ...topic,
       target: { ...topic.target, chat: { ...topic.target.chat, closed: true } }
     }
-    held.releaseRecoveredRows([observed])
+    held.releaseRecoveredRows([observed], new Set(), tabState)
     expect(held.read().size).toBe(0)
     expect(projectMinimalSidebarHeldCloses(held.read(), [], [observed]).botRows).toEqual([observed])
 
@@ -536,6 +542,79 @@ it('clears a failed Topic when its host reports closure and cancels any late com
     expect(held.read().size).toBe(0)
   } finally {
     held.forget(topic.id)
+  }
+})
+
+it.each([
+  { scenario: 'the live host backgrounds its tab', reappears: false },
+  { scenario: 'its tab reappears and is then pinned', reappears: true }
+])('allows a Topic to settle after $scenario', async ({ reappears }) => {
+  const bot = makeBot('owner')
+  const topic = botChat(bot, 'topic')
+  if (topic.target.kind !== 'chat') {
+    throw new Error('Expected a Topic Chat')
+  }
+  const chat = { ...topic.target.chat, liveSessionId: 'live-topic' }
+  const before = { ...topic, target: { ...topic.target, chat: { ...chat, tab: true } } }
+  const observed = { ...topic, target: { ...topic.target, chat: { ...chat, tab: reappears } } }
+  const workspaceId = 'folder:owner'
+  const tab: Tab = {
+    id: 'tab-topic',
+    entityId: 'live-topic',
+    worktreeId: workspaceId,
+    groupId: 'main',
+    executionHostId: 'local',
+    contentType: 'agent-session',
+    label: 'Topic',
+    color: null,
+    customLabel: null,
+    sortOrder: 0,
+    createdAt: 10
+  }
+  const saved = useAppStore.getState().unifiedTabsByWorktree
+  const held = minimalSidebarHeldCloses
+  const liveCache = createMinimalSidebarLiveBotCache()
+  const response = Promise.withResolvers<'unconfirmed'>()
+  try {
+    useAppStore.setState({ unifiedTabsByWorktree: { [workspaceId]: [tab] } })
+    const plan = planMinimalSidebarNativeSettle(before)
+    expect(plan.kind).toBe('close')
+    const pending = held.settle(
+      before,
+      plan,
+      () => response.promise,
+      () => {
+        throw new Error('An unconfirmed close cannot commit')
+      }
+    )
+    useAppStore.setState({ unifiedTabsByWorktree: {} })
+    liveCache.setChats(bot.botKey, [observed.target.chat], false)
+    const { liveChatBotKeys } = liveCache.getSnapshot()
+    held.releaseRecoveredRows([observed], liveChatBotKeys, useAppStore.getState())
+    expect(held.read().get(topic.id)?.phase).toBe('closing')
+
+    response.resolve('unconfirmed')
+    expect(await pending).toBe(false)
+    held.releaseRecoveredRows([observed], new Set(), useAppStore.getState())
+    expect(held.read().get(topic.id)?.phase).toBe('recovery')
+    expect(readMinimalSidebarPrefs().settledRows[topic.id]).toBeUndefined()
+
+    if (reappears) {
+      useAppStore.setState({ unifiedTabsByWorktree: { [workspaceId]: [tab] } })
+    }
+    held.releaseRecoveredRows([observed], liveChatBotKeys, useAppStore.getState())
+    expect(held.read().has(topic.id)).toBe(false)
+    if (reappears) {
+      useAppStore.setState({
+        unifiedTabsByWorktree: { [workspaceId]: [{ ...tab, isPinned: true }] }
+      })
+    }
+    expect(planMinimalSidebarNativeSettle(observed)).toEqual({ kind: 'settle_only' })
+    expect(await settleMinimalSidebarConversation(observed, liveCache)).toBe(true)
+    expect(readMinimalSidebarPrefs().settledRows[topic.id]).toEqual(expect.any(Number))
+  } finally {
+    forgetMinimalSidebarSession(topic.id)
+    useAppStore.setState({ unifiedTabsByWorktree: saved })
   }
 })
 

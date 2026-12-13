@@ -1,3 +1,7 @@
+import type { WorktreeRuntimeOwnerState } from '@/lib/workspace/ownership/worktree-runtime-owner-state'
+import { structuredAgentSessionOwnerForTab } from '@/runtime/native-chat/session-ownership/structured-agent-session-owner'
+import { folderWorkspaceKey } from '../../../../shared/workspace/identity/workspace-scope'
+import type { Tab } from '../../../../shared/workspace-layout/tab-groups/tab-types'
 import { minimalSidebarRowSettlementKey } from './minimal-sidebar-row-classification'
 import type {
   MinimalSidebarSettlePlan,
@@ -14,6 +18,26 @@ export type MinimalSidebarCloseResult = 'closed' | 'not_started' | 'unconfirmed'
 type HeldClose = {
   readonly phase: 'closing' | 'recovery'
   readonly row: MinimalSidebarRow
+}
+
+type RecoveryTabState = WorktreeRuntimeOwnerState & {
+  readonly unifiedTabsByWorktree: Readonly<Record<string, readonly Tab[]>>
+}
+
+function hasOpenChatTab(
+  { bot, chat }: Extract<MinimalSidebarTarget, { kind: 'chat' }>,
+  state: RecoveryTabState
+): boolean {
+  const workspaceId = folderWorkspaceKey(bot.folderWorkspaceId)
+  return (
+    state.unifiedTabsByWorktree[workspaceId]?.some(
+      (tab) =>
+        tab.contentType === 'agent-session' &&
+        tab.worktreeId === workspaceId &&
+        (tab.entityId === chat.chatId || tab.entityId === chat.liveSessionId) &&
+        structuredAgentSessionOwnerForTab(state, tab) === bot.hostId
+    ) ?? false
+  )
 }
 
 function confirmsChatClose(previous: MinimalSidebarRow, current: MinimalSidebarRow): boolean {
@@ -51,13 +75,22 @@ export function createMinimalSidebarHeldCloses() {
       return () => listeners.delete(listener)
     },
     forget,
-    releaseRecoveredRows: (rows: readonly MinimalSidebarRow[]) => {
+    releaseRecoveredRows: (
+      rows: readonly MinimalSidebarRow[],
+      liveChatBotKeys: ReadonlySet<string>,
+      tabState: RecoveryTabState
+    ) => {
       for (const row of rows) {
         const key = minimalSidebarRowSettlementKey(row)
         const entry = held.get(key)
+        const { target, botKey } = row
         if (
           entry?.phase === 'recovery' &&
-          (row.target.kind === 'session' || confirmsChatClose(entry.row, row))
+          (target.kind === 'session' ||
+            (target.kind === 'chat' &&
+              (confirmsChatClose(entry.row, row) ||
+                hasOpenChatTab(target, tabState) ||
+                (target.chat.tab === false && botKey !== null && liveChatBotKeys.has(botKey)))))
         ) {
           forget(key)
         }

@@ -36,7 +36,11 @@ export function useMinimalSidebarProjections(input: {
   readonly activeFilterCollapsedKeys: ReadonlySet<string>
 }) {
   const { data, prefs, settlement, query, hasSearchQuery, activeFilterCollapsedKeys } = input
-  const { sessionRows, botRows } = useMinimalSidebarHeldCloseRows(data.sessionRows, data.botRows)
+  const { sessionRows, botRows } = useMinimalSidebarHeldCloseRows(
+    data.sessionRows,
+    data.botRows,
+    data.liveChatBotKeys
+  )
 
   const effectiveDevice = useMemo(() => {
     if (data.effectiveDevice) {
