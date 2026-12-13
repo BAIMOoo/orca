@@ -1,8 +1,63 @@
 import { describe, expect, it, vi } from 'vitest'
+import { acknowledgeViewedAutoAckTarget } from '@/attention/agent-auto-ack-surfaces'
+import { projectStatus } from '@/components/native-chat/session/status/structured-agent-session-status-projection'
+import type { StructuredTab } from '@/components/native-chat/session/status/structured-agent-session-tabs'
 import { useAppStore } from '@/store'
+import { makeStructuredChatTab } from '@/store/slices/tabs/tab-group.test-fixture'
+import type { AgentSessionStatusSummary } from '../../../../shared/agent-session/agent-session-wire'
 import { chatPaneKey } from '../../../../shared/agent-session/view/structured-agent-session-projection'
+import { isStructuredTab } from '../../../../shared/agent-session/view/structured-agent-session-tab'
 import type { BotChatTreeChat, BotChatTurnVerdict } from '../../../../shared/bots/bot-chat-tree'
+import type { ExecutionHostId } from '../../../../shared/execution-host/execution-host'
 import { resolveBotChatClientUnread } from './use-bot-chat-tree'
+
+function makeRemoteStructuredTab(
+  chatId: string,
+  worktreeId: string,
+  executionHostId: ExecutionHostId
+): StructuredTab {
+  const tab = makeStructuredChatTab({
+    id: `tab-${chatId}`,
+    entityId: chatId,
+    worktreeId,
+    executionHostId,
+    agentSessionAgent: 'claude',
+    label: 'Claude'
+  })
+  if (!isStructuredTab(tab)) {
+    throw new Error('fixture is not a structured chat tab')
+  }
+  return tab
+}
+
+function projectRemoteSummary(
+  tab: StructuredTab,
+  summary: Partial<AgentSessionStatusSummary> | null
+): void {
+  useAppStore.getState().transactAgentStatuses((transaction) => {
+    projectStatus(
+      transaction,
+      tab,
+      summary === null
+        ? null
+        : {
+            sessionId: tab.entityId,
+            workspaceId: tab.worktreeId,
+            agent: 'claude',
+            status: 'idle',
+            latestPrompt: 'run task',
+            updatedAt: Date.now(),
+            ...summary
+          },
+      'live',
+      null
+    )
+  })
+}
+
+function ackMapFor(paneKey: string): Map<string, number> {
+  return new Map([[paneKey, useAppStore.getState().acknowledgedAgentsByPaneKey[paneKey] ?? 0]])
+}
 
 function chat(overrides: Partial<BotChatTreeChat> = {}): BotChatTreeChat {
   return {
@@ -201,6 +256,344 @@ describe('resolveBotChatClientUnread', () => {
       )
     ).toBe(false)
   })
+
+  it.each([
+    { label: '+30s fast host', offsetMs: 30_000, failDelayMs: 10_000, reAckDelayMs: 20_000 },
+    {
+      label: '+31m fast host',
+      offsetMs: 31 * 60_000,
+      failDelayMs: 2 * 60_000,
+      reAckDelayMs: 3 * 60_000
+    },
+    { label: '0s same clock', offsetMs: 0, failDelayMs: 2 * 60_000, reAckDelayMs: 3 * 60_000 },
+    {
+      label: '-31m slow host',
+      offsetMs: -31 * 60_000,
+      failDelayMs: 2 * 60_000,
+      reAckDelayMs: 3 * 60_000
+    }
+  ])(
+    'keeps new failure unread after real prior-turn projection and ack across $label, then clears on re-ack without renewing (B4)',
+    ({ offsetMs, failDelayMs, reAckDelayMs }) => {
+      vi.useFakeTimers()
+      const chatId = `chat-b4-skew-${offsetMs}`
+      const worktreeId = `wt-b4-skew-${offsetMs}`
+      const hostId: ExecutionHostId = `runtime:peer-b4-skew-${offsetMs}`
+      const paneKey = chatPaneKey(chatId)
+      const tab = makeRemoteStructuredTab(chatId, worktreeId, hostId)
+      try {
+        const t0 = Date.UTC(2026, 0, 15, 12, 0, 0)
+        vi.setSystemTime(t0)
+        useAppStore.setState({
+          acknowledgedAgentsByPaneKey: {},
+          unifiedTabsByWorktree: { [worktreeId]: [tab] }
+        })
+
+        // T0: prior turn ended 1s ago locally, so host timestamps include the host clock offset.
+        const priorHostAt = t0 - 1_000 + offsetMs
+        projectRemoteSummary(tab, {
+          status: 'idle',
+          turnOutcome: 'success',
+          statusStartedAt: priorHostAt,
+          updatedAt: priorHostAt
+        })
+        useAppStore.getState().acknowledgeAgents([paneKey])
+        if (offsetMs > 1_000) {
+          expect(useAppStore.getState().acknowledgedAgentsByPaneKey[paneKey]).toBe(priorHostAt)
+        }
+
+        // Next turn starts working, then fails without turnDone.
+        const workLocal = t0 + Math.floor(failDelayMs / 2)
+        vi.setSystemTime(workLocal)
+        projectRemoteSummary(tab, {
+          status: 'working',
+          statusStartedAt: workLocal + offsetMs,
+          updatedAt: workLocal + offsetMs
+        })
+
+        const failLocal = t0 + failDelayMs
+        const failHostAt = failLocal + offsetMs
+        vi.setSystemTime(failLocal)
+        projectRemoteSummary(tab, {
+          status: 'idle',
+          turnOutcome: 'failure',
+          statusStartedAt: failHostAt,
+          updatedAt: failHostAt
+        })
+
+        const failedChat = chat({
+          chatId,
+          unread: true,
+          tab: true,
+          turnVerdict: 'failure',
+          turnVerdictAt: failHostAt
+        })
+        expect(failedChat.turnDone).toBeUndefined()
+        expect(
+          resolveBotChatClientUnread(failedChat, ackMapFor(paneKey), {
+            hostId,
+            sharedViewer: false
+          })
+        ).toBe(true)
+
+        // Real store re-ack clears unread and later re-renders stay read.
+        const reAckLocal = t0 + reAckDelayMs
+        vi.setSystemTime(reAckLocal)
+        useAppStore.getState().acknowledgeAgents([paneKey])
+        expect(
+          resolveBotChatClientUnread(failedChat, ackMapFor(paneKey), {
+            hostId,
+            sharedViewer: false
+          })
+        ).toBe(false)
+
+        vi.setSystemTime(reAckLocal + 7 * 60_000)
+        expect(
+          resolveBotChatClientUnread(failedChat, ackMapFor(paneKey), {
+            hostId,
+            sharedViewer: false
+          })
+        ).toBe(false)
+      } finally {
+        projectRemoteSummary(tab, null)
+        vi.useRealTimers()
+      }
+    }
+  )
+
+  it('clears unread on re-ack for a +31m fast paired host even after the live row disappears while retaining the prior future ack (B4)', () => {
+    vi.useFakeTimers()
+    const offsetMs = 31 * 60_000
+    const chatId = 'chat-b4-fast-closed'
+    const worktreeId = 'wt-b4-fast-closed'
+    const hostId: ExecutionHostId = 'runtime:peer-b4-fast-closed'
+    const paneKey = chatPaneKey(chatId)
+    const tab = makeRemoteStructuredTab(chatId, worktreeId, hostId)
+    try {
+      const t0 = Date.UTC(2026, 0, 15, 12, 0, 0)
+      vi.setSystemTime(t0)
+      useAppStore.setState({
+        acknowledgedAgentsByPaneKey: {},
+        acknowledgedAgentsLocalAtByPaneKey: {},
+        unifiedTabsByWorktree: { [worktreeId]: [tab] }
+      })
+
+      const priorHostAt = t0 - 1_000 + offsetMs
+      projectRemoteSummary(tab, {
+        status: 'idle',
+        turnOutcome: 'success',
+        statusStartedAt: priorHostAt,
+        updatedAt: priorHostAt
+      })
+      useAppStore.getState().acknowledgeAgents([paneKey])
+      expect(useAppStore.getState().acknowledgedAgentsByPaneKey[paneKey]).toBe(priorHostAt)
+      expect(useAppStore.getState().acknowledgedAgentsLocalAtByPaneKey[paneKey]).toEqual({
+        mixedAck: priorHostAt,
+        localAck: t0
+      })
+
+      // Live row drops (e.g. sleeping pane) while retaining persisted read mark; BotChatTree delivers the failure alone.
+      vi.setSystemTime(t0 + 30_000)
+      useAppStore.setState((s) => ({
+        agentStatusByPaneKey: s.agentStatusByPaneKey.replace([[paneKey, null]])
+      }))
+      expect(useAppStore.getState().agentStatusByPaneKey.get(paneKey)).toBeUndefined()
+      expect(useAppStore.getState().acknowledgedAgentsByPaneKey[paneKey]).toBe(priorHostAt)
+
+      const failLocal = t0 + 2 * 60_000
+      const failedChat = chat({
+        chatId,
+        unread: true,
+        tab: false,
+        turnVerdict: 'failure',
+        turnVerdictAt: failLocal + offsetMs
+      })
+      const localAckMap = () => {
+        const record = useAppStore.getState().acknowledgedAgentsLocalAtByPaneKey[paneKey]
+        return record ? new Map([[paneKey, record]]) : new Map()
+      }
+      vi.setSystemTime(failLocal)
+      expect(
+        resolveBotChatClientUnread(failedChat, ackMapFor(paneKey), {
+          hostId,
+          sharedViewer: false,
+          localAckOf: localAckMap()
+        })
+      ).toBe(true)
+
+      const reAckLocal = t0 + 3 * 60_000
+      vi.setSystemTime(reAckLocal)
+      useAppStore.getState().acknowledgeAgents([paneKey])
+      // Mixed ack stays untouched (no redundant persisted write), while local ack advances for reactive re-render.
+      expect(useAppStore.getState().acknowledgedAgentsByPaneKey[paneKey]).toBe(priorHostAt)
+      expect(useAppStore.getState().acknowledgedAgentsLocalAtByPaneKey[paneKey]).toEqual({
+        mixedAck: priorHostAt,
+        localAck: reAckLocal
+      })
+      expect(
+        resolveBotChatClientUnread(failedChat, ackMapFor(paneKey), {
+          hostId,
+          sharedViewer: false,
+          localAckOf: localAckMap()
+        })
+      ).toBe(false)
+      expect(
+        resolveBotChatClientUnread(failedChat, ackMapFor(paneKey), {
+          hostId,
+          sharedViewer: false
+        })
+      ).toBe(false)
+
+      vi.setSystemTime(t0 + 10 * 60_000)
+      expect(
+        resolveBotChatClientUnread(failedChat, ackMapFor(paneKey), {
+          hostId,
+          sharedViewer: false,
+          localAckOf: localAckMap()
+        })
+      ).toBe(false)
+
+      // Marking unread clears both mixed and local acks so the fault returns to unread.
+      useAppStore.getState().unacknowledgeAgents([paneKey])
+      expect(useAppStore.getState().acknowledgedAgentsLocalAtByPaneKey[paneKey]).toBeUndefined()
+      expect(
+        resolveBotChatClientUnread(failedChat, ackMapFor(paneKey), {
+          hostId,
+          sharedViewer: false,
+          localAckOf: localAckMap()
+        })
+      ).toBe(true)
+    } finally {
+      projectRemoteSummary(tab, null)
+      vi.useRealTimers()
+    }
+  })
+
+  it.each([
+    { label: '0s same clock', offsetMs: 0 },
+    { label: '-31m slow host', offsetMs: -31 * 60_000 },
+    { label: '+30s fast host', offsetMs: 30_000 }
+  ])(
+    'keeps unread false when live fault status lands at +50ms, viewed auto-ack runs at +75ms, and tree arrives at +200ms ($label) (B4)',
+    ({ offsetMs }) => {
+      vi.useFakeTimers()
+      const chatId = `chat-b4-early-ack-${offsetMs}`
+      const worktreeId = `wt-b4-early-ack-${offsetMs}`
+      const hostId: ExecutionHostId = `runtime:peer-b4-early-ack-${offsetMs}`
+      const paneKey = chatPaneKey(chatId)
+      const tab = makeRemoteStructuredTab(chatId, worktreeId, hostId)
+      try {
+        const t0 = Date.UTC(2026, 0, 15, 12, 0, 0)
+        const hostFaultAt = t0 + offsetMs
+        const inFlightTreeChat = chat({
+          chatId,
+          unread: true,
+          tab: true,
+          turnVerdict: 'failure',
+          turnVerdictAt: hostFaultAt
+        })
+        useAppStore.setState({
+          acknowledgedAgentsByPaneKey: {},
+          manuallyUnreadTurnsByPaneKey: {},
+          unreadAgentCompletionPanes: {},
+          unifiedTabsByWorktree: { [worktreeId]: [tab] }
+        })
+
+        // +50ms: structured fault status projects into the store before the in-flight tree arrives.
+        vi.setSystemTime(t0 + 50)
+        projectRemoteSummary(tab, {
+          status: 'idle',
+          turnOutcome: 'failure',
+          statusStartedAt: hostFaultAt,
+          updatedAt: hostFaultAt
+        })
+        expect(
+          useAppStore.getState().agentStatusByPaneKey.get(paneKey)?.mirroredEvidenceReceivedAt
+        ).toBe(t0 + 50)
+
+        // +75ms: real viewed auto-ack acknowledges the live fault on the viewed tab.
+        vi.setSystemTime(t0 + 75)
+        acknowledgeViewedAutoAckTarget(useAppStore.getState(), {
+          worktreeId,
+          tabId: tab.id,
+          surfaceKind: 'structured',
+          sessionId: chatId
+        })
+        expect(useAppStore.getState().acknowledgedAgentsByPaneKey[paneKey]).toBeGreaterThan(0)
+
+        // +200ms: in-flight tree arrives for its first evaluation; must stay read.
+        vi.setSystemTime(t0 + 200)
+        expect(
+          resolveBotChatClientUnread(inFlightTreeChat, ackMapFor(paneKey), {
+            hostId,
+            sharedViewer: false
+          })
+        ).toBe(false)
+
+        // +1s: repeated evaluation of the same tree stays read.
+        vi.setSystemTime(t0 + 1_000)
+        expect(
+          resolveBotChatClientUnread(inFlightTreeChat, ackMapFor(paneKey), {
+            hostId,
+            sharedViewer: false
+          })
+        ).toBe(false)
+      } finally {
+        projectRemoteSummary(tab, null)
+        vi.useRealTimers()
+      }
+    }
+  )
+
+  it.each<BotChatTurnVerdict>(['failure', 'interruption'])(
+    'handles Team Share remote %s with and without viewer tab across real store ack and re-read (B4)',
+    (turnVerdict) => {
+      vi.useFakeTimers()
+      try {
+        const t0 = Date.UTC(2026, 0, 15, 12, 0, 0)
+        const hostId: ExecutionHostId = 'runtime:shared-peer-b4'
+        for (const tabOpen of [true, false]) {
+          vi.setSystemTime(t0)
+          const chatId = `chat-b4-team-${turnVerdict}-${tabOpen ? 'tab' : 'notab'}`
+          const paneKey = chatPaneKey(chatId)
+          useAppStore.setState({ acknowledgedAgentsByPaneKey: {} })
+          const viewerRow = chat({
+            chatId,
+            unread: false,
+            tab: tabOpen,
+            turnVerdict,
+            turnVerdictAt: t0 - 31 * 60_000
+          })
+          expect(viewerRow.turnDone).toBeUndefined()
+          expect(
+            resolveBotChatClientUnread(viewerRow, ackMapFor(paneKey), {
+              hostId,
+              sharedViewer: true
+            })
+          ).toBe(true)
+
+          vi.setSystemTime(t0 + 10_000)
+          useAppStore.getState().acknowledgeAgents([paneKey])
+          expect(
+            resolveBotChatClientUnread(viewerRow, ackMapFor(paneKey), {
+              hostId,
+              sharedViewer: true
+            })
+          ).toBe(false)
+
+          vi.setSystemTime(t0 + 60_000)
+          expect(
+            resolveBotChatClientUnread(viewerRow, ackMapFor(paneKey), {
+              hostId,
+              sharedViewer: true
+            })
+          ).toBe(false)
+        }
+      } finally {
+        vi.useRealTimers()
+      }
+    }
+  )
 
   it.each<BotChatTurnVerdict>(['cancellation', 'superseded', 'unconfirmed', 'sessionBoundary'])(
     'suppresses unread for non-fault terminal verdict %s',

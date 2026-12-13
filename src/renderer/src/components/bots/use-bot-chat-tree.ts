@@ -6,12 +6,13 @@ import { botRefKey, callBotRpc, type BotRef } from '@/lib/bot-hosts'
 import type { Bot } from '../../../../shared/bot-types'
 import { LOCAL_EXECUTION_HOST_ID } from '../../../../shared/execution-host/execution-host'
 import {
-  chatFailureAckPaneKey,
+  botChatUnreadPaneKeys,
+  matchingLiveBotChatFaultReceiptAt,
   resolveBotChatClientUnread,
-  type BotChatClientUnreadOptions
+  type BotChatClientUnreadOptions,
+  type BotChatLocalAckRecord
 } from '../../../../shared/bots/bot-chat-client-unread'
 import {
-  botChatTurnVerdictSuppressesUnread,
   botOwnChatTree,
   orderBotChats,
   type BotChatTreeChat,
@@ -189,6 +190,7 @@ function useChangeUnread(bot: Bot | null): boolean {
 /** The bot's chats with their workers, from its host (a paired server's too); empty until read.
  *  Pass null to read nothing, for a surface that shows no chats (a folded bot, say). */
 const NO_TABS: string[] = []
+const NO_RECEIPTS: number[] = []
 
 export { resolveBotChatClientUnread, type BotChatClientUnreadOptions }
 
@@ -204,21 +206,23 @@ export function useBotChatTree(bot: Bot | null): BotChatTree {
   const sharedViewer = sharedHome !== null
   // Only this bot's finished turns' acks, so focusing a pane elsewhere doesn't re-render it.
   const turnPanes = useMemo(
-    () =>
-      (read?.chats ?? []).flatMap((chat) => {
-        if (botChatTurnVerdictSuppressesUnread(chat.turnVerdict)) {
-          return []
-        }
-        if (chat.turnDone && (chat.turnVerdict === undefined || chat.turnVerdict === 'success')) {
-          return [chat.turnDone.paneKey]
-        }
-        const failurePaneKey = chatFailureAckPaneKey(chat, sharedViewer)
-        return failurePaneKey ? [failurePaneKey] : []
-      }),
+    () => botChatUnreadPaneKeys(read?.chats ?? [], sharedViewer),
     [read, sharedViewer]
   )
   const acks = useAppStore(
     useShallow((s) => turnPanes.map((paneKey) => s.acknowledgedAgentsByPaneKey[paneKey] ?? 0))
+  )
+  const localAcks = useAppStore(
+    useShallow((s) => turnPanes.map((paneKey) => s.acknowledgedAgentsLocalAtByPaneKey?.[paneKey]))
+  )
+  const liveFaultReceipts = useAppStore(
+    useShallow((s) =>
+      hostId === LOCAL_EXECUTION_HOST_ID
+        ? NO_RECEIPTS
+        : (read?.chats ?? []).map((chat) =>
+            matchingLiveBotChatFaultReceiptAt(s.agentStatusByPaneKey, chat, hostId, sharedViewer)
+          )
+    )
   )
   const localTabs = useAppStore(
     useShallow((s) =>
@@ -234,20 +238,35 @@ export function useBotChatTree(bot: Bot | null): BotChatTree {
   const byChat = pages.botKey === botKey ? pages.byChat : NO_PAGES
 
   const chats = useMemo(() => {
+    const rawChats = read?.chats ?? []
     const ackOf = new Map(turnPanes.map((paneKey, index) => [paneKey, acks[index] ?? 0]))
-    const entries = sharedHome
-      ? withViewerChatTabs(read?.chats ?? [], new Set(localTabs))
-      : (read?.chats ?? [])
+    const localAckOf = new Map(
+      turnPanes.flatMap((paneKey, index): [string, BotChatLocalAckRecord][] =>
+        localAcks[index] ? [[paneKey, localAcks[index]]] : []
+      )
+    )
+    const liveReceiptByChatId = new Map(
+      rawChats.flatMap((chat, index): [string, number][] =>
+        liveFaultReceipts[index] ? [[chat.chatId, liveFaultReceipts[index]]] : []
+      )
+    )
+    const entries = sharedHome ? withViewerChatTabs(rawChats, new Set(localTabs)) : rawChats
     const runningKeys = Object.keys(byChat).length
       ? new Set(entries.flatMap((chat) => chat.running.map((worker) => worker.key)))
       : undefined
     return orderBotChats(
       entries.map((chat) => {
         const loaded = byChat[chat.chatId]
+        const liveReceiptAt = liveReceiptByChatId.get(chat.chatId)
         return {
           ...chat,
           // The host can't see this client's acks, so unread is read against them here.
-          unread: resolveBotChatClientUnread(chat, ackOf, { hostId, sharedViewer }),
+          unread: resolveBotChatClientUnread(chat, ackOf, {
+            hostId,
+            sharedViewer,
+            localAckOf,
+            ...(liveReceiptAt !== undefined ? { liveReceiptAt } : {})
+          }),
           ...(loaded
             ? {
                 finished: mergeShownFinished(chat.finished, loaded, runningKeys)
@@ -256,7 +275,18 @@ export function useBotChatTree(bot: Bot | null): BotChatTree {
         }
       })
     )
-  }, [read, byChat, turnPanes, acks, hostId, sharedHome, sharedViewer, localTabs])
+  }, [
+    read,
+    byChat,
+    turnPanes,
+    acks,
+    localAcks,
+    liveFaultReceipts,
+    hostId,
+    sharedHome,
+    sharedViewer,
+    localTabs
+  ])
   const loading = useRef(new Set<string>())
 
   const botHostId = bot?.hostId ?? null
