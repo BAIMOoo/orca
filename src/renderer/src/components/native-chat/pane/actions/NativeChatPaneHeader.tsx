@@ -14,7 +14,8 @@ import { NativeChatResumeInCliButton } from './NativeChatResumeInCliButton'
 import { useBotForChatTab } from '../../../bots/bot-workspace'
 import { BotAvatar } from '../../../bots/BotAvatar'
 import { BotHomeBanner } from '../../../bots/home-chat/BotHomeBanner'
-import { botHomeOfSession, botSharePersonName } from '../../../../../../shared/bots/bot-home-of'
+import { useBotChatSessionRole } from '../../../bots/use-bot-chat-identity'
+import { botSharePersonName } from '../../../../../../shared/bots/bot-home-of'
 import { useSharedBotHostOf } from '@/runtime/hosts/shared-bot-hosts/shared-bot-host-catalog'
 import { LOCAL_EXECUTION_HOST_ID } from '../../../../../../shared/execution-host/execution-host'
 import { isHostedBotChatTab } from '../../../../../../shared/bots/bot-home-tab'
@@ -66,6 +67,7 @@ export function NativeChatPaneHeader({
       isHostedBotChatTab(tab, bot, hostlessChatsAreLocal(state, worktreeId))
     )
   })
+  const chatRole = useBotChatSessionRole(hostedChat ? bot : null, nativeChat.sessionId, worktreeId)
   const documentDark = useDocumentDarkTheme()
   const light = colorScheme ? colorScheme === 'light' : !documentDark
   const split = t('components.native-chat.splitRight', 'Split Right')
@@ -75,9 +77,9 @@ export function NativeChatPaneHeader({
     'Hand off to agent'
   )
   // Whose Home this chat is: on a shared agent the Home slot is the viewer's own.
-  const sessionHomeOf = hostedChat && bot ? botHomeOfSession(bot, nativeChat.sessionId) : null
+  const sessionHomeOf = chatRole?.kind === 'home' ? chatRole.homeOf : null
   const homeOf = homeRule ? sessionHomeOf : null
-  const topicBot = hostedChat && bot !== null && sessionHomeOf === null ? bot : null
+  const topicBot = chatRole?.kind === 'topic' && bot !== null ? bot : null
   const sharedHost = useSharedBotHostOf(bot?.hostId ?? LOCAL_EXECUTION_HOST_ID)
   const homeNote =
     homeOf === null || !bot

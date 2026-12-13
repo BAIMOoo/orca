@@ -9,6 +9,7 @@ import { publishBots, setBotHostListing, stampBotHost } from '@/lib/bot-catalog-
 import { useAppStore } from '@/store'
 import { makeFolderWorkspace } from '@/store/folder-workspaces/folder-workspace.test-fixture'
 import { chatPaneKey } from '../../../../shared/agent-session/view/chat-pane-address'
+import type { BotChatTreeChat } from '../../../../shared/bots/bot-chat-tree'
 import { makeTestBot } from '../../../../shared/bots/bot.test-fixture'
 import {
   LOCAL_EXECUTION_HOST_ID,
@@ -18,20 +19,26 @@ import { createGlobalSettingsFixture } from '../../../../shared/settings/global-
 import { folderWorkspaceKey } from '../../../../shared/workspace/identity/workspace-scope'
 import type { Tab } from '../../../../shared/workspace-layout/tab-groups/tab-types'
 
-const ownChatsMock = vi.hoisted(() => ({
-  byBotKey: new Map<string, readonly { paneKey: string; title: string }[]>()
+const hostMocks = vi.hoisted(() => ({
+  ownChatsByBotKey: new Map<string, readonly { paneKey: string; title: string }[]>(),
+  treeChatsByBotKey: new Map<string, readonly BotChatTreeChat[]>()
 }))
 
 vi.mock('@/lib/bot-own-work', () => ({
   useBotOwnChats: (bot: { hostId: string; id: string } | null) =>
-    bot ? ownChatsMock.byBotKey.get(`${bot.hostId}\u0000${bot.id}`) : undefined
+    bot ? hostMocks.ownChatsByBotKey.get(`${bot.hostId}\u0000${bot.id}`) : undefined
+}))
+vi.mock('./use-bot-chat-tree', () => ({
+  useBotOwnChatTree: (bot: { hostId: string; id: string } | null) => ({
+    chats: bot ? (hostMocks.treeChatsByBotKey.get(`${bot.hostId}\u0000${bot.id}`) ?? []) : []
+  })
 }))
 vi.mock('@/runtime/rpc/calls/runtime-rpc-call', () => ({
   callRuntimeRpc: () => new Promise(() => {})
 }))
 
 import { getBotPixelAvatarDataUri } from './bot-pixel-avatars'
-import { useBotChatIdentity, useBotChatOwner } from './use-bot-chat-identity'
+import { useBotChatIdentity, useBotChatOwner, useBotChatSessionRole } from './use-bot-chat-identity'
 
 const PAIRED_HOST: ExecutionHostId = 'runtime:env-1'
 const BOT_HOME = folderWorkspaceKey('home-1')
@@ -59,6 +66,23 @@ function makeChatTab(
   }
 }
 
+function makeTreeChat(overrides: Partial<BotChatTreeChat> & { chatId: string }): BotChatTreeChat {
+  return {
+    title: overrides.chatId,
+    origin: 'side',
+    live: 'idle',
+    lastActiveAt: 1,
+    unread: false,
+    closed: false,
+    running: [],
+    runningTotal: 0,
+    finished: [],
+    finishedTotal: 0,
+    failedTotal: 0,
+    ...overrides
+  }
+}
+
 const localBot = makeTestBot({
   id: 'local-bot',
   name: 'Atlas',
@@ -79,7 +103,8 @@ const pairedBot = stampBotHost(
 )
 
 beforeEach(() => {
-  ownChatsMock.byBotKey.clear()
+  hostMocks.ownChatsByBotKey.clear()
+  hostMocks.treeChatsByBotKey.clear()
   window.localStorage.clear()
   resetMinimalSidebarPrefsForTest()
   useAppStore.setState(
@@ -119,7 +144,8 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
-  ownChatsMock.byBotKey.clear()
+  hostMocks.ownChatsByBotKey.clear()
+  hostMocks.treeChatsByBotKey.clear()
   window.localStorage.clear()
   resetMinimalSidebarPrefsForTest()
   setBotHostListing({
@@ -131,7 +157,7 @@ afterEach(() => {
 })
 
 describe('useBotChatIdentity and useBotChatOwner', () => {
-  it('resolves Home Chat, external threads, and same-host confirmed Topic Chats with unified pixel avatar', () => {
+  it('resolves Home Chat, external threads, and host-confirmed Topic Chats with unified pixel avatar', () => {
     setMinimalSidebarEnabled(true)
     const topicTab = makeChatTab(
       'tab-topic-1',
@@ -142,6 +168,14 @@ describe('useBotChatIdentity and useBotChatOwner', () => {
     useAppStore.setState({
       unifiedTabsByWorktree: { [BOT_HOME]: [topicTab] }
     })
+    hostMocks.ownChatsByBotKey.set(`${LOCAL_EXECUTION_HOST_ID}\u0000local-bot`, [
+      { paneKey: chatPaneKey('topic-session-1'), title: 'Release topic' }
+    ])
+    hostMocks.treeChatsByBotKey.set(`${LOCAL_EXECUTION_HOST_ID}\u0000local-bot`, [
+      makeTreeChat({ chatId: 'home-session', origin: 'home' }),
+      makeTreeChat({ chatId: 'topic-session-1', origin: 'side' }),
+      makeTreeChat({ chatId: 'closed-topic-1', origin: 'side', closed: true })
+    ])
 
     const home = renderHook(() => useBotChatIdentity(BOT_HOME, 'home-session', { kind: 'local' }))
     expect(home.result.current?.id).toBe('local-bot')
@@ -150,6 +184,11 @@ describe('useBotChatIdentity and useBotChatOwner', () => {
       useBotChatIdentity(BOT_HOME, 'slack-thread-1', { kind: 'local' })
     )
     expect(slack.result.current?.id).toBe('local-bot')
+
+    const closedTopic = renderHook(() =>
+      useBotChatIdentity(BOT_HOME, 'closed-topic-1', { kind: 'local' })
+    )
+    expect(closedTopic.result.current?.id).toBe('local-bot')
 
     const topicOwner = renderHook(() =>
       useBotChatOwner({
@@ -167,18 +206,88 @@ describe('useBotChatIdentity and useBotChatOwner', () => {
     })
   })
 
-  it('resolves tabless Topic Chats from own-chats list without claiming unowned sessions', () => {
-    ownChatsMock.byBotKey.set(`${LOCAL_EXECUTION_HOST_ID}\u0000local-bot`, [
-      { paneKey: chatPaneKey('history-topic'), title: 'Release topic' }
+  it('never attributes leaf or non-leaf structured workers in the Bot Home workspace as the Bot speaker (B4)', () => {
+    const leafWorkerTab = makeChatTab(
+      'tab-leaf-worker',
+      BOT_HOME,
+      'worker-leaf-1',
+      LOCAL_EXECUTION_HOST_ID
+    )
+    const nestedWorkerTab = makeChatTab(
+      'tab-nested-worker',
+      BOT_HOME,
+      'worker-nested-1',
+      LOCAL_EXECUTION_HOST_ID
+    )
+    useAppStore.setState({
+      unifiedTabsByWorktree: { [BOT_HOME]: [leafWorkerTab, nestedWorkerTab] }
+    })
+    hostMocks.ownChatsByBotKey.set(`${LOCAL_EXECUTION_HOST_ID}\u0000local-bot`, [
+      { paneKey: chatPaneKey('real-topic-1'), title: 'Real topic' }
+    ])
+    // Host omits leaf worker from top-level chats (partitionWorkerChats) and lists both workers under Home.
+    hostMocks.treeChatsByBotKey.set(`${LOCAL_EXECUTION_HOST_ID}\u0000local-bot`, [
+      makeTreeChat({
+        chatId: 'home-session',
+        origin: 'home',
+        running: [
+          {
+            key: 'worker:d-leaf',
+            title: 'Leaf worker',
+            state: 'running',
+            startedAt: 1,
+            paneKey: chatPaneKey('worker-leaf-1')
+          },
+          {
+            key: 'worker:d-nested',
+            title: 'Nested worker',
+            state: 'running',
+            startedAt: 2,
+            paneKey: chatPaneKey('worker-nested-1')
+          }
+        ],
+        runningTotal: 2
+      }),
+      makeTreeChat({ chatId: 'worker-nested-1', origin: 'side' }),
+      makeTreeChat({ chatId: 'real-topic-1', origin: 'side' })
     ])
 
-    const known = renderHook(() => useBotChatIdentity(BOT_HOME, 'history-topic', { kind: 'local' }))
-    expect(known.result.current?.id).toBe('local-bot')
+    for (const minimal of [false, true]) {
+      setMinimalSidebarEnabled(minimal)
 
-    const unowned = renderHook(() =>
-      useBotChatIdentity(BOT_HOME, 'background-look-around', { kind: 'local' })
-    )
-    expect(unowned.result.current).toBeNull()
+      const leafOwner = renderHook(() =>
+        useBotChatOwner({
+          tabId: 'tab-leaf-worker',
+          sessionId: 'worker-leaf-1',
+          target: { kind: 'local' }
+        })
+      )
+      expect(leafOwner.result.current.bot).toBeNull()
+      expect(leafOwner.result.current.turnBot).toBeNull()
+
+      const nestedOwner = renderHook(() =>
+        useBotChatOwner({
+          tabId: 'tab-nested-worker',
+          sessionId: 'worker-nested-1',
+          target: { kind: 'local' }
+        })
+      )
+      expect(nestedOwner.result.current.bot).toBeNull()
+      expect(nestedOwner.result.current.turnBot).toBeNull()
+    }
+  })
+
+  it('keeps old-host /clear Home continuations classified as Home rather than Topic', () => {
+    hostMocks.treeChatsByBotKey.set(`${LOCAL_EXECUTION_HOST_ID}\u0000local-bot`, [
+      makeTreeChat({
+        chatId: 'home-session',
+        liveSessionId: 'home-session-cleared',
+        origin: 'home'
+      })
+    ])
+
+    const role = renderHook(() => useBotChatSessionRole(localBot, 'home-session-cleared', BOT_HOME))
+    expect(role.result.current).toEqual({ kind: 'home', homeOf: 'owner' })
   })
 
   it('keeps twin-host bots isolated and never fabricates a bot identity for regular project chats', () => {
@@ -198,20 +307,21 @@ describe('useBotChatIdentity and useBotChatOwner', () => {
         [GIT_WORKTREE]: [gitTab]
       }
     })
+    hostMocks.ownChatsByBotKey.set(`${PAIRED_HOST}\u0000paired-bot`, [
+      { paneKey: chatPaneKey('paired-topic-1'), title: 'Paired topic' }
+    ])
 
     const onPaired = renderHook(() =>
-      useBotChatIdentity(
-        BOT_HOME,
-        'paired-topic-1',
-        { kind: 'environment', environmentId: 'env-1' },
-        'tab-paired-topic'
-      )
+      useBotChatIdentity(BOT_HOME, 'paired-topic-1', {
+        kind: 'environment',
+        environmentId: 'env-1'
+      })
     )
     expect(onPaired.result.current?.id).toBe('paired-bot')
 
-    // Local target must never claim a topic tab hosted on the paired server.
+    // Local target must never claim a topic chat hosted on the paired server.
     const wrongHost = renderHook(() =>
-      useBotChatIdentity(BOT_HOME, 'paired-topic-1', { kind: 'local' }, 'tab-paired-topic')
+      useBotChatIdentity(BOT_HOME, 'paired-topic-1', { kind: 'local' })
     )
     expect(wrongHost.result.current).toBeNull()
 
@@ -238,12 +348,11 @@ describe('useBotChatIdentity and useBotChatOwner', () => {
 
   it('returns null when bots are disabled', () => {
     useAppStore.setState({ settings: createGlobalSettingsFixture({ botsEnabled: false }) })
-    const topicTab = makeChatTab('tab-topic-off', BOT_HOME, 'topic-off', LOCAL_EXECUTION_HOST_ID)
-    useAppStore.setState({ unifiedTabsByWorktree: { [BOT_HOME]: [topicTab] } })
+    hostMocks.ownChatsByBotKey.set(`${LOCAL_EXECUTION_HOST_ID}\u0000local-bot`, [
+      { paneKey: chatPaneKey('topic-off'), title: 'Topic' }
+    ])
 
-    const res = renderHook(() =>
-      useBotChatIdentity(BOT_HOME, 'topic-off', { kind: 'local' }, 'tab-topic-off')
-    )
+    const res = renderHook(() => useBotChatIdentity(BOT_HOME, 'topic-off', { kind: 'local' }))
     expect(res.result.current).toBeNull()
   })
 })

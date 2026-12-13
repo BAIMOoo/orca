@@ -10,7 +10,7 @@ import { wornBotOutfit } from '../../../../shared/bots/bot-avatar-outfit'
 import type { ExecutionHostId } from '../../../../shared/execution-host/execution-host'
 import { useBotMascotLayers, type BotOutfitArt, type BotPictureSize } from './bot-mascot-look'
 import { useMinimalSidebarEnabled } from '../minimal-sidebar/minimal-sidebar-prefs-store'
-import { getBotPixelAvatarDataUri, shouldUseBotPixelAvatar } from './bot-pixel-avatars'
+import { resolveBotAvatarPresentation } from './bot-pixel-avatars'
 
 /** A read that failed (its host away or unreachable) says nothing about the picture, so it never
  *  replaces one already shown; one that answered null means the host has no picture for the bot. */
@@ -106,49 +106,51 @@ export function readBotUploadSrc(bot: BotRef, version: string): Promise<string |
   )
 }
 
+const subscribeNothing = (): (() => void) => () => {}
+
 /** Only an away paired server is offline; this computer, or a host not listed, is tried. */
-function useBotHostAway(hostId: ExecutionHostId): boolean {
-  const read = (): boolean => readBotHostState(hostId) === 'offline'
-  return useSyncExternalStore(subscribeToBotChanges, read, read)
+function useBotHostAway(hostId: ExecutionHostId | null): boolean {
+  const read = (): boolean => (hostId ? readBotHostState(hostId) === 'offline' : false)
+  return useSyncExternalStore(hostId ? subscribeToBotChanges : subscribeNothing, read, read)
 }
 
 type AvatarBot = Pick<Bot, 'id' | 'avatar' | 'avatarColor' | 'avatarOutfit'> & BotOnHost
+type BotAvatarLook = { src: string | null; outfit: BotOutfitArt | null }
 
-/** The picture with its outfit's art as a second image over it, for a tile that can stack the two. */
-export function useBotAvatarLook(
+function useResolvedBotAvatarLook(
   bot: AvatarBot,
-  size: BotPictureSize = 'small'
-): { src: string | null; outfit: BotOutfitArt | null } {
-  const minimalEnabled = useMinimalSidebarEnabled()
+  size: BotPictureSize,
+  pixelEnabled: boolean
+): BotAvatarLook {
   const parsed = parseBotAvatar(bot.avatar)
-  const pixel = minimalEnabled && shouldUseBotPixelAvatar(bot.id, parsed)
+  const upload = useUploadSrc(bot)
+  const presentation = resolveBotAvatarPresentation(bot.id, parsed, pixelEnabled, upload)
   const mascot = useBotMascotLayers(
-    !pixel && parsed?.kind === 'mascot' ? parsed.id : null,
+    presentation.kind === 'mascot' && parsed?.kind === 'mascot' ? parsed.id : null,
     bot.avatarColor,
     wornBotOutfit(bot.avatarOutfit),
     size
   )
-  const upload = useUploadSrc(bot)
-  if (pixel) {
-    return { src: getBotPixelAvatarDataUri(bot.id), outfit: null }
+  if (presentation.kind === 'pixel') {
+    return { src: presentation.src, outfit: null }
   }
-  return mascot ?? { src: upload, outfit: null }
+  if (presentation.kind === 'mascot') {
+    return mascot ?? { src: null, outfit: null }
+  }
+  return { src: presentation.kind === 'upload' ? presentation.src : null, outfit: null }
+}
+
+/** The picture with its outfit's art as a second image over it, for a tile that can stack the two. */
+export function useBotAvatarLook(bot: AvatarBot, size: BotPictureSize = 'small'): BotAvatarLook {
+  return useResolvedBotAvatarLook(bot, size, useMinimalSidebarEnabled())
 }
 
 /** The bot's stored picture (mascot or upload), bypassing client-side pixel presentation for editors. */
 export function useBotOriginalAvatarLook(
   bot: AvatarBot,
   size: BotPictureSize = 'small'
-): { src: string | null; outfit: BotOutfitArt | null } {
-  const parsed = parseBotAvatar(bot.avatar)
-  const mascot = useBotMascotLayers(
-    parsed?.kind === 'mascot' ? parsed.id : null,
-    bot.avatarColor,
-    wornBotOutfit(bot.avatarOutfit),
-    size
-  )
-  const upload = useUploadSrc(bot)
-  return mascot ?? { src: upload, outfit: null }
+): BotAvatarLook {
+  return useResolvedBotAvatarLook(bot, size, false)
 }
 
 /** The bot's uploaded picture if present, independent of pixel or mascot presentation. */
@@ -164,7 +166,7 @@ function useUploadSrc(bot: AvatarBot): string | null {
     parsed?.kind === 'upload' ? `${botRefKey({ hostId, id })}|${parsed.version}` : null
   const version = parsed?.kind === 'upload' ? parsed.version : null
   const [upload, setUpload] = useState<{ key: string; src: string | null } | null>(null)
-  const away = useBotHostAway(hostId)
+  const away = useBotHostAway(uploadKey ? hostId : null)
   // A paired server's picture read while it was away (as at launch, from its kept list) failed;
   // its coming back reads it again, so the row never stays on the initial.
   const generation = useBotHostGeneration(hostId)
@@ -211,5 +213,12 @@ function useUploadSrc(bot: AvatarBot): string | null {
       stopLoads()
     }
   }, [hostId, id, uploadKey, version, away, generation])
-  return uploadKey && upload?.key === uploadKey ? upload.src : null
+  if (!uploadKey || !version) {
+    return null
+  }
+  if (upload?.key === uploadKey) {
+    return upload.src
+  }
+  const cached = peekBotUploadSrc({ hostId, id }, version)
+  return typeof cached === 'string' ? cached : null
 }

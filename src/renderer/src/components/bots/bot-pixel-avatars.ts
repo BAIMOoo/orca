@@ -221,3 +221,32 @@ export function isBotPixelAvatarDataUri(src: string | null | undefined): boolean
 export function shouldUseBotPixelAvatar(botId: string, parsed: ParsedBotAvatar | null): boolean {
   return botId.length > 0 && parsed?.kind !== 'upload' && parsed?.kind !== 'emoji'
 }
+
+export type BotAvatarPresentation =
+  | { readonly kind: 'pixel'; readonly src: string }
+  | { readonly kind: 'upload'; readonly src: string | null }
+  | { readonly kind: 'emoji'; readonly emoji: string }
+  | { readonly kind: 'mascot' }
+  | { readonly kind: 'fallback' }
+
+/** Single avatar priority table shared by standard surfaces, batch group lists, and minimal sidebar. */
+export function resolveBotAvatarPresentation(
+  botId: string,
+  parsed: ParsedBotAvatar | null,
+  pixelEnabled: boolean,
+  uploadSrc: string | null
+): BotAvatarPresentation {
+  if (pixelEnabled && shouldUseBotPixelAvatar(botId, parsed)) {
+    return { kind: 'pixel', src: getBotPixelAvatarDataUri(botId) }
+  }
+  if (parsed?.kind === 'upload') {
+    return { kind: 'upload', src: uploadSrc }
+  }
+  if (parsed?.kind === 'emoji') {
+    return { kind: 'emoji', emoji: parsed.emoji }
+  }
+  if (parsed?.kind === 'mascot') {
+    return { kind: 'mascot' }
+  }
+  return { kind: 'fallback' }
+}

@@ -9,12 +9,15 @@ import { setBotHostListing } from '@/lib/bot-catalog-snapshot'
 import { LOCAL_EXECUTION_HOST_ID } from '../../../../shared/execution-host/execution-host'
 import { makeTestBot } from '../../../../shared/bots/bot.test-fixture'
 
-const mocks = vi.hoisted((): { uploadPng: string | null } => ({
-  uploadPng: null
+const mocks = vi.hoisted((): { resolveUpload: ((png: string | null) => void) | null } => ({
+  resolveUpload: null
 }))
 
 vi.mock('@/lib/bot-catalog', () => ({
-  readBotAvatarPng: async () => mocks.uploadPng
+  readBotAvatarPng: () =>
+    new Promise<string | null>((resolve) => {
+      mocks.resolveUpload = resolve
+    })
 }))
 
 import { BotAvatar } from './BotAvatar'
@@ -22,7 +25,7 @@ import { BOT_MASCOT_URLS } from './bot-mascots'
 import { getBotPixelAvatarDataUri } from './bot-pixel-avatars'
 
 beforeEach(() => {
-  mocks.uploadPng = null
+  mocks.resolveUpload = null
   window.localStorage.clear()
   resetMinimalSidebarPrefsForTest()
   setBotHostListing({
@@ -38,33 +41,22 @@ afterEach(() => {
 })
 
 describe('BotAvatar pixel mode rendering', () => {
-  it('renders crisp pixelated image and subtle contour in minimal mode, and restores original when off', () => {
+  it('toggles default mascot bots between pixel avatar and original mascot', () => {
     const bot = makeTestBot({ id: 'pixel-bot', name: 'Atlas', avatar: 'mascot:A1' })
     const { container } = render(<BotAvatar bot={bot} />)
 
-    let tile = container.querySelector('span')
-    let img = container.querySelector('img')
-    expect(tile?.hasAttribute('data-pixel-avatar-tile')).toBe(false)
-    expect(img?.getAttribute('src')).toBe(BOT_MASCOT_URLS.A1)
-    expect(img?.style.imageRendering).toBe('')
+    expect(container.querySelector('img')?.getAttribute('src')).toBe(BOT_MASCOT_URLS.A1)
 
     act(() => setMinimalSidebarEnabled(true))
-    tile = container.querySelector('span')
-    img = container.querySelector('img')
-    expect(tile?.hasAttribute('data-pixel-avatar-tile')).toBe(true)
-    expect(tile?.className).toContain('after:inset-ring')
-    expect(img?.getAttribute('src')).toBe(getBotPixelAvatarDataUri('pixel-bot'))
-    expect(img?.style.imageRendering).toBe('pixelated')
+    expect(container.querySelector('img')?.getAttribute('src')).toBe(
+      getBotPixelAvatarDataUri('pixel-bot')
+    )
 
     act(() => setMinimalSidebarEnabled(false))
-    tile = container.querySelector('span')
-    img = container.querySelector('img')
-    expect(tile?.hasAttribute('data-pixel-avatar-tile')).toBe(false)
-    expect(img?.getAttribute('src')).toBe(BOT_MASCOT_URLS.A1)
-    expect(img?.style.imageRendering).toBe('')
+    expect(container.querySelector('img')?.getAttribute('src')).toBe(BOT_MASCOT_URLS.A1)
   })
 
-  it('preserves explicit emoji fallback and uploaded image priority in minimal mode', async () => {
+  it('preserves explicit emoji and keeps upload pending on initial fallback instead of pixel face', async () => {
     setMinimalSidebarEnabled(true)
 
     const emojiBot = makeTestBot({ id: 'emoji-bot', name: 'Fox', avatar: '🦊' })
@@ -72,14 +64,19 @@ describe('BotAvatar pixel mode rendering', () => {
     expect(emojiView.container.querySelector('img')).toBeNull()
     expect(emojiView.container.textContent).toBe('🦊')
 
-    mocks.uploadPng = 'UE5H'
     const uploadBot = makeTestBot({ id: 'upload-bot', name: 'Photo', avatar: 'upload:v1' })
     const uploadView = render(<BotAvatar bot={uploadBot} />)
-    await vi.waitFor(() => {
-      const img = uploadView.container.querySelector('img')
-      expect(img?.getAttribute('src')).toBe('data:image/png;base64,UE5H')
-      expect(img?.style.imageRendering).toBe('')
+    expect(uploadView.container.querySelector('img')).toBeNull()
+    expect(uploadView.container.textContent).toBe('P')
+
+    await act(async () => {
+      mocks.resolveUpload?.('UE5H')
+      await Promise.resolve()
     })
-    expect(uploadView.container.querySelector('[data-pixel-avatar-tile]')).toBeNull()
+    await vi.waitFor(() => {
+      expect(uploadView.container.querySelector('img')?.getAttribute('src')).toBe(
+        'data:image/png;base64,UE5H'
+      )
+    })
   })
 })

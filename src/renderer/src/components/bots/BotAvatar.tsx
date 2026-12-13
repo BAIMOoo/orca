@@ -96,7 +96,7 @@ export function BotAvatarTile({
           alt=""
           draggable={false}
           style={pixel ? { imageRendering: 'pixelated' } : undefined}
-          className={cn('size-full object-cover', pixel && '[image-rendering:pixelated]')}
+          className="size-full object-cover"
         />
       ) : (
         fallback

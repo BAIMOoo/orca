@@ -211,11 +211,15 @@ describe('useBotAvatarLook minimal mode pixel presentation', () => {
     expect(noBot.result.current).toEqual({ src: null, outfit: null })
   })
 
-  it('prioritizes uploaded images over pixel avatars in minimal mode', async () => {
+  it('prioritizes uploaded images over pixel avatars and keeps pending uploads off pixel fallback', async () => {
     setMinimalSidebarEnabled(true)
+    hostIs(DISCONNECTED)
+    const { hook } = mountAvatar('upload:v1', 'uploaded-bot')
+    await flush()
+    expect(hook.result.current).toBeNull()
+
     avatars.answer = () => 'UE5H'
     hostIs(CONNECTED)
-    const { hook } = mountAvatar('upload:v1', 'uploaded-bot')
     await flush()
     expect(hook.result.current).toBe('data:image/png;base64,UE5H')
   })

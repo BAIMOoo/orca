@@ -2,17 +2,20 @@ import React, { useCallback, useMemo, useSyncExternalStore } from 'react'
 import { cn } from '@/lib/class-names'
 import { readBots, subscribeToBotChanges } from '@/lib/bot-catalog-snapshot'
 import type { BotOnHost } from '@/lib/bot-hosts'
+import { parseBotAvatar } from '../../../../shared/bot-avatar'
 import type { Bot } from '../../../../shared/bot-types'
+import { botFallback } from '../../../../shared/bots/bot-avatar-fallback'
 import {
   LOCAL_EXECUTION_HOST_ID,
   type ExecutionHostId
 } from '../../../../shared/execution-host/execution-host'
 import { useBotAvatarUploadSrc } from '../bots/bot-avatar-image'
-import { resolvePixelAvatarSpec } from '../bots/bot-pixel-avatars'
+import { resolveBotAvatarPresentation, resolvePixelAvatarSpec } from '../bots/bot-pixel-avatars'
 
 export { resolvePixelAvatarSpec }
 
-type MinimalSidebarAvatarBot = Pick<Bot, 'id' | 'avatar' | 'avatarColor' | 'avatarOutfit'> &
+type MinimalSidebarAvatarBot = Pick<Bot, 'id' | 'avatar'> &
+  Partial<Pick<Bot, 'name' | 'avatarColor' | 'avatarOutfit'>> &
   BotOnHost
 
 const NO_UPLOAD_BOT: MinimalSidebarAvatarBot = {
@@ -66,13 +69,15 @@ export const MinimalSidebarPixelAvatar = React.memo(function MinimalSidebarPixel
     getCatalogBot
   )
   const resolvedBot = bot ?? catalogBot
+  const parsed = resolvedBot ? parseBotAvatar(resolvedBot.avatar) : null
   const uploadSrc = useBotAvatarUploadSrc(resolvedBot ?? NO_UPLOAD_BOT)
+  const presentation = resolveBotAvatarPresentation(botId, parsed, true, uploadSrc)
   const spec = useMemo(() => resolvePixelAvatarSpec(botId), [botId])
 
-  if (uploadSrc) {
+  if (presentation.kind === 'upload' && presentation.src) {
     return (
       <img
-        src={uploadSrc}
+        src={presentation.src}
         alt=""
         aria-hidden="true"
         draggable={false}
@@ -83,6 +88,36 @@ export const MinimalSidebarPixelAvatar = React.memo(function MinimalSidebarPixel
         data-pixel-avatar={botId}
         data-avatar-source="upload"
       />
+    )
+  }
+
+  if (presentation.kind === 'emoji' || presentation.kind === 'upload') {
+    const fallback =
+      presentation.kind === 'emoji'
+        ? presentation.emoji
+        : botFallback({ name: resolvedBot?.name ?? '', avatar: resolvedBot?.avatar ?? null })
+    const fontSize = size === 16 ? 10 : size === 20 ? 11 : 12
+    return (
+      <span
+        aria-hidden="true"
+        style={{
+          width: size,
+          height: size,
+          fontSize,
+          lineHeight: 1,
+          display: 'inline-flex',
+          alignItems: 'center',
+          justifyContent: 'center'
+        }}
+        className={cn(
+          'orca-ms-pixel-avatar shrink-0 overflow-hidden bg-muted font-semibold text-foreground select-none',
+          muted && 'is-muted'
+        )}
+        data-pixel-avatar={botId}
+        data-avatar-source={presentation.kind === 'emoji' ? 'emoji' : 'upload-pending'}
+      >
+        {fallback}
+      </span>
     )
   }
 
