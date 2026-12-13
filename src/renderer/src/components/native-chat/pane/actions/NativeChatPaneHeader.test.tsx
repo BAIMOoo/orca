@@ -175,7 +175,7 @@ describe('NativeChatPaneHeader Bot Home, Topic Chat, and Worker identity', () =>
     )
   })
 
-  it('keeps Home Chat on BotHomeBanner and never mislabels an unindexed /clear continuation as Topic', () => {
+  it('keeps Home Chat and old-host /clear Home continuations on BotHomeBanner without a Topic badge', async () => {
     setMinimalSidebarEnabled(true)
     const home = renderHeader('home-tab', BOT_HOME, 'atlas-home-session')
     expect(
@@ -186,7 +186,28 @@ describe('NativeChatPaneHeader Bot Home, Topic Chat, and Worker identity', () =>
     expect(home.container.querySelector('[data-bot-topic-badge]')).toBeNull()
     home.unmount()
 
+    hostMocks.ownChatsByBotKey.set(`${LOCAL_EXECUTION_HOST_ID}\u0000atlas-bot`, [
+      { paneKey: chatPaneKey('atlas-topic-session'), title: 'Release topic' }
+    ])
+    hostMocks.paginatedChatTree = {
+      workspaceChats: {},
+      chats: [
+        makeTreeChat({
+          chatId: 'atlas-home-session',
+          liveSessionId: 'atlas-home-cleared',
+          origin: 'home'
+        }),
+        makeTreeChat({ chatId: 'atlas-topic-session', origin: 'side' })
+      ]
+    }
     const clearedHome = renderHeader('home-cleared-tab', BOT_HOME, 'atlas-home-cleared')
+    await flush()
+
+    expect(
+      clearedHome.container
+        .querySelector<HTMLImageElement>('[data-bot-home-banner] img')
+        ?.getAttribute('src')
+    ).toBe(getBotPixelAvatarDataUri('atlas-bot'))
     expect(clearedHome.container.querySelector('[data-bot-topic-badge]')).toBeNull()
   })
 

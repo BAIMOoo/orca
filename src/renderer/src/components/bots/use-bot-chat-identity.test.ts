@@ -291,16 +291,65 @@ describe('useBotChatIdentity and useBotChatOwner', () => {
       expect(leafOwner.result.current.turnBot).toBeNull()
       expect(evictedNestedOwner.result.current.bot).toBeNull()
       expect(evictedNestedOwner.result.current.turnBot).toBeNull()
+
+      leafOwner.unmount()
+      evictedNestedOwner.unmount()
     }
   })
 
-  it('never misclassifies an unindexed old-host /clear Home continuation as a Bot Topic', () => {
+  it('keeps old-host /clear Home continuations classified as Home and preserves Bot speaker identity', async () => {
+    setMinimalSidebarEnabled(true)
+    const clearedHomeTab = makeChatTab(
+      'tab-home-cleared',
+      BOT_HOME,
+      'home-session-cleared',
+      LOCAL_EXECUTION_HOST_ID
+    )
+    useAppStore.setState({
+      unifiedTabsByWorktree: { [BOT_HOME]: [clearedHomeTab] }
+    })
     hostMocks.ownChatsByBotKey.set(`${LOCAL_EXECUTION_HOST_ID}\u0000local-bot`, [
       { paneKey: chatPaneKey('real-topic-1'), title: 'Real topic' }
     ])
+    hostMocks.paginatedChatTree = {
+      workspaceChats: {},
+      chats: [
+        makeTreeChat({
+          chatId: 'home-session',
+          liveSessionId: 'home-session-cleared',
+          origin: 'home'
+        }),
+        makeTreeChat({
+          chatId: 'worker-nested-evicted',
+          liveSessionId: 'worker-nested-cleared',
+          origin: 'side'
+        }),
+        makeTreeChat({ chatId: 'real-topic-1', origin: 'side' })
+      ]
+    }
 
     const role = renderHook(() => useBotChatSessionRole(localBot, 'home-session-cleared', BOT_HOME))
-    expect(role.result.current).toBeNull()
+    const owner = renderHook(() =>
+      useBotChatOwner({
+        tabId: 'tab-home-cleared',
+        sessionId: 'home-session-cleared',
+        target: { kind: 'local' }
+      })
+    )
+    const nonHomeCleared = renderHook(() =>
+      useBotChatSessionRole(localBot, 'worker-nested-cleared', BOT_HOME)
+    )
+    await flush()
+
+    expect(role.result.current).toEqual({ kind: 'home', homeOf: 'owner' })
+    expect(owner.result.current.bot?.id).toBe('local-bot')
+    expect(owner.result.current.turnBot).toEqual({
+      name: 'Atlas',
+      src: getBotPixelAvatarDataUri('local-bot'),
+      outfit: null,
+      fallback: 'A'
+    })
+    expect(nonHomeCleared.result.current).toBeNull()
   })
 
   it('keeps twin-host bots isolated and never fabricates a bot identity for regular project chats', () => {

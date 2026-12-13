@@ -8,6 +8,7 @@ import { useBotAvatarLook } from './bot-avatar-image'
 import type { BotOutfitArt } from './bot-mascot-look'
 import { botFallback } from '../../../../shared/bots/bot-avatar-fallback'
 import type { Bot } from '../../../../shared/bot-types'
+import type { BotChatTreeChat } from '../../../../shared/bots/bot-chat-tree'
 import { isBotGroupMemberSession } from '../../../../shared/bots/bot-group'
 import { botHomeOfSession, type BotHomeOf } from '../../../../shared/bots/bot-home-of'
 import type { BotRowLineChat } from '../../../../shared/bots/bot-row-line'
@@ -24,6 +25,7 @@ import type { RuntimeClientTarget } from '../../../../shared/remote-runtime/host
 import { parseWorkspaceKey } from '../../../../shared/workspace/identity/workspace-scope'
 import { botOwnsChatSession } from '../../../../shared/bots/bot-chat-identity'
 import { selectFolderWorkspaceOnHost } from '../../store/folder-workspaces/folder-workspace-record-index'
+import { useBotOwnChatTree } from './use-bot-chat-tree'
 
 export type BotChatIdentity = {
   showName?: boolean
@@ -49,9 +51,10 @@ function classifyBotChatSession(
   bot: Bot,
   sessionId: string,
   externalConversations: readonly unknown[] | undefined,
-  ownChats: readonly BotRowLineChat[] | undefined
+  ownChats: readonly BotRowLineChat[] | undefined,
+  treeChats: readonly BotChatTreeChat[]
 ): BotChatSessionRole | null {
-  if (isBotGroupMemberSession(sessionId)) {
+  if (!sessionId || isBotGroupMemberSession(sessionId)) {
     return null
   }
   const directHome = botHomeOfSession(bot, sessionId)
@@ -62,17 +65,27 @@ function classifyBotChatSession(
     return { kind: 'topic' }
   }
   // Host `bots.chats.own` (`isBotOwnChat`) authoritatively excludes leaf and nested structured workers
-  // without pagination truncation, and never includes Home or old-host `/clear` Home continuations.
+  // without pagination truncation; never grant `topic` from paginated `bots.chatTree`.
   const paneKey = chatPaneKey(sessionId)
   if (ownChats?.some((chat) => chat.paneKey === paneKey)) {
     return { kind: 'topic' }
+  }
+  // Old-host `/clear` Home continuation: catalog pointer still names root `chatId` while `origin: 'home'` tracks `liveSessionId`.
+  const continuedHome = treeChats.find(
+    (chat) =>
+      !chat.run &&
+      chat.origin === 'home' &&
+      (chat.chatId === sessionId || chat.liveSessionId === sessionId)
+  )
+  if (continuedHome) {
+    return { kind: 'home', homeOf: botHomeOfSession(bot, continuedHome.chatId) ?? 'owner' }
   }
   return null
 }
 
 /**
  * Classifies whether a session in a bot's workspace is that bot's Home Chat, a Bot Topic Chat,
- * or neither (e.g. a leaf or nested structured worker), using non-paginated host-authoritative sources.
+ * or neither (e.g. a leaf or nested structured worker), using host-authoritative sources.
  */
 export function useBotChatSessionRole(
   bot: Bot | null,
@@ -86,19 +99,30 @@ export function useBotChatSessionRole(
   const workspace = useAppStore((state) =>
     bot && folderId ? selectFolderWorkspaceOnHost(state, folderId, bot.hostId) : undefined
   )
-  const validSession = bot !== null && sessionId !== null && !isBotGroupMemberSession(sessionId)
-  const directHome = validSession ? botHomeOfSession(bot, sessionId) : null
+  const activeSessionId =
+    bot !== null && sessionId && !isBotGroupMemberSession(sessionId) ? sessionId : null
+  const directHome = bot && activeSessionId ? botHomeOfSession(bot, activeSessionId) : null
   const directExternal =
-    validSession && directHome === null
-      ? botOwnsChatSession(bot, sessionId, workspace?.externalConversations)
+    bot && activeSessionId && directHome === null
+      ? botOwnsChatSession(bot, activeSessionId, workspace?.externalConversations)
       : false
-  const ownChats = useBotOwnChats(
-    validSession && directHome === null && !directExternal ? bot : null
-  )
-  if (!validSession) {
+  const lookupBot = bot && activeSessionId && directHome === null && !directExternal ? bot : null
+  const ownChats = useBotOwnChats(lookupBot)
+  const isOwnTopic =
+    lookupBot !== null &&
+    activeSessionId !== null &&
+    Boolean(ownChats?.some((chat) => chat.paneKey === chatPaneKey(activeSessionId)))
+  const chatTree = useBotOwnChatTree(lookupBot && !isOwnTopic ? lookupBot : null)
+  if (!bot || !activeSessionId) {
     return null
   }
-  return classifyBotChatSession(bot, sessionId, workspace?.externalConversations, ownChats)
+  return classifyBotChatSession(
+    bot,
+    activeSessionId,
+    workspace?.externalConversations,
+    ownChats,
+    chatTree.chats
+  )
 }
 
 /** The bot whose chat this is, from the catalog of the host that owns the session. */
