@@ -29,8 +29,27 @@ import { agentMainAgentVerdict } from '../../../../../../shared/agent-status/lif
 import type { AgentStatusBatchTransaction } from '@/store/slices/agent-status/contracts/agent-status-contract'
 import type { StructuredTab } from './structured-agent-session-tabs'
 import { chatPaneKey } from '../../../../../../shared/agent-session/view/structured-agent-session-projection'
+import {
+  AgentStatusObservationSequencer,
+  type AgentStatusObservation
+} from '../../../../../../shared/agent-status/contracts/agent-status-observation'
 import type { AgentStatusEntry } from '../../../../../../shared/agent-status/contracts/agent-status-types'
 import { parseRoutableExecutionHostId } from '../../../../../../shared/execution-host/execution-host'
+
+const mirroredObservationSequencers = new Map<string, AgentStatusObservationSequencer>()
+
+function observeMirroredStructuredStatus(
+  mirroredHostKey: string,
+  paneKey: string,
+  observedAt: number
+): AgentStatusObservation {
+  let sequencer = mirroredObservationSequencers.get(mirroredHostKey)
+  if (!sequencer) {
+    sequencer = new AgentStatusObservationSequencer(mirroredHostKey)
+    mirroredObservationSequencers.set(mirroredHostKey, sequencer)
+  }
+  return sequencer.observe(paneKey, { origin: 'structured', observedAt })
+}
 
 function resolveMirroredHostKey(tab: StructuredTab, hostKey?: string | null): string | null {
   if (hostKey !== undefined) {
@@ -136,15 +155,25 @@ export function projectStatus(
     if (store.agentStatusByPaneKey.get(paneKey)) {
       store.removeAgentStatus(paneKey)
     }
+    const mirroredHostKey = resolveMirroredHostKey(tab, hostKey)
+    if (mirroredHostKey) {
+      mirroredObservationSequencers.get(mirroredHostKey)?.forget(paneKey)
+    }
     return
   }
   // Before its first request a chat reads as a TUI after SessionStart: an idle session boundary, not a finished turn.
   const opened = !summary.status
   const { children, subagents } = childWorkFor(summary)
+  // Disconnect revokes unverifiable live child claims without erasing a confirmed main-agent fault.
+  const leadFault =
+    summary.status === 'idle' &&
+    summary.awaitsAnswer !== true &&
+    (summary.turnOutcome === 'failure' || summary.turnOutcome === 'interruption')
   // Shared with `worktree ps`, so the CLI and this row cannot disagree about one session.
   const agentStatus = structuredAgentSessionAgentStatus({
     status: summary.status ?? 'idle',
-    childWork: children ?? summary.backgroundTasks,
+    childWork:
+      observation === 'live' || !leadFault ? (children ?? summary.backgroundTasks) : undefined,
     turnOutcome: summary.turnOutcome,
     ...(summary.stopping ? { stopping: summary.stopping } : {}),
     ...(summary.awaitsAnswer ? { awaitsAnswer: summary.awaitsAnswer } : {}),
@@ -181,17 +210,6 @@ export function projectStatus(
     ...(children ? { children } : {}),
     ...(subagents || children ? { subagentObservation: observation } : {}),
     ...(unconfirmedLive ? { restoredUnconfirmed: true } : {}),
-    ...(mirroredHostKey
-      ? {
-          observation: {
-            origin: 'structured' as const,
-            authorityId: mirroredHostKey,
-            incarnation: 0,
-            revision: 0,
-            observedAt: summary.updatedAt
-          }
-        }
-      : {}),
     sessionBoundary: opened
   } as const
   const sameMirroredObservation =
@@ -228,9 +246,15 @@ export function projectStatus(
   ) {
     return
   }
+  const payload = mirroredHostKey
+    ? {
+        ...desired,
+        observation: observeMirroredStructuredStatus(mirroredHostKey, paneKey, summary.updatedAt)
+      }
+    : desired
   transaction.apply({
     paneKey,
-    payload: desired,
+    payload,
     terminalTitle: tab.label,
     timing: {
       updatedAt: summary.updatedAt,

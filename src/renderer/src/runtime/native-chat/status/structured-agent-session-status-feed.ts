@@ -38,8 +38,6 @@ export type StructuredAgentSessionStatusFeedOwner = {
   getSessionSleepState: (sessionId: string) => number | null | undefined
   getNamingActive: (sessionId: string) => boolean | null
   getSessionObservation: (sessionId: string) => 'live' | 'unverifiable'
-  /** Replica-local first receipt time for a paired-host summary; absent for local hosts. */
-  getSessionEvidenceReceivedAt?: (sessionId: string) => number | undefined
   /** Host-wide readers; each update says which sessions it touched. */
   subscribe: (listener: (change: StructuredAgentSessionStatusChange) => void) => () => void
   /** Per-chat readers wake only for updates touching their session. */
@@ -47,6 +45,7 @@ export type StructuredAgentSessionStatusFeedOwner = {
 }
 
 const RECONNECT_MAX_DELAY_MS = 5_000
+const MAX_MIRRORED_RECEIPTS = 2_048
 
 /** `stop` is the map's own teardown, not part of the owner contract callers hold. */
 type OwnedStatusFeed = StructuredAgentSessionStatusFeedOwner & {
@@ -71,12 +70,22 @@ function createOwner(target: RuntimeClientTarget): OwnedStatusFeed {
   const receipts = new Map<string, { authorityAt: number; receivedAt: number }>()
   // Disconnect revokes live execution, but each chat's last Sleep answer still holds.
   const knownSleep = new Map<string, number | null>()
-  const recordReceipt = (session: AgentSessionStatusSummary): void => {
-    if (
-      target.kind !== 'local' &&
-      receipts.get(session.sessionId)?.authorityAt !== session.updatedAt
-    ) {
-      receipts.set(session.sessionId, { authorityAt: session.updatedAt, receivedAt: Date.now() })
+  // Keep first local receipt across removed/reconnect replays; only strictly newer authority evidence starts a fresh lease.
+  const observeSession = (session: AgentSessionStatusSummary): void => {
+    confirmedSessions.add(session.sessionId)
+    knownSleep.set(session.sessionId, agentSessionStatusSleptAt(session))
+    if (target.kind === 'local') {
+      return
+    }
+    const existing = receipts.get(session.sessionId)
+    const next =
+      existing && session.updatedAt <= existing.authorityAt
+        ? existing
+        : { authorityAt: session.updatedAt, receivedAt: Date.now() }
+    receipts.delete(session.sessionId)
+    receipts.set(session.sessionId, next)
+    if (receipts.size > MAX_MIRRORED_RECEIPTS) {
+      receipts.delete(receipts.keys().next().value ?? '')
     }
   }
   const dispatch = createStructuredAgentSessionStatusDispatch()
@@ -112,19 +121,14 @@ function createOwner(target: RuntimeClientTarget): OwnedStatusFeed {
         }
       }
       for (const session of event.sessions) {
-        confirmedSessions.add(session.sessionId)
-        knownSleep.set(session.sessionId, agentSessionStatusSleptAt(session))
-        recordReceipt(session)
+        observeSession(session)
       }
     } else if (event.type === 'status') {
-      confirmedSessions.add(event.session.sessionId)
-      knownSleep.set(event.session.sessionId, agentSessionStatusSleptAt(event.session))
-      recordReceipt(event.session)
+      observeSession(event.session)
     } else if (event.type === 'removed' && Array.isArray(event.sessionIds)) {
       for (const sessionId of event.sessionIds) {
         confirmedSessions.delete(sessionId)
         knownSleep.delete(sessionId)
-        receipts.delete(sessionId)
       }
     } else {
       return
@@ -287,11 +291,10 @@ function createOwner(target: RuntimeClientTarget): OwnedStatusFeed {
     getNamingActive: (sessionId) => namingActiveSessionIds?.has(sessionId) ?? null,
     getSessionObservation: (sessionId) =>
       confirmedSessions.has(sessionId) ? 'live' : 'unverifiable',
-    getSessionEvidenceReceivedAt: (sessionId) => receipts.get(sessionId)?.receivedAt,
-    receiptFor: (sessionId, authorityAt) =>
-      receipts.get(sessionId)?.authorityAt === authorityAt
-        ? receipts.get(sessionId)?.receivedAt
-        : undefined,
+    receiptFor: (sessionId, authorityAt) => {
+      const existing = receipts.get(sessionId)
+      return existing && authorityAt <= existing.authorityAt ? existing.receivedAt : undefined
+    },
     subscribe: dispatch.subscribe,
     subscribeSession: dispatch.subscribeSession,
     stop

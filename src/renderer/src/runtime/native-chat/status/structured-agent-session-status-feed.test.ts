@@ -1,4 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { useAppStore } from '@/store'
+import { makeStructuredChatTab } from '@/store/slices/tabs/tab-group.test-fixture'
+import { projectStatus } from '@/components/native-chat/session/status/structured-agent-session-status-projection'
+import type { StructuredTab } from '@/components/native-chat/session/status/structured-agent-session-tabs'
+import { chatPaneKey } from '../../../../../shared/agent-session/view/structured-agent-session-projection'
+import { isStructuredTab } from '../../../../../shared/agent-session/view/structured-agent-session-tab'
+import {
+  AGENT_STATUS_STALE_AFTER_MS,
+  isAgentStatusFresh
+} from '../../../../../shared/agent-status/contracts/agent-status-freshness'
 import type {
   AgentSessionStatusEvent,
   AgentSessionStatusSummary
@@ -134,6 +144,93 @@ describe('structured-agent-session-status-feed mirrored receipt & disconnect obs
       session: remoteSummary('sess-local', now)
     })
     expect(readStructuredAgentSessionEvidenceReceivedAt(hostKey, 'sess-local', now)).toBeUndefined()
+    release()
+  })
+
+  it('retains first local receipt across replayed removed -> snapshot/status so stale evidence never renews a 30m lease (B2)', async () => {
+    const target = { kind: 'environment' as const, environmentId: 'peer-b2' }
+    const hostKey = structuredAgentSessionStatusFeedKey(target)
+    const feed = getStructuredAgentSessionStatusFeed(target)
+    const release = feed.activate()
+    await vi.waitFor(() => expect(streams.has(hostKey)).toBe(true))
+
+    const rawTab = makeStructuredChatTab({
+      id: 'b2-tab',
+      entityId: 'sess-b2',
+      worktreeId: 'wt-b2',
+      agentSessionAgent: 'claude',
+      label: 'Remote B2',
+      executionHostId: 'runtime:peer-b2'
+    })
+    if (!isStructuredTab(rawTab)) {
+      throw new Error('fixture is not a chat tab')
+    }
+    const tab: StructuredTab = rawTab
+    const paneKey = chatPaneKey(tab.entityId)
+    useAppStore.setState({ unifiedTabsByWorktree: { [tab.worktreeId]: [tab] } })
+    useAppStore.getState().transactAgentStatuses((tx) => tx.getState().removeAgentStatus(paneKey))
+
+    const projectFromFeed = () => {
+      const current = feed.getSnapshot().get(tab.entityId) ?? null
+      useAppStore
+        .getState()
+        .transactAgentStatuses((tx) =>
+          projectStatus(tx, tab, current, feed.getSessionObservation(tab.entityId), null, hostKey)
+        )
+      return useAppStore.getState().agentStatusByPaneKey.get(paneKey)
+    }
+
+    const firstLocalNow = Date.now()
+    const skewedFailureAt = firstLocalNow - AGENT_STATUS_STALE_AFTER_MS - 60_000
+    const failedSummary = remoteSummary(tab.entityId, skewedFailureAt, {
+      workspaceId: tab.worktreeId,
+      status: 'idle',
+      turnOutcome: 'failure',
+      hostExecutionOwned: undefined,
+      statusStartedAt: skewedFailureAt
+    })
+
+    // First delivery is fresh on local receipt despite 31m slow host clock.
+    streams.get(hostKey)!.onEvent({ type: 'snapshot', sessions: [failedSummary] })
+    const initialRow = projectFromFeed()
+    expect(initialRow?.mirroredEvidenceReceivedAt).toBe(firstLocalNow)
+    expect(initialRow && isAgentStatusFresh(initialRow, firstLocalNow)).toBe(true)
+
+    // 31m later, host replays removed followed by snapshot/status carrying the exact same authority evidence.
+    const expiredNow = firstLocalNow + AGENT_STATUS_STALE_AFTER_MS + 60_000
+    vi.setSystemTime(expiredNow)
+    streams.get(hostKey)!.onEvent({ type: 'removed', sessionIds: [tab.entityId] })
+    expect(projectFromFeed()).toBeUndefined()
+
+    streams.get(hostKey)!.onEvent({ type: 'snapshot', sessions: [failedSummary] })
+    const replayedFromSnapshot = projectFromFeed()
+    expect(replayedFromSnapshot?.mirroredEvidenceReceivedAt).toBe(firstLocalNow)
+    expect(replayedFromSnapshot && isAgentStatusFresh(replayedFromSnapshot, expiredNow)).toBe(false)
+    expect(
+      useAppStore.getState().agentStatusByPaneKey.projection.summary(tab.worktreeId).hasFailed
+    ).toBe(false)
+
+    // Replaying removed -> status with equal or older authorityAt also keeps the original receipt.
+    streams.get(hostKey)!.onEvent({ type: 'removed', sessionIds: [tab.entityId] })
+    projectFromFeed()
+    streams.get(hostKey)!.onEvent({
+      type: 'status',
+      session: { ...failedSummary, updatedAt: skewedFailureAt - 5_000 }
+    })
+    const replayedOlder = projectFromFeed()
+    expect(replayedOlder?.mirroredEvidenceReceivedAt).toBe(firstLocalNow)
+    expect(replayedOlder && isAgentStatusFresh(replayedOlder, expiredNow)).toBe(false)
+
+    // Strictly newer authority evidence starts a fresh local receipt lease.
+    const newerFailureAt = skewedFailureAt + 120_000
+    streams.get(hostKey)!.onEvent({
+      type: 'status',
+      session: { ...failedSummary, updatedAt: newerFailureAt, statusStartedAt: newerFailureAt }
+    })
+    const freshAgain = projectFromFeed()
+    expect(freshAgain?.mirroredEvidenceReceivedAt).toBe(expiredNow)
+    expect(freshAgain && isAgentStatusFresh(freshAgain, expiredNow)).toBe(true)
+
     release()
   })
 })

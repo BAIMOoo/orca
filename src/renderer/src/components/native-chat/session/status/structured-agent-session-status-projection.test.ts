@@ -283,3 +283,165 @@ it('marks disconnected unverifiable working and attention leads unconfirmed so w
     useAppStore.getState().agentStatusByPaneKey.projection.summary(remoteTab.worktreeId).hasFailed
   ).toBe(true)
 })
+
+it('advances monotonic observation revisions on paired hosts so conversation continuity records late providerSession and state transitions (B1)', () => {
+  useAppStore.setState({ agentConversationsByPaneKey: {} })
+  useAppStore.getState().transactAgentStatuses((transaction) => {
+    transaction.getState().removeAgentStatus(remotePaneKey)
+  })
+
+  // Frame 1: session boundary without providerSession.
+  const opened = projectRemote(
+    remoteSummary({
+      status: null,
+      latestPrompt: '',
+      updatedAt: openedAt
+    })
+  ).get(remotePaneKey)
+  const firstRevision = opened?.observation?.revision ?? 0
+  expect(firstRevision).toBeGreaterThan(0)
+  expect(useAppStore.getState().agentConversationsByPaneKey[remotePaneKey]).toMatchObject({
+    paneKey: remotePaneKey,
+    agent: 'claude',
+    continuity: { state: 'done' }
+  })
+  expect(
+    useAppStore.getState().agentConversationsByPaneKey[remotePaneKey]?.providerSession
+  ).toBeUndefined()
+
+  // Frame 2: working turn with late-arriving providerSession.
+  const providerSession = { key: 'session_id' as const, id: 'provider-1' }
+  const working = projectRemote(
+    remoteSummary({
+      status: 'working',
+      latestPrompt: 'ship fix',
+      providerSession,
+      updatedAt: openedAt + 1_000
+    })
+  ).get(remotePaneKey)
+  const secondRevision = working?.observation?.revision ?? 0
+  expect(secondRevision).toBeGreaterThan(firstRevision)
+  expect(useAppStore.getState().agentConversationsByPaneKey[remotePaneKey]).toMatchObject({
+    providerSession,
+    continuity: { state: 'working' }
+  })
+
+  // Frame 3: settled done keeps providerSession and advances continuity state.
+  const settled = projectRemote(
+    remoteSummary({
+      status: 'idle',
+      turnOutcome: 'success',
+      latestPrompt: 'ship fix',
+      providerSession,
+      updatedAt: openedAt + 2_000
+    })
+  ).get(remotePaneKey)
+  expect(settled?.observation?.revision ?? 0).toBeGreaterThan(secondRevision)
+  expect(useAppStore.getState().agentConversationsByPaneKey[remotePaneKey]).toMatchObject({
+    providerSession,
+    continuity: { state: 'done' }
+  })
+})
+
+it('revokes live child claims on disconnect while retaining confirmed main-agent failure until its original freshness deadline (B3)', () => {
+  useAppStore.getState().transactAgentStatuses((transaction) => {
+    transaction.getState().removeAgentStatus(remotePaneKey)
+  })
+
+  const workingChild = {
+    id: 'child-1',
+    kind: 'agent' as const,
+    membership: 'live' as const,
+    state: 'working' as const,
+    firstObservedAt: openedAt,
+    observedAt: openedAt,
+    stoppable: false,
+    invocation: { invocationId: 'inv-1', generation: 1 }
+  }
+  const waitingChild = {
+    ...workingChild,
+    id: 'child-2',
+    state: 'waiting' as const
+  }
+
+  // Lead failed while a waiting child is still live: connected shows permission + failed.
+  const failedWithChild = remoteSummary({
+    status: 'idle',
+    turnOutcome: 'failure',
+    hostExecutionOwned: true,
+    children: [waitingChild],
+    updatedAt: openedAt,
+    statusStartedAt: openedAt
+  })
+  const liveRow = projectRemote(failedWithChild, 'live').get(remotePaneKey)
+  expect(liveRow?.state).toBe('waiting')
+  expect(liveRow?.mirroredEvidenceReceivedAt).toBe(openedAt)
+  expect(
+    useAppStore.getState().agentStatusByPaneKey.projection.summary(remoteTab.worktreeId)
+  ).toMatchObject({ hasPermission: true, hasFailed: true })
+
+  // Disconnect revokes yellow/blue live child claims but preserves main-agent failure without renewing receipt.
+  vi.setSystemTime(openedAt + 5 * 60_000)
+  const disconnected = projectRemote(
+    { ...failedWithChild, hostExecutionOwned: undefined },
+    'unverifiable'
+  ).get(remotePaneKey)
+  expect(disconnected?.state).toBe('done')
+  expect(disconnected?.restoredUnconfirmed).toBeUndefined()
+  expect(disconnected?.subagentObservation).toBe('unverifiable')
+  expect(disconnected?.mirroredEvidenceReceivedAt).toBe(openedAt)
+  expect(disconnected && isAgentStatusFresh(disconnected, openedAt + 5 * 60_000)).toBe(true)
+  expect(
+    useAppStore.getState().agentStatusByPaneKey.projection.summary(remoteTab.worktreeId)
+  ).toMatchObject({
+    hasPermission: false,
+    hasLiveWorking: false,
+    hasLiveMonitoring: false,
+    hasFailed: true
+  })
+
+  // Original freshness deadline still expires the retained failure without lease extension.
+  expect(
+    disconnected && isAgentStatusFresh(disconnected, openedAt + AGENT_STATUS_STALE_AFTER_MS + 1)
+  ).toBe(false)
+
+  // Working child under a failed lead also revokes live working on disconnect while keeping failure fresh.
+  vi.setSystemTime(openedAt)
+  const failedWithWorkingChild = remoteSummary({
+    status: 'idle',
+    turnOutcome: 'failure',
+    children: [workingChild],
+    updatedAt: openedAt + 1_000,
+    statusStartedAt: openedAt + 1_000
+  })
+  expect(projectRemote(failedWithWorkingChild, 'live').get(remotePaneKey)?.state).toBe('working')
+  const disconnectedWorkingChild = projectRemote(failedWithWorkingChild, 'unverifiable').get(
+    remotePaneKey
+  )
+  expect(disconnectedWorkingChild?.state).toBe('done')
+  expect(disconnectedWorkingChild?.restoredUnconfirmed).toBeUndefined()
+  expect(disconnectedWorkingChild && isAgentStatusFresh(disconnectedWorkingChild, openedAt)).toBe(
+    true
+  )
+  expect(
+    useAppStore.getState().agentStatusByPaneKey.projection.summary(remoteTab.worktreeId)
+  ).toMatchObject({ hasLiveWorking: false, hasFailed: true })
+
+  // Non-fault child-held lead must NOT fabricate completion on disconnect.
+  const succeededWithWorkingChild = remoteSummary({
+    status: 'idle',
+    turnOutcome: 'success',
+    children: [workingChild],
+    updatedAt: openedAt + 6 * 60_000,
+    statusStartedAt: openedAt + 6 * 60_000
+  })
+  projectRemote(succeededWithWorkingChild, 'live')
+  const disconnectedSuccessChild = projectRemote(succeededWithWorkingChild, 'unverifiable').get(
+    remotePaneKey
+  )
+  expect(disconnectedSuccessChild?.state).toBe('working')
+  expect(disconnectedSuccessChild?.restoredUnconfirmed).toBe(true)
+  expect(
+    useAppStore.getState().agentStatusByPaneKey.projection.summary(remoteTab.worktreeId)
+  ).toMatchObject({ hasLiveWorking: false, hasLiveDone: false, hasFailed: false })
+})

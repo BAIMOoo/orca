@@ -6,9 +6,12 @@ import {
   AUTOMATION_RUN_CANCELLED_ERROR,
   type AutomationRun
 } from '../../shared/automations/history/automation-run'
+import { buildBotChatTree } from '../../shared/bots/bot-chat-tree-model'
+import { BotChatTreeReadSchema } from '../../shared/bots/bot-chat-tree-schema'
 import { makeTestBot } from './bot.test-fixture'
 import type { BotChatBaseChat, BotChatInputs } from './bot-chat-tree-base'
 import { overlayBotChats } from './bot-chat-tree-overlay'
+import { botChatTreeForViewer } from './bot-chat-tree-viewer'
 
 const bot = makeTestBot({ id: 'bot-1' })
 
@@ -104,10 +107,10 @@ function makeRun(overrides: Partial<AutomationRun>): AutomationRun {
   }
 }
 
-function unreadVerdict(): AgentListVerdict {
+function unreadVerdict(status: 'done' | 'failed' = 'done'): AgentListVerdict {
   return {
     listed: true,
-    status: 'done',
+    status,
     unread: true,
     clearable: true,
     sortAt: 2_000,
@@ -116,12 +119,13 @@ function unreadVerdict(): AgentListVerdict {
 }
 
 describe('overlayBotChats main-agent turnVerdict and turnDone gating', () => {
-  it('emits turnVerdict and withholds turnDone/unread for failure, interruption, cancellation, superseded, unconfirmed, and sessionBoundary', () => {
+  it('withholds turnDone for all unclean endings, preserves unread for real faults (B4), and suppresses unread for cancellation/superseded/unconfirmed/boundary', () => {
     const cases: {
       chatId: string
       row: Partial<AgentStatusIpcPayload>
       expectedVerdict: string
       expectedLive: 'idle' | 'replying' | 'needs-you'
+      expectedUnread: boolean
     }[] = [
       {
         chatId: 'failed',
@@ -130,7 +134,8 @@ describe('overlayBotChats main-agent turnVerdict and turnDone gating', () => {
           mainAgent: { state: 'done', outcome: 'failure', stateStartedAt: 2_100 }
         },
         expectedVerdict: 'failure',
-        expectedLive: 'idle'
+        expectedLive: 'idle',
+        expectedUnread: true
       },
       {
         chatId: 'failed-with-children',
@@ -139,7 +144,8 @@ describe('overlayBotChats main-agent turnVerdict and turnDone gating', () => {
           mainAgent: { state: 'done', outcome: 'failure', stateStartedAt: 2_150 }
         },
         expectedVerdict: 'failure',
-        expectedLive: 'replying'
+        expectedLive: 'replying',
+        expectedUnread: true
       },
       {
         chatId: 'interrupted-host',
@@ -148,7 +154,8 @@ describe('overlayBotChats main-agent turnVerdict and turnDone gating', () => {
           mainAgent: { state: 'done', outcome: 'interruption', stateStartedAt: 2_200 }
         },
         expectedVerdict: 'interruption',
-        expectedLive: 'idle'
+        expectedLive: 'idle',
+        expectedUnread: true
       },
       {
         chatId: 'cancelled',
@@ -158,7 +165,8 @@ describe('overlayBotChats main-agent turnVerdict and turnDone gating', () => {
           mainAgent: { state: 'done', outcome: 'cancellation', stateStartedAt: 2_300 }
         },
         expectedVerdict: 'cancellation',
-        expectedLive: 'idle'
+        expectedLive: 'idle',
+        expectedUnread: false
       },
       {
         chatId: 'legacy-interrupted',
@@ -168,7 +176,8 @@ describe('overlayBotChats main-agent turnVerdict and turnDone gating', () => {
           stateStartedAt: 2_350
         },
         expectedVerdict: 'cancellation',
-        expectedLive: 'idle'
+        expectedLive: 'idle',
+        expectedUnread: false
       },
       {
         chatId: 'superseded',
@@ -177,7 +186,8 @@ describe('overlayBotChats main-agent turnVerdict and turnDone gating', () => {
           mainAgent: { state: 'done', outcome: 'superseded', stateStartedAt: 2_400 }
         },
         expectedVerdict: 'superseded',
-        expectedLive: 'idle'
+        expectedLive: 'idle',
+        expectedUnread: false
       },
       {
         chatId: 'unconfirmed',
@@ -186,7 +196,8 @@ describe('overlayBotChats main-agent turnVerdict and turnDone gating', () => {
           mainAgent: { state: 'done', outcome: 'unconfirmed', stateStartedAt: 2_450 }
         },
         expectedVerdict: 'unconfirmed',
-        expectedLive: 'idle'
+        expectedLive: 'idle',
+        expectedUnread: false
       },
       {
         chatId: 'boundary',
@@ -196,7 +207,8 @@ describe('overlayBotChats main-agent turnVerdict and turnDone gating', () => {
           stateStartedAt: 2_500
         },
         expectedVerdict: 'sessionBoundary',
-        expectedLive: 'idle'
+        expectedLive: 'idle',
+        expectedUnread: false
       }
     ]
 
@@ -205,7 +217,14 @@ describe('overlayBotChats main-agent turnVerdict and turnDone gating', () => {
       cases.map(({ chatId, row }) => [`chat:${chatId}`, statusRow(`chat:${chatId}`, row)])
     )
     const readVerdicts: Record<string, AgentListVerdict> = Object.fromEntries(
-      cases.map(({ chatId }) => [`chat:${chatId}`, unreadVerdict()])
+      cases.map(({ chatId }) => [
+        `chat:${chatId}`,
+        unreadVerdict(
+          chatId === 'failed' || chatId === 'failed-with-children' || chatId === 'interrupted-host'
+            ? 'failed'
+            : 'done'
+        )
+      ])
     )
 
     const overlaid = overlayBotChats(chats, baseInputs(), {
@@ -222,8 +241,20 @@ describe('overlayBotChats main-agent turnVerdict and turnDone gating', () => {
       expect(result?.turnVerdict).toBe(testCase.expectedVerdict)
       expect(result?.turnVerdictAt).toBeGreaterThan(0)
       expect(result?.turnDone).toBeUndefined()
-      expect(result?.unread).toBe(false)
+      expect(result?.unread).toBe(testCase.expectedUnread)
     }
+
+    // Wire JSON + mobile Zod schema round-trip retains failure verdict, timestamp, and unread without turnDone.
+    const hostTree = buildBotChatTree({ chats: overlaid, placed: [], workers: new Map() })
+    const wire = botChatTreeForViewer(hostTree, { bot, person: 'owner' }, { page: false })
+    const parsed = BotChatTreeReadSchema.parse(JSON.parse(JSON.stringify(wire)))
+    const parsedFailed = parsed.chats.find((entry) => entry.chatId === 'failed')
+    expect(parsedFailed).toMatchObject({
+      turnVerdict: 'failure',
+      turnVerdictAt: 2_100,
+      unread: true
+    })
+    expect(parsedFailed?.turnDone).toBeUndefined()
   })
 
   it('emits turnDone and preserves unread for explicit success and legacy verdict-less done rows', () => {
@@ -273,25 +304,139 @@ describe('overlayBotChats main-agent turnVerdict and turnDone gating', () => {
     expect(legacy?.turnVerdict).toBeUndefined()
   })
 
-  it('projects terminal-only automation run failure, cancellation, and completion verdicts without emitting fake turnDone', () => {
+  it('falls back to persisted savedTurnVerdict when a closed or restarted chat has no live status row, and lets live status override it (B5)', () => {
+    const chats = [
+      baseChat('closed-failed', { savedTurnVerdict: 'failure', savedTurnVerdictAt: 2_100 }),
+      baseChat('retrying-after-failure', { savedTurnVerdict: 'failure', savedTurnVerdictAt: 2_100 })
+    ]
+    const rowByPaneKey = new Map<string, AgentStatusIpcPayload>([
+      [
+        'chat:retrying-after-failure',
+        statusRow('chat:retrying-after-failure', {
+          state: 'working',
+          mainAgent: { state: 'working', stateStartedAt: 3_000 }
+        })
+      ]
+    ])
+    const overlaid = overlayBotChats(chats, baseInputs(), {
+      rowByPaneKey,
+      readVerdicts: undefined,
+      tabTitles: new Map(),
+      tabbed: new Set(),
+      unseen: new Set()
+    })
+
+    const closedFailed = overlaid.find((entry) => entry.chatId === 'closed-failed')
+    expect(closedFailed).toMatchObject({
+      live: 'idle',
+      turnVerdict: 'failure',
+      turnVerdictAt: 2_100,
+      unread: false
+    })
+    expect(closedFailed?.turnDone).toBeUndefined()
+
+    const retrying = overlaid.find((entry) => entry.chatId === 'retrying-after-failure')
+    expect(retrying?.live).toBe('replying')
+    expect(retrying?.turnVerdict).toBeUndefined()
+    expect(retrying?.turnVerdictAt).toBeUndefined()
+  })
+
+  it('omits turnVerdict for weak completed terminal runs and prefers current-turn live pane main-agent failure with its real timestamp (B6)', () => {
     const auto = makeAutomation('auto-1', 'Nightly')
+    const rowByPaneKey = new Map<string, AgentStatusIpcPayload>([
+      [
+        'tab:failed-turn',
+        statusRow('tab:failed-turn', {
+          state: 'done',
+          stateStartedAt: 4_900,
+          mainAgent: { state: 'done', outcome: 'failure', stateStartedAt: 4_900 }
+        })
+      ],
+      [
+        'tab:stale-fail',
+        statusRow('tab:stale-fail', {
+          state: 'done',
+          stateStartedAt: 4_100,
+          mainAgent: { state: 'done', outcome: 'failure', stateStartedAt: 4_100 }
+        })
+      ],
+      [
+        'tab:reused',
+        statusRow('tab:reused', {
+          state: 'done',
+          stateStartedAt: 5_500,
+          mainAgent: { state: 'done', outcome: 'failure', stateStartedAt: 5_500 }
+        })
+      ],
+      [
+        'tab:dispatch-fail-live',
+        statusRow('tab:dispatch-fail-live', {
+          state: 'done',
+          stateStartedAt: 4_350,
+          mainAgent: { state: 'done', outcome: 'failure', stateStartedAt: 4_350 }
+        })
+      ]
+    ])
     const overlaid = overlayBotChats(
       [],
       baseInputs({
         automationById: new Map([[auto.id, auto]]),
         runs: [
-          makeRun({ id: 'run-fail', status: 'dispatch_failed', dispatchedAt: 4_000 }),
+          makeRun({
+            id: 'run-fail',
+            status: 'dispatch_failed',
+            terminalPaneKey: 'tab:no-row',
+            dispatchedAt: 4_000
+          }),
+          makeRun({
+            id: 'run-fail-live',
+            status: 'dispatch_failed',
+            terminalPaneKey: 'tab:dispatch-fail-live',
+            dispatchedAt: 4_000
+          }),
           makeRun({
             id: 'run-cancel',
             status: 'dispatch_failed',
             error: AUTOMATION_RUN_CANCELLED_ERROR,
+            terminalPaneKey: 'tab:no-row',
             dispatchedAt: 4_200
           }),
-          makeRun({ id: 'run-ok', status: 'completed', dispatchedAt: 4_500 })
+          makeRun({
+            id: 'run-weak-completed',
+            status: 'completed',
+            terminalPaneKey: 'tab:no-row',
+            dispatchedAt: 4_500
+          }),
+          makeRun({
+            id: 'run-completed-but-main-failed',
+            status: 'completed',
+            terminalPaneKey: 'tab:failed-turn',
+            dispatchedAt: 4_500
+          }),
+          makeRun({
+            id: 'run-completed-with-older-pane-fail',
+            status: 'completed',
+            terminalPaneKey: 'tab:stale-fail',
+            dispatchedAt: 4_500
+          }),
+          makeRun({
+            id: 'run-reused-older',
+            status: 'completed',
+            terminalPaneKey: 'tab:reused',
+            dispatchedAt: 1_000,
+            createdAt: 1_000
+          }),
+          makeRun({
+            id: 'run-reused-latest',
+            status: 'completed',
+            terminalPaneKey: 'tab:reused',
+            dispatchedAt: 5_000,
+            createdAt: 5_000
+          })
         ]
       }),
       {
-        rowByPaneKey: new Map(),
+        rowByPaneKey,
         readVerdicts: undefined,
         tabTitles: new Map(),
         tabbed: new Set(),
@@ -306,17 +451,49 @@ describe('overlayBotChats main-agent turnVerdict and turnDone gating', () => {
       unread: false
     })
     expect(overlaid.find((entry) => entry.chatId === 'run:run-fail')?.turnDone).toBeUndefined()
+
+    expect(overlaid.find((entry) => entry.chatId === 'run:run-fail-live')).toMatchObject({
+      turnVerdict: 'failure',
+      turnVerdictAt: 4_350
+    })
+
     expect(overlaid.find((entry) => entry.chatId === 'run:run-cancel')).toMatchObject({
       live: 'idle',
       turnVerdict: 'cancellation',
       turnVerdictAt: 4_200,
       unread: false
     })
-    expect(overlaid.find((entry) => entry.chatId === 'run:run-ok')).toMatchObject({
+
+    // Weak completed automation history must not fabricate 'success' or stamp dispatchedAt as turnVerdictAt.
+    const weakCompleted = overlaid.find((entry) => entry.chatId === 'run:run-weak-completed')
+    expect(weakCompleted?.live).toBe('idle')
+    expect(weakCompleted?.turnVerdict).toBeUndefined()
+    expect(weakCompleted?.turnVerdictAt).toBeUndefined()
+
+    // Live pane main-agent failure from this turn wins over weak completed and carries real failure time.
+    expect(
+      overlaid.find((entry) => entry.chatId === 'run:run-completed-but-main-failed')
+    ).toMatchObject({
       live: 'idle',
-      turnVerdict: 'success',
-      turnVerdictAt: 4_500,
+      turnVerdict: 'failure',
+      turnVerdictAt: 4_900,
       unread: false
+    })
+
+    // Pane failure older than this run's dispatch must not be attributed to it.
+    const stalePaneRun = overlaid.find(
+      (entry) => entry.chatId === 'run:run-completed-with-older-pane-fail'
+    )
+    expect(stalePaneRun?.turnVerdict).toBeUndefined()
+    expect(stalePaneRun?.turnVerdictAt).toBeUndefined()
+
+    // On a reused pane, only the latest run receives the current pane failure verdict.
+    expect(
+      overlaid.find((entry) => entry.chatId === 'run:run-reused-older')?.turnVerdict
+    ).toBeUndefined()
+    expect(overlaid.find((entry) => entry.chatId === 'run:run-reused-latest')).toMatchObject({
+      turnVerdict: 'failure',
+      turnVerdictAt: 5_500
     })
   })
 })

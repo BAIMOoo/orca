@@ -38,7 +38,7 @@ import { automationRuns, type BotActivityHost } from './bot-activity-host'
 import { isBotBackgroundRun, type BotBackgroundRuns } from './bot-background-run-records'
 import { BotDispatchPlacement } from './bot-chat-dispatches'
 import { chatPaneKey } from '../../shared/agent-session/view/structured-agent-session-projection'
-import { terminalRunChatId } from './bot-chat-tree-rows'
+import { savedChatTurnVerdict, terminalRunChatId } from './bot-chat-tree-rows'
 
 // As the chat tabs name an unnamed chat; a host string, like the tab titles it stands beside.
 const NEW_CHAT_TITLE = 'New chat'
@@ -113,7 +113,7 @@ export type BotChatBaseChat = Pick<
   paneKey: string
   /** A side chat nobody has written in yet; it lists only while its tab is open. */
   empty: boolean
-}
+} & ReturnType<typeof savedChatTurnVerdict>
 
 export type BotChatBaseContext = { db: OrchestrationDb; backgroundRuns: BotBackgroundRuns }
 
@@ -208,7 +208,8 @@ function botChatBaseChatOfRow(
     paneKey: chatPaneKey(live?.sessionId ?? row.id),
     ...(live && live.sessionId !== row.id ? { liveSessionId: live.sessionId } : {}),
     closed,
-    empty: !origin && !row.homeOf && record.sessionId === row.id && botChatRecordEmpty(record)
+    empty: !origin && !row.homeOf && record.sessionId === row.id && botChatRecordEmpty(record),
+    ...savedChatTurnVerdict((live ?? record).lastTurn)
   }
 }
 

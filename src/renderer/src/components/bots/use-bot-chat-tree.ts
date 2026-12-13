@@ -4,7 +4,9 @@ import { useShallow } from 'zustand/react/shallow'
 import { useAppStore } from '@/store'
 import { botRefKey, callBotRpc, type BotRef } from '@/lib/bot-hosts'
 import type { Bot } from '../../../../shared/bot-types'
+import { chatPaneKey } from '../../../../shared/agent-session/view/structured-agent-session-projection'
 import {
+  botChatTurnVerdictSuppressesUnread,
   botOwnChatTree,
   orderBotChats,
   type BotChatTreeChat,
@@ -183,15 +185,45 @@ function useChangeUnread(bot: Bot | null): boolean {
  *  Pass null to read nothing, for a surface that shows no chats (a folded bot, say). */
 const NO_TABS: string[] = []
 
-/** Client-local unread state: non-success terminal verdicts never yield completion unread; older hosts lacking `turnVerdict` stay compatible. */
+function chatFailureAckPaneKey(
+  chat: Pick<
+    BotChatTreeChat,
+    'chatId' | 'liveSessionId' | 'run' | 'unread' | 'turnVerdict' | 'turnVerdictAt'
+  >
+): string | null {
+  if (
+    !chat.unread ||
+    chat.run ||
+    (chat.turnVerdict !== 'failure' && chat.turnVerdict !== 'interruption') ||
+    chat.turnVerdictAt === undefined
+  ) {
+    return null
+  }
+  return chatPaneKey(chat.liveSessionId ?? chat.chatId)
+}
+
+/** Client-local unread state: genuine completion reads `turnDone` against local acks, real faults retain unread until locally acked, and cancelled/superseded/unconfirmed/boundary suppress unread. */
 export function resolveBotChatClientUnread(
-  chat: Pick<BotChatTreeChat, 'unread' | 'turnDone' | 'turnVerdict'>,
+  chat: Pick<
+    BotChatTreeChat,
+    'chatId' | 'liveSessionId' | 'run' | 'unread' | 'turnDone' | 'turnVerdict' | 'turnVerdictAt'
+  >,
   ackOf: ReadonlyMap<string, number>
 ): boolean {
-  if (chat.turnVerdict !== undefined && chat.turnVerdict !== 'success') {
+  if (botChatTurnVerdictSuppressesUnread(chat.turnVerdict)) {
     return false
   }
-  return chat.turnDone ? (ackOf.get(chat.turnDone.paneKey) ?? 0) < chat.turnDone.at : chat.unread
+  if (chat.turnDone && (chat.turnVerdict === undefined || chat.turnVerdict === 'success')) {
+    return (ackOf.get(chat.turnDone.paneKey) ?? 0) < chat.turnDone.at
+  }
+  const failurePaneKey = chatFailureAckPaneKey(chat)
+  if (failurePaneKey !== null && chat.turnVerdictAt !== undefined) {
+    const ackedAt = ackOf.get(failurePaneKey)
+    if (ackedAt !== undefined && ackedAt >= chat.turnVerdictAt) {
+      return false
+    }
+  }
+  return chat.unread
 }
 
 export function useBotChatTree(bot: Bot | null): BotChatTree {
@@ -201,11 +233,16 @@ export function useBotChatTree(bot: Bot | null): BotChatTree {
   // Only this bot's finished turns' acks, so focusing a pane elsewhere doesn't re-render it.
   const turnPanes = useMemo(
     () =>
-      (read?.chats ?? []).flatMap((chat) =>
-        chat.turnDone && (chat.turnVerdict === undefined || chat.turnVerdict === 'success')
-          ? [chat.turnDone.paneKey]
-          : []
-      ),
+      (read?.chats ?? []).flatMap((chat) => {
+        if (botChatTurnVerdictSuppressesUnread(chat.turnVerdict)) {
+          return []
+        }
+        if (chat.turnDone && (chat.turnVerdict === undefined || chat.turnVerdict === 'success')) {
+          return [chat.turnDone.paneKey]
+        }
+        const failurePaneKey = chatFailureAckPaneKey(chat)
+        return failurePaneKey ? [failurePaneKey] : []
+      }),
     [read]
   )
   const acks = useAppStore(

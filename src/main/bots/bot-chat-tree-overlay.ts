@@ -2,6 +2,7 @@
 // marks laid over them, read fresh on every read.
 import type { AgentStatusIpcPayload } from '../../shared/agent-status/contracts/agent-status-ipc-payload'
 import type { AgentListVerdict } from '../../shared/agent-status/presentation/agent-list-status'
+import { botChatTurnVerdictSuppressesUnread } from '../../shared/bots/bot-chat-tree'
 import type { BotChatHostFacts } from '../../shared/bots/bot-chat-tree-model'
 import type { BotChatBaseChat, BotChatInputs } from './bot-chat-tree-base'
 import {
@@ -31,10 +32,15 @@ export function overlayBotChats(
   return [
     ...shown.map((chat): BotChatHostFacts => {
       const status = live.rowByPaneKey.get(chat.paneKey)
-      const turnVerdict = chatTurnVerdict(status)
-      const turnVerdictAt = chatTurnVerdictAt(status, turnVerdict)
+      // Live status rows win; closed/restarted chats fall back to the session record's persisted settled verdict.
+      const turnVerdict = status ? chatTurnVerdict(status) : chat.savedTurnVerdict
+      const turnVerdictAt = status
+        ? chatTurnVerdictAt(status, turnVerdict)
+        : turnVerdict
+          ? chat.savedTurnVerdictAt
+          : undefined
       const turnDoneAt = chatTurnDoneAt(status)
-      const nonSuccessVerdict = turnVerdict !== undefined && turnVerdict !== 'success'
+      const suppressesUnread = botChatTurnVerdictSuppressesUnread(turnVerdict)
       return {
         chatId: chat.chatId,
         ...(chat.whoseHome ? { whoseHome: chat.whoseHome } : {}),
@@ -45,7 +51,7 @@ export function overlayBotChats(
         ...(chat.liveSessionId ? { liveSessionId: chat.liveSessionId } : {}),
         lastActiveAt: chat.lastActiveAt,
         // The desktop window's read verdict, so the phone shows what it shows; a desktop re-reads against its own acks.
-        unread: nonSuccessVerdict ? false : chatReadUnread(live.readVerdicts?.[chat.paneKey]),
+        unread: suppressesUnread ? false : chatReadUnread(live.readVerdicts?.[chat.paneKey]),
         ...(turnDoneAt !== undefined
           ? { turnDone: { paneKey: chat.paneKey, at: turnDoneAt } }
           : {}),
