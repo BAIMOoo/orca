@@ -85,20 +85,46 @@ export function createAgentStatusCleanupActions(
     },
 
     removeAgentStatus: (paneKey) => {
-      clearBotChatLocalAcknowledgement(paneKey)
       const current = get()
       // Transient PTY loss removes occupancy; conversation identity survives until explicit pane retirement.
       if (
         !current.agentStatusByPaneKey.has(paneKey) &&
         !(paneKey in current.agentLaunchConfigByPaneKey) &&
         !hasChatReadMark(current, paneKey) &&
-        !Object.hasOwn(current.acknowledgedAgentsLocalAtByPaneKey ?? {}, paneKey) &&
         !Object.values(current.migrationUnsupportedByPtyId).some(
           (entry) => entry.paneKey === paneKey
         )
       ) {
+        const hasMixedAck = Object.hasOwn(current.acknowledgedAgentsByPaneKey, paneKey)
+        const localAck = current.acknowledgedAgentsLocalAtByPaneKey?.[paneKey]
+        if (
+          localAck !== undefined &&
+          (!hasMixedAck || localAck.mixedAck !== current.acknowledgedAgentsByPaneKey[paneKey])
+        ) {
+          clearBotChatLocalAcknowledgement(paneKey)
+          set((s) => {
+            const currentLocalAck = s.acknowledgedAgentsLocalAtByPaneKey?.[paneKey]
+            if (
+              !s.acknowledgedAgentsLocalAtByPaneKey ||
+              currentLocalAck === undefined ||
+              (Object.hasOwn(s.acknowledgedAgentsByPaneKey, paneKey) &&
+                currentLocalAck.mixedAck === s.acknowledgedAgentsByPaneKey[paneKey])
+            ) {
+              return s
+            }
+            return {
+              acknowledgedAgentsLocalAtByPaneKey: removePaneKeys(
+                s.acknowledgedAgentsLocalAtByPaneKey,
+                new Set([paneKey])
+              )
+            }
+          })
+        } else if (!hasMixedAck) {
+          clearBotChatLocalAcknowledgement(paneKey)
+        }
         return
       }
+      clearBotChatLocalAcknowledgement(paneKey)
       set((s, changedPaneKeys) => {
         const hasLive = s.agentStatusByPaneKey.has(paneKey)
         const next = hasLive

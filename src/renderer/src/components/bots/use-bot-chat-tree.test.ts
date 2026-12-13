@@ -9,6 +9,11 @@ import type { AgentSessionStatusSummary } from '../../../../shared/agent-session
 import { chatPaneKey } from '../../../../shared/agent-session/view/structured-agent-session-projection'
 import { isStructuredTab } from '../../../../shared/agent-session/view/structured-agent-session-tab'
 import type { BotChatTreeChat, BotChatTurnVerdict } from '../../../../shared/bots/bot-chat-tree'
+import {
+  clearBotChatLocalAcknowledgement,
+  moveBotChatLocalAcknowledgement,
+  recordBotChatLocalAcknowledgement
+} from '../../../../shared/bots/bot-chat-client-unread'
 import type { ExecutionHostId } from '../../../../shared/execution-host/execution-host'
 import { resolveBotChatClientUnread } from './use-bot-chat-tree'
 
@@ -338,6 +343,109 @@ describe('resolveBotChatClientUnread', () => {
       useAppStore.setState({
         acknowledgedAgentsByPaneKey: {},
         acknowledgedAgentsLocalAtByPaneKey: {},
+        unifiedTabsByWorktree: {}
+      })
+      vi.useRealTimers()
+    }
+  })
+
+  it('retains sleep-preserved marks on delayed PTY exit while pruning only orphan local acks (B4)', () => {
+    vi.useFakeTimers()
+    const t0 = Date.UTC(2026, 0, 15, 12, 0, 0)
+    const priorHostAt = t0 - 1_000 + 30_000
+    const worktreeId = 'wt-b4-sleep-delay-exit'
+    const tabId = 'tab-b4-sleep-delay-exit'
+    const paneKey = `${tabId}:leaf-1`
+    const orphanKey = 'tab-b4-orphan-local:leaf-1'
+    const sleepProbeId = 'chat-b4-sleep-delay-probe'
+    const orphanProbeId = 'chat-b4-orphan-local-probe'
+    const hasModuleLocalAck = (sourceKey: string, probeId: string): boolean => {
+      const probeKey = chatPaneKey(probeId)
+      moveBotChatLocalAcknowledgement(sourceKey, probeKey)
+      vi.setSystemTime(t0 + 10_000)
+      return resolveBotChatClientUnread(
+        chat({
+          chatId: probeId,
+          unread: true,
+          tab: false,
+          turnVerdict: 'failure',
+          turnVerdictAt: t0 + 40_000
+        }),
+        new Map([[probeKey, priorHostAt]]),
+        { hostId: 'runtime:peer-b4-sleep-delay-exit', sharedViewer: false }
+      )
+    }
+    try {
+      vi.setSystemTime(t0)
+      useAppStore.setState({
+        acknowledgedAgentsByPaneKey: {},
+        acknowledgedAgentsLocalAtByPaneKey: {},
+        activityClearedAtByPaneKey: {},
+        tabsByWorktree: {
+          [worktreeId]: [
+            {
+              id: tabId,
+              ptyId: 'pty-b4-sleep-1',
+              worktreeId,
+              title: 'Claude',
+              customTitle: null,
+              color: null,
+              isPinned: false,
+              sortOrder: 0,
+              createdAt: t0 - 10_000
+            }
+          ]
+        },
+        unifiedTabsByWorktree: {}
+      })
+      const store = useAppStore.getState()
+      store.setAgentStatus(
+        paneKey,
+        { state: 'done', agentType: 'claude', prompt: 'finish task' },
+        'Claude',
+        { updatedAt: priorHostAt, stateStartedAt: priorHostAt, turnEndedAt: priorHostAt },
+        { tabId, worktreeId }
+      )
+      store.acknowledgeAgents([paneKey])
+      store.applyActivityClearedAt({ [paneKey]: priorHostAt })
+      // Manual sleep drops the ordinary non-paneSleep row while retaining read/clear marks; delayed PTY exit must keep them.
+      store.dropAgentStatusByWorktree(worktreeId, { shutdownReason: 'manual-sleep' })
+      expect(useAppStore.getState().agentStatusByPaneKey.get(paneKey)).toBeUndefined()
+      store.retireAgentStatusProcess(paneKey, 'pty-b4-sleep-1')
+      store.removeAgentStatus(paneKey)
+
+      const afterSleepExit = useAppStore.getState()
+      expect(afterSleepExit.acknowledgedAgentsByPaneKey[paneKey]).toBe(priorHostAt)
+      expect(afterSleepExit.acknowledgedAgentsLocalAtByPaneKey[paneKey]).toEqual({
+        mixedAck: priorHostAt,
+        localAck: t0
+      })
+      expect(afterSleepExit.activityClearedAtByPaneKey[paneKey]).toBe(priorHostAt)
+      expect(hasModuleLocalAck(paneKey, sleepProbeId)).toBe(true)
+
+      // An orphan local ack without a paired mixed ack is pruned alone without clearing surviving activityClearedAt.
+      vi.setSystemTime(t0)
+      useAppStore.setState({
+        acknowledgedAgentsLocalAtByPaneKey: {
+          [orphanKey]: { mixedAck: priorHostAt, localAck: t0 }
+        },
+        activityClearedAtByPaneKey: { [orphanKey]: t0 }
+      })
+      recordBotChatLocalAcknowledgement(orphanKey, { mixedAck: priorHostAt, localAck: t0 })
+      store.removeAgentStatus(orphanKey)
+      expect(useAppStore.getState().acknowledgedAgentsLocalAtByPaneKey[orphanKey]).toBeUndefined()
+      expect(useAppStore.getState().activityClearedAtByPaneKey[orphanKey]).toBe(t0)
+      expect(hasModuleLocalAck(orphanKey, orphanProbeId)).toBe(false)
+    } finally {
+      clearBotChatLocalAcknowledgement(paneKey)
+      clearBotChatLocalAcknowledgement(orphanKey)
+      clearBotChatLocalAcknowledgement(chatPaneKey(sleepProbeId))
+      clearBotChatLocalAcknowledgement(chatPaneKey(orphanProbeId))
+      useAppStore.setState({
+        acknowledgedAgentsByPaneKey: {},
+        acknowledgedAgentsLocalAtByPaneKey: {},
+        activityClearedAtByPaneKey: {},
+        tabsByWorktree: {},
         unifiedTabsByWorktree: {}
       })
       vi.useRealTimers()
