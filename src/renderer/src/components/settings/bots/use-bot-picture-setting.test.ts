@@ -16,7 +16,7 @@ vi.mock('@/lib/bot-catalog', () => ({
   readBotAvatarPng: mocks.readBotAvatarPng
 }))
 vi.mock('@/components/bots/bot-avatar-image', () => ({
-  useBotAvatarLook: () => ({ src: null, outfit: null })
+  useBotOriginalAvatarLook: () => ({ src: null, outfit: null })
 }))
 vi.mock('@/lib/bot-host-refresh', () => ({ beginBotHostUpdate: () => () => {} }))
 vi.mock('sonner', () => ({ toast: { error: vi.fn() } }))

@@ -197,13 +197,15 @@ export function buildBotSummaries(input: {
       ? input.agentEntryByPaneKey?.get(chatPaneKey(bot.chatSessionId))
       : undefined
     const hasSiblingChats = Boolean(input.siblingChatHomeKeys?.has(botKey))
-    const ownBaseStatus: MinimalSidebarStatus = homeEntry
-      ? mapAgentEntryToMinimalStatus(homeEntry, Boolean(fact?.unread), input.now)
+    const homeUnread = Boolean(fact?.unread)
+    const ownStatus = homeEntry
+      ? mapAgentEntryToMinimalStatus(homeEntry, homeUnread, input.now)
       : hasSiblingChats
         ? 'idle'
         : fact
           ? mapWorktreeStatusToMinimal(fact.ownStatus, fact.unread)
           : 'idle'
+    const ownBaseStatus = ownStatus === 'done_unread' && !homeUnread ? 'idle' : ownStatus
     const homeStatus = paused
       ? 'idle'
       : askFlag === '1'
@@ -242,9 +244,10 @@ export function buildBotSummaries(input: {
         ? { fallbackFailedLatestAt: fact.homeFailedAt }
         : {}),
       // Only treat Home unread as a completion signal when a turn actually completed (no fake green on inactive — A2).
-      fallbackUnread: paused
-        ? false
-        : Boolean(fact?.unread && (fact.ownStatus === 'done' || fact.status === 'done')),
+      fallbackUnread:
+        !paused &&
+        homeUnread &&
+        (ownBaseStatus === 'done_unread' || fact?.ownStatus === 'done' || fact?.status === 'done'),
       active:
         input.activeSelection.activeWorktreeId === folderWorkspaceKey(bot.folderWorkspaceId) &&
         (input.activeSelection.activeWorkspaceExecutionHostId === null ||

@@ -8,6 +8,8 @@ export const MinimalSidebarBottomDrawer = React.memo(function MinimalSidebarBott
   open,
   icon,
   emptyText,
+  dropRef,
+  dropHint,
   onToggle,
   onScroll,
   onMouseLeave,
@@ -18,13 +20,20 @@ export const MinimalSidebarBottomDrawer = React.memo(function MinimalSidebarBott
   open: boolean
   icon: React.ReactNode
   emptyText: string
+  dropRef?: React.Ref<HTMLElement>
+  dropHint?: { tone: string; label: string } | null
   onToggle: () => void
   onScroll: () => void
   onMouseLeave: () => void
   children: React.ReactNode
 }): React.JSX.Element {
   return (
-    <section className={cn('orca-ms-drawer', open && 'is-open')} aria-label={title}>
+    <section
+      ref={dropRef}
+      className={cn('orca-ms-drawer', open && 'is-open')}
+      aria-label={title}
+      data-drop-tone={dropHint?.tone}
+    >
       <button type="button" className="orca-ms-drawer-hd" aria-expanded={open} onClick={onToggle}>
         <span className="orca-ms-drawer-hd-left">
           <ChevronRight aria-hidden="true" className={cn('orca-ms-chev', open && 'is-open')} />
@@ -33,7 +42,13 @@ export const MinimalSidebarBottomDrawer = React.memo(function MinimalSidebarBott
           </span>
           <span className="orca-ms-drawer-title">{title}</span>
         </span>
-        <span className="orca-ms-sec-pill">{count}</span>
+        {dropHint ? (
+          <span className={cn('orca-ms-drop-hint', dropHint.tone)} title={dropHint.label}>
+            {dropHint.label}
+          </span>
+        ) : (
+          <span className="orca-ms-sec-pill">{count}</span>
+        )}
       </button>
 
       {open ? (

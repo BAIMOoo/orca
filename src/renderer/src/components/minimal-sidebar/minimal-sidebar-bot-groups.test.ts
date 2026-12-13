@@ -6,13 +6,9 @@ import type { Bot } from '../../../../shared/bot-types'
 import type { BotChatTreeChat } from '../../../../shared/bots/bot-chat-tree'
 import type { ExecutionHostId } from '../../../../shared/execution-host/execution-host'
 
-const openBotHomeTabSpy = vi.fn<(_bot: Bot) => Promise<boolean>>(() => Promise.resolve(true))
 const activateWorktreeAgentPaneSpy = vi.fn()
 const openBotChatTab = vi.fn<() => Promise<boolean>>(async () => true)
 
-vi.mock('@/lib/bot-catalog', () => ({
-  openBotHomeTab: (bot: Bot) => openBotHomeTabSpy(bot)
-}))
 vi.mock('@/components/sidebar/workspace-card/activity/use-worktree-agent-activation', () => ({
   activateWorktreeAgentPane: (...args: unknown[]) => activateWorktreeAgentPaneSpy(...args)
 }))
@@ -22,15 +18,10 @@ vi.mock('@/components/bots/bot-session-open', () => ({
 import {
   buildBotViewGroups,
   INACTIVE_BOT_THRESHOLD_MS,
-  isMinimalBotGroupActive,
-  resolveMinimalSidebarExpandedBotKeys
+  isMinimalBotGroupActive
 } from './minimal-sidebar-bot-groups'
 import { applyRowSettlementState } from './minimal-sidebar-model'
-import {
-  readMinimalSidebarPrefs,
-  resetMinimalSidebarPrefsForTest,
-  setMinimalSidebarBotOpen
-} from './minimal-sidebar-prefs'
+import { readMinimalSidebarPrefs, resetMinimalSidebarPrefsForTest } from './minimal-sidebar-prefs'
 import { createMinimalSidebarLiveBotCache } from './MinimalSidebarBotSubscriptions'
 import type { MinimalSidebarBotSummary, MinimalSidebarRow } from './minimal-sidebar-types'
 import { useMinimalSidebarActions } from './use-minimal-sidebar-actions'
@@ -131,8 +122,6 @@ describe('minimal-sidebar-bot-groups & explicit settlement protection (Invariant
   beforeEach(() => {
     window.localStorage.clear()
     resetMinimalSidebarPrefsForTest()
-    openBotHomeTabSpy.mockReset()
-    openBotHomeTabSpy.mockResolvedValue(true)
     activateWorktreeAgentPaneSpy.mockReset()
     openBotChatTab.mockReset()
     openBotChatTab.mockResolvedValue(true)
@@ -257,8 +246,8 @@ describe('minimal-sidebar-bot-groups & explicit settlement protection (Invariant
     })
 
     expect(view.activeGroups.map((g) => g.bot.bot.id)).toEqual([
-      'working-old',
       'recent',
+      'working-old',
       'selected-old'
     ])
     expect(view.inactiveGroups.map((g) => g.bot.bot.id)).toEqual(['stale', 'offline', 'paused'])
@@ -348,76 +337,6 @@ describe('minimal-sidebar-bot-groups & explicit settlement protection (Invariant
       })
     }).toThrow('Pane gone')
     expect(readMinimalSidebarPrefs().unsettledRows[throwingRow.id]).toBeUndefined()
-  })
-
-  it('rolls back a viewed mark if opening Home fails', async () => {
-    const bot = makeBot('cto', 'Orca CTO', 'local')
-    const botKey = botRefKey(bot)
-    const summary = makeBotSummary(bot)
-    const row = makeRow({
-      id: `bot-home:${botKey}`,
-      settlementKey: `bot-home:${botKey}`,
-      kind: 'bot_home',
-      origin: 'home',
-      isHomeChat: true,
-      botKey,
-      status: 'done_unread',
-      unread: true,
-      lastActivityAt: 1_000,
-      target: { kind: 'bot_home', bot }
-    })
-    const botView = buildBotViewGroups([summary], [row], {
-      activeDevice: 'all',
-      query: 'Row'
-    })
-
-    expect(
-      resolveMinimalSidebarExpandedBotKeys({
-        subscribedBotKeys: new Set(),
-        groups: botView.groups,
-        view: 'bots',
-        query: 'Row'
-      }).has(botKey)
-    ).toBe(true)
-    expect(
-      resolveMinimalSidebarExpandedBotKeys({
-        subscribedBotKeys: new Set([botKey]),
-        groups: botView.groups,
-        view: 'bots',
-        query: 'Row',
-        filterCollapsedBotKeys: new Set([botKey])
-      }).has(botKey)
-    ).toBe(false)
-
-    setMinimalSidebarBotOpen(botKey, false, null)
-    const { result } = renderHook(() =>
-      useMinimalSidebarActions({
-        onOpenTarget: () => {},
-        hidePeekImmediate: () => {},
-        liveCache: createMinimalSidebarLiveBotCache(),
-        scopedBotRows: [row],
-        inactiveBotKeys: new Set(),
-        inactiveBotsFoldOpen: false,
-        defaultOpenBotKey: null,
-        isFilterAutoExpandActive: true,
-        setFilterBotCollapsed: () => {},
-        setQuery: vi.fn()
-      })
-    )
-
-    openBotHomeTabSpy.mockResolvedValueOnce(false)
-    await act(async () => {
-      result.current.handleSelectBot(botView.groups[0]!, true)
-      await Promise.resolve()
-    })
-    expect(readMinimalSidebarPrefs().unsettledRows[`bot-home:${botKey}`]).toBeUndefined()
-
-    openBotHomeTabSpy.mockResolvedValueOnce(true)
-    await act(async () => {
-      result.current.handleSelectBot(botView.groups[0]!, true)
-      await Promise.resolve()
-    })
-    expect(readMinimalSidebarPrefs().unsettledRows[`bot-home:${botKey}`]).toBeGreaterThan(0)
   })
 
   it('restores a closed Topic out of the settled drawer', async () => {

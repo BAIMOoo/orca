@@ -3,6 +3,7 @@ import {
   type ExecutionHostId
 } from '../../../../shared/execution-host/execution-host'
 import { collectChatFailedWorkerIds } from './minimal-sidebar-settlement'
+import { minimalSidebarHeldCloses } from './minimal-sidebar-close-recovery'
 import {
   capClosedSessionsMap,
   capSettledBotChatsMap,
@@ -59,6 +60,7 @@ export function buildSettledBotChatMetaEntry(
 }
 
 export function forgetMinimalSidebarSession(rowId: string, closedSessionKey?: string): void {
+  minimalSidebarHeldCloses.forget(rowId, closedSessionKey ?? rowId)
   updateMinimalSidebarPrefs((current) => {
     const nextUnsettled = omitPrefsRecordKey(current.unsettledRows, rowId)
     const nextSettled = omitPrefsRecordKey(current.settledRows, rowId)

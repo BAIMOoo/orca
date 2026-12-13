@@ -141,17 +141,18 @@ export function assembleBotConversationRows(input: {
     // Keep Home Chat scoped strictly to its own status + Home-attributed items; never forge unassigned Bot-level listedNeedsOwner onto Home (A4).
     const baseHomeStatus: MinimalSidebarStatus =
       isBotPaused || botSummary.offline ? 'idle' : botSummary.homeStatus
-    const liveHomeStatus =
+    const homeStatus =
       isBotPaused || botSummary.offline
         ? 'idle'
         : maxMinimalStatus(baseHomeStatus, homeItemFold.status)
     const liveHomeUnread =
       !isBotPaused &&
       !botSummary.offline &&
-      (botSummary.fallbackUnread ||
+      ((baseHomeStatus === 'done_unread' && botSummary.fallbackUnread) ||
         homeItemFold.unread ||
-        liveHomeStatus === 'needs_you' ||
-        liveHomeStatus === 'failed')
+        homeStatus === 'needs_you' ||
+        homeStatus === 'failed')
+    const liveHomeStatus = homeStatus === 'done_unread' && !liveHomeUnread ? 'idle' : homeStatus
 
     const buildBotHomeRow = (): MinimalSidebarRow => ({
       id: `bot-home:${botKey}`,
@@ -204,7 +205,7 @@ export function assembleBotConversationRows(input: {
           : isLiveHome
             ? liveHomeStatus
             : 'idle'
-        const status: MinimalSidebarStatus = isBotPaused
+        const baseStatus: MinimalSidebarStatus = isBotPaused
           ? 'idle'
           : maxMinimalStatus(rawChatStatus, itemFold.status)
         const unread =
@@ -214,6 +215,8 @@ export function assembleBotConversationRows(input: {
             ? chat.unread || (Boolean(chat.unseen) && Boolean(chat.turnDone))
             : isLiveHome && liveHomeUnread) ||
             itemFold.unread)
+        const status =
+          isLiveHome && unread ? maxMinimalStatus(baseStatus, 'done_unread') : baseStatus
         const title =
           chat.title.trim() || (isLiveHome ? input.labels.homeChat : input.labels.untitledChat)
         const contextLabel = chat.originLabel?.trim() || undefined

@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef } from 'react'
+import { useEffect, useMemo, useRef, useSyncExternalStore } from 'react'
+import { useAppStore } from '@/store/index'
 import type { ExecutionHostId } from '../../../../shared/execution-host/execution-host'
 import { composeWorktreeHostIdentity } from '../../../../shared/worktree/host-qualified-identity'
 import type { Worktree } from '../../../../shared/worktree/types'
@@ -17,6 +18,11 @@ import type {
   MinimalSidebarRow
 } from './minimal-sidebar-types'
 import { useMinimalSidebarAiVaultClosedSessions } from './use-minimal-sidebar-ai-vault-sessions'
+import {
+  captureMinimalSidebarClosedSession,
+  minimalSidebarHeldCloses,
+  projectMinimalSidebarHeldCloses
+} from './minimal-sidebar-close-recovery'
 
 export {
   buildVaultProjectLookup,
@@ -27,6 +33,39 @@ export {
 export { useMinimalSidebarAiVaultClosedSessions } from './use-minimal-sidebar-ai-vault-sessions'
 
 const EMPTY_STRING_SET: ReadonlySet<string> = new Set()
+
+export function useMinimalSidebarHeldCloseRows(
+  sessionRows: readonly MinimalSidebarRow[],
+  botRows: readonly MinimalSidebarRow[],
+  liveChatBotKeys: ReadonlySet<string>
+): {
+  readonly sessionRows: readonly MinimalSidebarRow[]
+  readonly botRows: readonly MinimalSidebarRow[]
+} {
+  const held = useSyncExternalStore(
+    minimalSidebarHeldCloses.subscribe,
+    minimalSidebarHeldCloses.read,
+    minimalSidebarHeldCloses.read
+  )
+  useEffect(() => {
+    if (held.size === 0) {
+      return
+    }
+    const rows = [...sessionRows, ...botRows]
+    const release = (state: ReturnType<typeof useAppStore.getState>) =>
+      minimalSidebarHeldCloses.releaseRecoveredRows(rows, liveChatBotKeys, state)
+    release(useAppStore.getState())
+    return useAppStore.subscribe((state, previous) => {
+      if (state.unifiedTabsByWorktree !== previous.unifiedTabsByWorktree) {
+        release(state)
+      }
+    })
+  }, [held, sessionRows, botRows, liveChatBotKeys])
+  return useMemo(
+    () => projectMinimalSidebarHeldCloses(held, sessionRows, botRows),
+    [held, sessionRows, botRows]
+  )
+}
 
 export function useMinimalSidebarMergedClosedSessions(input: {
   readonly sessionRows: readonly MinimalSidebarRow[]
@@ -50,30 +89,9 @@ export function useMinimalSidebarMergedClosedSessions(input: {
   const openSessionSnapshots = useMemo(() => {
     const map = new Map<string, MinimalSidebarClosedSession>()
     for (const row of input.sessionRows) {
-      if (row.target.kind === 'session' && (row.target.sessionId || row.target.providerSessionId)) {
-        const canonicalSessionId =
-          (!row.target.isStructuredChat && row.target.providerSessionId) ||
-          row.target.sessionId ||
-          row.target.providerSessionId!
-        const key = `session:${row.hostId}\u0000${canonicalSessionId}`
-        map.set(key, {
-          sessionId: canonicalSessionId,
-          ...(row.target.providerSessionId
-            ? { providerSessionId: row.target.providerSessionId }
-            : {}),
-          workspaceId: row.target.worktreeId,
-          hostId: row.hostId,
-          ...(row.target.hostId !== row.hostId ? { physicalHostId: row.target.hostId } : {}),
-          projectKey: row.projectKey ?? '',
-          projectName: row.projectName ?? row.repoName,
-          ...(row.branchBadge ? { branchBadge: row.branchBadge } : {}),
-          title: row.title,
-          ...(row.target.agent ? { agent: row.target.agent } : {}),
-          isStructuredChat: row.target.isStructuredChat,
-          path: row.path,
-          lastActivityAt: row.lastActivityAt,
-          closedAt: row.lastActivityAt
-        })
+      const snapshot = captureMinimalSidebarClosedSession(row)
+      if (snapshot) {
+        map.set(`session:${row.hostId}\u0000${snapshot.sessionId}`, snapshot)
       }
     }
     return map
@@ -165,10 +183,9 @@ export function useMinimalSidebarClosedTabTracker(input: {
   useEffect(() => {
     const prev = previousRef.current
     const closedEntries: [string, MinimalSidebarClosedSession][] = []
-    const reopenedKeys: string[] = []
 
     for (const [key, snapshot] of prev) {
-      if (input.openSessionSnapshots.has(key)) {
+      if (input.openSessionSnapshots.has(key) || minimalSidebarHeldCloses.read().has(key)) {
         continue
       }
       if (input.deletedSessionKeysRef.current.has(key)) {
@@ -189,11 +206,7 @@ export function useMinimalSidebarClosedTabTracker(input: {
       closedEntries.push([key, { ...snapshot, closedAt: Date.now() }])
     }
 
-    for (const key of input.openSessionSnapshots.keys()) {
-      if (!prev.has(key)) {
-        reopenedKeys.push(key)
-      }
-    }
+    const reopenedKeys = [...input.openSessionSnapshots.keys()].filter((key) => !prev.has(key))
 
     previousRef.current = input.openSessionSnapshots
     if (closedEntries.length > 0) {

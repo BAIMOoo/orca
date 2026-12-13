@@ -6,10 +6,8 @@ import {
   openMinimalSidebarTarget
 } from './minimal-sidebar-navigation'
 import {
-  buildSettledBotChatMetaEntry,
   markMinimalSidebarRowUnsettled,
   readMinimalSidebarPrefs,
-  recordMinimalSidebarSettledBotChats,
   removeMinimalSidebarClosedSessions,
   restoreMinimalSidebarRowSettlement,
   selectMinimalSidebarDevice,
@@ -17,13 +15,17 @@ import {
   setMinimalSidebarEnabled,
   setMinimalSidebarProjectCollapsed,
   setMinimalSidebarView,
-  settleMinimalSidebarRow,
   toggleMinimalSidebarBotFold,
   toggleMinimalSidebarFuseProjectBots,
   toggleMinimalSidebarProjectFold,
   toggleMinimalSidebarSectionFold
 } from './minimal-sidebar-prefs'
-import { minimalSidebarRowSettlementKey } from './minimal-sidebar-row-classification'
+import {
+  isMinimalSidebarHomeChat,
+  minimalSidebarRowSettlementKey
+} from './minimal-sidebar-row-classification'
+import { settleMinimalSidebarConversation } from './minimal-sidebar-native-settle'
+import { minimalSidebarRecoveryTarget } from './minimal-sidebar-close-recovery'
 import type { MinimalSidebarLiveBotCache } from './MinimalSidebarBotSubscriptions'
 import type {
   MinimalSidebarBotGroup,
@@ -37,9 +39,12 @@ import type {
 function openWithSyncSettlementProtection(
   row: MinimalSidebarRow,
   onOpenTarget: () => void,
-  onOpened?: () => void
+  onOpened?: () => void,
+  target = row.target
 ): void {
-  const needsProtection = row.status === 'done_unread' || row.settledState === 'viewed'
+  const needsProtection =
+    !isMinimalSidebarHomeChat(row) &&
+    (row.status === 'done_unread' || row.settledState === 'viewed')
   const key = minimalSidebarRowSettlementKey(row)
   let previous: { readonly unsettledAt?: number; readonly settledAt?: number } | null = null
 
@@ -60,7 +65,7 @@ function openWithSyncSettlementProtection(
   }
 
   try {
-    openMinimalSidebarTarget(row.target, onOpenTarget, onOpened, rollback)
+    openMinimalSidebarTarget(target, onOpenTarget, onOpened, rollback)
   } catch (error) {
     rollback()
     throw error
@@ -95,44 +100,43 @@ export function useMinimalSidebarActions(input: {
     setQuery
   } = input
 
-  const handleSelectRow = useCallback(
+  const markHomeRead = useCallback(
     (row: MinimalSidebarRow) => {
-      hidePeekImmediate()
-      const key = minimalSidebarRowSettlementKey(row)
-      const onOpened =
-        row.kind === 'closed_session'
-          ? () => {
-              removeMinimalSidebarClosedSessions([key])
-            }
-          : undefined
-      openWithSyncSettlementProtection(row, onOpenTarget, onOpened)
-    },
-    [hidePeekImmediate, onOpenTarget]
-  )
-
-  const handleSettleRow = useCallback(
-    (row: MinimalSidebarRow) => {
-      hidePeekImmediate()
-      // Allow settling terminated `failed` sessions/Topics; block only live active states (`needs_you`, `working`) (B20).
-      if (row.status === 'needs_you' || row.status === 'working') {
-        return
-      }
-      if (row.isHomeChat || row.kind === 'bot_home') {
-        return
-      }
-      const key = minimalSidebarRowSettlementKey(row)
-      const stamped = Math.max(row.lastActivityAt, Date.now())
-      settleMinimalSidebarRow(key, stamped, openRowSettlementKeys)
-      const settledBotEntry = buildSettledBotChatMetaEntry(row, stamped)
-      if (settledBotEntry) {
-        recordMinimalSidebarSettledBotChats([settledBotEntry])
-      }
       clearMinimalSidebarTargetUnread(row.target, {
-        status: row.status,
+        status: row.status === 'done_unread' ? 'done_unread' : 'idle',
         unread: row.unread,
         attributedItems: row.attributedItems,
         liveCache
       })
+    },
+    [liveCache]
+  )
+
+  const handleSelectRow = useCallback(
+    (row: MinimalSidebarRow) => {
+      hidePeekImmediate()
+      const key = minimalSidebarRowSettlementKey(row)
+      const onOpened = isMinimalSidebarHomeChat(row)
+        ? () => markHomeRead(row)
+        : row.kind === 'closed_session'
+          ? () => {
+              removeMinimalSidebarClosedSessions([key])
+            }
+          : undefined
+      openWithSyncSettlementProtection(
+        row,
+        onOpenTarget,
+        onOpened,
+        minimalSidebarRecoveryTarget(row)
+      )
+    },
+    [hidePeekImmediate, markHomeRead, onOpenTarget]
+  )
+
+  const handleSettleRow = useCallback(
+    async (row: MinimalSidebarRow): Promise<boolean> => {
+      hidePeekImmediate()
+      return settleMinimalSidebarConversation(row, liveCache, openRowSettlementKeys)
     },
     [hidePeekImmediate, liveCache, openRowSettlementKeys]
   )
@@ -140,6 +144,9 @@ export function useMinimalSidebarActions(input: {
   const handleRestoreRow = useCallback(
     (row: MinimalSidebarRow) => {
       hidePeekImmediate()
+      if (isMinimalSidebarHomeChat(row)) {
+        return
+      }
       const key = minimalSidebarRowSettlementKey(row)
       if (row.kind === 'closed_session') {
         openMinimalSidebarTarget(row.target, onOpenTarget, () => {
@@ -229,26 +236,19 @@ export function useMinimalSidebarActions(input: {
       setMinimalSidebarBotOpen(botKey, true, defaultOpenBotKey)
       const homeRow =
         group.homeRow ??
-        scopedBotRows.find(
-          (row) =>
-            row.botKey === botKey &&
-            (row.isHomeChat || row.kind === 'bot_home') &&
-            (row.status === 'done_unread' || row.settledState === 'viewed')
-        )
-      if (homeRow && (homeRow.status === 'done_unread' || homeRow.settledState === 'viewed')) {
-        openWithSyncSettlementProtection(
-          { ...homeRow, target: { kind: 'bot_home', bot: group.bot.bot } },
-          onOpenTarget
-        )
-        return
-      }
-      openMinimalSidebarTarget({ kind: 'bot_home', bot: group.bot.bot }, onOpenTarget)
+        scopedBotRows.find((row) => row.botKey === botKey && isMinimalSidebarHomeChat(row))
+      openMinimalSidebarTarget(
+        { kind: 'bot_home', bot: group.bot.bot },
+        onOpenTarget,
+        homeRow ? () => markHomeRead(homeRow) : undefined
+      )
     },
     [
       defaultOpenBotKey,
       hidePeekImmediate,
       inactiveBotKeys,
       inactiveBotsFoldOpen,
+      markHomeRead,
       onOpenTarget,
       scopedBotRows,
       setFilterBotCollapsed

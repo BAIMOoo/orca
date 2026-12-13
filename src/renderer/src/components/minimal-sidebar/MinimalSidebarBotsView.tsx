@@ -4,16 +4,21 @@ import { useTranslate, type Translate } from '@/i18n/use-translate'
 import { cn } from '@/lib/class-names'
 import { formatCompactRelativeTime } from './minimal-sidebar-model'
 import {
-  MinimalSidebarBotChatContextMenu,
   MinimalSidebarBotContextMenu,
   type MinimalSidebarBotChatMenuHandlers,
   type MinimalSidebarBotMenuHandlers
 } from './MinimalSidebarBotMenus'
+import {
+  MinimalSidebarConversation,
+  MinimalSidebarConversationList,
+  MinimalSidebarFallbackGroup,
+  type MinimalSidebarConversationProps
+} from './MinimalSidebarConversations'
+import { MinimalSidebarDragItem, MinimalSidebarSortGroup } from './MinimalSidebarDrag'
 import { MinimalSidebarPixelAvatar } from './MinimalSidebarPixelAvatar'
 import {
   HighlightedText,
   minimalSidebarStatusAccessibleLabel,
-  MinimalSidebarRowItem,
   statusDotClassName
 } from './MinimalSidebarRow'
 import type {
@@ -136,181 +141,182 @@ export const MinimalSidebarBotGroupList = React.memo(function MinimalSidebarBotG
 }): React.JSX.Element {
   const t = useTranslate()
   const isInactiveList = variant === 'inactive'
+  const rowProps = {
+    query,
+    now,
+    onSelect: onSelectRow,
+    onSettle: onSettleRow,
+    onHoverStart,
+    onHoverEnd,
+    pinnedPeekRowId,
+    onInspectAttributedItems,
+    botChatMenuHandlers
+  }
 
-  return (
-    <>
-      {groups.map((group) => {
-        const { bot, homeRow, topicRows, counts, dotStatus, countTone, lastActivityAt } = group
-        const isOpen = expandedBotKeys.has(bot.botKey)
-        const isPaused = Boolean(bot.paused ?? bot.bot.paused)
-        const timeLabel = formatCompactRelativeTime(lastActivityAt, now)
-        const statusTag = isInactiveList ? null : botStatusTag(dotStatus, isPaused, t)
-        const inactiveMeta = isPaused
-          ? t('minimalSidebar.botPaused', 'Paused')
-          : bot.offline
-            ? t('minimalSidebar.botOffline', 'Offline')
-            : timeLabel
-        const foldLabel = isOpen
-          ? t('minimalSidebar.collapseBot', 'Collapse {{name}}', { name: bot.name })
-          : t('minimalSidebar.expandBot', 'Expand {{name}}', { name: bot.name })
-        const triggerHover = (element: HTMLElement): void => {
-          onHoverStart(buildBotPeekRow(group, t), element)
-        }
-        const hasConversations = Boolean(homeRow) || topicRows.length > 0
+  const groupItems = groups.map((group) => {
+    const { bot, homeRow, topicRows, counts, dotStatus, countTone, lastActivityAt } = group
+    const isOpen = expandedBotKeys.has(bot.botKey)
+    const isPaused = Boolean(bot.paused ?? bot.bot.paused)
+    const timeLabel = formatCompactRelativeTime(lastActivityAt, now)
+    const statusTag = isInactiveList ? null : botStatusTag(dotStatus, isPaused, t)
+    const inactiveMeta = isPaused
+      ? t('minimalSidebar.botPaused', 'Paused')
+      : bot.offline
+        ? t('minimalSidebar.botOffline', 'Offline')
+        : timeLabel
+    const foldLabel = isOpen
+      ? t('minimalSidebar.collapseBot', 'Collapse {{name}}', { name: bot.name })
+      : t('minimalSidebar.expandBot', 'Expand {{name}}', { name: bot.name })
+    const triggerHover = (element: HTMLElement): void => {
+      onHoverStart(buildBotPeekRow(group, t), element)
+    }
+    const hasConversations = Boolean(homeRow) || topicRows.length > 0
 
-        return (
-          <React.Fragment key={bot.botKey}>
-            <MinimalSidebarBotContextMenu group={group} handlers={botMenuHandlers}>
-              <div
-                className={cn(
-                  'orca-ms-row is-group',
-                  isInactiveList && 'is-inactive-bot',
-                  counts.urgent > 0 && 'is-urgent',
-                  bot.active && 'is-selected',
-                  (isPaused || isInactiveList) && 'is-muted'
-                )}
-                onMouseEnter={(event) => triggerHover(event.currentTarget)}
-                onMouseLeave={onHoverEnd}
-              >
-                <button
-                  type="button"
-                  className="orca-ms-chev-btn"
-                  aria-expanded={isOpen}
-                  aria-label={foldLabel}
-                  onClick={(event) => {
-                    event.stopPropagation()
-                    onToggleBot(bot.botKey, isOpen)
-                  }}
-                >
-                  <ChevronRight
+    const renderGroup = (handle?: React.ReactNode): React.JSX.Element => (
+      <>
+        <MinimalSidebarBotContextMenu group={group} handlers={botMenuHandlers}>
+          <div
+            className={cn(
+              'orca-ms-row is-group',
+              isInactiveList && 'is-inactive-bot',
+              counts.urgent > 0 && 'is-urgent',
+              bot.active && 'is-selected',
+              (isPaused || isInactiveList) && 'is-muted'
+            )}
+            onMouseEnter={(event) => triggerHover(event.currentTarget)}
+            onMouseLeave={onHoverEnd}
+          >
+            <button
+              type="button"
+              className="orca-ms-chev-btn"
+              aria-expanded={isOpen}
+              aria-label={foldLabel}
+              onClick={(event) => {
+                event.stopPropagation()
+                onToggleBot(bot.botKey, isOpen)
+              }}
+            >
+              <ChevronRight
+                aria-hidden="true"
+                className={cn('orca-ms-chev', isOpen && 'is-open')}
+              />
+            </button>
+
+            <button
+              type="button"
+              className="orca-ms-bot-main"
+              aria-current={bot.active ? 'page' : undefined}
+              onClick={() => onSelectBot(group, isOpen)}
+              onFocus={(event) =>
+                triggerHover(
+                  event.currentTarget.closest<HTMLElement>('.orca-ms-row') ?? event.currentTarget
+                )
+              }
+              onBlur={onHoverEnd}
+            >
+              <span className={cn('orca-ms-bot-avatar-wrap', isInactiveList && 'is-compact')}>
+                <MinimalSidebarPixelAvatar
+                  botId={bot.bot.id}
+                  bot={bot.bot}
+                  hostId={bot.hostId}
+                  size={isInactiveList ? 20 : 24}
+                  muted={isInactiveList || isPaused}
+                />
+                {!isInactiveList ? (
+                  <span
                     aria-hidden="true"
-                    className={cn('orca-ms-chev', isOpen && 'is-open')}
+                    className={cn('orca-ms-avatar-dot', statusDotClassName(dotStatus))}
                   />
-                </button>
+                ) : null}
+              </span>
 
-                <button
-                  type="button"
-                  className="orca-ms-bot-main"
-                  aria-current={bot.active ? 'page' : undefined}
-                  onClick={() => onSelectBot(group, isOpen)}
-                  onFocus={(event) =>
-                    triggerHover(
-                      event.currentTarget.closest<HTMLElement>('.orca-ms-row') ??
-                        event.currentTarget
-                    )
-                  }
-                  onBlur={onHoverEnd}
-                >
-                  <span className={cn('orca-ms-bot-avatar-wrap', isInactiveList && 'is-compact')}>
-                    <MinimalSidebarPixelAvatar
-                      botId={bot.bot.id}
-                      size={isInactiveList ? 20 : 24}
-                      muted={isInactiveList || isPaused}
+              <span className="orca-ms-row-title">
+                <span className="sr-only">
+                  {statusTag?.label ??
+                    minimalSidebarStatusAccessibleLabel({ status: dotStatus }, t)}
+                  :{' '}
+                </span>
+                <HighlightedText text={bot.name} query={query} />
+              </span>
+
+              {statusTag ? (
+                <span className={cn('orca-ms-bot-tag', statusTag.toneClass)}>
+                  {statusTag.label}
+                </span>
+              ) : null}
+
+              {isInactiveList ? (
+                inactiveMeta ? (
+                  <span className="orca-ms-row-time">{inactiveMeta}</span>
+                ) : null
+              ) : counts.urgent > 0 ? (
+                <span className={cn('orca-ms-quiet-cnt', quietCountToneClass(countTone))}>
+                  {counts.urgent}
+                </span>
+              ) : timeLabel ? (
+                <span className="orca-ms-row-time">{timeLabel}</span>
+              ) : null}
+            </button>
+            {handle}
+          </div>
+        </MinimalSidebarBotContextMenu>
+
+        {isOpen ? (
+          <div className="orca-ms-bot-children" data-bot-conversations={bot.botKey}>
+            {hasConversations ? (
+              <>
+                {homeRow ? (
+                  <MinimalSidebarConversation {...rowProps} row={homeRow} botConversation />
+                ) : null}
+
+                {topicRows.length > 0 ? (
+                  <div className="orca-ms-bot-topics" data-bot-topic-indent="">
+                    <MinimalSidebarConversationList
+                      {...rowProps}
+                      group={{ list: 'topicsByBot', groupKey: bot.botKey }}
+                      rows={topicRows}
+                      botConversation
                     />
-                    {!isInactiveList ? (
-                      <span
-                        aria-hidden="true"
-                        className={cn('orca-ms-avatar-dot', statusDotClassName(dotStatus))}
-                      />
-                    ) : null}
-                  </span>
-
-                  <span className="orca-ms-row-title">
-                    <span className="sr-only">
-                      {minimalSidebarStatusAccessibleLabel({ status: dotStatus }, t)}:{' '}
-                    </span>
-                    <HighlightedText text={bot.name} query={query} />
-                  </span>
-
-                  {statusTag ? (
-                    <span className={cn('orca-ms-bot-tag', statusTag.toneClass)}>
-                      {statusTag.label}
-                    </span>
-                  ) : null}
-
-                  {isInactiveList ? (
-                    inactiveMeta ? (
-                      <span className="orca-ms-row-time">{inactiveMeta}</span>
-                    ) : null
-                  ) : counts.urgent > 0 ? (
-                    <span className={cn('orca-ms-quiet-cnt', quietCountToneClass(countTone))}>
-                      {counts.urgent}
-                    </span>
-                  ) : timeLabel ? (
-                    <span className="orca-ms-row-time">{timeLabel}</span>
-                  ) : null}
-                </button>
-              </div>
-            </MinimalSidebarBotContextMenu>
-
-            {isOpen ? (
-              <div className="orca-ms-bot-children" data-bot-conversations={bot.botKey}>
-                {hasConversations ? (
-                  <>
-                    {homeRow ? (
-                      <MinimalSidebarBotChatContextMenu
-                        row={homeRow}
-                        handlers={botChatMenuHandlers}
-                      >
-                        <div className="orca-ms-ctx-target" data-bot-home-row="">
-                          <MinimalSidebarRowItem
-                            row={homeRow}
-                            query={query}
-                            now={now}
-                            pinnedPeekRowId={pinnedPeekRowId}
-                            onSelect={onSelectRow}
-                            onHoverStart={onHoverStart}
-                            onHoverEnd={onHoverEnd}
-                            onInspectAttributedItems={onInspectAttributedItems}
-                          />
-                        </div>
-                      </MinimalSidebarBotChatContextMenu>
-                    ) : null}
-
-                    {topicRows.length > 0 ? (
-                      <div className="orca-ms-bot-topics" data-bot-topic-indent="">
-                        {topicRows.map((row) => (
-                          <MinimalSidebarBotChatContextMenu
-                            key={row.id}
-                            row={row}
-                            handlers={botChatMenuHandlers}
-                          >
-                            <div className="orca-ms-ctx-target" data-bot-topic-row="">
-                              <MinimalSidebarRowItem
-                                row={row}
-                                query={query}
-                                now={now}
-                                action="settle"
-                                pinnedPeekRowId={pinnedPeekRowId}
-                                onSelect={onSelectRow}
-                                onSettle={onSettleRow}
-                                onHoverStart={onHoverStart}
-                                onHoverEnd={onHoverEnd}
-                                onInspectAttributedItems={onInspectAttributedItems}
-                              />
-                            </div>
-                          </MinimalSidebarBotChatContextMenu>
-                        ))}
-                      </div>
-                    ) : null}
-                  </>
-                ) : (
-                  <div className="orca-ms-empty is-bot-empty">
-                    {t('minimalSidebar.emptyBotChats', 'No active conversations')}
                   </div>
-                )}
+                ) : null}
+              </>
+            ) : (
+              <div className="orca-ms-empty is-bot-empty">
+                {t('minimalSidebar.emptyBotChats', 'No active conversations')}
               </div>
-            ) : null}
-          </React.Fragment>
-        )
-      })}
-    </>
+            )}
+          </div>
+        ) : null}
+      </>
+    )
+    return isInactiveList ? (
+      <React.Fragment key={bot.botKey}>{renderGroup()}</React.Fragment>
+    ) : (
+      <MinimalSidebarDragItem key={bot.botKey} itemKey={bot.botKey} label={bot.name}>
+        {renderGroup}
+      </MinimalSidebarDragItem>
+    )
+  })
+
+  return isInactiveList ? (
+    <>{groupItems}</>
+  ) : (
+    <MinimalSidebarSortGroup
+      group={{ list: 'bots' }}
+      visibleKeys={groups.map(({ bot }) => bot.botKey)}
+    >
+      {groupItems}
+    </MinimalSidebarSortGroup>
   )
 })
 
 export const MinimalSidebarBotsView = React.memo(function MinimalSidebarBotsView({
   groups,
   hasInactiveBots = false,
+  personalProjectSessions,
+  personalSessionsOpen,
+  onTogglePersonalSessions,
+  sessionMenuHandlers,
   expandedBotKeys,
   query,
   now,
@@ -327,6 +333,10 @@ export const MinimalSidebarBotsView = React.memo(function MinimalSidebarBotsView
 }: {
   groups: readonly MinimalSidebarBotGroup[]
   hasInactiveBots?: boolean
+  personalProjectSessions: readonly MinimalSidebarRow[]
+  personalSessionsOpen: boolean
+  onTogglePersonalSessions: () => void
+  sessionMenuHandlers: MinimalSidebarConversationProps['sessionMenuHandlers']
   expandedBotKeys: ReadonlySet<string>
   query: string
   now: number
@@ -347,7 +357,7 @@ export const MinimalSidebarBotsView = React.memo(function MinimalSidebarBotsView
 }): React.JSX.Element {
   const t = useTranslate()
 
-  if (groups.length === 0) {
+  if (groups.length === 0 && personalProjectSessions.length === 0) {
     return (
       <div className="orca-ms-empty">
         {hasInactiveBots
@@ -358,21 +368,39 @@ export const MinimalSidebarBotsView = React.memo(function MinimalSidebarBotsView
   }
 
   return (
-    <MinimalSidebarBotGroupList
-      groups={groups}
-      expandedBotKeys={expandedBotKeys}
-      query={query}
-      now={now}
-      onToggleBot={onToggleBot}
-      onSelectBot={onSelectBot}
-      onSelectRow={onSelectRow}
-      onSettleRow={onSettleRow}
-      onHoverStart={onHoverStart}
-      onHoverEnd={onHoverEnd}
-      pinnedPeekRowId={pinnedPeekRowId}
-      onInspectAttributedItems={onInspectAttributedItems}
-      botMenuHandlers={botMenuHandlers}
-      botChatMenuHandlers={botChatMenuHandlers}
-    />
+    <>
+      <MinimalSidebarBotGroupList
+        groups={groups}
+        expandedBotKeys={expandedBotKeys}
+        query={query}
+        now={now}
+        onToggleBot={onToggleBot}
+        onSelectBot={onSelectBot}
+        onSelectRow={onSelectRow}
+        onSettleRow={onSettleRow}
+        onHoverStart={onHoverStart}
+        onHoverEnd={onHoverEnd}
+        pinnedPeekRowId={pinnedPeekRowId}
+        onInspectAttributedItems={onInspectAttributedItems}
+        botMenuHandlers={botMenuHandlers}
+        botChatMenuHandlers={botChatMenuHandlers}
+      />
+      <MinimalSidebarFallbackGroup
+        section="personalProjectSessions"
+        rows={personalProjectSessions}
+        open={personalSessionsOpen}
+        onToggle={onTogglePersonalSessions}
+        query={query}
+        now={now}
+        onSelect={onSelectRow}
+        onSettle={onSettleRow}
+        onHoverStart={onHoverStart}
+        onHoverEnd={onHoverEnd}
+        pinnedPeekRowId={pinnedPeekRowId}
+        onInspectAttributedItems={onInspectAttributedItems}
+        sessionMenuHandlers={sessionMenuHandlers}
+        botChatMenuHandlers={botChatMenuHandlers}
+      />
+    </>
   )
 })

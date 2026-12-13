@@ -8,6 +8,8 @@ import {
   splitHighlightSegments
 } from './minimal-sidebar-model'
 import { MinimalSidebarPixelAvatar } from './MinimalSidebarPixelAvatar'
+import { isMinimalSidebarHomeChat } from './minimal-sidebar-row-classification'
+import { canDragSettleRow, minimalSidebarRowCompletion } from './minimal-sidebar-settlement'
 import type {
   MinimalSidebarAttributedItem,
   MinimalSidebarRow,
@@ -27,16 +29,6 @@ export function statusDotClassName(status: MinimalSidebarStatus): string {
     case 'idle':
       return 'is-idle'
   }
-}
-
-export function rowDotClassName(row: Pick<MinimalSidebarRow, 'status' | 'settledState'>): string {
-  if (row.settledState === 'viewed') {
-    return 'is-done-viewed'
-  }
-  if (row.settledState === 'settled') {
-    return 'is-idle'
-  }
-  return statusDotClassName(row.status)
 }
 
 export function minimalSidebarStatusAccessibleLabel(
@@ -61,6 +53,28 @@ export function minimalSidebarStatusAccessibleLabel(
     case 'idle':
       return t('minimalSidebar.statusIdle', 'Idle')
   }
+}
+
+function conversationDisplayState(
+  row: MinimalSidebarRow
+): Pick<MinimalSidebarRow, 'status' | 'settledState'> {
+  const completion = minimalSidebarRowCompletion(row)
+  if (completion === 'ready_viewed') {
+    return { status: row.status, settledState: 'viewed' }
+  }
+  if (isMinimalSidebarHomeChat(row)) {
+    return { status: row.status === 'done_unread' && !completion ? 'idle' : row.status }
+  }
+  return row
+}
+
+export function minimalSidebarConversationStatusLabel(
+  row: MinimalSidebarRow,
+  t: Translate
+): string {
+  return minimalSidebarRowCompletion(row) === 'done_unread'
+    ? t('minimalSidebar.statusHomeUnread', 'Unread')
+    : minimalSidebarStatusAccessibleLabel(conversationDisplayState(row), t)
 }
 
 function attributedBadgeToneClass(items: readonly MinimalSidebarAttributedItem[]): string {
@@ -112,6 +126,7 @@ export const MinimalSidebarRowItem = React.memo(function MinimalSidebarRowItem({
   now,
   indented = false,
   trailingTag,
+  dragHandle,
   action,
   pinnedPeekRowId,
   onSelect,
@@ -126,6 +141,7 @@ export const MinimalSidebarRowItem = React.memo(function MinimalSidebarRowItem({
   now: number
   indented?: boolean
   trailingTag?: string
+  dragHandle?: React.ReactNode
   action?: 'settle' | 'restore'
   pinnedPeekRowId?: string | null
   onSelect: (row: MinimalSidebarRow) => void
@@ -141,36 +157,39 @@ export const MinimalSidebarRowItem = React.memo(function MinimalSidebarRowItem({
 }): React.JSX.Element {
   const t = useTranslate()
   const timeLabel = formatCompactRelativeTime(row.lastActivityAt, now)
-  const isLiveHome = Boolean(row.isHomeChat || row.kind === 'bot_home')
-  // Allow settling terminated `failed` turns; block only active live states (`needs_you`, `working`) (B20).
-  const canSettle =
-    action === 'settle' &&
-    !isLiveHome &&
-    Boolean(onSettle) &&
-    row.status !== 'needs_you' &&
-    row.status !== 'working'
+  const canSettle = action === 'settle' && Boolean(onSettle) && canDragSettleRow(row).allowed
   const canRestore = action === 'restore' && Boolean(onRestore)
   const hasAction = canSettle || canRestore
   const attributedItems = row.attributedItems ?? []
   const hasInteractiveBadge = attributedItems.length > 0
-  const useSplitLayout = hasAction || hasInteractiveBadge
+  const useSplitLayout = hasAction || hasInteractiveBadge || Boolean(dragHandle)
   const isUnreadBold = row.settledState ? row.settledState === 'unread' : row.unread
   const isMuted = row.settledState === 'settled' || (!row.settledState && row.status === 'idle')
-  const statusAccessibleLabel = minimalSidebarStatusAccessibleLabel(row, t)
+  const { status, settledState } = conversationDisplayState(row)
+  const statusAccessibleLabel = minimalSidebarConversationStatusLabel(row, t)
   const rowClassName = cn(
     'orca-ms-row',
     useSplitLayout && 'is-actionable',
-    !hasAction && hasInteractiveBadge && 'is-badge-only',
     row.selected && 'is-selected',
     isUnreadBold && 'is-unread',
     isMuted && 'is-muted',
     indented && 'is-indent'
   )
-  const dotClass = cn('orca-ms-dot', rowDotClassName(row))
+  const dotClass = cn(
+    'orca-ms-dot',
+    settledState === 'viewed'
+      ? 'is-done-viewed'
+      : settledState === 'settled'
+        ? 'is-idle'
+        : statusDotClassName(status)
+  )
   const attributedItemsLabel = t('minimalSidebar.attributedItemsCount', '{{count}} linked items', {
     count: attributedItems.length
   })
   const isBadgeExpanded = pinnedPeekRowId === row.id
+
+  const fusedBot =
+    row.target.kind === 'chat' || row.target.kind === 'bot_home' ? row.target.bot : undefined
 
   const rowLeadAndMeta = (
     <>
@@ -178,7 +197,12 @@ export const MinimalSidebarRowItem = React.memo(function MinimalSidebarRowItem({
       <span className="sr-only">{statusAccessibleLabel}: </span>
       {row.isFusedBot && row.botId ? (
         <span className="orca-ms-fused-avatar" data-fused-bot-avatar={row.botId}>
-          <MinimalSidebarPixelAvatar botId={row.botId} size={16} />
+          <MinimalSidebarPixelAvatar
+            botId={row.botId}
+            bot={fusedBot}
+            hostId={fusedBot?.hostId ?? row.hostId}
+            size={16}
+          />
         </span>
       ) : null}
       {row.isPinned ? <Pin aria-hidden="true" className="orca-ms-pin-icon size-2.5" /> : null}
@@ -226,6 +250,7 @@ export const MinimalSidebarRowItem = React.memo(function MinimalSidebarRowItem({
   return (
     <div
       className={rowClassName}
+      data-has-row-action={hasAction ? '' : undefined}
       onMouseEnter={(event) => onHoverStart(row, event.currentTarget)}
       onMouseLeave={onHoverEnd}
     >
@@ -292,6 +317,7 @@ export const MinimalSidebarRowItem = React.memo(function MinimalSidebarRowItem({
       ) : timeLabel ? (
         <span className="orca-ms-row-time orca-ms-row-time-pad">{timeLabel}</span>
       ) : null}
+      {dragHandle}
     </div>
   )
 })

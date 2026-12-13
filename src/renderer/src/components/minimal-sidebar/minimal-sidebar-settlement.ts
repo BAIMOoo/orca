@@ -1,37 +1,69 @@
-import type { BotChatTreeChat } from '../../../../shared/bots/bot-chat-tree'
-import {
-  parseExecutionHostId,
-  type ExecutionHostId
-} from '../../../../shared/execution-host/execution-host'
-import { composeWorktreeHostIdentity } from '../../../../shared/worktree/host-qualified-identity'
 import type {
-  MinimalSidebarBotSummary,
   MinimalSidebarRow,
-  MinimalSidebarSettledBotChatMeta,
   MinimalSidebarSettlementMaps,
   MinimalStatusCounts
 } from './minimal-sidebar-types'
-import { minimalSidebarRowSettlementKey } from './minimal-sidebar-row-classification'
+import {
+  isMinimalSidebarHomeChat,
+  minimalSidebarRowSettlementKey
+} from './minimal-sidebar-row-classification'
+
+export type MinimalSidebarSettleEligibility =
+  | { readonly allowed: true }
+  | { readonly allowed: false; readonly reason: 'home_chat' | 'working' | 'needs_you' }
+
+export function canDragSettleRow(
+  row: Pick<MinimalSidebarRow, 'kind' | 'origin' | 'target' | 'isHomeChat' | 'status'>
+): MinimalSidebarSettleEligibility {
+  if (isMinimalSidebarHomeChat(row)) {
+    return { allowed: false, reason: 'home_chat' }
+  }
+  if (row.status === 'needs_you' || row.status === 'working') {
+    return { allowed: false, reason: row.status }
+  }
+  return { allowed: true }
+}
+
+export function minimalSidebarRowCompletion(
+  row: MinimalSidebarRow
+): 'done_unread' | 'ready_unread' | 'ready_viewed' | 'settled' | null {
+  if (isMinimalSidebarHomeChat(row)) {
+    return row.status === 'done_unread' && row.unread ? 'done_unread' : null
+  }
+  if (row.settledState === 'settled') {
+    return 'settled'
+  }
+  if (row.settledState === 'viewed') {
+    return 'ready_viewed'
+  }
+  return row.status === 'done_unread' ? (row.unread ? 'ready_unread' : 'ready_viewed') : null
+}
+
+export function countMinimalSidebarReadyToSettle(rows: readonly MinimalSidebarRow[]): number {
+  return rows.filter((row) => {
+    const completion = minimalSidebarRowCompletion(row)
+    return completion === 'ready_unread' || completion === 'ready_viewed'
+  }).length
+}
 
 /** True when a row was explicitly settled and no newer activity arrived after `settledAt`.
  *  Only active live states (`needs_you`, `working`) block settling; terminated `failed` turns can be settled (B20). */
 export function isMinimalRowSettled(
   row: Pick<
     MinimalSidebarRow,
-    'id' | 'settlementKey' | 'kind' | 'botKey' | 'origin' | 'target' | 'status' | 'lastActivityAt'
+    | 'id'
+    | 'settlementKey'
+    | 'kind'
+    | 'botKey'
+    | 'origin'
+    | 'target'
+    | 'isHomeChat'
+    | 'status'
+    | 'lastActivityAt'
   >,
   settledRows?: Readonly<Record<string, number>>
 ): boolean {
-  if (row.status === 'needs_you' || row.status === 'working') {
-    return false
-  }
-  if (
-    row.kind === 'bot_home' ||
-    (row.kind === 'chat' &&
-      row.origin === 'home' &&
-      row.target.kind === 'chat' &&
-      !row.target.chat.closed)
-  ) {
+  if (!canDragSettleRow(row).allowed) {
     return false
   }
   const settledAt = settledRows?.[minimalSidebarRowSettlementKey(row)]
@@ -48,6 +80,7 @@ export function isMinimalRowHeldUnsettled(
     | 'kind'
     | 'botKey'
     | 'origin'
+    | 'isHomeChat'
     | 'target'
     | 'status'
     | 'lastActivityAt'
@@ -55,7 +88,7 @@ export function isMinimalRowHeldUnsettled(
   >,
   settlement?: MinimalSidebarSettlementMaps
 ): boolean {
-  if (row.status !== 'idle' || row.endedWithoutCompletion) {
+  if (row.status !== 'idle' || row.endedWithoutCompletion || isMinimalSidebarHomeChat(row)) {
     return false
   }
   const key = minimalSidebarRowSettlementKey(row)
@@ -75,6 +108,13 @@ export function applyRowSettlementState(
   row: MinimalSidebarRow,
   settlement?: MinimalSidebarSettlementMaps
 ): MinimalSidebarRow {
+  if (isMinimalSidebarHomeChat(row)) {
+    const { settledState: _settledState, settledAt: _settledAt, ...home } = row
+    return {
+      ...home,
+      status: row.status === 'done_unread' && !row.unread ? 'idle' : row.status
+    }
+  }
   const key = minimalSidebarRowSettlementKey(row)
   const settledAt = settlement?.settledRows?.[key]
   const unsettledAt = settlement?.unsettledRows?.[key]
@@ -122,6 +162,9 @@ export function collectResurfacedSettlementKeys(
   const resurfaced: ResurfacedSettlementEntry[] = []
   const seen = new Set<string>()
   for (const row of rows) {
+    if (isMinimalSidebarHomeChat(row)) {
+      continue
+    }
     const key = minimalSidebarRowSettlementKey(row)
     const settledAt = settledRows[key]
     if (settledAt === undefined || seen.has(key)) {
@@ -141,17 +184,23 @@ export function collectResurfacedSettlementKeys(
 
 export function summarizeStatusCounts(
   rows: readonly MinimalSidebarRow[],
-  settlement?: MinimalSidebarSettlementMaps
+  settlement?: MinimalSidebarSettlementMaps,
+  options?: { readonly projected: boolean }
 ): MinimalStatusCounts {
   let needsYou = 0
   let failed = 0
   let working = 0
   let doneUnread = 0
   for (const row of rows) {
+    const home = isMinimalSidebarHomeChat(row)
     if (
       row.kind === 'closed_session' ||
-      row.settledState === 'settled' ||
-      (row.target.kind === 'chat' && row.target.chat.closed && row.settledState !== 'viewed')
+      (!home &&
+        (row.settledState === 'settled' ||
+          (!options?.projected &&
+            row.target.kind === 'chat' &&
+            row.target.chat.closed &&
+            row.settledState !== 'viewed')))
     ) {
       continue
     }
@@ -164,7 +213,7 @@ export function summarizeStatusCounts(
     } else if (row.status === 'working') {
       working += 1
     } else if (row.status === 'done_unread') {
-      if (!isMinimalRowSettled(row, settlement?.settledRows)) {
+      if (home ? row.unread : !isMinimalRowSettled(row, settlement?.settledRows)) {
         doneUnread += 1
       }
     } else if (isMinimalRowHeldUnsettled(row, settlement)) {
@@ -174,145 +223,10 @@ export function summarizeStatusCounts(
   return { needsYou, failed, working, doneUnread, urgent: needsYou + failed + doneUnread }
 }
 
-export type MinimalSidebarSettledFailureCredit = {
-  readonly settledAt: number
-  readonly count: number
-  readonly workerIds: readonly string[]
-}
-
-export function collectChatFailedWorkerIds(
-  chat: Pick<BotChatTreeChat, 'running'>,
-  botHostId: ExecutionHostId
-): readonly string[] {
-  const ids = new Set<string>()
-  for (const worker of chat.running) {
-    if (worker.state === 'failed' && worker.worktreeId) {
-      const hostId = (worker.hostId ? parseExecutionHostId(worker.hostId)?.id : null) ?? botHostId
-      ids.add(composeWorktreeHostIdentity(hostId, worker.worktreeId))
-    }
-  }
-  return [...ids]
-}
-
-/** Resolves settled failure credit from a live/folded Bot Topic row plus persisted metadata when folded (B17). */
-export function resolveSettledTopicFailureCredit(input: {
-  readonly rawRow: MinimalSidebarRow
-  readonly botHostId: ExecutionHostId
-  readonly settledAt: number
-  readonly persistedMeta?: MinimalSidebarSettledBotChatMeta
-}): {
-  readonly count: number
-  readonly workerIds: readonly string[]
-  readonly credit: MinimalSidebarSettledFailureCredit | null
-} {
-  const liveWorkerIds =
-    input.rawRow.status === 'failed' && input.rawRow.target.kind === 'chat'
-      ? collectChatFailedWorkerIds(input.rawRow.target.chat, input.botHostId)
-      : []
-  const liveCount = input.rawRow.status === 'failed' ? Math.max(1, liveWorkerIds.length) : 0
-  const count = Math.max(liveCount, input.persistedMeta?.settledFailedCount ?? 0)
-  const workerIds =
-    liveWorkerIds.length > 0 ? liveWorkerIds : (input.persistedMeta?.settledFailedWorkerIds ?? [])
-  return {
-    count,
-    workerIds,
-    credit: count > 0 ? { settledAt: input.settledAt, count, workerIds } : null
-  }
-}
-
-export function collectPersistedBotFailureCredits(input: {
-  readonly botKey: string
-  readonly persistedSettledBotChats?: Readonly<Record<string, MinimalSidebarSettledBotChatMeta>>
-  readonly seenSettledChatKeys: ReadonlySet<string>
-  readonly liveActiveChatKeys: ReadonlySet<string>
-  readonly settlement?: MinimalSidebarSettlementMaps
-}): readonly MinimalSidebarSettledFailureCredit[] {
-  if (!input.persistedSettledBotChats) {
-    return []
-  }
-  const credits: MinimalSidebarSettledFailureCredit[] = []
-  for (const [key, meta] of Object.entries(input.persistedSettledBotChats)) {
-    if (
-      meta.botKey !== input.botKey ||
-      input.seenSettledChatKeys.has(key) ||
-      input.liveActiveChatKeys.has(key) ||
-      !(meta.settledFailedCount && meta.settledFailedCount > 0)
-    ) {
-      continue
-    }
-    const unsettledAt = input.settlement?.unsettledRows?.[key]
-    const creditAt = input.settlement?.settledRows?.[key] ?? meta.settledAt
-    if (unsettledAt === undefined || unsettledAt <= creditAt) {
-      credits.push({
-        settledAt: creditAt,
-        count: meta.settledFailedCount,
-        workerIds: meta.settledFailedWorkerIds ?? []
-      })
-    }
-  }
-  return credits
-}
-
-/** Deducts settled Topic failures from Bot fallback failure rollup only when no newer failure arrived (B17). */
-export function computeRemainingBotFallbackFailed(
-  bot: MinimalSidebarBotSummary,
-  credits: readonly MinimalSidebarSettledFailureCredit[]
-): number {
-  const rawFallbackFailed =
-    bot.fallbackStatus === 'failed' || (bot.fallbackWorkerCounts?.failed ?? 0) > 0
-      ? Math.max(1, bot.fallbackWorkerCounts?.failed ?? 0)
-      : 0
-  if (rawFallbackFailed === 0 || credits.length === 0) {
-    return rawFallbackFailed
-  }
-  const workers = bot.fallbackFailedWorkers
-  if (workers && workers.length > 0) {
-    const pool = credits.map((c) => ({
-      settledAt: c.settledAt,
-      remaining: c.count,
-      ids: new Set(c.workerIds)
-    }))
-    let uncovered = 0
-    for (const worker of workers) {
-      const botScopedId = composeWorktreeHostIdentity(bot.hostId, worker.worktreeId)
-      const match =
-        pool.find(
-          (c) =>
-            c.remaining > 0 &&
-            worker.lastActivityAt <= c.settledAt &&
-            (c.ids.has(worker.worktreeIdentity) ||
-              c.ids.has(botScopedId) ||
-              c.ids.has(worker.worktreeId))
-        ) ??
-        pool.find(
-          (c) => c.remaining > 0 && c.ids.size === 0 && worker.lastActivityAt <= c.settledAt
-        )
-      if (match) {
-        match.remaining -= 1
-      } else {
-        uncovered += 1
-      }
-    }
-    let extra = Math.max(0, rawFallbackFailed - workers.length)
-    const homeAt = bot.lastActivityAt ?? 0
-    for (const c of pool) {
-      if (extra <= 0) {
-        break
-      }
-      if (c.remaining > 0 && homeAt <= c.settledAt) {
-        const used = Math.min(extra, c.remaining)
-        c.remaining -= used
-        extra -= used
-      }
-    }
-    return uncovered + extra
-  }
-  const latestAt = bot.fallbackFailedLatestAt ?? bot.lastActivityAt ?? 0
-  let deducted = 0
-  for (const c of credits) {
-    if (latestAt <= c.settledAt) {
-      deducted += c.count
-    }
-  }
-  return Math.max(0, rawFallbackFailed - deducted)
-}
+export {
+  collectChatFailedWorkerIds,
+  collectPersistedBotFailureCredits,
+  computeRemainingBotFallbackFailed,
+  resolveSettledTopicFailureCredit,
+  type MinimalSidebarSettledFailureCredit
+} from './minimal-sidebar-settled-failure-credit'

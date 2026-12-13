@@ -55,7 +55,6 @@ function urgentToneClass(tone: MinimalUrgentTone | null): string {
 
 export const MinimalSidebarHeader = React.memo(function MinimalSidebarHeader({
   view,
-  fuseProjectBots,
   sessionUrgentCount,
   sessionWorkingCount = 0,
   sessionUrgentTone = null,
@@ -68,7 +67,6 @@ export const MinimalSidebarHeader = React.memo(function MinimalSidebarHeader({
   query,
   searchInputRef,
   onSelectView,
-  onToggleFuseProjectBots,
   onSelectDevice,
   onQueryChange,
   onOpenPalette,
@@ -78,7 +76,6 @@ export const MinimalSidebarHeader = React.memo(function MinimalSidebarHeader({
   deviceMenuHandlers
 }: {
   view: MinimalSidebarView
-  fuseProjectBots: boolean
   sessionUrgentCount: number
   sessionWorkingCount?: number
   sessionUrgentTone?: MinimalUrgentTone | null
@@ -91,7 +88,6 @@ export const MinimalSidebarHeader = React.memo(function MinimalSidebarHeader({
   query: string
   searchInputRef: React.RefObject<HTMLInputElement | null>
   onSelectView: (view: MinimalSidebarView) => void
-  onToggleFuseProjectBots: () => void
   onSelectDevice: (device: MinimalSidebarDeviceScope) => void
   onQueryChange: (value: string) => void
   onOpenPalette: () => void
@@ -105,13 +101,6 @@ export const MinimalSidebarHeader = React.memo(function MinimalSidebarHeader({
   const paletteTitle = t('minimalSidebar.openCommandPalette', 'Quick jump ({{shortcut}})', {
     shortcut: paletteShortcut
   })
-  const fusionTitle = fuseProjectBots
-    ? t('minimalSidebar.botFusionOnTooltip', 'Project Bots fused into Sessions (click to separate)')
-    : t(
-        'minimalSidebar.botFusionOffTooltip',
-        'Project Bots separated to Bots tab (click to fuse into projects)'
-      )
-
   const handleDeviceWheel = (event: React.WheelEvent<HTMLDivElement>): void => {
     if (Math.abs(event.deltaY) > Math.abs(event.deltaX)) {
       event.currentTarget.scrollLeft += event.deltaY
@@ -273,20 +262,6 @@ export const MinimalSidebarHeader = React.memo(function MinimalSidebarHeader({
             <SearchCode aria-hidden="true" className="size-3" />
           </button>
         </div>
-
-        {view === 'status' ? (
-          <button
-            type="button"
-            aria-pressed={fuseProjectBots}
-            aria-label={fusionTitle}
-            title={fusionTitle}
-            data-bot-fusion-toggle=""
-            className={cn('orca-ms-fusion-btn', fuseProjectBots && 'is-active')}
-            onClick={onToggleFuseProjectBots}
-          >
-            <BotIcon aria-hidden="true" className="size-3.5" />
-          </button>
-        ) : null}
       </div>
     </div>
   )

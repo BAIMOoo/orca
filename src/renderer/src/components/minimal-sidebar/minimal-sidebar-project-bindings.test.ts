@@ -337,13 +337,14 @@ describe('minimal-sidebar project bindings and workspace host identity', () => {
 
     const alphaProj = tree.projects.find((p) => p.projectKey === repoProjectKey('local', 'repo-a'))!
     const betaProj = tree.projects.find((p) => p.projectKey === repoProjectKey('local', 'repo-b'))!
-    // B8: Topic A appears ONLY under Alpha, NEVER broadcast to Beta!
-    expect(alphaProj.sessions.map((r) => r.title)).toEqual(['Alpha work'])
+    expect(alphaProj.sessions.filter((r) => r.isTopicChat).map((r) => r.title)).toEqual([
+      'Alpha work'
+    ])
     expect(betaProj.sessions).toHaveLength(0)
-    // B10: stale 11-day unseen Topic is NOT poured into any project!
-    expect(tree.projects.flatMap((p) => p.sessions).some((r) => r.title === '11 day unseen')).toBe(
-      false
-    )
+    expect(tree.allScopedActiveRows.find((row) => row.title === '11 day unseen')).toMatchObject({
+      status: 'idle',
+      projectKey: 'folder:runtime:sih\u0000dm-1'
+    })
     // B17: active fused Bot row IS included in allScopedActiveRows!
     expect(tree.allScopedActiveRows.some((r) => r.title === 'Alpha work')).toBe(true)
     // B18: settled fused Topic B appears in Sessions' settledRows drawer!
