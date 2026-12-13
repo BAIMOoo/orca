@@ -374,37 +374,26 @@ describe('minimal-sidebar-model (Invariant 3 unified 5-state + Invariant 2 settl
 
     expect(localSummary.botKey).not.toBe(remoteSummary.botKey)
 
-    const localRow = makeRow({
-      id: `chat:${localSummary.botKey}:c1`,
-      kind: 'chat',
-      botKey: localSummary.botKey,
-      botName: localBot.name,
-      hostId: 'local',
-      hostLabel: 'Local',
-      status: 'done_unread',
-      unread: true
-    })
-    const remoteFailedRow = makeRow({
-      id: `chat:${remoteSummary.botKey}:c-fail`,
-      kind: 'chat',
-      botKey: remoteSummary.botKey,
-      botName: remoteBot.name,
-      hostId: 'runtime:mac-mini',
-      hostLabel: 'Mac Mini',
-      status: 'failed',
-      unread: true
-    })
-    const remoteNeedsRow = makeRow({
-      id: `chat:${remoteSummary.botKey}:c-needs`,
-      kind: 'chat',
-      botKey: remoteSummary.botKey,
-      botName: remoteBot.name,
-      hostId: 'runtime:mac-mini',
-      hostLabel: 'Mac Mini',
-      status: 'needs_you',
-      unread: true
-    })
-    const rows = [localRow, remoteFailedRow, remoteNeedsRow]
+    const makeBotChatRow = (
+      botSummary: MinimalSidebarBotSummary,
+      chatId: string,
+      status: MinimalSidebarRow['status']
+    ) =>
+      makeRow({
+        id: `chat:${botSummary.botKey}:${chatId}`,
+        kind: 'chat',
+        botKey: botSummary.botKey,
+        botName: botSummary.name,
+        hostId: botSummary.hostId,
+        hostLabel: botSummary.hostLabel,
+        status,
+        unread: true
+      })
+    const rows = [
+      makeBotChatRow(localSummary, 'c1', 'done_unread'),
+      makeBotChatRow(remoteSummary, 'c-fail', 'failed'),
+      makeBotChatRow(remoteSummary, 'c-needs', 'needs_you')
+    ]
 
     const devices = buildDevicePills(
       [
@@ -524,12 +513,13 @@ describe('minimal-sidebar-model (Invariant 3 unified 5-state + Invariant 2 settl
   })
 
   it('B14: stale local failed rootEntry never overrides newer Bot tree replying or newer turnDone.at', () => {
-    const staleFailedEntry = {
+    const failedEntry = (stateStartedAt: number, updatedAt = stateStartedAt) => ({
       state: 'done' as const,
-      stateStartedAt: 1_000,
-      updatedAt: 3_000,
-      mainAgent: { state: 'done' as const, stateStartedAt: 1_000, outcome: 'failure' as const }
-    }
+      stateStartedAt,
+      updatedAt,
+      mainAgent: { state: 'done' as const, stateStartedAt, outcome: 'failure' as const }
+    })
+    const staleFailedEntry = failedEntry(1_000, 3_000)
     const replyingChat = makeChat({
       chatId: 't-1',
       title: 'Topic',
@@ -548,12 +538,7 @@ describe('minimal-sidebar-model (Invariant 3 unified 5-state + Invariant 2 settl
     expect(isLocalRootEntryCurrentForBotChat(newerDoneChat, staleFailedEntry)).toBe(false)
     expect(mapBotChatToMinimalStatus(newerDoneChat, staleFailedEntry, 3_500)).toBe('done_unread')
 
-    const currentFailedEntry = {
-      state: 'done' as const,
-      stateStartedAt: 2_500,
-      updatedAt: 2_500,
-      mainAgent: { state: 'done' as const, stateStartedAt: 2_500, outcome: 'failure' as const }
-    }
+    const currentFailedEntry = failedEntry(2_500)
     expect(isLocalRootEntryCurrentForBotChat(newerDoneChat, currentFailedEntry)).toBe(true)
     expect(mapBotChatToMinimalStatus(newerDoneChat, currentFailedEntry, 3_500)).toBe('failed')
   })
@@ -654,16 +639,13 @@ describe('minimal-sidebar-model (Invariant 3 unified 5-state + Invariant 2 settl
     ).toBe('needs_you')
 
     // Stale local entry preceding turnVerdictAt yields to host verdict; newer local entry wins.
-    const staleDoneEntry = {
+    const doneEntry = (at: number) => ({
       state: 'done' as const,
-      stateStartedAt: 900,
-      mainAgent: { state: 'done' as const, stateStartedAt: 900, outcome: 'success' as const }
-    }
-    const newerSuccessEntry = {
-      state: 'done' as const,
-      stateStartedAt: 1_500,
-      mainAgent: { state: 'done' as const, stateStartedAt: 1_500, outcome: 'success' as const }
-    }
+      stateStartedAt: at,
+      mainAgent: { state: 'done' as const, stateStartedAt: at, outcome: 'success' as const }
+    })
+    const staleDoneEntry = doneEntry(900)
+    const newerSuccessEntry = doneEntry(1_500)
     const failedChat: BotChatTreeChat = {
       ...baseChat,
       turnVerdict: 'failure',
@@ -675,13 +657,8 @@ describe('minimal-sidebar-model (Invariant 3 unified 5-state + Invariant 2 settl
     expect(mapBotChatToMinimalStatus(failedChat, newerSuccessEntry)).toBe('done_unread')
 
     // 2. Suppressed verdicts never paint green or red, and clear held ready-to-settle state.
-    const suppressedVerdicts = [
-      'cancellation',
-      'superseded',
-      'unconfirmed',
-      'sessionBoundary'
-    ] as const
-    for (const verdict of suppressedVerdicts) {
+    const suppressed = ['cancellation', 'superseded', 'unconfirmed', 'sessionBoundary'] as const
+    for (const verdict of suppressed) {
       expect(
         mapBotChatToMinimalStatus({
           ...baseChat,
@@ -719,8 +696,8 @@ describe('minimal-sidebar-model (Invariant 3 unified 5-state + Invariant 2 settl
       assembleBotConversationRows({
         bots: [botSummary],
         homeByBotKey: new Map(),
-        itemsByBotKey: new Map(),
-        liveItemBotKeys: new Set(),
+        itemsByBotKey: snap ? snap.itemsByBotKey : new Map(),
+        liveItemBotKeys: snap ? snap.liveItemBotKeys : new Set(),
         botSeenCursorByBotKey: new Map(),
         botItemActivityMarks: {},
         chatsByBotKey: snap ? snap.chatsByBotKey : new Map([[botKey, chats]]),
@@ -804,20 +781,24 @@ describe('minimal-sidebar-model (Invariant 3 unified 5-state + Invariant 2 settl
     const idleSummary = makeBotSummary(remoteBot, { lastActivityAt: 1_000 })
     const held = { unsettledRows: { [failedTopic.id]: 1_100 }, settledRows: {} }
     type LiveCache = ReturnType<typeof createMinimalSidebarLiveBotCache>
-    const projectCache = (cache: LiveCache, settlement?: typeof held, botSum = idleSummary) => {
+    const readCache = (cache: LiveCache, settlement?: typeof held, botSum = idleSummary) => {
       const snap = cache.getSnapshot()
       const rows = assemble([], snap, botSum)
       const topic = rows.find((r) => r.id === failedTopic.id)!
-      const { dotStatus, counts } = buildBotViewGroups([botSum], rows, {
+      const group = buildBotViewGroups([botSum], rows, {
         ...viewOpts,
         settlement,
         freshChatBotKeys: snap.freshChatBotKeys
       }).groups[0]!
-      const { failed, doneUnread, urgent } = counts
-      const status = applyRowSettlementState(topic, settlement).status
-      return [topic.endedWithoutCompletion, status, dotStatus, failed, doneUnread, urgent]
+      return { topic, projected: applyRowSettlementState(topic, settlement), group }
     }
-    for (const verdict of suppressedVerdicts) {
+    const projectCache = (cache: LiveCache, settlement?: typeof held, botSum = idleSummary) => {
+      const { topic, projected, group } = readCache(cache, settlement, botSum)
+      const { failed, doneUnread, urgent } = group.counts
+      const { status } = projected
+      return [topic.endedWithoutCompletion, status, group.dotStatus, failed, doneUnread, urgent]
+    }
+    for (const verdict of suppressed) {
       const cache = createMinimalSidebarLiveBotCache()
       const chats = [homeBase, { ...baseChat, turnVerdict: verdict, turnVerdictAt: 1_200 }]
       const expectIdle = () =>
@@ -834,19 +815,20 @@ describe('minimal-sidebar-model (Invariant 3 unified 5-state + Invariant 2 settl
     for (const verdict of ['failure', 'interruption', 'success'] as const) {
       const cache = createMinimalSidebarLiveBotCache()
       const unread = verdict === 'success'
-      const chats = [
-        homeBase,
-        { ...baseChat, turnVerdict: verdict, turnVerdictAt: 1_200, unread, unseen: unread }
-      ]
+      const topic = {
+        ...baseChat,
+        turnVerdict: verdict,
+        turnVerdictAt: 1_200,
+        unread,
+        unseen: unread
+      }
       for (const revoke of [cache.markChatsUnfresh, cache.markChatsFolded]) {
-        cache.setChats(botKey, chats)
+        cache.setChats(botKey, [homeBase, topic])
         revoke(botKey)
         expect(projectCache(cache)).toEqual([undefined, 'idle', 'idle', 0, 0, 0])
       }
-      expect(cache.getSnapshot().chatsByBotKey.get(botKey)?.[1]).toEqual({
-        ...baseChat,
-        unseen: false
-      })
+      const folded = cache.getSnapshot().chatsByBotKey.get(botKey)?.[1]
+      expect(folded).toEqual({ ...baseChat, unseen: false })
     }
     const dirtyCancel = makeChat({
       live: 'replying',
@@ -856,9 +838,8 @@ describe('minimal-sidebar-model (Invariant 3 unified 5-state + Invariant 2 settl
       runningTotal: 1,
       failedTotal: 1
     })
-    expect(stripLiveBotChatState(dirtyCancel)).toEqual(
-      makeChat({ unseen: false, turnVerdict: 'cancellation' })
-    )
+    const cleanCancel = stripLiveBotChatState(dirtyCancel)
+    expect(cleanCancel).toEqual(makeChat({ unseen: false, turnVerdict: 'cancellation' }))
     const homeCache = createMinimalSidebarLiveBotCache()
     homeCache.setChats(botKey, [{ ...homeBase, turnVerdict: 'cancellation' }, baseChat])
     homeCache.markChatsFolded(botKey)
@@ -869,5 +850,29 @@ describe('minimal-sidebar-model (Invariant 3 unified 5-state + Invariant 2 settl
     })
     const homeProj = projectCache(homeCache, undefined, liveHome)
     expect(homeProj).toEqual([undefined, 'idle', 'done_unread', 0, 1, 1])
+
+    // 6. Unfresh/folded cancelled Topic still projects a later live unread BotItem as unread (never viewed).
+    // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: minimal BotItem fixture for item attribution.
+    const topicDoneItem = {
+      uid: 'item-topic-done',
+      status: 'done',
+      chat: { id: 'topic-remote', kind: 'chat', title: 'Remote Topic' },
+      lastEventId: 'e10',
+      othersLastEventId: 'e10',
+      snoozedUntil: null,
+      lastActivityAt: 1_400
+    } as unknown as BotItem
+    const cancelled = { ...baseChat, turnVerdict: 'cancellation' as const, turnVerdictAt: 1_200 }
+    for (const method of ['markChatsUnfresh', 'markChatsFolded'] as const) {
+      const cache = createMinimalSidebarLiveBotCache()
+      cache.setChats(botKey, [homeBase, cancelled])
+      cache[method](botKey)
+      cache.setItems(botKey, { items: [topicDoneItem], seenEventId: 'e1' })
+      const { projected, group } = readCache(cache)
+      const { status, unread, settledState } = projected
+      const { doneUnread, urgent } = group.counts
+      const actual = [status, unread, settledState, doneUnread, urgent]
+      expect(actual).toEqual(['done_unread', true, 'unread', 1, 1])
+    }
   })
 })

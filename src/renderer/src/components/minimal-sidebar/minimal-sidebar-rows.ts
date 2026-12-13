@@ -216,13 +216,12 @@ export function assembleBotConversationRows(input: {
         const baseStatus: MinimalSidebarStatus = isBotPaused
           ? 'idle'
           : maxMinimalStatus(rawChatStatus, itemFold.status)
-        const unread =
-          !isBotPaused &&
+        const chatUnread =
           !endedWithoutCompletion &&
-          ((isChatTreeLiveSubscribed
+          (isChatTreeLiveSubscribed
             ? chat.unread || (Boolean(chat.unseen) && Boolean(chat.turnDone))
-            : isLiveHome && liveHomeUnread) ||
-            itemFold.unread)
+            : isLiveHome && liveHomeUnread)
+        const unread = !isBotPaused && (chatUnread || itemFold.unread)
         const status =
           isLiveHome && unread ? maxMinimalStatus(baseStatus, 'done_unread') : baseStatus
         const title =
