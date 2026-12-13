@@ -53,6 +53,7 @@ export function createUiAgentActions(
   | 'openDiffNotesSendMenuForActiveWorktree'
   | 'consumeDiffNotesSendMenuOpenRequest'
   | 'acknowledgedAgentsByPaneKey'
+  | 'acknowledgedAgentsLocalAtByPaneKey'
   | 'acknowledgeAgents'
   | 'unacknowledgeAgents'
   | 'activityClearedAtByPaneKey'

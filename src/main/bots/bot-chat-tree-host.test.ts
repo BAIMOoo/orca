@@ -304,3 +304,84 @@ it('matches deduplicated home worker chats by chat title, preview, and transcrip
   const shownWorkerHit = await searchWith('Parent worker chat', [parentWorker])
   expect(shownWorkerHit.matches).toEqual([{ chatId: parentWorker, workerKeys: null }])
 })
+
+it('exposes persisted Topic Chat failure verdict and time from session record lastTurn after tab close or restart without statusRows (B5)', async () => {
+  dir = mkdtempSync(join(tmpdir(), 'orca-bot-chat-tree-b5-'))
+  const orchestration = new OrchestrationDb(join(dir, 'orchestration.db'))
+  db = orchestration
+  const bot = makeTestBot()
+  const home = folderWorkspaceKey(bot.folderWorkspaceId)
+  const failedAt = 2_100
+  const base = agentSessionRecordFixture(agentSessionLeaseFixture({ sessionId: CHAT }))
+  let topicRecord = agentSessionConversationView({
+    ...base,
+    conversationName: 'Deploy check',
+    lastTurn: {
+      state: 'settled',
+      outcome: 'failure',
+      at: failedAt,
+      prompt: 'check deploy',
+      reply: 'provider error'
+    },
+    location: { ...base.location, workspaceId: home }
+  })
+  let committed: (ids: readonly string[], tabsChanged: boolean) => void = () => {}
+  const reader = {
+    getRecord: (id: string) => (id === CHAT ? topicRecord : null),
+    listRecords: () => [topicRecord],
+    onRecordsChanged: (listener: (ids: readonly string[], tabsChanged: boolean) => void) => {
+      committed = listener
+      return () => {}
+    }
+  }
+  const index = createBotChatTreeIndex({
+    bots: () => [bot],
+    records: () => reader,
+    db: () => orchestration,
+    backgroundRuns: { botOfLook: () => null, botOfTidyUp: () => null },
+    inputs: () => ({ bot, workspaceId: home, links: [], automationById: new Map(), runs: [] }),
+    changed: () => {}
+  })
+  const host: BotChatTreeHost = {
+    bots: () => [bot],
+    externalConversations: () => [],
+    chatTabs: async () => [],
+    statusRows: () => [],
+    automations: () => [],
+    automationRuns: () => new Map(),
+    recordedWorkers: async () => [],
+    sessionRecords: async () => reader,
+    db: () => orchestration,
+    dispatchWorkers: async () => [],
+    backgroundRuns: { botOfLook: () => null, botOfTidyUp: () => null },
+    index
+  }
+
+  // Tab closed / cold host with no statusRows still exposes persisted failure verdict without turnDone.
+  const firstRead = await readBotChatTree(host, { botId: bot.id })
+  const topic = firstRead.chats.find((entry) => entry.chatId === CHAT)
+  expect(topic).toMatchObject({
+    chatId: CHAT,
+    live: 'idle',
+    tab: false,
+    unread: false,
+    turnVerdict: 'failure',
+    turnVerdictAt: failedAt
+  })
+  expect(topic?.turnDone).toBeUndefined()
+
+  // Incremental index commit clearing failure into a new open turn drops the stale failure verdict.
+  topicRecord = agentSessionConversationView({
+    ...base,
+    conversationName: 'Deploy check',
+    lastTurn: { state: 'open', at: 3_000, prompt: 'retry deploy' },
+    location: { ...base.location, workspaceId: home }
+  })
+  committed([CHAT], false)
+  const afterRetry = await readBotChatTree(host, { botId: bot.id })
+  const retriedTopic = afterRetry.chats.find((entry) => entry.chatId === CHAT)
+  expect(retriedTopic?.turnVerdict).toBeUndefined()
+  expect(retriedTopic?.turnVerdictAt).toBeUndefined()
+  expect(index.verify(bot.id).drift).toBe(false)
+  index.dispose()
+})

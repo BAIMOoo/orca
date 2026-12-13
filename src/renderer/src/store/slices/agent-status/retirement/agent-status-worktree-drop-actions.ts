@@ -1,3 +1,4 @@
+import { clearBotChatLocalAcknowledgements } from '../../../../../../shared/bots/bot-chat-client-unread'
 import type { DropAgentStatusByWorktreeOptions } from '../contracts/agent-status-contract'
 import type { AgentStatusSlice } from '../contracts/agent-status-slice-contract'
 import type { AgentStatusRuntime } from '../status-ownership/agent-status-runtime'
@@ -17,6 +18,7 @@ export function createAgentStatusWorktreeDropActions(
   return {
     dropAgentStatusByWorktree: (worktreeId, opts?: DropAgentStatusByWorktreeOptions) => {
       let hadLive = false
+      const droppedLocalAckKeys: string[] = []
       set((s, changedPaneKeys) => {
         const tabPrefixes = (s.tabsByWorktree[worktreeId] ?? []).map((tab) => `${tab.id}:`)
         // An open chat's row is its host's: the chat tab's projection removes it on close.
@@ -47,6 +49,7 @@ export function createAgentStatusWorktreeDropActions(
         const activityStateKeys = new Set(
           [
             ...Object.keys(s.acknowledgedAgentsByPaneKey),
+            ...Object.keys(s.acknowledgedAgentsLocalAtByPaneKey ?? {}),
             ...Object.keys(s.activityClearedAtByPaneKey),
             ...Object.keys(s.manuallyUnreadTurnsByPaneKey)
           ].filter(
@@ -54,7 +57,11 @@ export function createAgentStatusWorktreeDropActions(
               !paneSurvives && (paneKeyMatchesAnyTabPrefix(key, tabPrefixes) || liveKeySet.has(key))
           )
         )
+        droppedLocalAckKeys.push(...activityStateKeys)
         const nextAck = removePaneKeys(s.acknowledgedAgentsByPaneKey, activityStateKeys)
+        const nextLocalAck = s.acknowledgedAgentsLocalAtByPaneKey
+          ? removePaneKeys(s.acknowledgedAgentsLocalAtByPaneKey, activityStateKeys)
+          : s.acknowledgedAgentsLocalAtByPaneKey
         const nextClearedAt = removePaneKeys(s.activityClearedAtByPaneKey, activityStateKeys)
         const nextManualUnread = removePaneKeys(s.manuallyUnreadTurnsByPaneKey, activityStateKeys)
         if (
@@ -65,6 +72,9 @@ export function createAgentStatusWorktreeDropActions(
           const cleanupPatch = {
             ...(nextAck !== s.acknowledgedAgentsByPaneKey
               ? { acknowledgedAgentsByPaneKey: nextAck }
+              : {}),
+            ...(nextLocalAck !== s.acknowledgedAgentsLocalAtByPaneKey
+              ? { acknowledgedAgentsLocalAtByPaneKey: nextLocalAck }
               : {}),
             ...(nextClearedAt !== s.activityClearedAtByPaneKey
               ? { activityClearedAtByPaneKey: nextClearedAt }
@@ -94,6 +104,9 @@ export function createAgentStatusWorktreeDropActions(
           ...(nextAck !== s.acknowledgedAgentsByPaneKey
             ? { acknowledgedAgentsByPaneKey: nextAck }
             : {}),
+          ...(nextLocalAck !== s.acknowledgedAgentsLocalAtByPaneKey
+            ? { acknowledgedAgentsLocalAtByPaneKey: nextLocalAck }
+            : {}),
           ...(nextClearedAt !== s.activityClearedAtByPaneKey
             ? { activityClearedAtByPaneKey: nextClearedAt }
             : {}),
@@ -105,6 +118,7 @@ export function createAgentStatusWorktreeDropActions(
           sortEpoch: hadLive || migrationUnsupported.changed ? s.sortEpoch + 1 : s.sortEpoch
         }
       })
+      clearBotChatLocalAcknowledgements(droppedLocalAckKeys)
       if (hadLive) {
         freshness.scheduleDeferred()
       }

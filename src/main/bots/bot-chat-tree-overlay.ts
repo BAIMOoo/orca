@@ -2,9 +2,17 @@
 // marks laid over them, read fresh on every read.
 import type { AgentStatusIpcPayload } from '../../shared/agent-status/contracts/agent-status-ipc-payload'
 import type { AgentListVerdict } from '../../shared/agent-status/presentation/agent-list-status'
+import { botChatTurnVerdictSuppressesUnread } from '../../shared/bots/bot-chat-tree'
 import type { BotChatHostFacts } from '../../shared/bots/bot-chat-tree-model'
 import type { BotChatBaseChat, BotChatInputs } from './bot-chat-tree-base'
-import { chatLive, chatReadUnread, terminalRunChats } from './bot-chat-tree-rows'
+import {
+  chatLive,
+  chatReadUnread,
+  chatTurnDoneAt,
+  chatTurnVerdict,
+  chatTurnVerdictAt,
+  terminalRunChats
+} from './bot-chat-tree-rows'
 
 /** The base's chats as a read shows them: each with its live status, tab, read state and seen mark,
  *  then the automation runs that have no chat of their own. */
@@ -24,6 +32,15 @@ export function overlayBotChats(
   return [
     ...shown.map((chat): BotChatHostFacts => {
       const status = live.rowByPaneKey.get(chat.paneKey)
+      // Live status rows win; closed/restarted chats fall back to the session record's persisted settled verdict.
+      const turnVerdict = status ? chatTurnVerdict(status) : chat.savedTurnVerdict
+      const turnVerdictAt = status
+        ? chatTurnVerdictAt(status, turnVerdict)
+        : turnVerdict
+          ? chat.savedTurnVerdictAt
+          : undefined
+      const turnDoneAt = chatTurnDoneAt(status)
+      const suppressesUnread = botChatTurnVerdictSuppressesUnread(turnVerdict)
       return {
         chatId: chat.chatId,
         ...(chat.whoseHome ? { whoseHome: chat.whoseHome } : {}),
@@ -34,10 +51,12 @@ export function overlayBotChats(
         ...(chat.liveSessionId ? { liveSessionId: chat.liveSessionId } : {}),
         lastActiveAt: chat.lastActiveAt,
         // The desktop window's read verdict, so the phone shows what it shows; a desktop re-reads against its own acks.
-        unread: chatReadUnread(live.readVerdicts?.[chat.paneKey]),
-        ...(status?.state === 'done' && status.stateStartedAt
-          ? { turnDone: { paneKey: chat.paneKey, at: status.stateStartedAt } }
+        unread: suppressesUnread ? false : chatReadUnread(live.readVerdicts?.[chat.paneKey]),
+        ...(turnDoneAt !== undefined
+          ? { turnDone: { paneKey: chat.paneKey, at: turnDoneAt } }
           : {}),
+        ...(turnVerdict ? { turnVerdict } : {}),
+        ...(turnVerdictAt !== undefined ? { turnVerdictAt } : {}),
         closed: chat.closed,
         ...(chat.closed ? { closedAt: chat.lastActiveAt } : {}),
         ...(chat.preview ? { preview: chat.preview } : {}),

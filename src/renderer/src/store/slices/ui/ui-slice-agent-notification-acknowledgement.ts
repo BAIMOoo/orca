@@ -54,9 +54,13 @@ export function usableTimestamp(value: unknown): number {
 /** Newest turn timestamp an unread check can compare against for one agent row. */
 export function latestAgentTurnTimestamp(entry: {
   stateStartedAt?: number
+  mirroredEvidenceReceivedAt?: number
   stateHistory?: { startedAt?: number }[]
 }): number {
-  let latest = usableTimestamp(entry.stateStartedAt)
+  let latest = Math.max(
+    usableTimestamp(entry.stateStartedAt),
+    usableTimestamp(entry.mirroredEvidenceReceivedAt)
+  )
   // Why history too: Activity renders one event per stateHistory entry, each with its own unread check.
   for (const history of entry.stateHistory ?? []) {
     latest = Math.max(latest, usableTimestamp(history.startedAt))

@@ -35,8 +35,9 @@ export function savedStructuredAgentSessionStatus(
 ): AgentSessionStatusSummary {
   const turn = record.lastTurn
   const at = turn?.at ?? markerAt
+  // Without explicit Stop proof, an open saved turn or recovery marker is an unproven end, not user cancellation.
   const outcome =
-    turn?.state === 'open' || (!turn && markerAt !== undefined) ? 'cancellation' : turn?.outcome
+    turn?.state === 'open' || (!turn && markerAt !== undefined) ? 'unconfirmed' : turn?.outcome
   const model = normalizeOptionalField(record.options?.model, AGENT_MODEL_MAX_LENGTH)
   const interactionMode = record.options?.interactionMode
   const launchDirectory = agentSessionPinnedLaunchDirectory(record)

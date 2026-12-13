@@ -48,10 +48,10 @@ export function countLiveBotWorkspaces(
 export function botFoldLiveStatus(
   counts: BotWorkspaceLiveCounts
 ): 'permission' | 'working' | 'failed' | null {
-  return (['permission', 'working', 'failed'] as const).find((status) => counts[status] > 0) ?? null
+  return (['permission', 'failed', 'working'] as const).find((status) => counts[status] > 0) ?? null
 }
 
-/** The bot's dot: the busiest of the bot and its workspaces, needs you over working. */
+/** The bot's dot: the most urgent of the bot and its workspaces, permission over failed over working/monitoring. */
 export function rollUpBotStatus(
   own: WorktreeStatus,
   workspaces: readonly WorktreeStatus[]
@@ -60,7 +60,13 @@ export function rollUpBotStatus(
   if (all.includes('permission')) {
     return 'permission'
   }
-  return all.find((status) => status === 'working' || status === 'monitoring') ?? own
+  if (all.includes('failed')) {
+    return 'failed'
+  }
+  if (all.includes('working')) {
+    return 'working'
+  }
+  return all.find((status) => status === 'monitoring') ?? own
 }
 
 /** Agent kinds a bot worker line shows by logo before "+N". */

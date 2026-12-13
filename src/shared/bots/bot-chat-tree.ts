@@ -1,8 +1,30 @@
 // A bot's chats with the workers each one started nested under it: the Activity panel's and sidebar's one list.
+import type { AgentTurnOutcome } from '../agent-status/lifecycle/agent-turn-outcome'
 import { isBotGroupMemberSession } from './bot-group'
 
 /** What a chat row's icon shows: Home Chat, an outside thread's mark, an automation or a side chat. */
 export type BotChatOrigin = 'home' | 'slack' | 'linear' | 'github' | 'automation' | 'side'
+
+/** A chat's own main-agent terminal verdict; absent when live, unknown, or from older hosts. */
+export type BotChatTurnVerdict = AgentTurnOutcome | 'sessionBoundary'
+
+/** Terminal verdicts that suppress unread; genuine success and real faults keep unread eligibility. */
+export function botChatTurnVerdictSuppressesUnread(
+  verdict: BotChatTurnVerdict | undefined
+): boolean {
+  switch (verdict) {
+    case 'cancellation':
+    case 'superseded':
+    case 'unconfirmed':
+    case 'sessionBoundary':
+      return true
+    case 'success':
+    case 'failure':
+    case 'interruption':
+    case undefined:
+      return false
+  }
+}
 
 export type BotChatTreeWorker = {
   key: string
@@ -62,8 +84,12 @@ export type BotChatTreeChat = {
   lastActiveAt: number
   /** Filled by each client from its own acks against `turnDone`; the host can't know them. */
   unread: boolean
-  /** The chat's finished turn still showing: its status row's pane key and when it finished. */
+  /** The chat's finished turn still showing (genuine completion only): its status row's pane key and when it finished. */
   turnDone?: { paneKey: string; at: number }
+  /** The chat's own main-agent terminal verdict (including failure/interruption while children run). Absent when unknown or from older hosts. */
+  turnVerdict?: BotChatTurnVerdict
+  /** Host timestamp (ms) of `turnVerdict`. Absent when unknown or from older hosts. */
+  turnVerdictAt?: number
   closed: boolean
   closedAt?: number
   /** Its tab is open where it is viewed: the host's own tabs for the owner; a teammate's client fills

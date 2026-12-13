@@ -30,6 +30,12 @@ import {
   canReuseStatusProviderSession,
   statusRetainsResumableIdentity
 } from '../../../../../../shared/agent-session/lifecycle/resume/agent-resume-record-from-status'
+import { chatPaneKeySessionId } from '../../../../../../shared/agent-session/view/structured-agent-session-projection'
+import {
+  isAgentStatusFresh,
+  withMirroredEvidenceReceipt
+} from '../../../../../../shared/agent-status/contracts/agent-status-freshness'
+import { readStructuredAgentSessionEvidenceReceivedAt } from '@/runtime/native-chat/status/structured-agent-session-status-feed'
 
 import type {
   AgentStatusLiveEntryArgs,
@@ -254,22 +260,45 @@ export function buildAgentStatusLiveEntry(
     conversation,
     conversation.source
   )
+  const mirroredHost =
+    metadata?.terminalResumeEligible === false && payload.observation?.origin === 'structured'
+      ? payload.observation.authorityId
+      : null
+  const now = Date.now()
+  const finalEntry: AgentStatusEntry =
+    mirroredHost && mirroredHost !== 'local'
+      ? withMirroredEvidenceReceipt(
+          entry,
+          existing,
+          readStructuredAgentSessionEvidenceReceivedAt(
+            mirroredHost,
+            chatPaneKeySessionId(paneKey) ?? paneKey,
+            timing?.evidenceObservedAt ?? updatedAt
+          ) ?? now
+        )
+      : entry
   const facts = deriveAgentStatusLiveFacts({
     state,
     paneKey,
-    entry,
+    entry: finalEntry,
     existing,
     launchConfigSource,
     retainsResumableRecoveryIdentity,
     commandCodeNewTurn,
     updatedAt
   })
+  const freshnessChanged =
+    existing !== undefined &&
+    (Boolean(existing.restoredUnconfirmed) !== Boolean(finalEntry.restoredUnconfirmed) ||
+      isAgentStatusFresh(existing, now) !== isAgentStatusFresh(finalEntry, now))
   return {
-    entry,
+    entry: finalEntry,
     conversationSource: conversation.source,
     conversationReset: conversation.reset,
     existing,
     ...facts,
+    sortRelevantChange: facts.sortRelevantChange || freshnessChanged,
+    aggregateRelevantChange: facts.aggregateRelevantChange || freshnessChanged,
     launchConfigSource,
     providerSession,
     providerSessionChanged,

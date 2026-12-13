@@ -28,7 +28,8 @@ export type AgentStatusTabPrefixDropState = Pick<
   | 'sortEpoch'
   | 'tabsByWorktree'
   | 'unifiedTabsByWorktree'
->
+> &
+  Partial<Pick<AppState, 'acknowledgedAgentsLocalAtByPaneKey'>>
 
 /** Share pure tab-prefix sweep between local drop and paired patches. Pass retiredAliasPaneKeys in because registry retirement is a side effect, outside reduction. */
 export function buildAgentStatusTabPrefixDropPatch(
@@ -36,12 +37,18 @@ export function buildAgentStatusTabPrefixDropPatch(
   tabIdPrefix: string,
   retiredAliasPaneKeys: readonly string[],
   opts?: DropAgentStatusByTabPrefixOptions & { paneKeys?: ReadonlySet<string> }
-): { patch: Partial<AgentStatusTabPrefixDropState>; hadLive: boolean; removedPaneKeys: string[] } {
+): {
+  patch: Partial<AgentStatusTabPrefixDropState>
+  hadLive: boolean
+  removedPaneKeys: string[]
+  removedLocalAckKeys: string[]
+} {
   const prefix = `${tabIdPrefix}:`
   const matchesPane = (key: string): boolean =>
     key.startsWith(prefix) && (!opts?.paneKeys || opts.paneKeys.has(key))
   let hadLive = false
   const removedPaneKeys: string[] = []
+  const removedLocalAckKeys: string[] = []
   const buildPatch = (): Partial<AgentStatusTabPrefixDropState> => {
     const completedOrphanKeys = opts?.paneKeys
       ? []
@@ -69,6 +76,16 @@ export function buildAgentStatusTabPrefixDropPatch(
         delete nextAck[k]
       }
       linkRecordWrite(nextAck, s.acknowledgedAgentsByPaneKey, ackKeys)
+    }
+    let nextLocalAck = s.acknowledgedAgentsLocalAtByPaneKey
+    if (nextLocalAck) {
+      const localAckKeys = Object.keys(nextLocalAck).filter(
+        (k) => matchesPane(k) || completedOrphanKeySet.has(k)
+      )
+      if (localAckKeys.length > 0) {
+        removedLocalAckKeys.push(...localAckKeys)
+        nextLocalAck = removePaneKeys(nextLocalAck, new Set(localAckKeys))
+      }
     }
     const nextClosedTabs = opts?.paneKeys
       ? s.recentlyClosedAgentStatusTabIds
@@ -110,9 +127,14 @@ export function buildAgentStatusTabPrefixDropPatch(
           )
 
     if (liveKeys.length === 0 && launchConfigKeys.length === 0 && !migrationUnsupported.changed) {
+      const localAckPatch =
+        nextLocalAck !== s.acknowledgedAgentsLocalAtByPaneKey
+          ? { acknowledgedAgentsLocalAtByPaneKey: nextLocalAck }
+          : {}
       if (nextAck !== s.acknowledgedAgentsByPaneKey) {
         return {
           acknowledgedAgentsByPaneKey: nextAck,
+          ...localAckPatch,
           ...(nextClearedAt !== s.activityClearedAtByPaneKey
             ? { activityClearedAtByPaneKey: nextClearedAt }
             : {}),
@@ -125,6 +147,7 @@ export function buildAgentStatusTabPrefixDropPatch(
         }
       }
       return {
+        ...localAckPatch,
         agentConversationsByPaneKey: nextConversations,
         recentlyClosedAgentStatusTabIds: nextClosedTabs,
         recentlyRetiredAgentStatusPaneKeys: nextRetiredPaneKeys,
@@ -160,6 +183,9 @@ export function buildAgentStatusTabPrefixDropPatch(
       ...(nextAck !== s.acknowledgedAgentsByPaneKey
         ? { acknowledgedAgentsByPaneKey: nextAck }
         : {}),
+      ...(nextLocalAck !== s.acknowledgedAgentsLocalAtByPaneKey
+        ? { acknowledgedAgentsLocalAtByPaneKey: nextLocalAck }
+        : {}),
       ...(nextClearedAt !== s.activityClearedAtByPaneKey
         ? { activityClearedAtByPaneKey: nextClearedAt }
         : {}),
@@ -173,5 +199,5 @@ export function buildAgentStatusTabPrefixDropPatch(
     }
   }
   const patch = buildPatch()
-  return { patch, hadLive, removedPaneKeys }
+  return { patch, hadLive, removedPaneKeys, removedLocalAckKeys }
 }

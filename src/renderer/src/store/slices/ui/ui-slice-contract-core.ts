@@ -13,6 +13,7 @@ import type { TuiAgent } from '../../../../../shared/agent-launch/catalog/tui-ag
 import type { LaunchSource } from '../../../../../shared/telemetry/schemas/telemetry-property-schemas'
 import type { TaskSourceContext } from '../../../../../shared/work-items/task-source-context'
 import type { ExecutionHostId } from '../../../../../shared/execution-host/execution-host'
+import type { BotChatLocalAckRecord } from '../../../../../shared/bots/bot-chat-client-unread'
 import type { TaskResumeState, TopLevelView } from '../../../../../shared/ui-chrome/ui-chrome-types'
 import type {
   AutomationListBotFilter,
@@ -169,6 +170,8 @@ export type UISliceCore = {
   consumeDiffNotesSendMenuOpenRequest: (request: DiffNotesSendMenuOpenRequest) => boolean
   /** Persisted read timestamps by pane; absent ack or newer stateStartedAt makes the row unvisited. */
   acknowledgedAgentsByPaneKey: Record<string, number>
+  /** Session-local pure desktop-clock ack timestamps paired with their mixed ack stamp (unpolluted by remote host clocks). */
+  acknowledgedAgentsLocalAtByPaneKey: Record<string, BotChatLocalAckRecord>
   /** `explicit` only from a user action on the row (Mark read, a jump, a dashboard ack). */
   acknowledgeAgents: (
     paneKeys: string[],

@@ -27,6 +27,7 @@ import { activityMarkSeedKey } from '../../../../shared/agent-status/activity-ma
 import { provideQueuedWebReadCheck } from '@/store/slices/ui/activity-mark-write-rebase'
 import { requireActiveEnvironmentOrNull } from '@/web/runtime/client/web-runtime-session'
 import { parseExecutionHostId } from '../../../../shared/execution-host/execution-host'
+import { pruneStaleBotChatLocalAcknowledgements } from '../../../../shared/bots/bot-chat-client-unread'
 import { getAgentPaneExecutionHost } from '@/store/slices/agent-status/pane-authority/agent-pane-execution-host'
 
 // Auto-acks land in bursts as focus moves; one send per host covers the burst.
@@ -264,7 +265,16 @@ export function applyReceivedActivityMarks(received: ActivityMarkPatch): void {
   }
   const next = applyExact(readStoreActivityMarks(state), patch)
   synced = synced ? applyExact(synced, patch) : next
-  useAppStore.setState(next)
+  const nextLocalAcks = pruneStaleBotChatLocalAcknowledgements(
+    state.acknowledgedAgentsLocalAtByPaneKey,
+    next.acknowledgedAgentsByPaneKey,
+    Object.keys(patch.acknowledgedAgentsByPaneKey ?? {})
+  )
+  useAppStore.setState(
+    nextLocalAcks !== state.acknowledgedAgentsLocalAtByPaneKey
+      ? { ...next, acknowledgedAgentsLocalAtByPaneKey: nextLocalAcks }
+      : next
+  )
 }
 
 function applyExact(marks: ActivityMarks, patch: ActivityMarkPatch): ActivityMarks {

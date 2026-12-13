@@ -1,0 +1,331 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { useAppStore } from '@/store'
+import { makeStructuredChatTab } from '@/store/slices/tabs/tab-group.test-fixture'
+import { projectStatus } from '@/components/native-chat/session/status/structured-agent-session-status-projection'
+import type { StructuredTab } from '@/components/native-chat/session/status/structured-agent-session-tabs'
+import { chatPaneKey } from '../../../../../shared/agent-session/view/structured-agent-session-projection'
+import { isStructuredTab } from '../../../../../shared/agent-session/view/structured-agent-session-tab'
+import {
+  AGENT_STATUS_STALE_AFTER_MS,
+  isAgentStatusFresh
+} from '../../../../../shared/agent-status/contracts/agent-status-freshness'
+import type {
+  AgentSessionStatusEvent,
+  AgentSessionStatusSummary
+} from '../../../../../shared/agent-session/agent-session-wire'
+import {
+  getStructuredAgentSessionStatusFeed,
+  readStructuredAgentSessionEvidenceReceivedAt,
+  resetStructuredAgentSessionStatusFeedsForTests,
+  structuredAgentSessionStatusFeedKey
+} from './structured-agent-session-status-feed'
+
+type StreamCallbacks = {
+  onEvent: (event: AgentSessionStatusEvent) => void
+  onError: () => void
+  onClose: () => void
+}
+
+const streams = new Map<string, StreamCallbacks>()
+
+vi.mock('../requests/structured-agent-session-subscriptions', () => ({
+  subscribeStructuredAgentSessionStatus: vi.fn(
+    async (
+      target: { kind: 'local' } | { kind: 'environment'; environmentId: string },
+      onEvent: (event: AgentSessionStatusEvent) => void,
+      onError: () => void,
+      onClose: () => void
+    ) => {
+      const key = structuredAgentSessionStatusFeedKey(target)
+      streams.set(key, { onEvent, onError, onClose })
+      return { unsubscribe: vi.fn() }
+    }
+  )
+}))
+
+vi.mock('../../rpc/compatibility/runtime-capability-proof', () => ({
+  runtimeEnvironmentSupportsCapability: vi.fn(async () => true)
+}))
+
+function remoteSummary(
+  sessionId: string,
+  updatedAt: number,
+  overrides: Partial<AgentSessionStatusSummary> = {}
+): AgentSessionStatusSummary {
+  return {
+    sessionId,
+    workspaceId: 'wt-1',
+    agent: 'claude',
+    status: 'working',
+    hostExecutionOwned: true,
+    latestPrompt: 'hello',
+    updatedAt,
+    ...overrides
+  }
+}
+
+beforeEach(() => {
+  vi.useFakeTimers()
+  vi.setSystemTime(Date.UTC(2026, 0, 15, 12, 0, 0))
+  streams.clear()
+  resetStructuredAgentSessionStatusFeedsForTests()
+})
+
+afterEach(() => {
+  resetStructuredAgentSessionStatusFeedsForTests()
+  vi.useRealTimers()
+})
+
+describe('structured-agent-session-status-feed mirrored receipt & disconnect observation', () => {
+  it('records first local receipt for paired-host sessions without extending on repeated evidence across reconnect', async () => {
+    const target = { kind: 'environment' as const, environmentId: 'peer-1' }
+    const hostKey = structuredAgentSessionStatusFeedKey(target)
+    const feed = getStructuredAgentSessionStatusFeed(target)
+    const release = feed.activate()
+    await vi.waitFor(() => expect(streams.has(hostKey)).toBe(true))
+
+    const firstLocalNow = Date.now()
+    const skewedRemoteUpdatedAt = firstLocalNow - 31 * 60_000
+    streams.get(hostKey)!.onEvent({
+      type: 'snapshot',
+      sessions: [remoteSummary('sess-1', skewedRemoteUpdatedAt)]
+    })
+
+    expect(feed.getSessionObservation('sess-1')).toBe('live')
+    expect(
+      readStructuredAgentSessionEvidenceReceivedAt(hostKey, 'sess-1', skewedRemoteUpdatedAt)
+    ).toBe(firstLocalNow)
+
+    // Disconnect flips observation to unverifiable and revokes hostExecutionOwned, retaining receipt.
+    vi.setSystemTime(firstLocalNow + 5 * 60_000)
+    streams.get(hostKey)!.onClose()
+    expect(feed.getSessionObservation('sess-1')).toBe('unverifiable')
+    expect(feed.getSnapshot().get('sess-1')?.hostExecutionOwned).toBeUndefined()
+    expect(
+      readStructuredAgentSessionEvidenceReceivedAt(hostKey, 'sess-1', skewedRemoteUpdatedAt)
+    ).toBe(firstLocalNow)
+
+    // Reconnect re-delivering identical authority updatedAt must NOT extend first receipt time.
+    await vi.advanceTimersByTimeAsync(300)
+    streams.get(hostKey)!.onEvent({
+      type: 'snapshot',
+      sessions: [remoteSummary('sess-1', skewedRemoteUpdatedAt)]
+    })
+    expect(feed.getSessionObservation('sess-1')).toBe('live')
+    expect(
+      readStructuredAgentSessionEvidenceReceivedAt(hostKey, 'sess-1', skewedRemoteUpdatedAt)
+    ).toBe(firstLocalNow)
+
+    // Fresh remote evidence with newer updatedAt advances receipt to current local clock.
+    const secondLocalNow = firstLocalNow + 10 * 60_000
+    vi.setSystemTime(secondLocalNow)
+    const newerRemoteUpdatedAt = skewedRemoteUpdatedAt + 1_000
+    streams.get(hostKey)!.onEvent({
+      type: 'status',
+      session: remoteSummary('sess-1', newerRemoteUpdatedAt)
+    })
+    expect(
+      readStructuredAgentSessionEvidenceReceivedAt(hostKey, 'sess-1', newerRemoteUpdatedAt)
+    ).toBe(secondLocalNow)
+
+    release()
+  })
+
+  it('does not stamp mirrored receipts for local host feeds', async () => {
+    const target = { kind: 'local' as const }
+    const hostKey = structuredAgentSessionStatusFeedKey(target)
+    const feed = getStructuredAgentSessionStatusFeed(target)
+    const release = feed.activate()
+    await vi.waitFor(() => expect(streams.has(hostKey)).toBe(true))
+
+    const now = Date.now()
+    streams.get(hostKey)!.onEvent({
+      type: 'status',
+      session: remoteSummary('sess-local', now)
+    })
+    expect(readStructuredAgentSessionEvidenceReceivedAt(hostKey, 'sess-local', now)).toBeUndefined()
+    release()
+  })
+
+  it('retains first local receipt across replayed removed -> snapshot/status so stale evidence never renews a 30m lease (B2)', async () => {
+    const target = { kind: 'environment' as const, environmentId: 'peer-b2' }
+    const hostKey = structuredAgentSessionStatusFeedKey(target)
+    const feed = getStructuredAgentSessionStatusFeed(target)
+    const release = feed.activate()
+    await vi.waitFor(() => expect(streams.has(hostKey)).toBe(true))
+
+    const rawTab = makeStructuredChatTab({
+      id: 'b2-tab',
+      entityId: 'sess-b2',
+      worktreeId: 'wt-b2',
+      agentSessionAgent: 'claude',
+      label: 'Remote B2',
+      executionHostId: 'runtime:peer-b2'
+    })
+    if (!isStructuredTab(rawTab)) {
+      throw new Error('fixture is not a chat tab')
+    }
+    const tab: StructuredTab = rawTab
+    const paneKey = chatPaneKey(tab.entityId)
+    useAppStore.setState({ unifiedTabsByWorktree: { [tab.worktreeId]: [tab] } })
+    useAppStore.getState().transactAgentStatuses((tx) => tx.getState().removeAgentStatus(paneKey))
+
+    const projectFromFeed = () => {
+      const current = feed.getSnapshot().get(tab.entityId) ?? null
+      useAppStore
+        .getState()
+        .transactAgentStatuses((tx) =>
+          projectStatus(tx, tab, current, feed.getSessionObservation(tab.entityId), null, hostKey)
+        )
+      return useAppStore.getState().agentStatusByPaneKey.get(paneKey)
+    }
+
+    const firstLocalNow = Date.now()
+    const skewedFailureAt = firstLocalNow - AGENT_STATUS_STALE_AFTER_MS - 60_000
+    const failedSummary = remoteSummary(tab.entityId, skewedFailureAt, {
+      workspaceId: tab.worktreeId,
+      status: 'idle',
+      turnOutcome: 'failure',
+      hostExecutionOwned: undefined,
+      statusStartedAt: skewedFailureAt
+    })
+
+    // First delivery is fresh on local receipt despite 31m slow host clock.
+    streams.get(hostKey)!.onEvent({ type: 'snapshot', sessions: [failedSummary] })
+    const initialRow = projectFromFeed()
+    expect(initialRow?.mirroredEvidenceReceivedAt).toBe(firstLocalNow)
+    expect(initialRow && isAgentStatusFresh(initialRow, firstLocalNow)).toBe(true)
+
+    // 31m later, host replays removed followed by snapshot/status carrying the exact same authority evidence.
+    const expiredNow = firstLocalNow + AGENT_STATUS_STALE_AFTER_MS + 60_000
+    vi.setSystemTime(expiredNow)
+    streams.get(hostKey)!.onEvent({ type: 'removed', sessionIds: [tab.entityId] })
+    expect(projectFromFeed()).toBeUndefined()
+
+    streams.get(hostKey)!.onEvent({ type: 'snapshot', sessions: [failedSummary] })
+    const replayedFromSnapshot = projectFromFeed()
+    expect(replayedFromSnapshot?.mirroredEvidenceReceivedAt).toBe(firstLocalNow)
+    expect(replayedFromSnapshot && isAgentStatusFresh(replayedFromSnapshot, expiredNow)).toBe(false)
+    expect(
+      useAppStore.getState().agentStatusByPaneKey.projection.summary(tab.worktreeId).hasFailed
+    ).toBe(false)
+
+    // Replaying removed -> status with equal or older authorityAt also keeps the original receipt.
+    streams.get(hostKey)!.onEvent({ type: 'removed', sessionIds: [tab.entityId] })
+    projectFromFeed()
+    streams.get(hostKey)!.onEvent({
+      type: 'status',
+      session: { ...failedSummary, updatedAt: skewedFailureAt - 5_000 }
+    })
+    const replayedOlder = projectFromFeed()
+    expect(replayedOlder?.mirroredEvidenceReceivedAt).toBe(firstLocalNow)
+    expect(replayedOlder && isAgentStatusFresh(replayedOlder, expiredNow)).toBe(false)
+
+    // Strictly newer authority evidence starts a fresh local receipt lease.
+    const newerFailureAt = skewedFailureAt + 120_000
+    streams.get(hostKey)!.onEvent({
+      type: 'status',
+      session: { ...failedSummary, updatedAt: newerFailureAt, statusStartedAt: newerFailureAt }
+    })
+    const freshAgain = projectFromFeed()
+    expect(freshAgain?.mirroredEvidenceReceivedAt).toBe(expiredNow)
+    expect(freshAgain && isAgentStatusFresh(freshAgain, expiredNow)).toBe(true)
+
+    release()
+  })
+
+  it('prevents 2048+ normal sessions from evicting a removed failure receipt and never evicts live entries in oversized snapshots (B2)', async () => {
+    const target = { kind: 'environment' as const, environmentId: 'peer-b2-evict' }
+    const hostKey = structuredAgentSessionStatusFeedKey(target)
+    const feed = getStructuredAgentSessionStatusFeed(target)
+    const release = feed.activate()
+    await vi.waitFor(() => expect(streams.has(hostKey)).toBe(true))
+
+    const rawTab = makeStructuredChatTab({
+      id: 'b2-evict-tab',
+      entityId: 'sess-b2-fail',
+      worktreeId: 'wt-b2-evict',
+      agentSessionAgent: 'claude',
+      label: 'Remote B2 Evict',
+      executionHostId: 'runtime:peer-b2-evict'
+    })
+    if (!isStructuredTab(rawTab)) {
+      throw new Error('fixture is not a chat tab')
+    }
+    const tab: StructuredTab = rawTab
+    const paneKey = chatPaneKey(tab.entityId)
+    useAppStore.setState({ unifiedTabsByWorktree: { [tab.worktreeId]: [tab] } })
+    useAppStore.getState().transactAgentStatuses((tx) => tx.getState().removeAgentStatus(paneKey))
+
+    const projectFromFeed = () => {
+      const current = feed.getSnapshot().get(tab.entityId) ?? null
+      useAppStore
+        .getState()
+        .transactAgentStatuses((tx) =>
+          projectStatus(tx, tab, current, feed.getSessionObservation(tab.entityId), null, hostKey)
+        )
+      return useAppStore.getState().agentStatusByPaneKey.get(paneKey)
+    }
+
+    const firstLocalNow = Date.now()
+    const skewedFailureAt = firstLocalNow - AGENT_STATUS_STALE_AFTER_MS - 60_000
+    const failedSummary = remoteSummary(tab.entityId, skewedFailureAt, {
+      workspaceId: tab.worktreeId,
+      status: 'idle',
+      turnOutcome: 'failure',
+      hostExecutionOwned: undefined,
+      statusStartedAt: skewedFailureAt
+    })
+
+    // 1. Oversized snapshot (>2048 entries): first failed entry must retain its receipt before projection.
+    const oversizedSessions: AgentSessionStatusSummary[] = [failedSummary]
+    for (let i = 0; i < 2_200; i += 1) {
+      oversizedSessions.push(
+        remoteSummary(`sess-bulk-${i}`, firstLocalNow + i, {
+          status: 'idle',
+          turnOutcome: 'success',
+          hostExecutionOwned: undefined
+        })
+      )
+    }
+    streams.get(hostKey)!.onEvent({ type: 'snapshot', sessions: oversizedSessions })
+    // Advance clock before projecting to verify projection reads feed receipt rather than renewing via `?? now`.
+    vi.setSystemTime(firstLocalNow + 5_000)
+    expect(
+      readStructuredAgentSessionEvidenceReceivedAt(hostKey, tab.entityId, skewedFailureAt)
+    ).toBe(firstLocalNow)
+    const fromOversized = projectFromFeed()
+    expect(fromOversized?.mirroredEvidenceReceivedAt).toBe(firstLocalNow)
+
+    // 2. After removed + 2048+ normal healthy sessions passing through feed, replaying same failure at T0+31m stays stale.
+    streams.get(hostKey)!.onEvent({ type: 'removed', sessionIds: [tab.entityId] })
+    expect(projectFromFeed()).toBeUndefined()
+
+    const normalIds: string[] = []
+    for (let i = 0; i < 2_200; i += 1) {
+      const id = `sess-normal-${i}`
+      normalIds.push(id)
+      streams.get(hostKey)!.onEvent({
+        type: 'status',
+        session: remoteSummary(id, firstLocalNow + 10_000 + i, {
+          status: 'idle',
+          turnOutcome: 'success',
+          hostExecutionOwned: undefined
+        })
+      })
+    }
+    streams.get(hostKey)!.onEvent({ type: 'removed', sessionIds: normalIds })
+
+    const expiredNow = firstLocalNow + AGENT_STATUS_STALE_AFTER_MS + 60_000
+    vi.setSystemTime(expiredNow)
+    streams.get(hostKey)!.onEvent({ type: 'snapshot', sessions: [failedSummary] })
+    const replayed = projectFromFeed()
+    expect(replayed?.mirroredEvidenceReceivedAt).toBe(firstLocalNow)
+    expect(replayed && isAgentStatusFresh(replayed, expiredNow)).toBe(false)
+    expect(
+      useAppStore.getState().agentStatusByPaneKey.projection.summary(tab.worktreeId).hasFailed
+    ).toBe(false)
+
+    release()
+  })
+})
