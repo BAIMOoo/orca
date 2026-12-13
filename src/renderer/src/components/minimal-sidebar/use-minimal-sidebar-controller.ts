@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type RefObject } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from 'react'
 import { useAppStore } from '@/store/index'
 import { composeWorktreeHostIdentity } from '../../../../shared/worktree/host-qualified-identity'
 import {
@@ -9,10 +9,14 @@ import { collectConfirmedClosedOpenSettledKeys } from './minimal-sidebar-prefs-r
 import {
   buildSettledBotChatMetaEntry,
   recordMinimalSidebarSettledBotChats,
+  reorderMinimalSidebarManualOrder,
   resurfaceMinimalSidebarRows,
   syncMinimalSidebarOpenSettledKeys,
   useMinimalSidebarPrefs
 } from './minimal-sidebar-prefs'
+import type { MinimalSidebarReorderRequest } from './minimal-sidebar-manual-order'
+import { scopedMinimalSidebarOrderKeys } from './minimal-sidebar-dual-views'
+import type { MinimalSidebarRow } from './minimal-sidebar-types'
 import { createMinimalSidebarLiveBotCache } from './MinimalSidebarBotSubscriptions'
 import { useMinimalSidebarActions } from './use-minimal-sidebar-actions'
 import { useMinimalSidebarData } from './use-minimal-sidebar-data'
@@ -57,7 +61,8 @@ export function useMinimalSidebarController(
     hiddenHostIds: prefs.hiddenHostIds,
     unhiddenHostIds: prefs.unhiddenHostIds,
     storedClosedSessions: prefs.closedSessions,
-    loadAiVaultClosed: prefs.folds.archive || hasSearchQuery,
+    loadAiVaultClosed:
+      prefs.folds.archive || Boolean(prefs.folds.settledBotChats) || hasSearchQuery,
     deletedSessionKeysRef,
     deletedSessionKeys
   })
@@ -164,7 +169,7 @@ export function useMinimalSidebarController(
     }
   }, [stalePersistedBotChatKeys, view.botView.settledTopicChats])
 
-  const peekContextKey = `${prefs.view}\u0000${view.effectiveDevice}\u0000${query}\u0000${prefs.fuseProjectBots ? '1' : '0'}`
+  const peekContextKey = `${prefs.view}\u0000${view.effectiveDevice}\u0000${query}`
   const peekControls = useMinimalSidebarPeek(rootRef, {
     contextKey: peekContextKey,
     visibleRowIds: view.visibleRowIds
@@ -194,6 +199,25 @@ export function useMinimalSidebarController(
     onOpenSshRemoveDialog: (request) => modals.setSshRemoveTarget(request),
     onOpenManagedSshRemoveDialog: (label) => modals.setManagedSshRemoveLabel(label)
   })
+  const { projectTree, botView, effectiveDevice } = view
+  const handleReorderManualOrder = useCallback(
+    (request: Omit<MinimalSidebarReorderRequest, 'query'>) => {
+      const scoped = new Set(
+        scopedMinimalSidebarOrderKeys(request.group, projectTree, botView, effectiveDevice)
+      )
+      reorderMinimalSidebarManualOrder({
+        ...request,
+        query,
+        visibleKeys: request.visibleKeys.filter((key) => scoped.has(key))
+      })
+    },
+    [botView, effectiveDevice, projectTree, query]
+  )
+  const { handleSettleRow } = actions
+  const handleDragSettleRow = useCallback(
+    (row: MinimalSidebarRow) => (hasSearchQuery ? Promise.resolve(false) : handleSettleRow(row)),
+    [handleSettleRow, hasSearchQuery]
+  )
 
   return {
     liveCache,
@@ -209,6 +233,7 @@ export function useMinimalSidebarController(
     scopedSessionCounts: view.scopedSessionCounts,
     scopedBotCounts: view.scopedBotCounts,
     scopedCounts: view.scopedCounts,
+    readyToSettleCount: view.readyToSettleCount,
     projectTree: view.projectTree,
     botView: view.botView,
     archiveDrawerOpen: view.archiveDrawerOpen,
@@ -220,6 +245,8 @@ export function useMinimalSidebarController(
     peekControls,
     ...modals,
     ...actions,
+    handleReorderManualOrder,
+    handleDragSettleRow,
     menuActions
   }
 }

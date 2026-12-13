@@ -22,24 +22,30 @@ import type {
 } from './minimal-sidebar-types'
 
 /** Canonical settlement key that stays identical across folded Bot Home, loaded Home chat, and open/closed sessions. */
+export function isMinimalSidebarHomeChat(
+  row: Pick<MinimalSidebarRow, 'kind' | 'origin' | 'target' | 'isHomeChat'>
+): boolean {
+  return (
+    row.kind === 'bot_home' ||
+    (row.isHomeChat ??
+      (row.kind === 'chat' &&
+        row.target.kind === 'chat' &&
+        !row.target.chat.closed &&
+        (row.origin ?? row.target.chat.origin) === 'home'))
+  )
+}
+
 export function minimalSidebarRowSettlementKey(
-  row: Pick<MinimalSidebarRow, 'id' | 'settlementKey' | 'kind' | 'botKey' | 'origin' | 'target'>
+  row: Pick<
+    MinimalSidebarRow,
+    'id' | 'settlementKey' | 'kind' | 'botKey' | 'origin' | 'target' | 'isHomeChat'
+  >
 ): string {
   if (row.settlementKey) {
     return row.settlementKey
   }
-  if (row.botKey) {
-    if (row.kind === 'bot_home') {
-      return `bot-home:${row.botKey}`
-    }
-    if (
-      row.kind === 'chat' &&
-      row.origin === 'home' &&
-      row.target.kind === 'chat' &&
-      !row.target.chat.closed
-    ) {
-      return `bot-home:${row.botKey}`
-    }
+  if (row.botKey && isMinimalSidebarHomeChat(row)) {
+    return `bot-home:${row.botKey}`
   }
   return row.id
 }

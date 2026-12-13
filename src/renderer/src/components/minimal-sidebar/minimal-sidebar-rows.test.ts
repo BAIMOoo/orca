@@ -431,7 +431,7 @@ describe('minimal-sidebar v3 project tree, zero ghost worktrees, Bot fusion & Bo
     ])
   })
 
-  it('fuses project-bound Bots in Mode C (fuseProjectBots=true), keeps standalone personal Bots out of Sessions, and separates all Bots in Mode A (Q2/Q8)', () => {
+  it('projects bound and unbound Bot conversations regardless of the legacy fusion preference', () => {
     // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: minimal Repo fixture.
     const orcaRepo = {
       id: 'repo-orca',
@@ -496,7 +496,6 @@ describe('minimal-sidebar v3 project tree, zero ghost worktrees, Bot fusion & Bo
     })
     const boundMap = new Map<string, readonly string[]>([[boundSummary.botKey, boundKeys]])
 
-    // Mode C (fuseProjectBots: true): bound Bot fuses into `orca`; personal Bot NEVER appears in Sessions!
     const modeC = buildProjectTreeView({
       catalog,
       sessionRows: [],
@@ -515,8 +514,8 @@ describe('minimal-sidebar v3 project tree, zero ghost worktrees, Bot fusion & Bo
     expect(modeC.projects[0]!.sessions).toHaveLength(1)
     expect(modeC.projects[0]!.sessions[0]!.isFusedBot).toBe(true)
     expect(modeC.projects[0]!.sessions[0]!.botId).toBe('orca-cto')
+    expect(modeC.unboundBotSessions.map((row) => row.botId)).toEqual(['personal-assistant'])
 
-    // Mode A (fuseProjectBots: false): zero Bot rows inside Sessions.
     const modeA = buildProjectTreeView({
       catalog,
       sessionRows: [],
@@ -531,7 +530,7 @@ describe('minimal-sidebar v3 project tree, zero ghost worktrees, Bot fusion & Bo
       query: '',
       now: 1_500
     })
-    expect(modeA.projects[0]!.sessions).toEqual([])
+    expect(modeA).toEqual(modeC)
   })
 
   it('strips stale folded chat/item badges while keeping collapsed live-item working bots active and paused bots muted', () => {

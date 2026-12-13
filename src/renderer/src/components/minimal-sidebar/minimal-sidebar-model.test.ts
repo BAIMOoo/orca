@@ -423,11 +423,11 @@ describe('minimal-sidebar-model (Invariant 3 unified 5-state + Invariant 2 settl
       query: ''
     })
     expect(botView.groups.map((g) => g.bot.botKey)).toEqual([
-      remoteSummary.botKey,
-      localSummary.botKey
+      localSummary.botKey,
+      remoteSummary.botKey
     ])
-    expect(botView.groups[0]!.dotStatus).toBe('needs_you')
-    expect(resolveDefaultOpenBotKey(botView.groups)).toBe(remoteSummary.botKey)
+    expect(botView.groups[1]!.dotStatus).toBe('needs_you')
+    expect(resolveDefaultOpenBotKey(botView.groups)).toBe(localSummary.botKey)
   })
 
   it('keeps opened ready_to_settle rows active until explicitly settled, auto-resurfaces on new activity, and never settles live Home Chat (Invariant 2)', () => {

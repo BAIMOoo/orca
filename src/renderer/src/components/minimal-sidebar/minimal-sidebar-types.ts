@@ -234,12 +234,19 @@ export type MinimalSidebarBotGroup = {
   readonly lastActivityAt: number
 }
 
-export type MinimalSidebarSectionFoldKey = 'archive' | 'settledBotChats' | 'inactiveBots'
+export type MinimalSidebarFallbackGroupKey = 'unboundBotSessions' | 'personalProjectSessions'
+export type MinimalSidebarSectionFoldKey =
+  | 'archive'
+  | 'settledBotChats'
+  | 'inactiveBots'
+  | MinimalSidebarFallbackGroupKey
 
 export type MinimalSidebarFolds = {
   readonly archive: boolean
   readonly settledBotChats: boolean
   readonly inactiveBots: boolean
+  readonly unboundBotSessions?: boolean
+  readonly personalProjectSessions?: boolean
   readonly openBotKeys: Readonly<Record<string, boolean>>
   readonly hasExplicitBotFolds: boolean
   readonly collapsedProjectKeys: Readonly<Record<string, boolean>>
@@ -269,6 +276,7 @@ export type MinimalSidebarPrefs = {
   readonly version?: number
   readonly view: MinimalSidebarView
   readonly fuseProjectBots: boolean
+  readonly manualOrder?: MinimalSidebarManualOrder
   readonly activeDevice: MinimalSidebarDeviceScope
   readonly folds: MinimalSidebarFolds
   readonly unsettledRows: Readonly<Record<string, number>>
@@ -279,4 +287,13 @@ export type MinimalSidebarPrefs = {
   readonly deviceAliases: Readonly<Record<string, string>>
   readonly hiddenHostIds: readonly ExecutionHostId[]
   readonly unhiddenHostIds: readonly ExecutionHostId[]
+}
+
+export type MinimalSidebarManualOrder = {
+  readonly projects: readonly string[]
+  readonly sessionsByProject: Readonly<Record<string, readonly string[]>>
+  readonly unboundBotSessions: readonly string[]
+  readonly bots: readonly string[]
+  readonly topicsByBot: Readonly<Record<string, readonly string[]>>
+  readonly personalSessionsInBots: readonly string[]
 }

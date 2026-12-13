@@ -1,13 +1,24 @@
-import { useMemo } from 'react'
+import { useEffect, useMemo } from 'react'
 import { buildBotViewGroups, summarizeStatusCounts } from './minimal-sidebar-model'
 import {
   collectMinimalSidebarVisibleRowIds,
   resolveDefaultOpenBotKey
 } from './minimal-sidebar-bot-groups'
-import { sumBotGroupStatusCounts } from './minimal-sidebar-bot-subscriptions-plan'
+import {
+  resolveMinimalSidebarSettledDrawerForceBotKeys,
+  sumBotGroupStatusCounts
+} from './minimal-sidebar-bot-subscriptions-plan'
+import {
+  collectMinimalSidebarOrderInventory,
+  scopeMinimalSidebarBotView,
+  withMinimalSidebarPersonalSessions
+} from './minimal-sidebar-dual-views'
+import { registerMinimalSidebarManualOrder } from './minimal-sidebar-prefs'
 import { buildProjectTreeView } from './minimal-sidebar-project-tree'
+import { countMinimalSidebarReadyToSettle } from './minimal-sidebar-settlement'
 import type { MinimalSidebarData } from './use-minimal-sidebar-data'
 import { useMinimalSidebarSubscriptionPlan } from './use-minimal-sidebar-subscription-plan'
+import { useMinimalSidebarHeldCloseRows } from './use-minimal-sidebar-closed-sessions'
 import type {
   MinimalSidebarPrefs,
   MinimalSidebarSettlementMaps,
@@ -25,6 +36,7 @@ export function useMinimalSidebarProjections(input: {
   readonly activeFilterCollapsedKeys: ReadonlySet<string>
 }) {
   const { data, prefs, settlement, query, hasSearchQuery, activeFilterCollapsedKeys } = input
+  const { sessionRows, botRows } = useMinimalSidebarHeldCloseRows(data.sessionRows, data.botRows)
 
   const effectiveDevice = useMemo(() => {
     if (data.effectiveDevice) {
@@ -47,37 +59,60 @@ export function useMinimalSidebarProjections(input: {
   )
   const scopedBotRows = useMemo(
     () =>
-      effectiveDevice === 'all'
-        ? data.botRows
-        : data.botRows.filter((row) => row.hostId === effectiveDevice),
-    [data.botRows, effectiveDevice]
+      effectiveDevice === 'all' ? botRows : botRows.filter((row) => row.hostId === effectiveDevice),
+    [botRows, effectiveDevice]
   )
 
-  const projectTree = useMemo(
+  const allBotView = useMemo(
     () =>
-      buildProjectTreeView({
-        catalog: data.catalog,
-        sessionRows: data.sessionRows,
-        botRows: data.botRows,
-        bots: data.bots,
-        boundProjectKeysByBotKey: data.boundProjectKeysByBotKey,
-        botProjectBindingsByBotKey: data.botProjectBindingsByBotKey,
-        closedSessions: data.closedSessions,
-        allOpenSessionKeys: data.allOpenSessionKeys,
-        excludedWorktreeIdentities: data.botWorkerWorktreeIdentities,
-        hostLabels: data.hostLabels,
-        deviceAliases: prefs.deviceAliases,
-        localDeviceLabel: data.localDeviceLabel,
-        activeDevice: effectiveDevice,
-        fuseProjectBots: prefs.fuseProjectBots,
-        query,
+      buildBotViewGroups(data.bots, botRows, {
+        activeDevice: 'all',
+        query: '',
         now: data.now,
-        settlement
+        settlement,
+        unassignedItemsByBotKey: data.unassignedItemsByBotKey,
+        persistedSettledBotChats: prefs.settledBotChats,
+        freshChatBotKeys: data.freshChatBotKeys,
+        manualOrder: prefs.manualOrder
       }),
     [
+      data.bots,
+      botRows,
+      data.now,
+      settlement,
+      data.unassignedItemsByBotKey,
+      prefs.settledBotChats,
+      data.freshChatBotKeys,
+      prefs.manualOrder
+    ]
+  )
+  const baselineBotView = useMemo(
+    () => scopeMinimalSidebarBotView(allBotView, effectiveDevice),
+    [allBotView, effectiveDevice]
+  )
+
+  const treeInput = useMemo(
+    () => ({
+      catalog: data.catalog,
+      sessionRows,
+      botRows,
+      bots: data.bots,
+      boundProjectKeysByBotKey: data.boundProjectKeysByBotKey,
+      botProjectBindingsByBotKey: data.botProjectBindingsByBotKey,
+      closedSessions: data.closedSessions,
+      allOpenSessionKeys: data.allOpenSessionKeys,
+      excludedWorktreeIdentities: data.botWorkerWorktreeIdentities,
+      hostLabels: data.hostLabels,
+      deviceAliases: prefs.deviceAliases,
+      localDeviceLabel: data.localDeviceLabel,
+      now: data.now,
+      settlement,
+      manualOrder: prefs.manualOrder
+    }),
+    [
       data.catalog,
-      data.sessionRows,
-      data.botRows,
+      sessionRows,
+      botRows,
       data.bots,
       data.boundProjectKeysByBotKey,
       data.botProjectBindingsByBotKey,
@@ -87,77 +122,90 @@ export function useMinimalSidebarProjections(input: {
       data.hostLabels,
       prefs.deviceAliases,
       data.localDeviceLabel,
-      effectiveDevice,
-      prefs.fuseProjectBots,
-      query,
       data.now,
-      settlement
+      settlement,
+      prefs.manualOrder
     ]
+  )
+  const allProjectTree = useMemo(
+    () =>
+      buildProjectTreeView({
+        ...treeInput,
+        activeDevice: 'all',
+        query: '',
+        projectedBots: allBotView
+      }),
+    [treeInput, allBotView]
+  )
+  const projectTree = useMemo(
+    () =>
+      effectiveDevice === 'all' && !hasSearchQuery
+        ? allProjectTree
+        : buildProjectTreeView({
+            ...treeInput,
+            activeDevice: effectiveDevice,
+            query,
+            projectedBots: baselineBotView
+          }),
+    [allProjectTree, treeInput, effectiveDevice, query, hasSearchQuery, baselineBotView]
   )
 
-  const baselineBotView = useMemo(
-    () =>
-      buildBotViewGroups(data.bots, scopedBotRows, {
-        activeDevice: effectiveDevice,
-        query: '',
-        now: data.now,
-        settlement,
-        unassignedItemsByBotKey: data.unassignedItemsByBotKey,
-        persistedSettledBotChats: prefs.settledBotChats,
-        freshChatBotKeys: data.freshChatBotKeys
-      }),
-    [
-      data.bots,
-      scopedBotRows,
-      effectiveDevice,
-      data.now,
-      settlement,
-      data.unassignedItemsByBotKey,
-      prefs.settledBotChats,
-      data.freshChatBotKeys
-    ]
-  )
-  const botView = useMemo(
-    () =>
-      buildBotViewGroups(data.bots, scopedBotRows, {
-        activeDevice: effectiveDevice,
-        query,
-        now: data.now,
-        settlement,
-        unassignedItemsByBotKey: data.unassignedItemsByBotKey,
-        persistedSettledBotChats: prefs.settledBotChats,
-        freshChatBotKeys: data.freshChatBotKeys
-      }),
-    [
-      data.bots,
-      scopedBotRows,
-      effectiveDevice,
-      query,
-      data.now,
-      settlement,
-      data.unassignedItemsByBotKey,
-      prefs.settledBotChats,
-      data.freshChatBotKeys
-    ]
-  )
+  useEffect(() => {
+    registerMinimalSidebarManualOrder(
+      collectMinimalSidebarOrderInventory(allProjectTree, allBotView)
+    )
+  }, [allBotView, allProjectTree])
+
+  const botView = useMemo(() => {
+    const visibleBotView = hasSearchQuery
+      ? buildBotViewGroups(data.bots, scopedBotRows, {
+          activeDevice: effectiveDevice,
+          query,
+          now: data.now,
+          settlement,
+          unassignedItemsByBotKey: data.unassignedItemsByBotKey,
+          persistedSettledBotChats: prefs.settledBotChats,
+          freshChatBotKeys: data.freshChatBotKeys,
+          manualOrder: prefs.manualOrder
+        })
+      : baselineBotView
+    return withMinimalSidebarPersonalSessions(visibleBotView, projectTree, query, prefs.manualOrder)
+  }, [
+    data.bots,
+    scopedBotRows,
+    effectiveDevice,
+    query,
+    hasSearchQuery,
+    data.now,
+    settlement,
+    data.unassignedItemsByBotKey,
+    prefs.settledBotChats,
+    data.freshChatBotKeys,
+    prefs.manualOrder,
+    baselineBotView,
+    projectTree
+  ])
 
   const scopedSessionCounts = useMemo(
-    () => summarizeStatusCounts(projectTree.allScopedActiveRows, settlement),
+    () => summarizeStatusCounts(projectTree.allScopedActiveRows, settlement, { projected: true }),
     [projectTree.allScopedActiveRows, settlement]
   )
   const scopedBotCounts = useMemo(
     () => sumBotGroupStatusCounts(baselineBotView.groups),
     [baselineBotView.groups]
   )
+  const readyToSettleCount = useMemo(
+    () => countMinimalSidebarReadyToSettle(projectTree.allScopedActiveRows),
+    [projectTree.allScopedActiveRows]
+  )
   const scopedCounts = useMemo<MinimalStatusCounts>(() => {
-    const manualOnly = projectTree.allScopedActiveRows.filter((row) => !row.isFusedBot)
-    const manual = summarizeStatusCounts(manualOnly, settlement)
+    const manual = summarizeStatusCounts(projectTree.personalProjectSessions, settlement)
     const needsYou = manual.needsYou + scopedBotCounts.needsYou
     const failed = manual.failed + scopedBotCounts.failed
     const working = manual.working + scopedBotCounts.working
-    const doneUnread = manual.doneUnread + scopedBotCounts.doneUnread
+    const doneUnread = readyToSettleCount
     return { needsYou, failed, working, doneUnread, urgent: needsYou + failed + doneUnread }
-  }, [projectTree.allScopedActiveRows, scopedBotCounts, settlement])
+  }, [projectTree.personalProjectSessions, scopedBotCounts, settlement, readyToSettleCount])
 
   const inactiveBotKeys = useMemo<ReadonlySet<string>>(
     () => new Set(baselineBotView.inactiveGroups.map((group) => group.bot.botKey)),
@@ -171,7 +219,7 @@ export function useMinimalSidebarProjections(input: {
   const archiveDrawerOpen =
     prefs.folds.archive || (hasSearchQuery && projectTree.settledRows.length > 0)
   const settledBotChatsOpen =
-    prefs.folds.settledBotChats || (hasSearchQuery && botView.settledTopicChats.length > 0)
+    prefs.folds.settledBotChats || (hasSearchQuery && botView.settledRows.length > 0)
   const inactiveDrawerOpen =
     prefs.folds.inactiveBots || (hasSearchQuery && botView.inactiveGroups.length > 0)
 
@@ -180,24 +228,27 @@ export function useMinimalSidebarProjections(input: {
     ? activeFilterCollapsedKeys
     : EMPTY_STRING_SET
 
-  const { subscriptionBots, itemsSubscribedBotKeys, chatSubscribedBotKeys, expandedBotKeys } =
-    useMinimalSidebarSubscriptionPlan({
-      allBots: data.bots,
-      botsInDeviceScope,
-      effectiveDevice,
-      prefs,
-      hasSearchQuery,
-      query,
-      catalog: data.catalog,
-      boundProjectKeysByBotKey: data.boundProjectKeysByBotKey,
-      botGroups: botView.groups,
-      inactiveBotKeys,
-      defaultOpenBotKey,
-      effectiveFilterCollapsedKeys
-    })
+  const { itemsSubscribedBotKeys, expandedBotKeys } = useMinimalSidebarSubscriptionPlan({
+    allBots: data.bots,
+    botsInDeviceScope,
+    effectiveDevice,
+    prefs: { ...prefs, fuseProjectBots: false },
+    hasSearchQuery,
+    query,
+    catalog: data.catalog,
+    boundProjectKeysByBotKey: data.boundProjectKeysByBotKey,
+    botGroups: botView.groups,
+    inactiveBotKeys,
+    defaultOpenBotKey,
+    effectiveFilterCollapsedKeys
+  })
+  const chatSubscribedBotKeys = useMemo(
+    () => resolveMinimalSidebarSettledDrawerForceBotKeys(data.bots),
+    [data.bots]
+  )
 
-  const visibleRowIds = useMemo(
-    () =>
+  const visibleRowIds = useMemo(() => {
+    const ids = new Set(
       collectMinimalSidebarVisibleRowIds({
         view: prefs.view,
         folds: prefs.folds,
@@ -206,35 +257,46 @@ export function useMinimalSidebarProjections(input: {
         settledSessions: projectTree.settledRows,
         archiveDrawerOpen,
         activeGroups: botView.activeGroups,
-        settledTopicChats: botView.settledTopicChats,
+        settledTopicChats: botView.settledRows,
         settledBotChatsOpen,
         inactiveGroups: botView.inactiveGroups,
         inactiveDrawerOpen,
         expandedBotKeys
-      }),
-    [
-      prefs.view,
-      prefs.folds,
-      query,
-      projectTree,
-      archiveDrawerOpen,
-      botView,
-      settledBotChatsOpen,
-      inactiveDrawerOpen,
-      expandedBotKeys
-    ]
-  )
+      })
+    )
+    const fallback = prefs.view === 'status' ? 'unboundBotSessions' : 'personalProjectSessions'
+    if (hasSearchQuery || prefs.folds[fallback]) {
+      const rows =
+        prefs.view === 'status' ? projectTree.unboundBotSessions : botView.personalProjectSessions
+      for (const row of rows) {
+        ids.add(row.id)
+      }
+    }
+    return ids
+  }, [
+    prefs.view,
+    prefs.folds,
+    hasSearchQuery,
+    query,
+    projectTree,
+    archiveDrawerOpen,
+    botView,
+    settledBotChatsOpen,
+    inactiveDrawerOpen,
+    expandedBotKeys
+  ])
 
   return {
     effectiveDevice,
     botsInDeviceScope,
-    subscriptionBots,
+    subscriptionBots: data.bots,
     scopedBotRows,
     projectTree,
     botView,
     scopedSessionCounts,
     scopedBotCounts,
     scopedCounts,
+    readyToSettleCount,
     inactiveBotKeys,
     defaultOpenBotKey,
     archiveDrawerOpen,

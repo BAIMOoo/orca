@@ -5,6 +5,12 @@ import {
   MINIMAL_SIDEBAR_PREFS_VERSION
 } from './minimal-sidebar-prefs-codec'
 import { omitPrefsRecordKey, updateMinimalSidebarPrefs } from './minimal-sidebar-prefs-store'
+import {
+  registerMinimalSidebarOrder,
+  reorderMinimalSidebarOrder,
+  type MinimalSidebarOrderInventory,
+  type MinimalSidebarReorderRequest
+} from './minimal-sidebar-manual-order'
 import type {
   MinimalSidebarDeviceScope,
   MinimalSidebarSectionFoldKey,
@@ -44,6 +50,20 @@ export {
 
 export function setMinimalSidebarView(view: MinimalSidebarView): void {
   updateMinimalSidebarPrefs((current) => (current.view === view ? current : { ...current, view }))
+}
+
+export function registerMinimalSidebarManualOrder(inventory: MinimalSidebarOrderInventory): void {
+  updateMinimalSidebarPrefs((current) => {
+    const manualOrder = registerMinimalSidebarOrder(current.manualOrder, inventory)
+    return manualOrder === current.manualOrder ? current : { ...current, manualOrder }
+  })
+}
+
+export function reorderMinimalSidebarManualOrder(request: MinimalSidebarReorderRequest): void {
+  updateMinimalSidebarPrefs((current) => {
+    const manualOrder = reorderMinimalSidebarOrder(current.manualOrder, request)
+    return manualOrder === current.manualOrder ? current : { ...current, manualOrder }
+  })
 }
 
 export function toggleMinimalSidebarFuseProjectBots(): void {
@@ -139,6 +159,9 @@ export function toggleMinimalSidebarBotFold(
 }
 
 export function markMinimalSidebarRowUnsettled(rowId: string, timestamp = Date.now()): void {
+  if (rowId.startsWith('bot-home:')) {
+    return
+  }
   const stamped = Math.max(1, timestamp)
   updateMinimalSidebarPrefs((current) => ({
     ...current,
@@ -181,6 +204,9 @@ export function settleMinimalSidebarRow(
   settledAt: number,
   protectedOpenKeys?: ReadonlySet<string>
 ): void {
+  if (rowId.startsWith('bot-home:')) {
+    return
+  }
   const stamped = Math.max(1, settledAt)
   updateMinimalSidebarPrefs((current) => {
     const nextProtected = new Set<string>()

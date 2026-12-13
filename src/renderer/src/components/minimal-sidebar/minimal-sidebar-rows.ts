@@ -148,7 +148,7 @@ export function assembleBotConversationRows(input: {
     const liveHomeUnread =
       !isBotPaused &&
       !botSummary.offline &&
-      (botSummary.fallbackUnread ||
+      (liveHomeStatus === 'done_unread' ||
         homeItemFold.unread ||
         liveHomeStatus === 'needs_you' ||
         liveHomeStatus === 'failed')
@@ -204,7 +204,7 @@ export function assembleBotConversationRows(input: {
           : isLiveHome
             ? liveHomeStatus
             : 'idle'
-        const status: MinimalSidebarStatus = isBotPaused
+        const baseStatus: MinimalSidebarStatus = isBotPaused
           ? 'idle'
           : maxMinimalStatus(rawChatStatus, itemFold.status)
         const unread =
@@ -214,6 +214,8 @@ export function assembleBotConversationRows(input: {
             ? chat.unread || (Boolean(chat.unseen) && Boolean(chat.turnDone))
             : isLiveHome && liveHomeUnread) ||
             itemFold.unread)
+        const status =
+          isLiveHome && unread ? maxMinimalStatus(baseStatus, 'done_unread') : baseStatus
         const title =
           chat.title.trim() || (isLiveHome ? input.labels.homeChat : input.labels.untitledChat)
         const contextLabel = chat.originLabel?.trim() || undefined

@@ -37,9 +37,11 @@ export {
 
 export {
   applyRowSettlementState,
+  canDragSettleRow,
   collectResurfacedSettlementKeys,
   isMinimalRowHeldUnsettled,
   isMinimalRowSettled,
+  minimalSidebarRowCompletion,
   summarizeStatusCounts,
   type ResurfacedSettlementEntry
 } from './minimal-sidebar-settlement'
