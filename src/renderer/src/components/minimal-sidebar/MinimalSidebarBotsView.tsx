@@ -204,6 +204,8 @@ export const MinimalSidebarBotGroupList = React.memo(function MinimalSidebarBotG
                   <span className={cn('orca-ms-bot-avatar-wrap', isInactiveList && 'is-compact')}>
                     <MinimalSidebarPixelAvatar
                       botId={bot.bot.id}
+                      bot={bot.bot}
+                      hostId={bot.hostId}
                       size={isInactiveList ? 20 : 24}
                       muted={isInactiveList || isPaused}
                     />

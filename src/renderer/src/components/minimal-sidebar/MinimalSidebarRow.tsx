@@ -172,13 +172,21 @@ export const MinimalSidebarRowItem = React.memo(function MinimalSidebarRowItem({
   })
   const isBadgeExpanded = pinnedPeekRowId === row.id
 
+  const fusedBot =
+    row.target.kind === 'chat' || row.target.kind === 'bot_home' ? row.target.bot : undefined
+
   const rowLeadAndMeta = (
     <>
       <span aria-hidden="true" className={dotClass} />
       <span className="sr-only">{statusAccessibleLabel}: </span>
       {row.isFusedBot && row.botId ? (
         <span className="orca-ms-fused-avatar" data-fused-bot-avatar={row.botId}>
-          <MinimalSidebarPixelAvatar botId={row.botId} size={16} />
+          <MinimalSidebarPixelAvatar
+            botId={row.botId}
+            bot={fusedBot}
+            hostId={fusedBot?.hostId ?? row.hostId}
+            size={16}
+          />
         </span>
       ) : null}
       {row.isPinned ? <Pin aria-hidden="true" className="orca-ms-pin-icon size-2.5" /> : null}
