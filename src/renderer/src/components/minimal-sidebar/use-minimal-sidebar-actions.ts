@@ -25,6 +25,7 @@ import {
   minimalSidebarRowSettlementKey
 } from './minimal-sidebar-row-classification'
 import { settleMinimalSidebarConversation } from './minimal-sidebar-native-settle'
+import { minimalSidebarRecoveryTarget } from './minimal-sidebar-close-recovery'
 import type { MinimalSidebarLiveBotCache } from './MinimalSidebarBotSubscriptions'
 import type {
   MinimalSidebarBotGroup,
@@ -38,7 +39,8 @@ import type {
 function openWithSyncSettlementProtection(
   row: MinimalSidebarRow,
   onOpenTarget: () => void,
-  onOpened?: () => void
+  onOpened?: () => void,
+  target = row.target
 ): void {
   const needsProtection =
     !isMinimalSidebarHomeChat(row) &&
@@ -63,7 +65,7 @@ function openWithSyncSettlementProtection(
   }
 
   try {
-    openMinimalSidebarTarget(row.target, onOpenTarget, onOpened, rollback)
+    openMinimalSidebarTarget(target, onOpenTarget, onOpened, rollback)
   } catch (error) {
     rollback()
     throw error
@@ -121,7 +123,12 @@ export function useMinimalSidebarActions(input: {
               removeMinimalSidebarClosedSessions([key])
             }
           : undefined
-      openWithSyncSettlementProtection(row, onOpenTarget, onOpened)
+      openWithSyncSettlementProtection(
+        row,
+        onOpenTarget,
+        onOpened,
+        minimalSidebarRecoveryTarget(row)
+      )
     },
     [hidePeekImmediate, markHomeRead, onOpenTarget]
   )

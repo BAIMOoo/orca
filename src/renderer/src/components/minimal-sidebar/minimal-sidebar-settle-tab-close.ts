@@ -36,16 +36,13 @@ export function planMinimalSidebarSettleTabClose(
       return (
         target.isStructuredChat &&
         tab.hostId === target.hostId &&
-        tab.workspaceId === target.worktreeId &&
-        tab.sessionId === target.sessionId &&
-        tab.tabId === target.tabId
+        tab.sessionId === target.sessionId
       )
     }
     return (
       target.kind === 'chat' &&
       !target.chat.run &&
       tab.hostId === target.bot.hostId &&
-      tab.workspaceId === folderWorkspaceKey(target.bot.folderWorkspaceId) &&
       (tab.sessionId === target.chat.chatId || tab.sessionId === target.chat.liveSessionId)
     )
   })
@@ -59,7 +56,10 @@ export function planMinimalSidebarSettleTabClose(
     tab.contentType !== 'agent-session' ||
     row.isPinned ||
     tab.isPinned ||
-    tab.isProvisional
+    tab.isProvisional ||
+    (target.kind === 'session' &&
+      (tab.workspaceId !== target.worktreeId || tab.tabId !== target.tabId)) ||
+    (target.kind === 'chat' && tab.workspaceId !== folderWorkspaceKey(target.bot.folderWorkspaceId))
   ) {
     return { kind: 'settle_only' }
   }

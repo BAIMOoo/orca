@@ -199,19 +199,17 @@ export function useMinimalSidebarController(
     onOpenSshRemoveDialog: (request) => modals.setSshRemoveTarget(request),
     onOpenManagedSshRemoveDialog: (label) => modals.setManagedSshRemoveLabel(label)
   })
-  const { projectTree, botView, effectiveDevice } = view
+  const { projectTree, botView } = view
   const handleReorderManualOrder = useCallback(
     (request: Omit<MinimalSidebarReorderRequest, 'query'>) => {
-      const scoped = new Set(
-        scopedMinimalSidebarOrderKeys(request.group, projectTree, botView, effectiveDevice)
-      )
+      const scoped = new Set(scopedMinimalSidebarOrderKeys(request.group, projectTree, botView))
       reorderMinimalSidebarManualOrder({
         ...request,
         query,
         visibleKeys: request.visibleKeys.filter((key) => scoped.has(key))
       })
     },
-    [botView, effectiveDevice, projectTree, query]
+    [botView, projectTree, query]
   )
   const { handleSettleRow } = actions
   const handleDragSettleRow = useCallback(

@@ -20,7 +20,9 @@ export function resolveMinimalSidebarTopicSettlement(
     unsettledAt > (closedAt ?? row.lastActivityAt) &&
     (settledAt === undefined || unsettledAt > settledAt)
   const resurfaced =
-    closedAt !== undefined && row.lastActivityAt > closedAt && row.status !== 'idle'
+    row.status === 'working' ||
+    row.status === 'needs_you' ||
+    (closedAt !== undefined && row.lastActivityAt > closedAt && row.status !== 'idle')
   return { restored, closedAt, settled: chat?.closed === true && !restored && !resurfaced }
 }
 

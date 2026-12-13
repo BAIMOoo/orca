@@ -33,18 +33,26 @@ export function uniqueProjectSessionRows(rows: readonly MinimalSidebarRow[]): Mi
         ? `session:${row.hostId}\u0000${target.sessionId}`
         : minimalSidebarRowSettlementKey(row)
     const previous = unique.get(key)
-    const parent = row.projectKey ?? ''
-    const previousParent = previous?.projectKey ?? ''
-    if (
-      !previous ||
-      parent.localeCompare(previousParent) < 0 ||
-      (parent === previousParent && row.id.localeCompare(previous.id) < 0)
-    ) {
+    if (!previous) {
       unique.set(
         key,
         key === minimalSidebarRowSettlementKey(row) ? row : { ...row, settlementKey: key }
       )
+      continue
     }
+    const parent = row.projectKey ?? ''
+    const previousParent = previous.projectKey ?? ''
+    const representative =
+      parent.localeCompare(previousParent) < 0 ||
+      (parent === previousParent && row.id.localeCompare(previous.id) < 0)
+        ? row
+        : previous
+    unique.set(key, {
+      ...representative,
+      settlementKey: key,
+      isPinned: row.isPinned || previous.isPinned,
+      selected: row.selected || previous.selected
+    })
   }
   return [...unique.values()]
 }

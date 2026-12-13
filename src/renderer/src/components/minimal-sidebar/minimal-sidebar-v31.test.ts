@@ -1,9 +1,22 @@
 import { expect, it } from 'vitest'
+import { useAppStore } from '@/store/index'
+import type { AgentStatusEntry } from '../../../../shared/agent-status/contracts/agent-status-types'
+import { chatPaneKey } from '../../../../shared/agent-session/view/structured-agent-session-projection'
 import type { Bot } from '../../../../shared/bot-types'
 import type { ExecutionHostId } from '../../../../shared/execution-host/execution-host'
 import type { BotChatTreeChat } from '../../../../shared/bots/bot-chat-tree'
+import type { Tab } from '../../../../shared/workspace-layout/tab-groups/tab-types'
 import { buildBotViewGroups } from './minimal-sidebar-bot-groups'
-import { withMinimalSidebarPersonalSessions } from './minimal-sidebar-dual-views'
+import { buildBotSummaries } from './minimal-sidebar-bot-summaries'
+import {
+  scopedMinimalSidebarOrderKeys,
+  withMinimalSidebarPersonalSessions
+} from './minimal-sidebar-dual-views'
+import {
+  createMinimalSidebarHeldCloses,
+  minimalSidebarHeldCloses,
+  projectMinimalSidebarHeldCloses
+} from './minimal-sidebar-close-recovery'
 import {
   minimalSidebarOrderKeys,
   minimalSidebarRowOrderEntry,
@@ -12,7 +25,11 @@ import {
   reorderMinimalSidebarOrder
 } from './minimal-sidebar-manual-order'
 import { parseMinimalSidebarPrefs } from './minimal-sidebar-prefs-codec'
+import { forgetMinimalSidebarSession } from './minimal-sidebar-prefs-governance'
+import { planMinimalSidebarNativeSettle } from './minimal-sidebar-native-settle'
+import { uniqueProjectSessionRows } from './minimal-sidebar-project-membership'
 import { buildProjectTreeView, repoProjectKey } from './minimal-sidebar-project-tree'
+import { assembleBotConversationRows } from './minimal-sidebar-rows'
 import { minimalSidebarRowSettlementKey } from './minimal-sidebar-row-classification'
 import {
   applyRowSettlementState,
@@ -184,7 +201,6 @@ it('gives every active conversation one home in both views and shares the settle
         live: 'replying',
         lastActiveAt: 21,
         closed: true,
-        closedAt: 20,
         unread: false,
         running: [],
         runningTotal: 0,
@@ -194,7 +210,7 @@ it('gives every active conversation one home in both views and shares the settle
       }
     }
   } satisfies MinimalSidebarRow
-  const fallback = botChat(unbound, 'side')
+  const fallback = botChat(unbound, 'home', true)
   const session = projectSession('project')
   const projectSettled = projectSession('settled')
   const settlement = { settledRows: { [closedTopic.id]: 20, [projectSettled.id]: 20 } }
@@ -239,9 +255,9 @@ it('gives every active conversation one home in both views and shares the settle
     rows.map(minimalSidebarRowSettlementKey).sort()
   const activeKeys = [
     'bot-home:local\u0000both',
+    'bot-home:local\u0000general',
     'chat:local\u0000both:resurfaced',
     'chat:local\u0000both:topic',
-    'chat:local\u0000general:side',
     'session:local\u0000project'
   ]
   expect(
@@ -251,12 +267,276 @@ it('gives every active conversation one home in both views and shares the settle
     keys([...view.groups.flatMap((group) => group.rows), ...view.personalProjectSessions])
   ).toEqual(activeKeys)
   expect(tree.projects.find((project) => project.projectKey === beta)?.sessions).toEqual([])
+  expect(tree.projects.find((project) => project.projectKey === alpha)?.counts.working).toBe(1)
+  expect(tree.unboundBotSessions).toMatchObject([{ isFusedBot: true, title: 'general · home' }])
   expect(view.personalProjectSessions[0]?.projectName).toBe('Alpha')
   expect(keys(view.settledRows)).toEqual([
     'chat:local\u0000both:settled',
     'session:local\u0000settled'
   ])
   expect(keys(tree.settledRows)).toEqual(keys(view.settledRows))
+})
+
+it('keeps a cross-Device Bot project in the already scoped project order', () => {
+  const owner = makeBot('owner')
+  const key = repoProjectKey('runtime:paired', 'alpha')
+  const tree = buildProjectTreeView({
+    catalog: [
+      {
+        projectKey: key,
+        name: 'Alpha',
+        sourceKind: 'repo',
+        path: '/alpha',
+        hostId: 'runtime:paired',
+        hostLabel: 'Paired',
+        primaryWorktreeId: 'alpha::main',
+        emptyChildWorktrees: [],
+        lastActivityAt: 0
+      }
+    ],
+    sessionRows: [],
+    botRows: [botChat(owner, 'home', true)],
+    bots: [owner],
+    boundProjectKeysByBotKey: new Map([[owner.botKey, [key]]]),
+    closedSessions: [],
+    hostLabels: new Map(),
+    localDeviceLabel: 'Local',
+    activeDevice: 'local',
+    query: '',
+    now: 20
+  })
+  const botView = buildBotViewGroups([], [], { activeDevice: 'local', query: '' })
+  expect(
+    scopedMinimalSidebarOrderKeys(
+      { list: 'projects' },
+      tree,
+      withMinimalSidebarPersonalSessions(botView, tree, '')
+    )
+  ).toEqual(['repo:runtime:paired\u0000alpha'])
+})
+
+it('clears an acknowledged Home from the cold chat tree even with a retained successful reply', () => {
+  const bot: Bot = { ...makeBot('owner').bot, chatSessionId: 'home-session' }
+  const paneKey = chatPaneKey('home-session')
+  const entry: AgentStatusEntry = {
+    state: 'done',
+    prompt: '',
+    updatedAt: 20,
+    stateStartedAt: 20,
+    paneKey,
+    stateHistory: [],
+    mainAgent: { state: 'done', stateStartedAt: 20, outcome: 'success' }
+  }
+  const active = {
+    activeWorktreeId: null,
+    activeWorkspaceExecutionHostId: null,
+    selectedTabId: null,
+    activeSessionId: null,
+    activeSessionWorkspaceId: null,
+    activeSessionHostId: null
+  }
+  for (const unread of [true, false]) {
+    const bots = buildBotSummaries({
+      orderedBots: [bot],
+      botMetaSnapshot: '',
+      activeSelection: active,
+      now: 20,
+      agentEntryByPaneKey: new Map([[paneKey, entry]]),
+      previewByBotKey: new Map([
+        [
+          'local\u0000owner',
+          {
+            status: 'done',
+            ownStatus: 'done',
+            rollupMinimalStatus: unread ? 'done_unread' : 'idle',
+            unread,
+            paused: false
+          }
+        ]
+      ]),
+      hostLabels: new Map(),
+      localDeviceLabel: 'Local',
+      offlineHostIds: new Set()
+    })
+    const rows = assembleBotConversationRows({
+      bots,
+      active,
+      now: 20,
+      labels: {
+        localDevice: 'Local',
+        homeChat: 'Home Chat',
+        untitledChat: 'Untitled',
+        botHomeSummary: ''
+      },
+      homeByBotKey: new Map(),
+      itemsByBotKey: new Map(),
+      liveItemBotKeys: new Set(),
+      botSeenCursorByBotKey: new Map(),
+      botItemActivityMarks: {},
+      chatsByBotKey: new Map(),
+      liveChatBotKeys: new Set()
+    })
+    const view = buildBotViewGroups(bots, rows, { activeDevice: 'all', query: '' })
+    expect(view.groups[0]?.homeRow).toMatchObject({
+      kind: 'bot_home',
+      status: unread ? 'done_unread' : 'idle',
+      unread
+    })
+    expect(view.groups[0]?.counts.doneUnread).toBe(Number(unread))
+  }
+})
+
+it('preserves split-view pin and selection when the native planner finds a duplicate in any workspace', () => {
+  const row = projectSession('project')
+  if (row.target.kind !== 'session') {
+    throw new Error('Expected a project session')
+  }
+  const replica = {
+    ...row,
+    id: `${row.id}\u0000replica`,
+    isPinned: true,
+    selected: true,
+    target: { ...row.target, tabId: 'pinned-copy' }
+  }
+  expect(uniqueProjectSessionRows([row, replica])).toMatchObject([
+    { id: row.id, isPinned: true, selected: true, target: { tabId: 'tab-project' } }
+  ])
+
+  const tab: Tab = {
+    id: 'tab-project',
+    entityId: 'project',
+    worktreeId: 'alpha::main',
+    groupId: 'first',
+    executionHostId: 'local',
+    contentType: 'agent-session',
+    label: 'Project',
+    color: null,
+    customLabel: null,
+    sortOrder: 0,
+    createdAt: 10
+  }
+  const saved = useAppStore.getState().unifiedTabsByWorktree
+  try {
+    useAppStore.setState({ unifiedTabsByWorktree: { 'alpha::main': [tab] } })
+    expect(planMinimalSidebarNativeSettle(row).kind).toBe('close')
+    useAppStore.setState({
+      unifiedTabsByWorktree: {
+        'alpha::main': [tab, { ...tab, id: 'pinned-copy', groupId: 'second', isPinned: true }]
+      }
+    })
+    expect(planMinimalSidebarNativeSettle(row)).toEqual({ kind: 'settle_only' })
+    useAppStore.setState({
+      unifiedTabsByWorktree: {
+        'alpha::main': [tab],
+        'beta::main': [{ ...tab, worktreeId: 'beta::main', id: 'other-copy' }]
+      }
+    })
+    expect(planMinimalSidebarNativeSettle(row)).toEqual({ kind: 'settle_only' })
+    const viewed = 'person:home:owner:teammate'
+    useAppStore.setState({
+      unifiedTabsByWorktree: {
+        'alpha::main': [tab],
+        [viewed]: [{ ...tab, worktreeId: viewed, id: 'viewed-copy' }]
+      }
+    })
+    expect(planMinimalSidebarNativeSettle(row)).toEqual({ kind: 'settle_only' })
+  } finally {
+    useAppStore.setState({ unifiedTabsByWorktree: saved })
+  }
+})
+
+const projectTab = {
+  hostId: 'local',
+  workspaceId: 'alpha::main',
+  sessionId: 'project',
+  tabId: 'tab-project',
+  contentType: 'agent-session'
+} satisfies MinimalSidebarSettleTabCandidate
+
+it('releases a cancelled close without relying on another sidebar render', async () => {
+  const held = createMinimalSidebarHeldCloses()
+  const row = projectSession('project')
+  const plan = planMinimalSidebarSettleTabClose(row, [projectTab])
+  const response = Promise.withResolvers<'not_started'>()
+  const closed: string[] = []
+  const commit = () => {
+    closed.push('settled')
+  }
+  const pending = held.settle(row, plan, () => response.promise, commit)
+  expect(held.read().get(row.id)?.phase).toBe('closing')
+  response.resolve('not_started')
+  expect(await pending).toBe(false)
+  expect(held.read().size).toBe(0)
+  expect(closed).toEqual([])
+  expect(await held.settle(row, plan, async () => 'closed', commit)).toBe(true)
+  expect(closed).toEqual(['settled'])
+})
+
+it('retains a valid project row after host refusal and requires another confirmed close on retry', async () => {
+  const held = createMinimalSidebarHeldCloses()
+  const row = projectSession('project')
+  const closed: string[] = []
+  const commit = () => {
+    closed.push('settled')
+  }
+  const plan = planMinimalSidebarSettleTabClose(row, [projectTab])
+  expect(await held.settle(row, plan, async () => 'unconfirmed', commit)).toBe(false)
+  const { sessionRows } = projectMinimalSidebarHeldCloses(held.read(), [], [])
+  expect(sessionRows).toMatchObject([
+    { kind: 'session', target: { kind: 'session', tabId: 'tab-project' } }
+  ])
+  const [recovery] = sessionRows
+  expect(
+    await held.settle(
+      recovery!,
+      planMinimalSidebarSettleTabClose(recovery!, []),
+      async () => 'closed',
+      commit
+    )
+  ).toBe(false)
+  expect(closed).toEqual([])
+
+  held.releaseRecoveredRows([row])
+  const fresh = planMinimalSidebarSettleTabClose(row, [projectTab])
+  expect(await held.settle(row, fresh, async () => 'closed', commit)).toBe(true)
+  expect(closed).toEqual(['settled'])
+  expect(held.read().size).toBe(0)
+})
+
+it('clears a failed Topic when its host reports closure and cancels any late commit after deletion', async () => {
+  const topic = botChat(makeBot('owner'), 'topic')
+  if (topic.target.kind !== 'chat') {
+    throw new Error('Expected a Topic Chat')
+  }
+  const tab = { ...projectTab, tabId: 'tab-topic', workspaceId: 'folder:owner', sessionId: 'topic' }
+  const plan = planMinimalSidebarSettleTabClose(topic, [tab])
+  const closed: string[] = []
+  const commit = () => {
+    closed.push('settled')
+  }
+  const held = minimalSidebarHeldCloses
+  try {
+    expect(await held.settle(topic, plan, async () => 'unconfirmed', commit)).toBe(false)
+    held.releaseRecoveredRows([topic])
+    expect(held.read().get(topic.id)?.phase).toBe('recovery')
+    const observed = {
+      ...topic,
+      target: { ...topic.target, chat: { ...topic.target.chat, closed: true } }
+    }
+    held.releaseRecoveredRows([observed])
+    expect(held.read().size).toBe(0)
+    expect(projectMinimalSidebarHeldCloses(held.read(), [], [observed]).botRows).toEqual([observed])
+
+    const response = Promise.withResolvers<'closed'>()
+    const pending = held.settle(topic, plan, () => response.promise, commit)
+    forgetMinimalSidebarSession(topic.id)
+    response.resolve('closed')
+    expect(await pending).toBe(false)
+    expect(closed).toEqual([])
+    expect(held.read().size).toBe(0)
+  } finally {
+    held.forget(topic.id)
+  }
 })
 
 it('keeps drawer slots across activity and one-device reordering, then puts new sessions first and new Bots last', () => {

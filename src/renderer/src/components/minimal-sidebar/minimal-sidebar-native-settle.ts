@@ -2,6 +2,10 @@ import { useAppStore } from '@/store/index'
 import { createWorkspaceTabCloseCommands } from '@/lib/workspace/tabs/close/workspace-tab-close-commands'
 import { captureWorkspaceEmptiedReaction } from '@/lib/workspace/tabs/close/workspace-emptied-reaction'
 import { isExecutionHostForWorktree } from '@/lib/workspace/ownership/qualified-worktree-execution-owner'
+import {
+  ownWorkspaceEntries,
+  viewedWorkspaceEntries
+} from '@/lib/workspace/ownership/own-workspace-entries'
 import { admitStructuredAgentSession } from '@/lib/agent-session/structured-agent-session-busy'
 import { shouldRetainStructuredAgentSessionLaunchTab } from '@/lib/agent-session/launch/structured-agent-session-launch-registry'
 import { isBotChatTab } from '@/components/bots/bot-workspace'
@@ -23,19 +27,31 @@ import {
 } from './minimal-sidebar-terminal-pane-close'
 import type { MinimalSidebarRow } from './minimal-sidebar-types'
 import {
-  executeMinimalSidebarSettle,
   planMinimalSidebarSettleTabClose,
   type MinimalSidebarSettleTabIdentity
 } from './minimal-sidebar-settle-tab-close'
-import { holdMinimalSidebarSettlingRow } from './use-minimal-sidebar-closed-sessions'
+import {
+  captureMinimalSidebarClosedSession,
+  minimalSidebarHeldCloses,
+  type MinimalSidebarCloseResult
+} from './minimal-sidebar-close-recovery'
 import {
   buildSettledBotChatMetaEntry,
+  recordMinimalSidebarClosedSessions,
   recordMinimalSidebarSettledBotChats,
   settleMinimalSidebarRow
 } from './minimal-sidebar-prefs'
 import { clearMinimalSidebarTargetUnread } from './minimal-sidebar-settle-unread'
 import { minimalSidebarRowSettlementKey } from './minimal-sidebar-row-classification'
 import type { MinimalSidebarLiveBotCache } from './MinimalSidebarBotSubscriptions'
+
+function tabBucketsForSettleCheck(state: ReturnType<typeof useAppStore.getState>) {
+  // A viewed replica can veto retirement even though the sidebar cannot close it.
+  return [
+    ...ownWorkspaceEntries(state.unifiedTabsByWorktree),
+    ...viewedWorkspaceEntries(state.unifiedTabsByWorktree)
+  ]
+}
 
 export function planMinimalSidebarNativeSettle(row: MinimalSidebarRow) {
   const state = useAppStore.getState()
@@ -46,6 +62,9 @@ export function planMinimalSidebarNativeSettle(row: MinimalSidebarRow) {
       : target.kind === 'chat'
         ? folderWorkspaceKey(target.bot.folderWorkspaceId)
         : null
+  if (viewedWorkspaceEntries(state.unifiedTabsByWorktree).some(([key]) => key === workspaceId)) {
+    return { kind: 'blocked' } as const
+  }
   const tabs = workspaceId ? (state.unifiedTabsByWorktree[workspaceId] ?? []) : []
   const sessionTab =
     target.kind === 'session'
@@ -59,51 +78,66 @@ export function planMinimalSidebarNativeSettle(row: MinimalSidebarRow) {
     isExecutionHostForWorktree(state, target.worktreeId, target.hostId, owner)
       ? { ...row, target: { ...target, hostId: owner } }
       : row
+  const sessionIds =
+    target.kind === 'session'
+      ? [target.sessionId]
+      : target.kind === 'chat'
+        ? [target.chat.chatId, target.chat.liveSessionId]
+        : []
   return planMinimalSidebarSettleTabClose(
     qualifiedRow,
-    tabs.flatMap((tab) => {
-      const hostId = structuredAgentSessionOwnerForTab(state, tab)
-      return hostId
-        ? [
-            {
-              hostId,
-              workspaceId: tab.worktreeId,
-              sessionId: tab.entityId,
-              tabId: tab.id,
-              contentType: tab.contentType,
-              isPinned: tab.isPinned,
-              isHome: isBotChatTab(tab, state),
-              isProvisional: shouldRetainStructuredAgentSessionLaunchTab(
-                tab.worktreeId,
-                tab.entityId
-              )
-            }
-          ]
-        : []
-    })
+    tabBucketsForSettleCheck(state)
+      .flatMap(([, tabs]) => tabs)
+      .flatMap((tab) => {
+        if (!sessionIds.includes(tab.entityId)) {
+          return []
+        }
+        const hostId = structuredAgentSessionOwnerForTab(state, tab)
+        return hostId
+          ? [
+              {
+                hostId,
+                workspaceId: tab.worktreeId,
+                sessionId: tab.entityId,
+                tabId: tab.id,
+                contentType: tab.contentType,
+                isPinned: tab.isPinned,
+                isHome: isBotChatTab(tab, state),
+                isProvisional: shouldRetainStructuredAgentSessionLaunchTab(
+                  tab.worktreeId,
+                  tab.entityId
+                )
+              }
+            ]
+          : []
+      })
   )
 }
 
-export function hasOpenMinimalSidebarChat(identity: MinimalSidebarSettleTabIdentity): boolean {
-  const state = useAppStore.getState()
-  return Object.values(state.unifiedTabsByWorktree).some((tabs) =>
-    tabs.some(
+function countOpenChatTabs(
+  state: ReturnType<typeof useAppStore.getState>,
+  identity: MinimalSidebarSettleTabIdentity
+): number {
+  return tabBucketsForSettleCheck(state)
+    .flatMap(([, tabs]) => tabs)
+    .filter(
       (tab) =>
         tab.contentType === 'agent-session' &&
         tab.entityId === identity.sessionId &&
         structuredAgentSessionOwnerForTab(state, tab) === identity.hostId
-    )
-  )
+    ).length
 }
 
 export async function closeMinimalSidebarSettledTab(
   identity: MinimalSidebarSettleTabIdentity
-): Promise<boolean> {
+): Promise<MinimalSidebarCloseResult> {
   const { hostId, workspaceId, sessionId, tabId } = identity
   const pinned = pinRuntimePairingRevision(hostId)
   const readTab = () => {
     const state = useAppStore.getState()
-    const tabs = state.unifiedTabsByWorktree[workspaceId] ?? []
+    const tabs =
+      ownWorkspaceEntries(state.unifiedTabsByWorktree).find(([key]) => key === workspaceId)?.[1] ??
+      []
     const tab = tabs.find((item) => item.id === tabId)
     if (
       !tab ||
@@ -115,12 +149,13 @@ export async function closeMinimalSidebarSettledTab(
       shouldRetainStructuredAgentSessionLaunchTab(workspaceId, sessionId) ||
       isPendingTab(tabId) ||
       structuredAgentSessionOwnerForTab(state, tab) !== hostId ||
-      !isPinnedRuntimePairingStillValid(pinned)
+      !isPinnedRuntimePairingStillValid(pinned) ||
+      countOpenChatTabs(state, identity) !== 1
     ) {
       return null
     }
     if (
-      Object.entries(state.unifiedTabsByWorktree).some(
+      tabBucketsForSettleCheck(state).some(
         ([key, items]) => key !== workspaceId && items.some((item) => item.id === tabId)
       )
     ) {
@@ -131,46 +166,60 @@ export async function closeMinimalSidebarSettledTab(
   }
   const initial = readTab()
   if (!initial) {
-    return false
+    return 'not_started'
   }
   const whenEmptied = captureWorkspaceEmptiedReaction(workspaceId)
-  const close = async (): Promise<boolean> => {
+  const close = async (): Promise<MinimalSidebarCloseResult> => {
     const live = readTab()
     if (!live) {
-      return false
+      return 'not_started'
     }
     let started = false
-    createWorkspaceTabCloseCommands({ worktreeId: workspaceId, groupTabs: live.tabs }).closeItem(
-      tabId,
-      {
-        skipRunningProcessConfirm: true,
-        whenEmptied: () => {
-          started = true
+    const tabPresent = () =>
+      useAppStore
+        .getState()
+        .unifiedTabsByWorktree[workspaceId]?.some(
+          (item) => item.id === tabId && item.entityId === sessionId
+        )
+    try {
+      createWorkspaceTabCloseCommands({ worktreeId: workspaceId, groupTabs: live.tabs }).closeItem(
+        tabId,
+        {
+          skipRunningProcessConfirm: true,
+          whenEmptied: () => {
+            started = true
+          }
+        }
+      )
+      if (started) {
+        // The native command starts this retirement synchronously. Join its host result before settling.
+        const [retired, layout] = await Promise.all([
+          retireStructuredAgentSessionTab({
+            target: live.target,
+            worktreeId: workspaceId,
+            sessionId
+          }),
+          new Promise<string | null>((resolve) => afterPendingTab(tabId, resolve))
+        ])
+        if (
+          retired &&
+          layout === tabId &&
+          isPinnedRuntimePairingStillValid(pinned) &&
+          !tabPresent()
+        ) {
+          whenEmptied()
+          return 'closed'
         }
       }
-    )
-    if (!started) {
-      return false
+    } catch {
+      // Even a thrown close may have removed the renderer's tab.
     }
-    // The native command starts this retirement synchronously. Join its host result before settling.
-    const [retired, layout] = await Promise.all([
-      retireStructuredAgentSessionTab({ target: live.target, worktreeId: workspaceId, sessionId }),
-      new Promise<string | null>((resolve) => afterPendingTab(tabId, resolve))
-    ])
-    const closed =
-      retired &&
-      layout === tabId &&
-      isPinnedRuntimePairingStillValid(pinned) &&
-      !useAppStore.getState().unifiedTabsByWorktree[workspaceId]?.some((item) => item.id === tabId)
-    if (closed) {
-      whenEmptied()
-    }
-    return closed
+    return tabPresent() ? 'not_started' : 'unconfirmed'
   }
   if (useAppStore.getState().settings?.skipCloseTerminalWithRunningProcessConfirm === true) {
     return close()
   }
-  let closing: Promise<boolean> | undefined
+  let closing: Promise<MinimalSidebarCloseResult> | undefined
   await admitStructuredAgentSession(workspaceId, initial.tab, 'close', async (busy, attempt) => {
     if (busy) {
       const confirmed = await new Promise<boolean>((resolve) => {
@@ -190,7 +239,7 @@ export async function closeMinimalSidebarSettledTab(
     }
   })
   // Retiring the read owner ends admission before the host reply arrives.
-  return closing ?? false
+  return closing ?? 'not_started'
 }
 
 export async function settleMinimalSidebarConversation(
@@ -200,31 +249,35 @@ export async function settleMinimalSidebarConversation(
 ): Promise<boolean> {
   const key = minimalSidebarRowSettlementKey(row)
   const stamped = Math.max(row.lastActivityAt, Date.now())
-  const plan = planMinimalSidebarNativeSettle(row)
-  const finishClose = plan.kind === 'close' ? holdMinimalSidebarSettlingRow(row) : null
-  if (plan.kind === 'close' && !finishClose) {
-    return false
-  }
-  let stillOpen = false
-  const settled = await executeMinimalSidebarSettle(plan, closeMinimalSidebarSettledTab, () => {
-    stillOpen = plan.kind === 'close' && hasOpenMinimalSidebarChat(plan.target)
-    if (plan.kind !== 'close' || row.target.kind !== 'session' || stillOpen) {
+  return minimalSidebarHeldCloses.settle(
+    row,
+    planMinimalSidebarNativeSettle(row),
+    closeMinimalSidebarSettledTab,
+    (closedTab) => {
+      if (
+        closedTab &&
+        row.target.kind === 'session' &&
+        countOpenChatTabs(useAppStore.getState(), closedTab) === 0
+      ) {
+        const snapshot = captureMinimalSidebarClosedSession(row)
+        if (snapshot) {
+          recordMinimalSidebarClosedSessions([[key, { ...snapshot, closedAt: Date.now() }]])
+          return
+        }
+      }
       settleMinimalSidebarRow(key, stamped, openRowSettlementKeys)
+      const settledBotEntry = buildSettledBotChatMetaEntry(row, stamped)
+      if (settledBotEntry) {
+        recordMinimalSidebarSettledBotChats([settledBotEntry])
+      }
+      if (!closedTab || row.target.kind !== 'session') {
+        clearMinimalSidebarTargetUnread(row.target, {
+          status: row.status,
+          unread: row.unread,
+          attributedItems: row.attributedItems,
+          liveCache
+        })
+      }
     }
-    const settledBotEntry = buildSettledBotChatMetaEntry(row, stamped)
-    if (settledBotEntry) {
-      recordMinimalSidebarSettledBotChats([settledBotEntry])
-    }
-    if (plan.kind === 'close' && row.target.kind === 'session') {
-      return
-    }
-    clearMinimalSidebarTargetUnread(row.target, {
-      status: row.status,
-      unread: row.unread,
-      attributedItems: row.attributedItems,
-      liveCache
-    })
-  })
-  finishClose?.(settled, stillOpen)
-  return settled
+  )
 }

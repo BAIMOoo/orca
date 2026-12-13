@@ -80,14 +80,11 @@ export function collectMinimalSidebarOrderInventory(
 export function scopedMinimalSidebarOrderKeys(
   group: MinimalSidebarOrderGroup,
   tree: ProjectTree,
-  bots: ReturnType<typeof withMinimalSidebarPersonalSessions>,
-  device: MinimalSidebarDeviceScope
+  bots: ReturnType<typeof withMinimalSidebarPersonalSessions>
 ): readonly string[] {
   switch (group.list) {
     case 'projects':
-      return tree.projects
-        .filter((project) => device === 'all' || project.hostId === device)
-        .map((project) => project.projectKey)
+      return tree.projects.map((project) => project.projectKey)
     case 'bots':
       return bots.activeGroups.map((group) => group.bot.botKey)
     case 'sessionsByProject':

@@ -159,17 +159,20 @@ export function buildProjectTreeView(input: {
       input.boundProjectKeysByBotKey.get(row.botKey ?? ''),
       catalogByKey
     )
-    if (!project) {
-      return row
-    }
+    const title =
+      (row.isHomeChat || !project) && row.botName ? `${row.botName} · ${row.title}` : row.title
     return {
       ...row,
-      id: `fused:${project.projectKey}:${row.id}`,
-      settlementKey: minimalSidebarRowSettlementKey(row),
+      ...(project
+        ? {
+            id: `fused:${project.projectKey}:${row.id}`,
+            settlementKey: minimalSidebarRowSettlementKey(row),
+            projectKey: project.projectKey,
+            projectName: project.name
+          }
+        : {}),
       isFusedBot: true,
-      projectKey: project.projectKey,
-      projectName: project.name,
-      title: row.isHomeChat && row.botName ? `${row.botName} · ${row.title}` : row.title
+      title
     }
   }
   for (const botRow of projectedBots.allScopedActiveRows) {
@@ -254,7 +257,7 @@ export function buildProjectTreeView(input: {
       ...descriptor,
       sessions: sortedSessions,
       highestStatus,
-      counts: summarizeStatusCounts(sortedSessions, input.settlement),
+      counts: summarizeStatusCounts(sortedSessions, input.settlement, { projected: true }),
       lastActivityAt
     })
   }
