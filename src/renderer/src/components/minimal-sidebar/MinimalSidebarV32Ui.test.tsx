@@ -23,16 +23,24 @@ import { MinimalSidebarHeader } from './MinimalSidebarHeader'
 import { readMinimalSidebarPrefs, resetMinimalSidebarPrefsForTest } from './minimal-sidebar-prefs'
 import type { MinimalSidebarBotGroup, MinimalSidebarRow } from './minimal-sidebar-types'
 
-const { mockBotsState, writeClipboardText, mockOpenBotHomeTab } = vi.hoisted(
-  (): {
-    mockBotsState: { enabled: boolean; bots: Bot[]; homes: FolderWorkspace[] }
-    writeClipboardText: ReturnType<typeof vi.fn<(text: string) => Promise<void>>>
-    mockOpenBotHomeTab: ReturnType<typeof vi.fn<(bot: Bot) => Promise<boolean>>>
-  } => ({
-    mockBotsState: { enabled: true, bots: [], homes: [] },
-    writeClipboardText: vi.fn<(text: string) => Promise<void>>(() => Promise.resolve()),
-    mockOpenBotHomeTab: vi.fn<(bot: Bot) => Promise<boolean>>(() => Promise.resolve(true))
-  })
+type BotSubProps = {
+  itemsSubscribedBotKeys: ReadonlySet<string>
+  chatSubscribedBotKeys: ReadonlySet<string>
+}
+const { mockBotsState, writeClipboardText, mockOpenBotHomeTab, mockBotSubscriptions } = vi.hoisted(
+  () => {
+    const mockBotsState: { enabled: boolean; bots: Bot[]; homes: FolderWorkspace[] } = {
+      enabled: true,
+      bots: [],
+      homes: []
+    }
+    return {
+      mockBotsState,
+      writeClipboardText: vi.fn<(text: string) => Promise<void>>(() => Promise.resolve()),
+      mockOpenBotHomeTab: vi.fn<(bot: Bot) => Promise<boolean>>(() => Promise.resolve(true)),
+      mockBotSubscriptions: vi.fn<(props: BotSubProps) => void>()
+    }
+  }
 )
 
 vi.mock('sonner', () => ({
@@ -56,7 +64,10 @@ vi.mock('./MinimalSidebarBotSubscriptions', async (importOriginal) => {
   const actual = await importOriginal<typeof MinimalSidebarBotSubscriptionsModule>()
   return {
     ...actual,
-    MinimalSidebarBotSubscriptions: () => null
+    MinimalSidebarBotSubscriptions: (props: BotSubProps) => {
+      mockBotSubscriptions(props)
+      return null
+    }
   }
 })
 
@@ -760,11 +771,10 @@ describe('MinimalSidebar v3.2 UI integration', () => {
     expect(mockOpenBotHomeTab).toHaveBeenCalledWith(ctoBot)
   })
 
-  it('includes active offline Bots in Bots view collapse-all and expand-all toggles (B5)', () => {
-    const now = FIXED_NOW
-    const localHome = makeFolder('fw-online-bot', 'Online Home', '/work/online', now - 1_000)
+  function seedMixedOfflineBots() {
+    const localHome = makeFolder('fw-online-bot', 'Online Home', '/work/online', FIXED_NOW - 1_000)
     const remoteHome: FolderWorkspace = {
-      ...makeFolder('fw-offline-bot', 'Offline Home', '/remote/offline', now - 1_000),
+      ...makeFolder('fw-offline-bot', 'Offline Home', '/remote/offline', FIXED_NOW - 1_000),
       executionHostId: 'runtime:offline-env'
     }
     const onlineBot = makeTestBot({
@@ -782,20 +792,25 @@ describe('MinimalSidebar v3.2 UI integration', () => {
         chatSessionId: 'sess-offline'
       })
     )
-    const onlineKey = botRefKey(onlineBot)
-    const offlineKey = botRefKey(offlineBot)
-
     mockBotsState.bots = [onlineBot, offlineBot]
     mockBotsState.homes = [localHome, remoteHome]
     useAppStore.setState({
       activeWorktreeId: folderWorkspaceKey(remoteHome.id),
       activeWorkspaceExecutionHostId: 'runtime:offline-env'
     })
+    return {
+      onlineKey: botRefKey(onlineBot),
+      offlineKey: botRefKey(offlineBot),
+      offlineBot,
+      remoteHome
+    }
+  }
 
+  it('includes active offline Bots in Bots view collapse-all and expand-all toggles (B5)', () => {
+    const { onlineKey, offlineKey, offlineBot, remoteHome } = seedMixedOfflineBots()
     const { container } = render(<MinimalSidebar onOpenTarget={NOOP} />)
     fireEvent.click(screen.getByRole('tab', { name: /^Bots,/ }))
 
-    // Offline active Bot starts expanded as defaultOpenBotKey (it is selected) and is collapsible.
     expect(container.querySelector(`[data-bot-conversations="${offlineKey}"]`)).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: 'Collapse all' }))
     expect(readMinimalSidebarPrefs().folds.openBotKeys[onlineKey]).toBe(false)
@@ -809,7 +824,6 @@ describe('MinimalSidebar v3.2 UI integration', () => {
     expect(container.querySelector(`[data-bot-conversations="${offlineKey}"]`)).toBeTruthy()
     expect(container.querySelector(`[data-bot-conversations="${onlineKey}"]`)).toBeTruthy()
 
-    // Even when only the offline active Bot is visible, collapse-all stays enabled and toggles it.
     cleanup()
     mockBotsState.bots = [offlineBot]
     mockBotsState.homes = [remoteHome]
@@ -819,5 +833,33 @@ describe('MinimalSidebar v3.2 UI integration', () => {
     fireEvent.click(onlyOfflineCollapse)
     expect(readMinimalSidebarPrefs().folds.openBotKeys[offlineKey]).toBe(false)
     expect(screen.getByRole('button', { name: 'Expand all' })).toBeTruthy()
+  })
+
+  it('shows HoverPeek on expanded offline active Bot rows', () => {
+    const { onlineKey, offlineKey } = seedMixedOfflineBots()
+    const { container } = render(<MinimalSidebar onOpenTarget={NOOP} />)
+    fireEvent.click(screen.getByRole('tab', { name: /^Bots,/ }))
+
+    const homeRow = (key: string) =>
+      container.querySelector<HTMLElement>(
+        `[data-bot-conversations="${key}"] [data-bot-home-row] .orca-ms-row`
+      )
+    fireEvent.mouseEnter(homeRow(offlineKey)!)
+    expect(document.querySelector('.orca-ms-peek')?.textContent).toContain('Offline Remote Bot')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Collapse all' }))
+    expect(document.querySelector('.orca-ms-peek')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Expand all' }))
+
+    fireEvent.mouseEnter(homeRow(onlineKey)!)
+    expect(document.querySelector('.orca-ms-peek')?.textContent).toContain('Online Bot')
+    fireEvent.mouseEnter(homeRow(offlineKey)!)
+    expect(document.querySelector('.orca-ms-peek')?.textContent).toContain('Offline Remote Bot')
+
+    expect(mockBotSubscriptions).toHaveBeenCalled()
+    for (const [props] of mockBotSubscriptions.mock.calls) {
+      expect(props.itemsSubscribedBotKeys.has(offlineKey)).toBe(false)
+      expect(props.chatSubscribedBotKeys.has(offlineKey)).toBe(false)
+    }
   })
 })

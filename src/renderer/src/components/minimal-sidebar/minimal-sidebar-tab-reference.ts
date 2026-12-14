@@ -112,7 +112,8 @@ export function resolveMinimalSidebarCopyIds(row: MinimalSidebarRow, state: Copy
                 ))
           )
         : undefined
-    const paneEntry = terminal && paneKey ? state.agentStatusByPaneKey?.get(paneKey) : undefined
+    const live = !chat.closed && row.settledState !== 'settled' && chat.live !== 'idle'
+    const paneEntry = live && terminal && paneKey ? state.agentStatusByPaneKey?.get(paneKey) : null
     const paneSessionId =
       paneEntry?.orcaSessionId?.trim() || paneEntry?.providerSession?.id?.trim() || null
     if (terminal || !sessionId) {

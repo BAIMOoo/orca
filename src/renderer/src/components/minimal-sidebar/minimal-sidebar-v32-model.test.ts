@@ -299,6 +299,7 @@ it('copies both terminal IDs for live project and Bot run tabs', () => {
   })
   const runPaneKey = 'pty-tab:550e8400-e29b-41d4-a716-446655440000'
   const run = topicRow('run:sample', 'working', {
+    live: 'replying',
     run: {
       automationId: 'nightly',
       runId: 'sample',
@@ -348,6 +349,111 @@ it('copies both terminal IDs for live project and Bot run tabs', () => {
     tabReference: null,
     sessionId: null
   })
+})
+
+function automationRunRow(
+  id: string,
+  status: MinimalSidebarStatus,
+  paneKey: string,
+  chat: Partial<BotChatTreeChat>
+): MinimalSidebarRow {
+  return topicRow(id, status, {
+    origin: 'automation',
+    closed: false,
+    tab: false,
+    run: { automationId: 'nightly', runId: id, worktreeId: 'orca::main', paneKey },
+    ...chat
+  })
+}
+
+function terminalRunState(
+  entityId: string,
+  paneKey: string,
+  entry: { orcaSessionId?: string | null; providerSession?: { key: 'session_id'; id: string } }
+) {
+  return {
+    unifiedTabsByWorktree: {
+      'orca::main': [
+        {
+          id: `unified-${entityId}`,
+          entityId,
+          worktreeId: 'orca::main',
+          contentType: 'terminal' as const
+        }
+      ]
+    },
+    agentStatusByPaneKey: new Map([[paneKey, entry]])
+  }
+}
+
+it('omits pane sessionId for ended retained-terminal Bot automation run', () => {
+  const paneKey = 'retained-pty:550e8400-e29b-41d4-a716-446655440002'
+  const endedRow = automationRunRow('run:ended-retained', 'idle', paneKey, { live: 'idle' })
+  const settledRow = buildBotViewGroups([botSummary], [endedRow], {
+    activeDevice: 'local',
+    query: ''
+  }).settledTopicChats[0]!
+  expect(settledRow.settledState).toBe('settled')
+  const laterState = terminalRunState('retained-pty', paneKey, {
+    orcaSessionId: null,
+    providerSession: { key: 'session_id', id: 'new-session-after-clear' }
+  })
+  const expected = {
+    tabReference: {
+      unifiedTabId: 'unified-retained-pty',
+      kind: 'terminal',
+      terminalTabId: 'retained-pty'
+    },
+    sessionId: null
+  }
+  const closedStale = automationRunRow('run:closed-stale', 'idle', paneKey, {
+    live: 'replying',
+    closed: true
+  })
+  const settledStale: MinimalSidebarRow = {
+    ...automationRunRow('run:settled-stale', 'idle', paneKey, { live: 'replying' }),
+    settledState: 'settled'
+  }
+  for (const row of [endedRow, settledRow, closedStale, settledStale]) {
+    expect(resolveMinimalSidebarCopyIds(row, laterState)).toEqual(expected)
+  }
+  expect(
+    resolveMinimalSidebarCopyIds(
+      settledRow,
+      terminalRunState('retained-pty', paneKey, { orcaSessionId: 'later-orca-session' })
+    )
+  ).toEqual(expected)
+})
+
+it('resolves pane sessionId for live running Bot PTY automation', () => {
+  const paneKey = 'live-pty:550e8400-e29b-41d4-a716-446655440003'
+  const tabReference = {
+    unifiedTabId: 'unified-live-pty',
+    kind: 'terminal',
+    terminalTabId: 'live-pty'
+  }
+  const replying = automationRunRow('run:live-replying', 'working', paneKey, { live: 'replying' })
+  const needsYou = automationRunRow('run:live-needs-you', 'needs_you', paneKey, {
+    live: 'needs-you'
+  })
+  expect(
+    resolveMinimalSidebarCopyIds(
+      replying,
+      terminalRunState('live-pty', paneKey, {
+        orcaSessionId: 'live-orca-session',
+        providerSession: { key: 'session_id', id: 'live-provider' }
+      })
+    )
+  ).toEqual({ tabReference, sessionId: 'live-orca-session' })
+  expect(
+    resolveMinimalSidebarCopyIds(
+      needsYou,
+      terminalRunState('live-pty', paneKey, {
+        orcaSessionId: null,
+        providerSession: { key: 'session_id', id: 'live-prov-2' }
+      })
+    )
+  ).toEqual({ tabReference, sessionId: 'live-prov-2' })
 })
 
 it('resolves terminalTabId for paired-runtime SSH project PTY via worktree host alias (B6)', () => {

@@ -174,9 +174,15 @@ export function useMinimalSidebarController(
     }
   }, [stalePersistedBotChatKeys, view.botView.settledTopicChats])
 
+  const { openBotKeys: open, hasExplicitBotFolds: exp } = prefs.folds
+  const { botView: bv, defaultOpenBotKey: def, expandedBotKeys: eb, visibleRowIds: vr } = view
+  const list = prefs.view === 'bots' && !hasSearchQuery ? bv.activeGroups : []
+  const off = list.filter(({ bot: b }) => b.offline && (exp ? open[b.botKey] : b.botKey === def))
+  const expandedBotKeys = off.length ? new Set([...eb, ...off.map((g) => g.bot.botKey)]) : eb
+  const rowIds = off.length ? new Set([...vr, ...off.flatMap((g) => g.rows.map((r) => r.id))]) : vr
   const peekControls = useMinimalSidebarPeek(rootRef, {
     contextKey: `${prefs.view}\u0000${view.effectiveDevice}\u0000${query}`,
-    visibleRowIds: view.visibleRowIds
+    visibleRowIds: rowIds
   })
   const { hidePeekImmediate } = peekControls
 
@@ -207,20 +213,11 @@ export function useMinimalSidebarController(
   const {
     scopedBotRows: _scopedBotRows,
     inactiveBotKeys: _inactiveBotKeys,
-    defaultOpenBotKey,
+    defaultOpenBotKey: _defaultOpenBotKey,
     isFilterAutoExpandActive: _isFilterAutoExpandActive,
     ...publicView
   } = view
-  const { projectTree, botView, effectiveDevice, expandedBotKeys: baseExpanded } = publicView
-  const expandedBotKeys = useMemo(() => {
-    const { openBotKeys: open, hasExplicitBotFolds: exp } = prefs.folds
-    const add = hasSearchQuery
-      ? []
-      : botView.activeGroups.flatMap(({ bot: b }) =>
-          b.offline && (exp ? open[b.botKey] : b.botKey === defaultOpenBotKey) ? [b.botKey] : []
-        )
-    return add.length ? new Set([...baseExpanded, ...add]) : baseExpanded
-  }, [baseExpanded, botView.activeGroups, defaultOpenBotKey, hasSearchQuery, prefs.folds])
+  const { projectTree, botView, effectiveDevice } = publicView
   const isBotsView = prefs.view === 'bots'
   const collapseKeys = useMemo(() => {
     if (prefs.view === 'working' || hasSearchQuery) {
@@ -305,6 +302,7 @@ export function useMinimalSidebarController(
     onToggleCollapseAll,
     handleSelectWorkingBackground,
     expandedBotKeys,
+    visibleRowIds: rowIds,
     peekControls,
     ...modals,
     ...actions,
