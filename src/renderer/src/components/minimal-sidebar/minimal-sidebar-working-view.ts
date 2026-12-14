@@ -3,15 +3,14 @@ import { composeWorktreeHostIdentity } from '../../../../shared/worktree/host-qu
 import { statusPriority } from './minimal-sidebar-model'
 import { minimalSidebarRowSettlementKey } from './minimal-sidebar-row-classification'
 import { matchesMinimalSidebarQuery } from './minimal-sidebar-search'
-import { computeRemainingBotFallbackFailed } from './minimal-sidebar-settlement'
+import { resolveRemainingBotFallbackFailures } from './minimal-sidebar-settled-failure-credit'
 import type {
   MinimalSidebarAttributedItem,
   MinimalSidebarBotGroup,
   MinimalSidebarBotSummary,
   MinimalSidebarFallbackFailedWorker,
   MinimalSidebarRow,
-  MinimalSidebarStatus,
-  MinimalStatusCounts
+  MinimalSidebarStatus
 } from './minimal-sidebar-types'
 
 const WORKING_STATUSES = ['needs_you', 'failed', 'working'] as const
@@ -51,12 +50,6 @@ export type MinimalSidebarWorkingView = {
     readonly entries: readonly MinimalSidebarWorkingEntry[]
   }[]
 }
-
-const COUNT_KEYS = {
-  needs_you: 'needsYou',
-  failed: 'failed',
-  working: 'working'
-} as const satisfies Record<MinimalSidebarWorkingStatus, keyof MinimalStatusCounts>
 
 function isWorkingStatus(status: MinimalSidebarStatus): status is MinimalSidebarWorkingStatus {
   return status === 'needs_you' || status === 'failed' || status === 'working'
@@ -112,34 +105,26 @@ function pickBackgroundEntry(
     const item = group.unassignedItems
       ?.filter((entry) => entry.status === status && !coveredItems.has(entry.uid))
       .sort((a, b) => b.lastActivityAt - a.lastActivityAt || a.uid.localeCompare(b.uid))[0]
-    const worker =
+    const remainingFailures =
       status === 'failed' && group.counts.failed > 0
-        ? bot.fallbackFailedWorkers
-            ?.filter(
-              (entry) =>
-                !coveredWorktrees.has(entry.worktreeIdentity) &&
-                computeRemainingBotFallbackFailed(
-                  {
-                    ...bot,
-                    fallbackFailedWorkers: [entry],
-                    fallbackWorkerCounts: { needsYou: 0, failed: 1, working: 0 }
-                  },
-                  group.settledFailureCredits ?? []
-                ) > 0
-            )
-            .sort(
-              (a, b) =>
-                b.lastActivityAt - a.lastActivityAt ||
-                a.worktreeIdentity.localeCompare(b.worktreeIdentity)
-            )[0]
-        : undefined
+        ? resolveRemainingBotFallbackFailures(bot, group.settledFailureCredits ?? [])
+        : null
+    const worker = remainingFailures?.uncoveredWorkers
+      .filter((entry) => !coveredWorktrees.has(entry.worktreeIdentity))
+      .sort(
+        (a, b) =>
+          b.lastActivityAt - a.lastActivityAt ||
+          a.worktreeIdentity.localeCompare(b.worktreeIdentity)
+      )[0]
+    const fallbackCount =
+      status === 'failed'
+        ? (remainingFailures?.extra ?? 0)
+        : group.counts[status === 'needs_you' ? 'needsYou' : 'working']
     const source: BackgroundSource | null = item
       ? { kind: 'unassigned_item', item }
       : worker
         ? { kind: 'failed_worker', worker }
-        : group.counts[COUNT_KEYS[status]] > 0 &&
-            statusPriority(status) > coveredPriority &&
-            (status !== 'failed' || !bot.fallbackFailedWorkers?.length)
+        : fallbackCount > 0 && statusPriority(status) > coveredPriority
           ? { kind: 'bot_status' }
           : null
     if (source) {

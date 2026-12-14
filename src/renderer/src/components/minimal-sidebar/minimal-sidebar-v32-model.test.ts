@@ -435,7 +435,7 @@ it('does not fabricate duplicate working fallback row when masked by needs_you',
   expect(view).toEqual({ totalCount: 1, matchedCount: 0, badgeStatus: 'needs_you', sections: [] })
 })
 
-it('uses an independent failed worker until the owning Topic is settled', () => {
+it('omits failed background fallback when credits cover all failed workers', () => {
   const worker = { worktreeId: 'worker', worktreeIdentity: 'local|worker', lastActivityAt: 50 }
   const bots = [
     {
@@ -468,6 +468,46 @@ it('uses an independent failed worker until the owning Topic is settled', () => 
     runningTotal: 1
   })
   expect(project([approval, failedTopic])).toMatchObject({
+    totalCount: 1,
+    badgeStatus: 'needs_you'
+  })
+})
+
+it('retains unsettled failed background worker when shared generic failure credit only covers one worker', () => {
+  const settled = topicRow('settled', 'failed', { tab: false, turnVerdict: 'failure' })
+  const project = (failed: number, otherRows: readonly MinimalSidebarRow[] = []) => {
+    const summary: MinimalSidebarBotSummary = {
+      ...botSummary,
+      fallbackStatus: 'failed',
+      fallbackWorkerCounts: { needsYou: 0, failed, working: 0 },
+      fallbackFailedWorkers: [
+        { worktreeId: 'first', worktreeIdentity: 'local|first', lastActivityAt: 30 },
+        { worktreeId: 'second', worktreeIdentity: 'local|second', lastActivityAt: 40 }
+      ]
+    }
+    const baselineBotView = buildBotViewGroups([summary], [settled, ...otherRows], {
+      activeDevice: 'local',
+      query: ''
+    })
+    return buildMinimalSidebarWorkingView({
+      projectTree: projectTree([], baselineBotView),
+      baselineBotView,
+      query: ''
+    })
+  }
+  const remaining = project(2)
+  expect(remaining).toMatchObject({ totalCount: 1, badgeStatus: 'failed' })
+  expect(remaining.sections[0]?.entries[0]).toMatchObject({
+    kind: 'background',
+    source: { kind: 'failed_worker', worker: { worktreeId: 'second' } }
+  })
+  const covered = topicRow('run', 'idle', {
+    run: { automationId: 'a1', runId: 'r1', worktreeId: 'second' }
+  })
+  const extra = project(3, [covered])
+  expect(extra).toMatchObject({ totalCount: 1, badgeStatus: 'failed' })
+  expect(extra.sections[0]?.entries[0]).toMatchObject({ source: { kind: 'bot_status' } })
+  expect(project(3, [{ ...covered, status: 'needs_you' }])).toMatchObject({
     totalCount: 1,
     badgeStatus: 'needs_you'
   })
