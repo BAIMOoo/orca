@@ -16,7 +16,12 @@ import {
 } from './minimal-sidebar-prefs'
 import type { MinimalSidebarReorderRequest } from './minimal-sidebar-manual-order'
 import { scopedMinimalSidebarOrderKeys } from './minimal-sidebar-dual-views'
+import {
+  openMinimalSidebarAttributedItem,
+  openMinimalSidebarTarget
+} from './minimal-sidebar-navigation'
 import type { MinimalSidebarRow } from './minimal-sidebar-types'
+import type { MinimalSidebarWorkingBackground } from './minimal-sidebar-working-view'
 import { createMinimalSidebarLiveBotCache } from './MinimalSidebarBotSubscriptions'
 import { useMinimalSidebarActions } from './use-minimal-sidebar-actions'
 import { useMinimalSidebarData } from './use-minimal-sidebar-data'
@@ -174,10 +179,11 @@ export function useMinimalSidebarController(
     contextKey: peekContextKey,
     visibleRowIds: view.visibleRowIds
   })
+  const { hidePeekImmediate } = peekControls
 
-  const actions = useMinimalSidebarActions({
+  const { setBotsOpen, setProjectsCollapsed, ...actions } = useMinimalSidebarActions({
     onOpenTarget,
-    hidePeekImmediate: peekControls.hidePeekImmediate,
+    hidePeekImmediate,
     liveCache,
     openRowSettlementKeys,
     scopedBotRows: view.scopedBotRows,
@@ -199,9 +205,54 @@ export function useMinimalSidebarController(
     onOpenSshRemoveDialog: (request) => modals.setSshRemoveTarget(request),
     onOpenManagedSshRemoveDialog: (label) => modals.setManagedSshRemoveLabel(label)
   })
-  const { projectTree, botView } = view
+  const { projectTree, botView, effectiveDevice, expandedBotKeys } = view
+  const isBotsView = prefs.view === 'bots'
+  const collapseKeys = useMemo(() => {
+    if (prefs.view === 'working' || hasSearchQuery) {
+      return []
+    }
+    return prefs.view === 'bots'
+      ? botView.activeGroups.filter(({ bot }) => !bot.offline).map(({ bot }) => bot.botKey)
+      : projectTree.projects
+          .filter(
+            (project) =>
+              project.sessions.length > 0 &&
+              (effectiveDevice === 'all' || project.hostId === effectiveDevice)
+          )
+          .map(({ projectKey }) => projectKey)
+  }, [botView.activeGroups, effectiveDevice, hasSearchQuery, prefs.view, projectTree.projects])
+  const canCollapseAll = collapseKeys.length > 0
+  const allCollapsed =
+    canCollapseAll &&
+    collapseKeys.every((key) =>
+      isBotsView ? !expandedBotKeys.has(key) : prefs.folds.collapsedProjectKeys[key] === true
+    )
+  const setAllFolds = isBotsView ? setBotsOpen : setProjectsCollapsed
+  const onToggleCollapseAll = useCallback(() => {
+    if (canCollapseAll) {
+      hidePeekImmediate()
+      setAllFolds(collapseKeys, isBotsView ? allCollapsed : !allCollapsed)
+    }
+  }, [allCollapsed, canCollapseAll, collapseKeys, hidePeekImmediate, isBotsView, setAllFolds])
+
+  const { handleSettleRow } = actions
+  const handleSelectWorkingBackground = useCallback(
+    ({ bot, source }: MinimalSidebarWorkingBackground) => {
+      hidePeekImmediate()
+      if (source.kind === 'unassigned_item') {
+        openMinimalSidebarAttributedItem(bot.bot, source.item.uid, onOpenTarget)
+      } else {
+        openMinimalSidebarTarget({ kind: 'bot_home', bot: bot.bot }, onOpenTarget)
+      }
+    },
+    [hidePeekImmediate, onOpenTarget]
+  )
+
   const handleReorderManualOrder = useCallback(
     (request: Omit<MinimalSidebarReorderRequest, 'query'>) => {
+      if (prefs.view === 'working') {
+        return
+      }
       const scoped = new Set(scopedMinimalSidebarOrderKeys(request.group, projectTree, botView))
       reorderMinimalSidebarManualOrder({
         ...request,
@@ -209,12 +260,12 @@ export function useMinimalSidebarController(
         visibleKeys: request.visibleKeys.filter((key) => scoped.has(key))
       })
     },
-    [botView, projectTree, query]
+    [botView, prefs.view, projectTree, query]
   )
-  const { handleSettleRow } = actions
   const handleDragSettleRow = useCallback(
-    (row: MinimalSidebarRow) => (hasSearchQuery ? Promise.resolve(false) : handleSettleRow(row)),
-    [handleSettleRow, hasSearchQuery]
+    (row: MinimalSidebarRow) =>
+      hasSearchQuery || prefs.view === 'working' ? Promise.resolve(false) : handleSettleRow(row),
+    [handleSettleRow, hasSearchQuery, prefs.view]
   )
 
   return {
@@ -234,6 +285,13 @@ export function useMinimalSidebarController(
     readyToSettleCount: view.readyToSettleCount,
     projectTree: view.projectTree,
     botView: view.botView,
+    workingView: view.workingView,
+    visibleRowIds: view.visibleRowIds,
+    splitRatio: prefs.splitRatio,
+    canCollapseAll,
+    allCollapsed,
+    onToggleCollapseAll,
+    handleSelectWorkingBackground,
     archiveDrawerOpen: view.archiveDrawerOpen,
     settledBotChatsOpen: view.settledBotChatsOpen,
     inactiveDrawerOpen: view.inactiveDrawerOpen,

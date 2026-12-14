@@ -12,8 +12,11 @@ import {
   restoreMinimalSidebarRowSettlement,
   selectMinimalSidebarDevice,
   setMinimalSidebarBotOpen,
+  setMinimalSidebarBotsOpen,
   setMinimalSidebarEnabled,
   setMinimalSidebarProjectCollapsed,
+  setMinimalSidebarProjectsCollapsed,
+  setMinimalSidebarSplitRatio,
   setMinimalSidebarView,
   toggleMinimalSidebarBotFold,
   toggleMinimalSidebarFuseProjectBots,
@@ -155,8 +158,7 @@ export function useMinimalSidebarActions(input: {
         })
         return
       }
-      if (row.target.kind === 'chat' && row.target.chat.closed) {
-        // Reopen closed Bot Topic as an actual chat tab and record restore timestamp > closedAt (B19).
+      if (row.target.kind === 'chat' && (row.target.chat.closed || row.target.chat.tab === false)) {
         const closedAt = row.target.chat.closedAt ?? row.lastActivityAt
         const restoreStamp = Math.max(closedAt + 1, row.lastActivityAt + 1, Date.now())
         const current = readMinimalSidebarPrefs()
@@ -304,6 +306,9 @@ export function useMinimalSidebarActions(input: {
     handleToggleBot,
     handleSelectBot,
     handleSelectView,
+    setBotsOpen: setMinimalSidebarBotsOpen,
+    setProjectsCollapsed: setMinimalSidebarProjectsCollapsed,
+    onSetSplitRatio: setMinimalSidebarSplitRatio,
     handleToggleFuseProjectBots,
     handleSelectDevice,
     handleQueryChange,
