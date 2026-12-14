@@ -57,6 +57,27 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
+export function normalizeMinimalSidebarSplitRatio(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value)
+    ? Math.max(0.15, Math.min(0.85, value))
+    : undefined
+}
+
+function parseSplitRatio(value: unknown): MinimalSidebarPrefs['splitRatio'] {
+  if (!isRecord(value)) {
+    return undefined
+  }
+  const bots = normalizeMinimalSidebarSplitRatio(value.bots)
+  const status = normalizeMinimalSidebarSplitRatio(value.status)
+  if (bots === undefined && status === undefined) {
+    return undefined
+  }
+  return {
+    ...(bots !== undefined ? { bots } : {}),
+    ...(status !== undefined ? { status } : {})
+  }
+}
+
 export function parseMinimalSidebarEnabled(raw: string | null): boolean {
   return raw === 'true'
 }
@@ -220,6 +241,7 @@ export function parseMinimalSidebarPrefs(raw: string | null): MinimalSidebarPref
     const isV2Plus = storedVersion >= 2
     const isV3Plus = storedVersion >= 3
     const manualOrder = parseManualOrder(parsed.manualOrder)
+    const splitRatio = parseSplitRatio(parsed.splitRatio)
     const hasOpenSettledKeysField = isV3Plus && Array.isArray(parsed.openSettledKeys)
     const rawOpenSettledKeys = hasOpenSettledKeysField
       ? parseUniqueStringList(parsed.openSettledKeys).filter((key) => !key.startsWith('bot-home:'))
@@ -237,7 +259,8 @@ export function parseMinimalSidebarPrefs(raw: string | null): MinimalSidebarPref
     return {
       version: MINIMAL_SIDEBAR_PREFS_VERSION,
       ...(manualOrder ? { manualOrder } : {}),
-      view: parsed.view === 'bots' ? 'bots' : 'status',
+      view: parsed.view === 'bots' || parsed.view === 'working' ? parsed.view : 'status',
+      ...(splitRatio ? { splitRatio } : {}),
       fuseProjectBots:
         typeof parsed.fuseProjectBots === 'boolean'
           ? parsed.fuseProjectBots

@@ -16,6 +16,7 @@ import {
 import { registerMinimalSidebarManualOrder } from './minimal-sidebar-prefs'
 import { buildProjectTreeView } from './minimal-sidebar-project-tree'
 import { countMinimalSidebarReadyToSettle } from './minimal-sidebar-settlement'
+import { buildMinimalSidebarWorkingView } from './minimal-sidebar-working-view'
 import type { MinimalSidebarData } from './use-minimal-sidebar-data'
 import { useMinimalSidebarSubscriptionPlan } from './use-minimal-sidebar-subscription-plan'
 import { useMinimalSidebarHeldCloseRows } from './use-minimal-sidebar-closed-sessions'
@@ -42,17 +43,7 @@ export function useMinimalSidebarProjections(input: {
     data.liveChatBotKeys
   )
 
-  const effectiveDevice = useMemo(() => {
-    if (data.effectiveDevice) {
-      return data.effectiveDevice
-    }
-    if (prefs.activeDevice === 'all') {
-      return 'all' as const
-    }
-    return data.devices.some((device) => device.id === prefs.activeDevice)
-      ? prefs.activeDevice
-      : 'all'
-  }, [data.devices, data.effectiveDevice, prefs.activeDevice])
+  const { effectiveDevice } = data
 
   const botsInDeviceScope = useMemo(
     () =>
@@ -190,6 +181,12 @@ export function useMinimalSidebarProjections(input: {
     projectTree
   ])
 
+  // allScopedActiveRows is built before the project tree applies its query.
+  const workingView = useMemo(
+    () => buildMinimalSidebarWorkingView({ projectTree, baselineBotView, query }),
+    [projectTree, baselineBotView, query]
+  )
+
   const scopedSessionCounts = useMemo(
     () => summarizeStatusCounts(projectTree.allScopedActiveRows, settlement, { projected: true }),
     [projectTree.allScopedActiveRows, settlement]
@@ -228,10 +225,6 @@ export function useMinimalSidebarProjections(input: {
     prefs.folds.inactiveBots || (hasSearchQuery && botView.inactiveGroups.length > 0)
 
   const isFilterAutoExpandActive = prefs.view === 'bots' && hasSearchQuery
-  const effectiveFilterCollapsedKeys = isFilterAutoExpandActive
-    ? activeFilterCollapsedKeys
-    : EMPTY_STRING_SET
-
   const { itemsSubscribedBotKeys, expandedBotKeys } = useMinimalSidebarSubscriptionPlan({
     allBots: data.bots,
     botsInDeviceScope,
@@ -244,7 +237,9 @@ export function useMinimalSidebarProjections(input: {
     botGroups: botView.groups,
     inactiveBotKeys,
     defaultOpenBotKey,
-    effectiveFilterCollapsedKeys
+    effectiveFilterCollapsedKeys: isFilterAutoExpandActive
+      ? activeFilterCollapsedKeys
+      : EMPTY_STRING_SET
   })
   const chatSubscribedBotKeys = useMemo(
     () => resolveMinimalSidebarSettledDrawerForceBotKeys(data.bots),
@@ -252,6 +247,9 @@ export function useMinimalSidebarProjections(input: {
   )
 
   const visibleRowIds = useMemo(() => {
+    if (prefs.view === 'working') {
+      return new Set(workingView.sections.flatMap(({ entries }) => entries.map(({ id }) => id)))
+    }
     const ids = new Set(
       collectMinimalSidebarVisibleRowIds({
         view: prefs.view,
@@ -287,7 +285,8 @@ export function useMinimalSidebarProjections(input: {
     botView,
     settledBotChatsOpen,
     inactiveDrawerOpen,
-    expandedBotKeys
+    expandedBotKeys,
+    workingView
   ])
 
   return {
@@ -297,6 +296,7 @@ export function useMinimalSidebarProjections(input: {
     scopedBotRows,
     projectTree,
     botView,
+    workingView,
     scopedSessionCounts,
     scopedBotCounts,
     scopedCounts,

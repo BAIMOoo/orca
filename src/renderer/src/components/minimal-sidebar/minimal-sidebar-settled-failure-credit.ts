@@ -6,6 +6,7 @@ import {
 import { composeWorktreeHostIdentity } from '../../../../shared/worktree/host-qualified-identity'
 import type {
   MinimalSidebarBotSummary,
+  MinimalSidebarFallbackFailedWorker,
   MinimalSidebarRow,
   MinimalSidebarSettledBotChatMeta,
   MinimalSidebarSettlementMaps
@@ -90,26 +91,31 @@ export function collectPersistedBotFailureCredits(input: {
   return credits
 }
 
-/** Deducts settled Topic failures from Bot fallback failure rollup only when no newer failure arrived (B17). */
-export function computeRemainingBotFallbackFailed(
+function botFallbackFailedCount(bot: MinimalSidebarBotSummary): number {
+  const count = bot.fallbackWorkerCounts?.failed ?? 0
+  return bot.fallbackStatus === 'failed' || count > 0 ? Math.max(1, count) : 0
+}
+
+/** Allocates each settled Topic credit across the Bot's failures once (B17). */
+export function resolveRemainingBotFallbackFailures(
   bot: MinimalSidebarBotSummary,
   credits: readonly MinimalSidebarSettledFailureCredit[]
-): number {
-  const rawFallbackFailed =
-    bot.fallbackStatus === 'failed' || (bot.fallbackWorkerCounts?.failed ?? 0) > 0
-      ? Math.max(1, bot.fallbackWorkerCounts?.failed ?? 0)
-      : 0
-  if (rawFallbackFailed === 0 || credits.length === 0) {
-    return rawFallbackFailed
+): { uncoveredWorkers: readonly MinimalSidebarFallbackFailedWorker[]; extra: number } {
+  const rawFallbackFailed = botFallbackFailedCount(bot)
+  if (rawFallbackFailed === 0) {
+    return { uncoveredWorkers: [], extra: 0 }
   }
-  const workers = bot.fallbackFailedWorkers
-  if (workers && workers.length > 0) {
+  const workers = bot.fallbackFailedWorkers ?? []
+  if (credits.length === 0) {
+    return { uncoveredWorkers: workers, extra: Math.max(0, rawFallbackFailed - workers.length) }
+  }
+  if (workers.length > 0) {
     const pool = credits.map((c) => ({
       settledAt: c.settledAt,
       remaining: c.count,
       ids: new Set(c.workerIds)
     }))
-    let uncovered = 0
+    const uncoveredWorkers: MinimalSidebarFallbackFailedWorker[] = []
     for (const worker of workers) {
       const botScopedId = composeWorktreeHostIdentity(bot.hostId, worker.worktreeId)
       const match =
@@ -127,7 +133,7 @@ export function computeRemainingBotFallbackFailed(
       if (match) {
         match.remaining -= 1
       } else {
-        uncovered += 1
+        uncoveredWorkers.push(worker)
       }
     }
     let extra = Math.max(0, rawFallbackFailed - workers.length)
@@ -142,7 +148,7 @@ export function computeRemainingBotFallbackFailed(
         extra -= used
       }
     }
-    return uncovered + extra
+    return { uncoveredWorkers, extra }
   }
   const latestAt = bot.fallbackFailedLatestAt ?? bot.lastActivityAt ?? 0
   let deducted = 0
@@ -151,5 +157,16 @@ export function computeRemainingBotFallbackFailed(
       deducted += c.count
     }
   }
-  return Math.max(0, rawFallbackFailed - deducted)
+  return { uncoveredWorkers: [], extra: Math.max(0, rawFallbackFailed - deducted) }
+}
+
+export function computeRemainingBotFallbackFailed(
+  bot: MinimalSidebarBotSummary,
+  credits: readonly MinimalSidebarSettledFailureCredit[]
+): number {
+  if (credits.length === 0) {
+    return botFallbackFailedCount(bot)
+  }
+  const { uncoveredWorkers, extra } = resolveRemainingBotFallbackFailures(bot, credits)
+  return uncoveredWorkers.length + extra
 }

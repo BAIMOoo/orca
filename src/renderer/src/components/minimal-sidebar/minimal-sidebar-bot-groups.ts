@@ -141,7 +141,9 @@ export function buildBotViewGroups(
       const unsettledAt = options.settlement?.unsettledRows?.[key]
       const settledAt = options.settlement?.settledRows?.[key]
       const topic = resolveMinimalSidebarTopicSettlement(rawRow, settledAt, unsettledAt)
-      if (topic.settled || row.settledState === 'settled') {
+      const tabClosed = row.target.kind === 'chat' && row.target.chat.tab === false
+      const inProgress = row.status === 'working' || row.status === 'needs_you'
+      if (!inProgress && (tabClosed || topic.settled || row.settledState === 'settled')) {
         const persistedMeta = !isFreshBot ? options.persistedSettledBotChats?.[key] : undefined
         const entrySettledAt = row.settledAt ?? topic.closedAt ?? row.lastActivityAt
         const resolved = resolveSettledTopicFailureCredit({
@@ -258,6 +260,7 @@ export function buildBotViewGroups(
         topicRows: visibleTopics,
         rows: orderedRows,
         ...(unassignedItems.length > 0 ? { unassignedItems } : {}),
+        ...(settledFailureCredits.length > 0 ? { settledFailureCredits } : {}),
         counts,
         dotStatus,
         countTone: urgentToneFromCounts(counts),

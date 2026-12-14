@@ -2,7 +2,8 @@ import {
   capSettlementMap,
   MAX_MINIMAL_SIDEBAR_CLOSED_SESSIONS,
   MAX_MINIMAL_SIDEBAR_SETTLEMENT_ROWS,
-  MINIMAL_SIDEBAR_PREFS_VERSION
+  MINIMAL_SIDEBAR_PREFS_VERSION,
+  normalizeMinimalSidebarSplitRatio
 } from './minimal-sidebar-prefs-codec'
 import { omitPrefsRecordKey, updateMinimalSidebarPrefs } from './minimal-sidebar-prefs-store'
 import {
@@ -14,6 +15,7 @@ import {
 import type {
   MinimalSidebarDeviceScope,
   MinimalSidebarSectionFoldKey,
+  MinimalSidebarSplitView,
   MinimalSidebarView
 } from './minimal-sidebar-types'
 
@@ -50,6 +52,27 @@ export {
 
 export function setMinimalSidebarView(view: MinimalSidebarView): void {
   updateMinimalSidebarPrefs((current) => (current.view === view ? current : { ...current, view }))
+}
+
+export function setMinimalSidebarSplitRatio(
+  view: MinimalSidebarSplitView,
+  ratio: number | null
+): void {
+  const nextRatio = normalizeMinimalSidebarSplitRatio(ratio)
+  if (ratio !== null && nextRatio === undefined) {
+    return
+  }
+  updateMinimalSidebarPrefs((current) => {
+    if (current.splitRatio?.[view] === nextRatio) {
+      return current
+    }
+    const { splitRatio: previous = {}, ...prefs } = current
+    const splitRatio =
+      nextRatio === undefined
+        ? omitPrefsRecordKey(previous, view)
+        : { ...previous, [view]: nextRatio }
+    return Object.keys(splitRatio).length > 0 ? { ...prefs, splitRatio } : prefs
+  })
 }
 
 export function registerMinimalSidebarManualOrder(inventory: MinimalSidebarOrderInventory): void {
@@ -111,19 +134,40 @@ export function toggleMinimalSidebarProjectFold(projectKey: string): void {
 }
 
 export function setMinimalSidebarProjectCollapsed(projectKey: string, collapsed: boolean): void {
+  setMinimalSidebarProjectsCollapsed([projectKey], collapsed)
+}
+
+export function setMinimalSidebarProjectsCollapsed(
+  projectKeys: readonly string[],
+  collapsed: boolean
+): void {
   updateMinimalSidebarPrefs((current) => {
-    if (Boolean(current.folds.collapsedProjectKeys[projectKey]) === collapsed) {
+    const previous = current.folds.collapsedProjectKeys
+    const changes = projectKeys.filter((key) => (previous[key] === true) !== collapsed)
+    if (changes.length === 0) {
       return current
     }
+    const collapsedProjectKeys = {
+      ...previous,
+      ...Object.fromEntries(changes.map((key) => [key, collapsed]))
+    }
+    return { ...current, folds: { ...current.folds, collapsedProjectKeys } }
+  })
+}
+
+export function setMinimalSidebarBotsOpen(botKeys: readonly string[], open: boolean): void {
+  updateMinimalSidebarPrefs((current) => {
+    const { openBotKeys, hasExplicitBotFolds } = current.folds
+    if (
+      botKeys.length === 0 ||
+      (hasExplicitBotFolds && botKeys.every((key) => openBotKeys[key] === open))
+    ) {
+      return current
+    }
+    const nextOpen = { ...openBotKeys, ...Object.fromEntries(botKeys.map((key) => [key, open])) }
     return {
       ...current,
-      folds: {
-        ...current.folds,
-        collapsedProjectKeys: {
-          ...current.folds.collapsedProjectKeys,
-          [projectKey]: collapsed
-        }
-      }
+      folds: { ...current.folds, openBotKeys: nextOpen, hasExplicitBotFolds: true }
     }
   })
 }

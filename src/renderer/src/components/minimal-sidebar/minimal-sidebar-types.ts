@@ -5,8 +5,10 @@ import type { ExecutionHostId } from '../../../../shared/execution-host/executio
 import type { FolderWorkspace } from '../../../../shared/folder-workspaces/folder-workspace-types'
 import type { Repo } from '../../../../shared/repository/repo-types'
 import type { Worktree } from '../../../../shared/worktree/types'
+import type { MinimalSidebarSettledFailureCredit } from './minimal-sidebar-settled-failure-credit'
 
-export type MinimalSidebarView = 'status' | 'bots'
+export type MinimalSidebarSplitView = 'bots' | 'status'
+export type MinimalSidebarView = MinimalSidebarSplitView | 'working'
 
 /** Single five-state lifecycle ranked strictly: needs_you > failed > working > done_unread > idle. */
 export type MinimalSidebarStatus = 'needs_you' | 'failed' | 'working' | 'done_unread' | 'idle'
@@ -227,6 +229,7 @@ export type MinimalSidebarBotGroup = {
   readonly topicRows: readonly MinimalSidebarRow[]
   readonly rows: readonly MinimalSidebarRow[]
   readonly unassignedItems?: readonly MinimalSidebarAttributedItem[]
+  readonly settledFailureCredits?: readonly MinimalSidebarSettledFailureCredit[]
   readonly counts: MinimalStatusCounts
   readonly dotStatus: MinimalSidebarStatus
   readonly countTone: MinimalUrgentTone | null
@@ -275,6 +278,7 @@ export type MinimalSidebarSettledBotChatMeta = {
 export type MinimalSidebarPrefs = {
   readonly version?: number
   readonly view: MinimalSidebarView
+  readonly splitRatio?: Readonly<Partial<Record<MinimalSidebarSplitView, number>>>
   readonly fuseProjectBots: boolean
   readonly manualOrder?: MinimalSidebarManualOrder
   readonly activeDevice: MinimalSidebarDeviceScope
