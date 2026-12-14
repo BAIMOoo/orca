@@ -1,16 +1,13 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { cn } from '@/lib/class-names'
 
-export const MINIMAL_SIDEBAR_SPLIT_DEFAULT_RATIO = 0.34
-export const MINIMAL_SIDEBAR_SPLIT_MIN_RATIO = 0.15
-export const MINIMAL_SIDEBAR_SPLIT_MAX_RATIO = 0.85
-const MIN_UPPER_PX = 96
-const MIN_LOWER_PX = 84
-const COMPACT_PX = MIN_UPPER_PX + MIN_LOWER_PX
-const EXPAND_DRAG_PX = 16
-const KEY_STEP = 0.05
-const DOUBLE_CLICK_GUARD_MS = 80
-const RATIO_PRECISION = 10_000
+const DEFAULT_RATIO = 0.34
+export const MINIMAL_SIDEBAR_SPLIT_DEFAULT_RATIO = DEFAULT_RATIO
+const MIN_RATIO = 0.15
+const MAX_RATIO = 0.85
+const MIN_UPPER = 96
+const MIN_LOWER = 84
+const COMPACT_PX = MIN_UPPER + MIN_LOWER
 
 export type MinimalSidebarSplitPaneProps = {
   upper: React.ReactNode
@@ -28,93 +25,90 @@ export type MinimalSidebarSplitPaneProps = {
   ariaLabel?: string
   className?: string
   dropZoneRef?: React.Ref<HTMLDivElement>
+  dropTone?: 'allowed' | 'blocked'
+  containerProps?: Omit<React.HTMLAttributes<HTMLDivElement>, 'children' | 'className'> & {
+    'data-drop-tone'?: string
+  }
 }
 
 type ActiveDrag = {
-  pointerId: number
-  startY: number
   startLowerPx: number
-  availableHeight: number
   startedCollapsed: boolean
-  autoExpanded?: boolean
-  hasMoved?: boolean
-  pendingLowerPx?: number
-  latestRatio?: number
-  rafId?: number
-  cleanup: () => void
+  autoExpanded: boolean
+  liveLowerPx: number | null
+  abort: () => void
 }
 
-const roundRatio = (v: number): number => Math.round(v * RATIO_PRECISION) / RATIO_PRECISION
+const roundRatio = (v: number): number => Math.round(v * 10_000) / 10_000
+const clampNum = (v: number, lo: number, hi: number): number => Math.min(hi, Math.max(lo, v))
 
 export function clampMinimalSidebarSplitRatio(ratio: number): number {
-  const min = MINIMAL_SIDEBAR_SPLIT_MIN_RATIO
-  const max = MINIMAL_SIDEBAR_SPLIT_MAX_RATIO
-  return Number.isFinite(ratio)
-    ? roundRatio(Math.min(max, Math.max(min, ratio)))
-    : MINIMAL_SIDEBAR_SPLIT_DEFAULT_RATIO
+  return Number.isFinite(ratio) ? roundRatio(clampNum(ratio, MIN_RATIO, MAX_RATIO)) : DEFAULT_RATIO
 }
 
-function resolveSplitBounds(height: number): [number, number] {
-  const minPx = Math.max(MIN_LOWER_PX, height * MINIMAL_SIDEBAR_SPLIT_MIN_RATIO)
-  const maxPx = Math.min(height - MIN_UPPER_PX, height * MINIMAL_SIDEBAR_SPLIT_MAX_RATIO)
-  const fallback = Math.max(0, height - MIN_UPPER_PX)
-  return minPx > maxPx ? [fallback, fallback] : [minPx, maxPx]
+function splitMetrics(ratio: number, height: number | null) {
+  const clamped = clampMinimalSidebarSplitRatio(ratio)
+  const ok = height !== null && height >= COMPACT_PX
+  const maxRaw = ok ? Math.min(height - MIN_UPPER, height * MAX_RATIO) : MIN_LOWER
+  const minRaw = ok ? Math.max(MIN_LOWER, height * MIN_RATIO) : MIN_LOWER
+  const maxPx = ok && minRaw > maxRaw ? Math.max(0, height - MIN_UPPER) : maxRaw
+  const minPx = Math.min(minRaw, maxPx)
+  const minRatio = ok ? clampMinimalSidebarSplitRatio(minPx / height) : MIN_RATIO
+  const maxRatio = ok ? clampMinimalSidebarSplitRatio(maxPx / height) : MAX_RATIO
+  const effectiveRatio = clampNum(clamped, minRatio, maxRatio)
+  const lowerPx = ok ? Math.round(clampNum(clamped * height, minPx, maxPx)) : null
+  return { minPx, maxPx, minRatio, maxRatio, effectiveRatio, lowerPx }
 }
 
-export function computeMinimalSidebarSplitLowerPx(ratio: number, availableHeight: number): number {
-  const [minPx, maxPx] = resolveSplitBounds(availableHeight)
-  const raw = clampMinimalSidebarSplitRatio(ratio) * availableHeight
-  return Math.round(Math.min(maxPx, Math.max(minPx, raw)))
+function clampDragPx(drag: ActiveDrag, rawPx: number, height: number, enforceMin = false): number {
+  const { minPx, maxPx } = splitMetrics(DEFAULT_RATIO, height)
+  const floor =
+    !enforceMin && drag.startedCollapsed && drag.autoExpanded ? drag.startLowerPx : minPx
+  return Math.round(clampNum(rawPx, floor, maxPx))
 }
 
-function formatFlexBasis(open: boolean, ratio: number, height: number | null): string {
-  if (!open) {
-    return ''
+function bindRef<T>(ref: React.Ref<T> | undefined, node: T): () => void {
+  if (typeof ref === 'function') {
+    const cleanup = ref(node)
+    return typeof cleanup === 'function' ? cleanup : () => void ref(null)
   }
-  return height !== null && height >= COMPACT_PX
-    ? `${computeMinimalSidebarSplitLowerPx(ratio, height)}px`
-    : `${roundRatio(ratio * 100)}%`
+  if (ref) {
+    ref.current = node
+    return () => void (ref.current = null)
+  }
+  return () => {}
 }
 
 function setCapture(el: HTMLDivElement | null, id: number, acquire: boolean): void {
   try {
-    if (acquire) {
-      el?.setPointerCapture?.(id)
-    } else if (el?.hasPointerCapture?.(id)) {
-      el.releasePointerCapture?.(id)
-    }
+    const fn = acquire ? el?.setPointerCapture : el?.releasePointerCapture
+    fn?.call(el, id)
   } catch {
-    // Synthetic events in jsdom/happy-dom may reject pointer capture.
+    // Synthetic events or uncaptured pointers may throw in jsdom/happy-dom.
   }
 }
 
-function readHeight(el: HTMLElement | null, useOffset = false): number {
-  const h = el
-    ? el.getBoundingClientRect().height || (useOffset ? el.offsetHeight : el.clientHeight)
-    : 0
-  return Number.isFinite(h) && h > 0 ? h : 0
+function measureBox(container: HTMLElement | null, footer: HTMLElement | null, observed?: number) {
+  const footerH = Math.max(0, footer?.getBoundingClientRect().height || footer?.offsetHeight || 0)
+  const rect = container?.getBoundingClientRect()
+  const rectH = rect && rect.height > 0 ? rect.height : 0
+  const rawH = observed && observed > 0 ? observed : rectH || container?.clientHeight || 0
+  // Deduct 1px net divider height (9px hit box with -4px vertical margins).
+  const height = rawH > 0 ? Math.max(0, rawH - footerH - 1) : null
+  return { height, bottom: rect && rectH > 0 ? rect.bottom - footerH : 0 }
 }
 
-function applyDragVisual(
-  drag: ActiveDrag,
-  lower: HTMLElement | null,
-  handle: HTMLElement | null
-): void {
-  if (drag.pendingLowerPx !== undefined && lower) {
-    lower.style.flexBasis = `${drag.pendingLowerPx}px`
-  }
-  if (drag.latestRatio !== undefined && handle) {
-    handle.setAttribute('aria-valuenow', String(Math.round(drag.latestRatio * 100)))
+function paintVisual(lower: HTMLElement | null, handle: HTMLElement | null, px: number, h: number) {
+  lower?.style.setProperty('flex-basis', `${px}px`)
+  if (handle && h > 0) {
+    handle.setAttribute('aria-valuenow', String(clampNum(Math.round((px / h) * 100), 0, 100)))
   }
 }
 
 export function MinimalSidebarSplitPane(props: MinimalSidebarSplitPaneProps): React.JSX.Element {
-  const { upper, lower, hasUpper, hasLower, lowerOpen, onScroll, footerSlot, className } = props
-  const { dropZoneRef } = props
+  const { upper, lower, hasUpper, hasLower, lowerOpen, onScroll, footerSlot, dropZoneRef } = props
   const ariaLabel = props.ariaLabel ?? 'Resize split panes'
-  const clampedRatio = clampMinimalSidebarSplitRatio(
-    props.ratio ?? MINIMAL_SIDEBAR_SPLIT_DEFAULT_RATIO
-  )
+  const clampedRatio = clampMinimalSidebarSplitRatio(props.ratio ?? DEFAULT_RATIO)
 
   const containerRef = useRef<HTMLDivElement | null>(null)
   const lowerRef = useRef<HTMLDivElement | null>(null)
@@ -122,54 +116,12 @@ export function MinimalSidebarSplitPane(props: MinimalSidebarSplitPaneProps): Re
   const footerRef = useRef<HTMLDivElement | null>(null)
   const dragRef = useRef<ActiveDrag | null>(null)
   const lastResetAtRef = useRef(0)
-  const stateRef = useRef({ props, clampedRatio, flexBasis: '' })
+  const stateRef = useRef<{ props: MinimalSidebarSplitPaneProps; height: number | null } | null>(
+    null
+  )
 
   const [availableHeight, setAvailableHeight] = useState<number | null>(null)
   const [isDragging, setIsDragging] = useState(false)
-
-  const assignRootRef = useCallback(
-    (node: HTMLDivElement | null) => {
-      containerRef.current = node
-      if (typeof dropZoneRef === 'function') {
-        dropZoneRef(node)
-      } else if (dropZoneRef) {
-        dropZoneRef.current = node
-      }
-    },
-    [dropZoneRef]
-  )
-
-  const measureAvailable = (): number | null => {
-    const h = readHeight(containerRef.current)
-    return h > 0 ? Math.max(0, h - readHeight(footerRef.current, true)) : null
-  }
-
-  const hasFooter = Boolean(footerSlot)
-  useLayoutEffect(() => {
-    const container = containerRef.current
-    if (!container) {
-      return
-    }
-    const update = (next: number | null): void =>
-      setAvailableHeight((prev) => (prev === next ? prev : next))
-    update(measureAvailable())
-    if (typeof ResizeObserver === 'undefined') {
-      return
-    }
-    const observer = new ResizeObserver((entries) => {
-      const h = entries.find((e) => e.target === container)?.contentRect?.height
-      update(
-        typeof h === 'number' && Number.isFinite(h) && h > 0
-          ? Math.max(0, h - readHeight(footerRef.current, true))
-          : measureAvailable()
-      )
-    })
-    observer.observe(container)
-    if (footerRef.current) {
-      observer.observe(footerRef.current)
-    }
-    return () => observer.disconnect()
-  }, [hasFooter])
 
   const bothSides = hasUpper && hasLower
   const compactScroll = bothSides && availableHeight !== null && availableHeight < COMPACT_PX
@@ -181,160 +133,219 @@ export function MinimalSidebarSplitPane(props: MinimalSidebarSplitPaneProps): Re
       setIsDragging(false)
     }
   }
-  const flexBasis = formatFlexBasis(lowerOpen, clampedRatio, availableHeight)
-  stateRef.current = { props, clampedRatio, flexBasis }
+
+  const metrics = splitMetrics(clampedRatio, availableHeight)
+  const flexBasis = lowerOpen
+    ? metrics.lowerPx !== null
+      ? `${metrics.lowerPx}px`
+      : `${roundRatio(clampedRatio * 100)}%`
+    : ''
+
+  useLayoutEffect(() => {
+    stateRef.current = { props, height: availableHeight }
+  })
+
+  const assignRootRef = useCallback(
+    (node: HTMLDivElement | null) => {
+      containerRef.current = node
+      const release = node ? bindRef(dropZoneRef, node) : undefined
+      return release
+        ? () => {
+            containerRef.current = null
+            release()
+          }
+        : undefined
+    },
+    [dropZoneRef]
+  )
+
+  const hasFooter = Boolean(footerSlot)
+  const getBox = (h?: number) => measureBox(containerRef.current, footerRef.current, h)
+  useLayoutEffect(() => {
+    const container = containerRef.current
+    if (!container) {
+      return
+    }
+    const sync = (h?: number) =>
+      setAvailableHeight((p) => {
+        const next = measureBox(container, footerRef.current, h).height
+        return p === next ? p : next
+      })
+    sync()
+    if (typeof ResizeObserver === 'undefined') {
+      return
+    }
+    const ro = new ResizeObserver((es) => {
+      sync(es.find((e) => e.target === container)?.contentRect?.height)
+    })
+    ro.observe(container)
+    if (footerRef.current) {
+      ro.observe(footerRef.current)
+    }
+    return () => ro.disconnect()
+  }, [hasFooter])
 
   useLayoutEffect(() => {
     const lowerEl = lowerRef.current
+    const drag = dragRef.current
     if (!lowerEl) {
       return
     }
-    const drag = dragRef.current
     if (!drag) {
       lowerEl.style.flexBasis = flexBasis
-    } else if (drag.pendingLowerPx !== undefined) {
-      lowerEl.style.flexBasis = `${drag.pendingLowerPx}px`
+    } else if (drag.liveLowerPx !== null) {
+      const h = getBox().height ?? availableHeight
+      drag.liveLowerPx =
+        h !== null && h >= COMPACT_PX ? clampDragPx(drag, drag.liveLowerPx, h) : drag.liveLowerPx
+      paintVisual(lowerEl, handleRef.current, drag.liveLowerPx, h ?? 0)
     }
-  }, [flexBasis, isDragging, lowerOpen, showSplit])
+  }, [availableHeight, flexBasis, isDragging, lowerOpen, showSplit])
 
-  useEffect(() => {
-    const abort = (): void => {
+  useEffect(
+    () => () => {
       if (dragRef.current) {
-        dragRef.current.cleanup()
+        dragRef.current.abort()
         dragRef.current = null
-        stateRef.current.props.onDragStateChange?.(false)
+        stateRef.current?.props.onDragStateChange?.(false)
       }
-    }
-    if (!showSplit) {
-      abort()
-    }
-    return abort
-  }, [showSplit])
+    },
+    [showSplit]
+  )
 
-  const triggerReset = (): void => {
+  const triggerReset = (e?: React.MouseEvent) => {
+    e?.preventDefault()
+    e?.stopPropagation()
     const now = Date.now()
-    if (now - lastResetAtRef.current >= DOUBLE_CLICK_GUARD_MS) {
+    if (now - lastResetAtRef.current >= 80) {
       lastResetAtRef.current = now
-      stateRef.current.props.onRatioReset?.()
+      const p = stateRef.current?.props ?? props
+      ;(p.onRatioReset ?? (() => p.onRatioChange(DEFAULT_RATIO)))()
     }
   }
 
-  const handlePointerDown = (event: React.PointerEvent<HTMLDivElement>): void => {
+  const handlePointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
     if (event.button !== 0) {
       return
     }
     event.preventDefault()
     event.stopPropagation()
-    // Prevented pointerdown can suppress native dblclick in Chromium; handle detail>=2 here too.
-    if (event.detail >= 2) {
-      triggerReset()
+    if (dragRef.current !== null || event.detail >= 2) {
+      if (dragRef.current === null) {
+        triggerReset()
+      }
       return
     }
-    dragRef.current?.cleanup()
-    setCapture(event.currentTarget, event.pointerId, true)
-
-    const dragHeight = measureAvailable() ?? availableHeight ?? 0
-    const measuredLowerPx = readHeight(lowerRef.current)
+    const { currentTarget: handleEl, pointerId, clientY: startY } = event
+    setCapture(handleEl, pointerId, true)
+    const box = getBox()
+    const liveH = box.height ?? availableHeight ?? 0
+    const m = Math.max(
+      0,
+      lowerRef.current?.getBoundingClientRect().height || lowerRef.current?.clientHeight || 0
+    )
     const startLowerPx =
-      lowerOpen && measuredLowerPx === 0 && dragHeight > 0
-        ? computeMinimalSidebarSplitLowerPx(clampedRatio, dragHeight)
-        : measuredLowerPx
-
+      lowerOpen && m === 0 && liveH >= COMPACT_PX
+        ? (splitMetrics(clampedRatio, liveH).lowerPx ?? 0)
+        : m
+    let hasMoved = false
+    let rafId = 0
+    let paintQueued = false
     const drag: ActiveDrag = {
-      pointerId: event.pointerId,
-      startY: event.clientY,
       startLowerPx,
-      availableHeight: dragHeight,
       startedCollapsed: !lowerOpen,
-      cleanup: () => {}
+      autoExpanded: false,
+      liveLowerPx: null,
+      abort: () => {}
+    }
+    const isSame = (e: PointerEvent) =>
+      dragRef.current === drag && (!Number.isFinite(e.pointerId) || e.pointerId === pointerId)
+
+    const finish = (commit: boolean) => {
+      if (dragRef.current !== drag) {
+        return
+      }
+      drag.abort()
+      dragRef.current = null
+      const cur = stateRef.current
+      const h = getBox().height ?? cur?.height ?? 0
+      setIsDragging(false)
+      cur?.props.onDragStateChange?.(false)
+      if (commit && hasMoved && drag.liveLowerPx !== null && h >= COMPACT_PX) {
+        const finalPx = clampDragPx(drag, drag.liveLowerPx, h, true)
+        setAvailableHeight((p) => (p === h ? p : h))
+        paintVisual(lowerRef.current, handleRef.current, finalPx, h)
+        cur?.props.onRatioChange(clampMinimalSidebarSplitRatio(finalPx / h))
+      }
     }
 
-    const isSame = (e: PointerEvent): boolean =>
-      dragRef.current === drag && (!Number.isFinite(e.pointerId) || e.pointerId === drag.pointerId)
-
-    const onMove = (e: PointerEvent): void => {
+    const onMove = (e: PointerEvent) => {
       if (!isSame(e)) {
         return
       }
-      const deltaUp = drag.startY - e.clientY
+      if (e.buttons === 0) {
+        finish(true)
+        return
+      }
+      const deltaUp = startY - e.clientY
       if (drag.startedCollapsed && !drag.autoExpanded) {
-        if (deltaUp <= EXPAND_DRAG_PX) {
+        if (deltaUp <= 16) {
           return
         }
         drag.autoExpanded = true
-        drag.hasMoved = true
-        stateRef.current.props.onAutoExpandLower?.()
+        stateRef.current?.props.onAutoExpandLower?.()
       }
-      drag.hasMoved ||= deltaUp !== 0
-      if (drag.availableHeight <= 0) {
+      hasMoved = hasMoved || deltaUp !== 0
+      const liveBox = getBox()
+      const h = liveBox.height ?? stateRef.current?.height ?? 0
+      if (h < COMPACT_PX) {
         return
       }
-      const [minPx, maxPx] = resolveSplitBounds(drag.availableHeight)
-      const nextPx = Math.round(Math.min(maxPx, Math.max(minPx, drag.startLowerPx + deltaUp)))
-      drag.pendingLowerPx = nextPx
-      drag.latestRatio = clampMinimalSidebarSplitRatio(nextPx / drag.availableHeight)
-      if (drag.rafId === undefined) {
-        if (typeof requestAnimationFrame !== 'function') {
-          applyDragVisual(drag, lowerRef.current, handleRef.current)
-        } else {
-          drag.rafId = requestAnimationFrame(() => {
-            drag.rafId = undefined
-            if (dragRef.current === drag) {
-              applyDragVisual(drag, lowerRef.current, handleRef.current)
-            }
-          })
-        }
+      drag.liveLowerPx = clampDragPx(
+        drag,
+        startLowerPx + deltaUp + (liveBox.bottom - box.bottom),
+        h
+      )
+      if (!paintQueued) {
+        paintQueued = true
+        rafId = requestAnimationFrame(() => {
+          paintQueued = false
+          if (dragRef.current === drag && drag.liveLowerPx !== null) {
+            paintVisual(lowerRef.current, handleRef.current, drag.liveLowerPx, getBox().height ?? h)
+          }
+        })
       }
     }
 
-    const finish =
-      (commit: boolean) =>
-      (e: PointerEvent): void => {
-        if (!isSame(e)) {
-          return
-        }
-        drag.cleanup()
-        dragRef.current = null
-        const cur = stateRef.current
-        if (commit) {
-          applyDragVisual(drag, lowerRef.current, handleRef.current)
-        } else {
-          if (lowerRef.current) {
-            lowerRef.current.style.flexBasis = cur.flexBasis
-          }
-          handleRef.current?.setAttribute(
-            'aria-valuenow',
-            String(cur.props.lowerOpen ? Math.round(cur.clampedRatio * 100) : 0)
-          )
-        }
-        setIsDragging(false)
-        cur.props.onDragStateChange?.(false)
-        if (commit && drag.hasMoved && drag.latestRatio !== undefined) {
-          cur.props.onRatioChange(drag.latestRatio)
-        }
+    const onEnd = (e: PointerEvent) => {
+      if (isSame(e)) {
+        finish(e.type !== 'pointercancel')
       }
-
-    const onUp = finish(true)
-    const onCancel = finish(false)
-    drag.cleanup = () => {
+    }
+    const onBlur = () => finish(true)
+    const onHide = () => document.hidden && finish(true)
+    drag.abort = () => {
       window.removeEventListener('pointermove', onMove)
-      window.removeEventListener('pointerup', onUp)
-      window.removeEventListener('pointercancel', onCancel)
-      if (drag.rafId !== undefined) {
-        cancelAnimationFrame(drag.rafId)
-        drag.rafId = undefined
-      }
-      setCapture(handleRef.current, drag.pointerId, false)
+      window.removeEventListener('pointerup', onEnd)
+      window.removeEventListener('pointercancel', onEnd)
+      handleEl.removeEventListener('lostpointercapture', onEnd)
+      window.removeEventListener('blur', onBlur)
+      document.removeEventListener('visibilitychange', onHide)
+      cancelAnimationFrame(rafId)
+      paintQueued = false
+      setCapture(handleEl, pointerId, false)
     }
     window.addEventListener('pointermove', onMove)
-    window.addEventListener('pointerup', onUp)
-    window.addEventListener('pointercancel', onCancel)
+    window.addEventListener('pointerup', onEnd)
+    window.addEventListener('pointercancel', onEnd)
+    handleEl.addEventListener('lostpointercapture', onEnd)
+    window.addEventListener('blur', onBlur)
+    document.addEventListener('visibilitychange', onHide)
     dragRef.current = drag
     setIsDragging(true)
     props.onDragStateChange?.(true)
   }
 
-  const handleKeyDown = (event: React.KeyboardEvent<HTMLDivElement>): void => {
+  const handleKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
     if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') {
       return
     }
@@ -346,28 +357,37 @@ export function MinimalSidebarSplitPane(props: MinimalSidebarSplitPaneProps): Re
       }
       return
     }
-    const nextRatio = clampMinimalSidebarSplitRatio(
-      clampedRatio + (event.key === 'ArrowUp' ? KEY_STEP : -KEY_STEP)
+    const live = splitMetrics(clampedRatio, getBox().height ?? availableHeight)
+    const step = event.key === 'ArrowUp' ? 0.05 : -0.05
+    const next = clampMinimalSidebarSplitRatio(
+      clampNum(roundRatio(live.effectiveRatio + step), live.minRatio, live.maxRatio)
     )
-    if (nextRatio !== clampedRatio) {
-      props.onRatioChange(nextRatio)
+    if (next !== live.effectiveRatio) {
+      props.onRatioChange(next)
     }
   }
 
+  const cls = cn(
+    'orca-ms-scroll orca-ms-split-pane',
+    !bothSides && 'is-single',
+    compactScroll && 'is-compact-scroll',
+    showSplit && !lowerOpen && 'is-lower-collapsed',
+    isDragging && 'is-dragging',
+    props.className
+  )
+  const sepCls = cn(
+    'orca-ms-split-handle',
+    isDragging && 'is-dragging',
+    !lowerOpen && 'is-lower-collapsed'
+  )
+  const lowCls = cn('orca-ms-split-lower', lowerOpen ? 'scrollbar-sleek' : 'is-collapsed')
   const mode = !bothSides ? 'single' : compactScroll ? 'compact' : lowerOpen ? 'split' : 'docked'
-  const singleContent = hasLower && !hasUpper ? lower : (upper ?? lower)
-
   return (
     <div
+      {...props.containerProps}
       ref={assignRootRef}
-      className={cn(
-        'orca-ms-split-pane',
-        !bothSides && 'is-single',
-        compactScroll && 'is-compact-scroll',
-        showSplit && !lowerOpen && 'is-lower-collapsed',
-        isDragging && 'is-dragging',
-        className
-      )}
+      className={cls}
+      data-drop-tone={props.dropTone ?? props.containerProps?.['data-drop-tone']}
       data-split-mode={mode}
     >
       {showSplit ? (
@@ -380,49 +400,31 @@ export function MinimalSidebarSplitPane(props: MinimalSidebarSplitPaneProps): Re
             role="separator"
             aria-orientation="horizontal"
             aria-label={ariaLabel}
-            aria-valuemin={15}
-            aria-valuemax={85}
-            aria-valuenow={lowerOpen ? Math.round(clampedRatio * 100) : 0}
+            aria-valuemin={lowerOpen ? Math.round(metrics.minRatio * 100) : 0}
+            aria-valuemax={Math.round(metrics.maxRatio * 100)}
+            aria-valuenow={lowerOpen ? Math.round(metrics.effectiveRatio * 100) : 0}
             tabIndex={0}
-            className={cn(
-              'orca-ms-split-handle',
-              isDragging && 'is-dragging',
-              !lowerOpen && 'is-lower-collapsed'
-            )}
+            className={sepCls}
             data-split-handle=""
             onPointerDown={handlePointerDown}
-            onDoubleClick={(e) => {
-              e.preventDefault()
-              e.stopPropagation()
-              triggerReset()
-            }}
+            onDoubleClick={triggerReset}
             onKeyDown={handleKeyDown}
           />
-          <div
-            ref={lowerRef}
-            className={cn('orca-ms-split-lower', lowerOpen ? 'scrollbar-sleek' : 'is-collapsed')}
-            onScrollCapture={onScroll}
-          >
+          <div ref={lowerRef} className={lowCls} onScrollCapture={onScroll}>
             {lower}
           </div>
         </>
       ) : (
         <div className="orca-ms-split-single scrollbar-sleek" onScrollCapture={onScroll}>
-          {compactScroll ? (
-            <>
-              {upper}
-              <div className="orca-ms-split-compact-lower">{lower}</div>
-            </>
-          ) : (
-            singleContent
-          )}
+          {compactScroll ? upper : hasLower && !hasUpper ? lower : (upper ?? lower)}
+          {compactScroll && <div className="orca-ms-split-compact-lower">{lower}</div>}
         </div>
       )}
-      {footerSlot ? (
+      {footerSlot && (
         <div ref={footerRef} className="orca-ms-split-footer">
           {footerSlot}
         </div>
-      ) : null}
+      )}
     </div>
   )
 }
