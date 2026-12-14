@@ -63,6 +63,7 @@ const CHAT_MENU_HANDLERS = {
   onRenameSession: NOOP,
   onSettleRow: NOOP,
   onRestoreRow: NOOP,
+  onCopyText: NOOP,
   onDeleteSession: NOOP,
   onMarkHomeChatRead: NOOP
 }

@@ -9,6 +9,7 @@ import { SshManagedHostRemoveDialog } from '@/components/settings/ssh/targets/Ss
 import { toSshExecutionHostId } from '../../../../shared/execution-host/execution-host'
 import { urgentToneFromCounts } from './minimal-sidebar-model'
 import { openMinimalSidebarAttributedItem } from './minimal-sidebar-navigation'
+import { readMinimalSidebarPrefs } from './minimal-sidebar-prefs'
 import { canHandleMinimalSidebarSlashShortcut } from './minimal-sidebar-search'
 import type {
   MinimalSidebarBotChatMenuHandlers,
@@ -22,15 +23,21 @@ import type {
   MinimalSidebarSessionMenuHandlers
 } from './MinimalSidebarContextMenus'
 import type { MinimalSidebarDeviceMenuHandlers } from './MinimalSidebarDeviceMenu'
+import { MinimalSidebarDrag } from './MinimalSidebarDrag'
 import { MinimalSidebarFooter } from './MinimalSidebarFooter'
 import { MinimalSidebarHeader } from './MinimalSidebarHeader'
 import { MinimalSidebarHiddenDevicesDialog } from './MinimalSidebarHiddenDevicesDialog'
 import { MinimalSidebarHoverPeek } from './MinimalSidebarHoverPeek'
 import { MinimalSidebarProjectsView } from './MinimalSidebarProjectsView'
-import { MinimalSidebarActiveDropZone, MinimalSidebarDrag } from './MinimalSidebarDrag'
 import { MinimalSidebarSettledDrawer } from './MinimalSidebarSettledDrawer'
-import type { MinimalSidebarRow } from './minimal-sidebar-types'
+import { MinimalSidebarWorkingViewList } from './MinimalSidebarWorkingView'
+import type {
+  MinimalSidebarFallbackGroupKey,
+  MinimalSidebarRow,
+  MinimalSidebarView
+} from './minimal-sidebar-types'
 import { useMinimalSidebarController } from './use-minimal-sidebar-controller'
+import { useMinimalSidebarViewScroll } from './use-minimal-sidebar-view-scroll'
 import './minimal-sidebar.css'
 
 export { canHandleMinimalSidebarSlashShortcut }
@@ -57,8 +64,12 @@ export default function MinimalSidebar({
     handlePeekFocusOut
   } = ctrl.peekControls
   const pinnedPeekRowId = peek?.pinned ? peek.row.id : null
-  const { menuActions } = ctrl
+  const { menuActions, handleSelectView: selectView, handleToggleSection, onSetSplitRatio } = ctrl
+  const activeView = ctrl.prefs.view
   const draggingRef = useRef(false)
+  const draggingSourcesRef = useRef({ row: false, split: false })
+  const { captureScroll } = useMinimalSidebarViewScroll(rootRef, activeView)
+
   const handleHoverStart = useCallback(
     (row: MinimalSidebarRow, element: HTMLElement) => {
       if (!draggingRef.current) {
@@ -66,6 +77,50 @@ export default function MinimalSidebar({
       }
     },
     [showPeek]
+  )
+
+  const setDragSource = useCallback(
+    (source: 'row' | 'split', dragging: boolean) => {
+      draggingSourcesRef.current[source] = dragging
+      draggingRef.current = draggingSourcesRef.current.row || draggingSourcesRef.current.split
+      if (dragging) {
+        hidePeekImmediate()
+      }
+    },
+    [hidePeekImmediate]
+  )
+  const handleRowDraggingChange = useCallback(
+    (dragging: boolean) => setDragSource('row', dragging),
+    [setDragSource]
+  )
+  const handleSplitDraggingChange = useCallback(
+    (dragging: boolean) => setDragSource('split', dragging),
+    [setDragSource]
+  )
+
+  const handleSelectView = useCallback(
+    (nextView: MinimalSidebarView) => {
+      if (nextView === activeView) {
+        return
+      }
+      captureScroll(activeView)
+      selectView(nextView)
+    },
+    [activeView, captureScroll, selectView]
+  )
+
+  const handleActiveScroll = useCallback(() => {
+    hidePeekImmediate()
+    captureScroll(activeView)
+  }, [activeView, captureScroll, hidePeekImmediate])
+
+  const handleAutoExpandSection = useCallback(
+    (section: MinimalSidebarFallbackGroupKey) => {
+      if (!readMinimalSidebarPrefs().folds[section]) {
+        handleToggleSection(section)
+      }
+    },
+    [handleToggleSection]
   )
 
   const deviceMenuHandlers = useMemo<MinimalSidebarDeviceMenuHandlers>(
@@ -125,6 +180,7 @@ export default function MinimalSidebar({
       onRenameSession: menuActions.handleRenameSession,
       onSettleRow: ctrl.handleSettleRow,
       onRestoreRow: ctrl.handleRestoreRow,
+      onCopyText: menuActions.handleCopyText,
       onDeleteSession: menuActions.handleDeleteSession,
       onMarkHomeChatRead: menuActions.handleMarkHomeChatRead
     }),
@@ -134,7 +190,9 @@ export default function MinimalSidebar({
   const sessionUrgentTone = urgentToneFromCounts(ctrl.scopedSessionCounts)
   const botUrgentTone = urgentToneFromCounts(ctrl.scopedBotCounts)
 
-  const sessionsView = ctrl.prefs.view === 'status'
+  const sessionsView = activeView === 'status'
+  const botsView = activeView === 'bots'
+  const workingViewActive = activeView === 'working'
   const rowProps = {
     query: ctrl.query,
     now: ctrl.now,
@@ -148,6 +206,30 @@ export default function MinimalSidebar({
     sessionMenuHandlers,
     botChatMenuHandlers
   }
+  const botListProps = {
+    expandedBotKeys: ctrl.expandedBotKeys,
+    query: ctrl.query,
+    now: ctrl.now,
+    onToggleBot: ctrl.handleToggleBot,
+    onSelectBot: ctrl.handleSelectBot,
+    onSelectRow: ctrl.handleSelectRow,
+    onSettleRow: ctrl.handleSettleRow,
+    onHoverStart: handleHoverStart,
+    onHoverEnd: handleHoverEnd,
+    pinnedPeekRowId,
+    onInspectAttributedItems: handleTogglePinnedPeek,
+    botMenuHandlers,
+    botChatMenuHandlers
+  }
+  const paletteHint = ctrl.hasSearchQuery ? (
+    <button type="button" className="orca-ms-palette-hint" onClick={ctrl.handleOpenPalette}>
+      {paletteShortcut
+        ? t('minimalSidebar.searchAllInPalette', 'Open Orca quick jump for more ({{shortcut}})…', {
+            shortcut: paletteShortcut
+          })
+        : t('minimalSidebar.searchAllInPaletteNoShortcut', 'Open Orca quick jump for more…')}
+    </button>
+  ) : null
 
   return (
     <div ref={rootRef} className="orca-ms-root" data-minimal-sidebar="">
@@ -159,7 +241,7 @@ export default function MinimalSidebar({
       />
 
       <MinimalSidebarHeader
-        view={ctrl.prefs.view}
+        view={activeView}
         sessionUrgentCount={ctrl.scopedSessionCounts.urgent}
         sessionWorkingCount={ctrl.scopedSessionCounts.working}
         sessionUrgentTone={sessionUrgentTone}
@@ -167,11 +249,16 @@ export default function MinimalSidebar({
         botUrgentCount={ctrl.scopedBotCounts.urgent}
         botWorkingCount={ctrl.scopedBotCounts.working}
         botUrgentTone={botUrgentTone}
+        workingCount={ctrl.workingView.totalCount}
+        workingBadgeStatus={ctrl.workingView.badgeStatus}
+        canCollapseAll={ctrl.canCollapseAll}
+        allCollapsed={ctrl.allCollapsed}
+        onToggleCollapseAll={ctrl.onToggleCollapseAll}
         devices={ctrl.devices}
         activeDevice={ctrl.effectiveDevice}
         query={ctrl.query}
         searchInputRef={searchInputRef}
-        onSelectView={ctrl.handleSelectView}
+        onSelectView={handleSelectView}
         onSelectDevice={ctrl.handleSelectDevice}
         onQueryChange={ctrl.handleQueryChange}
         onOpenPalette={ctrl.handleOpenPalette}
@@ -182,104 +269,98 @@ export default function MinimalSidebar({
       />
 
       <MinimalSidebarDrag
-        disabled={ctrl.hasSearchQuery}
+        disabled={ctrl.hasSearchQuery || workingViewActive}
         onReorder={ctrl.handleReorderManualOrder}
         onSettle={ctrl.handleDragSettleRow}
         onRestore={ctrl.handleRestoreRow}
-        onDraggingChange={(dragging) => {
-          draggingRef.current = dragging
-          if (dragging) {
-            hidePeekImmediate()
-          }
-        }}
+        onDraggingChange={handleRowDraggingChange}
       >
-        <MinimalSidebarActiveDropZone onMouseLeave={handleHoverEnd} onScroll={hidePeekImmediate}>
-          {sessionsView ? (
-            <MinimalSidebarProjectsView
-              projects={ctrl.projectTree.projects}
-              unboundBotSessions={ctrl.projectTree.unboundBotSessions}
-              unboundBotsOpen={Boolean(ctrl.prefs.folds.unboundBotSessions)}
-              showMachineBadge={ctrl.effectiveDevice === 'all'}
-              collapsedProjectKeys={ctrl.prefs.folds.collapsedProjectKeys}
-              onToggleProject={ctrl.handleToggleProject}
-              onToggleUnboundBots={() => ctrl.handleToggleSection('unboundBotSessions')}
-              onNewProjectSession={ctrl.handleNewProjectSession}
-              projectMenuHandlers={projectMenuHandlers}
-              rowProps={rowProps}
-            />
-          ) : (
-            <MinimalSidebarBotsView
-              groups={ctrl.botView.activeGroups}
-              hasInactiveBots={ctrl.botView.inactiveGroups.length > 0}
-              personalProjectSessions={ctrl.botView.personalProjectSessions}
-              personalSessionsOpen={Boolean(ctrl.prefs.folds.personalProjectSessions)}
-              onTogglePersonalSessions={() => ctrl.handleToggleSection('personalProjectSessions')}
-              sessionMenuHandlers={sessionMenuHandlers}
-              expandedBotKeys={ctrl.expandedBotKeys}
-              query={ctrl.query}
-              now={ctrl.now}
-              onToggleBot={ctrl.handleToggleBot}
-              onSelectBot={ctrl.handleSelectBot}
-              onSelectRow={ctrl.handleSelectRow}
-              onSettleRow={ctrl.handleSettleRow}
-              onHoverStart={handleHoverStart}
-              onHoverEnd={handleHoverEnd}
-              pinnedPeekRowId={pinnedPeekRowId}
-              onInspectAttributedItems={handleTogglePinnedPeek}
-              botMenuHandlers={botMenuHandlers}
-              botChatMenuHandlers={botChatMenuHandlers}
-            />
-          )}
-          {ctrl.hasSearchQuery ? (
-            <button type="button" className="orca-ms-palette-hint" onClick={ctrl.handleOpenPalette}>
-              {paletteShortcut
-                ? t(
-                    'minimalSidebar.searchAllInPalette',
-                    'Open Orca quick jump for more ({{shortcut}})…',
-                    { shortcut: paletteShortcut }
-                  )
-                : t(
-                    'minimalSidebar.searchAllInPaletteNoShortcut',
-                    'Open Orca quick jump for more…'
-                  )}
-            </button>
-          ) : null}
-        </MinimalSidebarActiveDropZone>
+        {sessionsView ? (
+          <MinimalSidebarProjectsView
+            projects={ctrl.projectTree.projects}
+            unboundBotSessions={ctrl.projectTree.unboundBotSessions}
+            unboundBotsOpen={Boolean(ctrl.prefs.folds.unboundBotSessions)}
+            showMachineBadge={ctrl.effectiveDevice === 'all'}
+            collapsedProjectKeys={ctrl.prefs.folds.collapsedProjectKeys}
+            onToggleProject={ctrl.handleToggleProject}
+            onToggleUnboundBots={() => handleToggleSection('unboundBotSessions')}
+            onAutoExpandUnboundBots={() => handleAutoExpandSection('unboundBotSessions')}
+            onNewProjectSession={ctrl.handleNewProjectSession}
+            splitRatio={ctrl.splitRatio?.status}
+            onSplitRatioChange={(ratio) => onSetSplitRatio('status', ratio)}
+            onSplitRatioReset={() => onSetSplitRatio('status', null)}
+            onScroll={handleActiveScroll}
+            onDragStateChange={handleSplitDraggingChange}
+            onMouseLeave={handleHoverEnd}
+            footerSlot={paletteHint}
+            projectMenuHandlers={projectMenuHandlers}
+            rowProps={rowProps}
+          />
+        ) : botsView ? (
+          <MinimalSidebarBotsView
+            {...botListProps}
+            groups={ctrl.botView.activeGroups}
+            hasInactiveBots={ctrl.botView.inactiveGroups.length > 0}
+            personalProjectSessions={ctrl.botView.personalProjectSessions}
+            personalSessionsOpen={Boolean(ctrl.prefs.folds.personalProjectSessions)}
+            onTogglePersonalSessions={() => handleToggleSection('personalProjectSessions')}
+            onAutoExpandPersonalSessions={() => handleAutoExpandSection('personalProjectSessions')}
+            splitRatio={ctrl.splitRatio?.bots}
+            onSplitRatioChange={(ratio) => onSetSplitRatio('bots', ratio)}
+            onSplitRatioReset={() => onSetSplitRatio('bots', null)}
+            onScroll={handleActiveScroll}
+            onDragStateChange={handleSplitDraggingChange}
+            onMouseLeave={handleHoverEnd}
+            footerSlot={paletteHint}
+            sessionMenuHandlers={sessionMenuHandlers}
+          />
+        ) : (
+          <MinimalSidebarWorkingViewList
+            workingView={ctrl.workingView}
+            query={ctrl.query}
+            now={ctrl.now}
+            showMachineBadge={ctrl.effectiveDevice === 'all'}
+            activeDevice={ctrl.effectiveDevice}
+            botGroups={ctrl.botView.groups}
+            onSelectRow={ctrl.handleSelectRow}
+            onSelectBackground={ctrl.handleSelectWorkingBackground}
+            onClearQuery={() => ctrl.handleQueryChange('')}
+            onResetDevice={() => ctrl.handleSelectDevice('all')}
+            onHoverStart={handleHoverStart}
+            onHoverEnd={handleHoverEnd}
+            onScroll={handleActiveScroll}
+            onMouseLeave={handleHoverEnd}
+            footerSlot={paletteHint}
+            sessionMenuHandlers={sessionMenuHandlers}
+            botChatMenuHandlers={botChatMenuHandlers}
+            botMenuHandlers={botMenuHandlers}
+          />
+        )}
 
-        <MinimalSidebarSettledDrawer
-          {...rowProps}
-          rows={ctrl.projectTree.settledRows}
-          open={sessionsView ? ctrl.archiveDrawerOpen : ctrl.settledBotChatsOpen}
-          onToggle={() => ctrl.handleToggleSection(sessionsView ? 'archive' : 'settledBotChats')}
-          onScroll={hidePeekImmediate}
-        />
-        {!sessionsView ? (
+        {!workingViewActive ? (
+          <MinimalSidebarSettledDrawer
+            {...rowProps}
+            rows={ctrl.projectTree.settledRows}
+            open={sessionsView ? ctrl.archiveDrawerOpen : ctrl.settledBotChatsOpen}
+            onToggle={() => handleToggleSection(sessionsView ? 'archive' : 'settledBotChats')}
+            onScroll={hidePeekImmediate}
+          />
+        ) : null}
+        {botsView ? (
           <MinimalSidebarBottomDrawer
             title={t('minimalSidebar.sectionInactiveBots', 'Inactive bots')}
             count={ctrl.botView.inactiveGroups.length}
             open={ctrl.inactiveDrawerOpen}
             icon={<Moon className="size-3.5" />}
             emptyText={t('minimalSidebar.emptyInactiveBots', 'No inactive bots')}
-            onToggle={() => ctrl.handleToggleSection('inactiveBots')}
+            onToggle={() => handleToggleSection('inactiveBots')}
             onScroll={hidePeekImmediate}
             onMouseLeave={handleHoverEnd}
           >
             <MinimalSidebarBotGroupList
+              {...botListProps}
               groups={ctrl.botView.inactiveGroups}
               variant="inactive"
-              expandedBotKeys={ctrl.expandedBotKeys}
-              query={ctrl.query}
-              now={ctrl.now}
-              onToggleBot={ctrl.handleToggleBot}
-              onSelectBot={ctrl.handleSelectBot}
-              onSelectRow={ctrl.handleSelectRow}
-              onSettleRow={ctrl.handleSettleRow}
-              onHoverStart={handleHoverStart}
-              onHoverEnd={handleHoverEnd}
-              pinnedPeekRowId={pinnedPeekRowId}
-              onInspectAttributedItems={handleTogglePinnedPeek}
-              botMenuHandlers={botMenuHandlers}
-              botChatMenuHandlers={botChatMenuHandlers}
             />
           </MinimalSidebarBottomDrawer>
         ) : null}

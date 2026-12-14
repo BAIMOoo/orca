@@ -23,10 +23,15 @@ import {
   ContextMenuSubTrigger,
   ContextMenuTrigger
 } from '@/components/ui/context-menu'
+import { CopyTabIdMenuItem } from '@/components/tab-bar/pane-actions/CopyTabIdMenuItem'
 import { useTranslate } from '@/i18n/use-translate'
+import { useAppStore } from '@/store/index'
 import { parseWorkspaceKey } from '../../../../shared/workspace/identity/workspace-scope'
 import type { Worktree } from '../../../../shared/worktree/types'
+import { resolveMinimalSidebarCopyIds } from './minimal-sidebar-tab-reference'
 import type { MinimalSidebarProject, MinimalSidebarRow } from './minimal-sidebar-types'
+
+const getAppStoreState = () => useAppStore.getState()
 
 export type MinimalSidebarProjectMenuHandlers = {
   readonly onNewProjectSession: (project: MinimalSidebarProject) => void
@@ -152,6 +157,93 @@ export const MinimalSidebarProjectContextMenu = React.memo(
   }
 )
 
+/** Mounted only while the session context menu is open so closed rows never resolve live store tabs. */
+function SessionMenuBody({
+  row,
+  settled,
+  handlers
+}: {
+  row: MinimalSidebarRow
+  settled: boolean
+  handlers: MinimalSidebarSessionMenuHandlers
+}): React.JSX.Element {
+  const t = useTranslate()
+  const isOpenSession = row.target.kind === 'session'
+  const isSettled = settled || row.settledState === 'settled' || row.kind === 'closed_session'
+  const canSettle = !isSettled && row.status !== 'needs_you' && row.status !== 'working'
+  const childWorktree =
+    row.target.kind === 'session' &&
+    parseWorkspaceKey(row.target.worktreeId)?.type !== 'folder' &&
+    row.target.worktree &&
+    !row.target.worktree.isMainWorktree
+      ? row.target.worktree
+      : null
+  const { tabReference, sessionId } = resolveMinimalSidebarCopyIds(row, getAppStoreState())
+
+  return (
+    <>
+      {isOpenSession ? (
+        <ContextMenuItem onSelect={() => handlers.onRenameSession(row)}>
+          <Pencil className="size-3.5" />
+          {t('minimalSidebar.rename', 'Rename…')}
+        </ContextMenuItem>
+      ) : null}
+
+      {isSettled ? (
+        <ContextMenuItem onSelect={() => handlers.onRestoreRow(row)}>
+          <RotateCcw className="size-3.5" />
+          {t('minimalSidebar.moveBackToMainList', 'Move back to main list')}
+        </ContextMenuItem>
+      ) : canSettle ? (
+        <ContextMenuItem onSelect={() => handlers.onSettleRow(row)}>
+          <Check className="size-3.5" />
+          {t('minimalSidebar.settleRow', 'Settle')}
+        </ContextMenuItem>
+      ) : null}
+
+      {isOpenSession ? (
+        <ContextMenuItem onSelect={() => handlers.onTogglePinSession(row)}>
+          {row.isPinned ? <PinOff className="size-3.5" /> : <Pin className="size-3.5" />}
+          {row.isPinned
+            ? t('minimalSidebar.unpinSession', 'Unpin')
+            : t('minimalSidebar.pinSession', 'Pin')}
+        </ContextMenuItem>
+      ) : null}
+
+      {tabReference ? <CopyTabIdMenuItem menuKind="context" reference={tabReference} /> : null}
+
+      {sessionId ? (
+        <ContextMenuItem onSelect={() => handlers.onCopyText(sessionId)}>
+          <Copy className="size-3.5" />
+          {t('minimalSidebar.copySessionId', 'Copy session ID')}
+        </ContextMenuItem>
+      ) : null}
+
+      {isOpenSession ? (
+        <ContextMenuItem onSelect={() => handlers.onCloseSessionTab(row)}>
+          <X className="size-3.5" />
+          {t('minimalSidebar.closeTab', 'Close tab')}
+        </ContextMenuItem>
+      ) : null}
+
+      <ContextMenuSeparator />
+      <ContextMenuItem variant="destructive" onSelect={() => handlers.onDeleteSession(row)}>
+        <Trash2 className="size-3.5" />
+        {t('minimalSidebar.deleteSessionPermanently', 'Delete session…')}
+      </ContextMenuItem>
+
+      {childWorktree ? (
+        <ContextMenuItem variant="destructive" onSelect={() => handlers.onDeleteSessionBranch(row)}>
+          <GitBranch className="size-3.5" />
+          {t('minimalSidebar.deleteSessionBranch', 'Delete branch {{branch}}…', {
+            branch: row.branchBadge || childWorktree.branch || childWorktree.displayName
+          })}
+        </ContextMenuItem>
+      ) : null}
+    </>
+  )
+}
+
 export const MinimalSidebarSessionContextMenu = React.memo(
   function MinimalSidebarSessionContextMenu({
     row,
@@ -164,81 +256,11 @@ export const MinimalSidebarSessionContextMenu = React.memo(
     handlers: MinimalSidebarSessionMenuHandlers
     children: React.ReactElement
   }): React.JSX.Element {
-    const t = useTranslate()
-    const isOpenSession = row.target.kind === 'session'
-    const isSettled = settled || row.settledState === 'settled' || row.kind === 'closed_session'
-    const canSettle = !isSettled && row.status !== 'needs_you' && row.status !== 'working'
-    const childWorktree =
-      row.target.kind === 'session' &&
-      parseWorkspaceKey(row.target.worktreeId)?.type !== 'folder' &&
-      row.target.worktree &&
-      !row.target.worktree.isMainWorktree
-        ? row.target.worktree
-        : null
-
     return (
       <ContextMenu>
         <ContextMenuTrigger asChild>{children}</ContextMenuTrigger>
         <ContextMenuContent className="w-56">
-          {isOpenSession ? (
-            <ContextMenuItem onSelect={() => handlers.onRenameSession(row)}>
-              <Pencil className="size-3.5" />
-              {t('minimalSidebar.rename', 'Rename…')}
-            </ContextMenuItem>
-          ) : null}
-
-          {isSettled ? (
-            <ContextMenuItem onSelect={() => handlers.onRestoreRow(row)}>
-              <RotateCcw className="size-3.5" />
-              {t('minimalSidebar.moveBackToMainList', 'Move back to main list')}
-            </ContextMenuItem>
-          ) : canSettle ? (
-            <ContextMenuItem onSelect={() => handlers.onSettleRow(row)}>
-              <Check className="size-3.5" />
-              {t('minimalSidebar.settleRow', 'Settle')}
-            </ContextMenuItem>
-          ) : null}
-
-          {isOpenSession ? (
-            <ContextMenuItem onSelect={() => handlers.onTogglePinSession(row)}>
-              {row.isPinned ? <PinOff className="size-3.5" /> : <Pin className="size-3.5" />}
-              {row.isPinned
-                ? t('minimalSidebar.unpinSession', 'Unpin')
-                : t('minimalSidebar.pinSession', 'Pin')}
-            </ContextMenuItem>
-          ) : null}
-
-          {row.sessionId ? (
-            <ContextMenuItem onSelect={() => handlers.onCopyText(row.sessionId!)}>
-              <Copy className="size-3.5" />
-              {t('minimalSidebar.copySessionId', 'Copy session ID')}
-            </ContextMenuItem>
-          ) : null}
-
-          {isOpenSession ? (
-            <ContextMenuItem onSelect={() => handlers.onCloseSessionTab(row)}>
-              <X className="size-3.5" />
-              {t('minimalSidebar.closeTab', 'Close tab')}
-            </ContextMenuItem>
-          ) : null}
-
-          <ContextMenuSeparator />
-          <ContextMenuItem variant="destructive" onSelect={() => handlers.onDeleteSession(row)}>
-            <Trash2 className="size-3.5" />
-            {t('minimalSidebar.deleteSessionPermanently', 'Delete session…')}
-          </ContextMenuItem>
-
-          {childWorktree ? (
-            <ContextMenuItem
-              variant="destructive"
-              onSelect={() => handlers.onDeleteSessionBranch(row)}
-            >
-              <GitBranch className="size-3.5" />
-              {t('minimalSidebar.deleteSessionBranch', 'Delete branch {{branch}}…', {
-                branch: row.branchBadge || childWorktree.branch || childWorktree.displayName
-              })}
-            </ContextMenuItem>
-          ) : null}
+          <SessionMenuBody row={row} settled={settled} handlers={handlers} />
         </ContextMenuContent>
       </ContextMenu>
     )

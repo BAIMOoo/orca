@@ -184,12 +184,16 @@ export function MinimalSidebarFallbackGroup({
         <span className="orca-ms-sec-pill">{rows.length}</span>
       </button>
       {expanded ? (
-        <MinimalSidebarConversationList
-          {...rowProps}
-          group={{ list: personal ? 'personalSessionsInBots' : 'unboundBotSessions' }}
-          rows={rows}
-          trailingTag={personal ? (row) => row.projectName || row.repoName || undefined : undefined}
-        />
+        <div className="orca-ms-fallback-body scrollbar-sleek">
+          <MinimalSidebarConversationList
+            {...rowProps}
+            group={{ list: personal ? 'personalSessionsInBots' : 'unboundBotSessions' }}
+            rows={rows}
+            trailingTag={
+              personal ? (row) => row.projectName || row.repoName || undefined : undefined
+            }
+          />
+        </div>
       ) : null}
     </div>
   )

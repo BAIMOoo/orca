@@ -14,7 +14,11 @@ import {
   MinimalSidebarFallbackGroup,
   type MinimalSidebarConversationProps
 } from './MinimalSidebarConversations'
-import { MinimalSidebarDragItem, MinimalSidebarSortGroup } from './MinimalSidebarDrag'
+import {
+  MinimalSidebarActiveSplitDropZone,
+  MinimalSidebarDragItem,
+  MinimalSidebarSortGroup
+} from './MinimalSidebarDrag'
 import { MinimalSidebarPixelAvatar } from './MinimalSidebarPixelAvatar'
 import {
   HighlightedText,
@@ -102,23 +106,7 @@ function buildBotPeekRow(group: MinimalSidebarBotGroup, t: Translate): MinimalSi
   }
 }
 
-export const MinimalSidebarBotGroupList = React.memo(function MinimalSidebarBotGroupList({
-  groups,
-  variant = 'active',
-  expandedBotKeys,
-  query,
-  now,
-  onToggleBot,
-  onSelectBot,
-  onSelectRow,
-  onSettleRow,
-  onHoverStart,
-  onHoverEnd,
-  pinnedPeekRowId,
-  onInspectAttributedItems,
-  botMenuHandlers,
-  botChatMenuHandlers
-}: {
+type MinimalSidebarBotGroupListProps = {
   groups: readonly MinimalSidebarBotGroup[]
   variant?: 'active' | 'inactive'
   expandedBotKeys: ReadonlySet<string>
@@ -138,7 +126,25 @@ export const MinimalSidebarBotGroupList = React.memo(function MinimalSidebarBotG
   ) => void
   botMenuHandlers: MinimalSidebarBotMenuHandlers
   botChatMenuHandlers: MinimalSidebarBotChatMenuHandlers
-}): React.JSX.Element {
+}
+
+export const MinimalSidebarBotGroupList = React.memo(function MinimalSidebarBotGroupList({
+  groups,
+  variant = 'active',
+  expandedBotKeys,
+  query,
+  now,
+  onToggleBot,
+  onSelectBot,
+  onSelectRow,
+  onSettleRow,
+  onHoverStart,
+  onHoverEnd,
+  pinnedPeekRowId,
+  onInspectAttributedItems,
+  botMenuHandlers,
+  botChatMenuHandlers
+}: MinimalSidebarBotGroupListProps): React.JSX.Element {
   const t = useTranslate()
   const isInactiveList = variant === 'inactive'
   const rowProps = {
@@ -270,14 +276,12 @@ export const MinimalSidebarBotGroupList = React.memo(function MinimalSidebarBotG
                 ) : null}
 
                 {topicRows.length > 0 ? (
-                  <div className="orca-ms-bot-topics" data-bot-topic-indent="">
-                    <MinimalSidebarConversationList
-                      {...rowProps}
-                      group={{ list: 'topicsByBot', groupKey: bot.botKey }}
-                      rows={topicRows}
-                      botConversation
-                    />
-                  </div>
+                  <MinimalSidebarConversationList
+                    {...rowProps}
+                    group={{ list: 'topicsByBot', groupKey: bot.botKey }}
+                    rows={topicRows}
+                    botConversation
+                  />
                 ) : null}
               </>
             ) : (
@@ -310,97 +314,93 @@ export const MinimalSidebarBotGroupList = React.memo(function MinimalSidebarBotG
   )
 })
 
+const NOOP_RATIO = (): void => {}
+
 export const MinimalSidebarBotsView = React.memo(function MinimalSidebarBotsView({
-  groups,
   hasInactiveBots = false,
   personalProjectSessions,
   personalSessionsOpen,
   onTogglePersonalSessions,
+  onAutoExpandPersonalSessions,
+  splitRatio,
+  onSplitRatioChange = NOOP_RATIO,
+  onSplitRatioReset,
+  onScroll,
+  onDragStateChange,
+  onMouseLeave,
+  footerSlot,
   sessionMenuHandlers,
-  expandedBotKeys,
-  query,
-  now,
-  onToggleBot,
-  onSelectBot,
-  onSelectRow,
-  onSettleRow,
-  onHoverStart,
-  onHoverEnd,
-  pinnedPeekRowId,
-  onInspectAttributedItems,
-  botMenuHandlers,
-  botChatMenuHandlers
-}: {
-  groups: readonly MinimalSidebarBotGroup[]
+  ...listProps
+}: Omit<MinimalSidebarBotGroupListProps, 'variant'> & {
   hasInactiveBots?: boolean
   personalProjectSessions: readonly MinimalSidebarRow[]
   personalSessionsOpen: boolean
   onTogglePersonalSessions: () => void
+  onAutoExpandPersonalSessions?: () => void
+  splitRatio?: number
+  onSplitRatioChange?: (nextRatio: number) => void
+  onSplitRatioReset?: () => void
+  onScroll?: () => void
+  onDragStateChange?: (dragging: boolean) => void
+  onMouseLeave?: () => void
+  footerSlot?: React.ReactNode
   sessionMenuHandlers: MinimalSidebarConversationProps['sessionMenuHandlers']
-  expandedBotKeys: ReadonlySet<string>
-  query: string
-  now: number
-  onToggleBot: (botKey: string, currentlyOpen: boolean) => void
-  onSelectBot: (group: MinimalSidebarBotGroup, currentlyOpen: boolean) => void
-  onSelectRow: (row: MinimalSidebarRow) => void
-  onSettleRow?: (row: MinimalSidebarRow) => void
-  onHoverStart: (row: MinimalSidebarRow, element: HTMLElement) => void
-  onHoverEnd: () => void
-  pinnedPeekRowId?: string | null
-  onInspectAttributedItems?: (
-    row: MinimalSidebarRow,
-    rowElement: HTMLElement,
-    triggerElement: HTMLElement
-  ) => void
-  botMenuHandlers: MinimalSidebarBotMenuHandlers
-  botChatMenuHandlers: MinimalSidebarBotChatMenuHandlers
 }): React.JSX.Element {
   const t = useTranslate()
+  const { groups, query, now, onSelectRow, onSettleRow, onHoverStart, onHoverEnd } = listProps
+  const hasQuery = query.trim().length > 0
+  const hasUpper = groups.length > 0
+  const hasLower = personalProjectSessions.length > 0
+  const splitAriaLabel = t(
+    'minimalSidebar.resizeBotsSplit',
+    'Resize Bots and Personal project sessions panes'
+  )
 
-  if (groups.length === 0 && personalProjectSessions.length === 0) {
-    return (
-      <div className="orca-ms-empty">
-        {hasInactiveBots
-          ? t('minimalSidebar.emptyActiveBots', 'No active bots right now')
-          : t('minimalSidebar.emptyDeviceScope', 'No matching bots on this device')}
-      </div>
-    )
-  }
+  const emptyState = (
+    <div className="orca-ms-empty">
+      {hasInactiveBots
+        ? t('minimalSidebar.emptyActiveBots', 'No active bots right now')
+        : t('minimalSidebar.emptyDeviceScope', 'No matching bots on this device')}
+    </div>
+  )
 
   return (
-    <>
-      <MinimalSidebarBotGroupList
-        groups={groups}
-        expandedBotKeys={expandedBotKeys}
-        query={query}
-        now={now}
-        onToggleBot={onToggleBot}
-        onSelectBot={onSelectBot}
-        onSelectRow={onSelectRow}
-        onSettleRow={onSettleRow}
-        onHoverStart={onHoverStart}
-        onHoverEnd={onHoverEnd}
-        pinnedPeekRowId={pinnedPeekRowId}
-        onInspectAttributedItems={onInspectAttributedItems}
-        botMenuHandlers={botMenuHandlers}
-        botChatMenuHandlers={botChatMenuHandlers}
-      />
-      <MinimalSidebarFallbackGroup
-        section="personalProjectSessions"
-        rows={personalProjectSessions}
-        open={personalSessionsOpen}
-        onToggle={onTogglePersonalSessions}
-        query={query}
-        now={now}
-        onSelect={onSelectRow}
-        onSettle={onSettleRow}
-        onHoverStart={onHoverStart}
-        onHoverEnd={onHoverEnd}
-        pinnedPeekRowId={pinnedPeekRowId}
-        onInspectAttributedItems={onInspectAttributedItems}
-        sessionMenuHandlers={sessionMenuHandlers}
-        botChatMenuHandlers={botChatMenuHandlers}
-      />
-    </>
+    <MinimalSidebarActiveSplitDropZone
+      upper={
+        hasUpper ? <MinimalSidebarBotGroupList {...listProps} /> : !hasLower ? emptyState : null
+      }
+      lower={
+        hasLower ? (
+          <MinimalSidebarFallbackGroup
+            section="personalProjectSessions"
+            rows={personalProjectSessions}
+            open={personalSessionsOpen}
+            onToggle={onTogglePersonalSessions}
+            query={query}
+            now={now}
+            onSelect={onSelectRow}
+            onSettle={onSettleRow}
+            onHoverStart={onHoverStart}
+            onHoverEnd={onHoverEnd}
+            pinnedPeekRowId={listProps.pinnedPeekRowId}
+            onInspectAttributedItems={listProps.onInspectAttributedItems}
+            sessionMenuHandlers={sessionMenuHandlers}
+            botChatMenuHandlers={listProps.botChatMenuHandlers}
+          />
+        ) : null
+      }
+      hasUpper={hasUpper}
+      hasLower={hasLower}
+      lowerOpen={hasLower && (personalSessionsOpen || hasQuery)}
+      ratio={splitRatio}
+      onRatioChange={onSplitRatioChange}
+      onRatioReset={onSplitRatioReset}
+      onAutoExpandLower={hasLower ? onAutoExpandPersonalSessions : undefined}
+      onScroll={onScroll}
+      onDragStateChange={onDragStateChange}
+      onMouseLeave={onMouseLeave}
+      footerSlot={footerSlot}
+      ariaLabel={splitAriaLabel}
+    />
   )
 })

@@ -15,9 +15,14 @@ import {
 import { SortableContext, useSortable } from '@dnd-kit/sortable'
 import { GripVertical } from 'lucide-react'
 import { createContext, useContext, useMemo, useRef, useState, type ReactNode } from 'react'
+import { createPortal } from 'react-dom'
 import { Button } from '@/components/ui/button'
 import { useTranslate } from '@/i18n/use-translate'
 import { cn } from '@/lib/class-names'
+import {
+  MinimalSidebarSplitPane,
+  type MinimalSidebarSplitPaneProps
+} from './MinimalSidebarSplitPane'
 import type {
   MinimalSidebarOrderGroup,
   MinimalSidebarReorderRequest
@@ -197,14 +202,19 @@ export function MinimalSidebarDrag({
         }}
       >
         {children}
-        <DragOverlay dropAnimation={null} className="pointer-events-none">
-          {!disabled && label ? (
-            <div className="orca-ms-drag-preview" aria-hidden="true">
-              <GripVertical className="size-3.5 shrink-0" />
-              <span className="truncate">{label}</span>
-            </div>
-          ) : null}
-        </DragOverlay>
+        {typeof document !== 'undefined'
+          ? createPortal(
+              <DragOverlay dropAnimation={null} className="pointer-events-none">
+                {!disabled && label ? (
+                  <div className="orca-ms-drag-preview" aria-hidden="true">
+                    <GripVertical className="size-3.5 shrink-0" />
+                    <span className="truncate">{label}</span>
+                  </div>
+                ) : null}
+              </DragOverlay>,
+              document.body
+            )
+          : null}
       </DndContext>
     </DragEnabled.Provider>
   )
@@ -292,7 +302,12 @@ export function MinimalSidebarDragItem({
   )
 }
 
-function settleDropHint(row: MinimalSidebarRow, t: ReturnType<typeof useTranslate>) {
+type DropHint = {
+  readonly tone: 'allowed' | 'blocked'
+  readonly label: string
+}
+
+function settleDropHint(row: MinimalSidebarRow, t: ReturnType<typeof useTranslate>): DropHint {
   const eligibility = canDragSettleRow(row)
   if (eligibility.allowed) {
     return { tone: 'allowed', label: t('minimalSidebar.dropToSettle', 'Drop to settle') }
@@ -314,7 +329,7 @@ export function useMinimalSidebarDropZone(zone: 'active' | 'settled') {
     disabled: !enabled
   })
   const item: DragItem | undefined = active?.data.current?.item
-  const hint =
+  const hint: DropHint | null =
     enabled && isOver && item?.row
       ? zone === 'active'
         ? {
@@ -351,5 +366,53 @@ export function MinimalSidebarActiveDropZone({
       ) : null}
       {children}
     </div>
+  )
+}
+
+export function MinimalSidebarActiveSplitDropZone({
+  upper,
+  lower,
+  hasUpper,
+  hasLower,
+  onMouseLeave,
+  ...splitProps
+}: Omit<MinimalSidebarSplitPaneProps, 'dropZoneRef' | 'dropTone' | 'containerProps'> & {
+  onMouseLeave?: () => void
+}): React.JSX.Element {
+  const { setNodeRef, hint } = useMinimalSidebarDropZone('active')
+  const dropHint = hint ? (
+    <div className="orca-ms-active-drop-hint">
+      <span className={cn('orca-ms-drop-hint', hint.tone)}>{hint.label}</span>
+    </div>
+  ) : null
+  return (
+    <MinimalSidebarSplitPane
+      {...splitProps}
+      upper={
+        hasUpper || !hasLower ? (
+          <>
+            {dropHint}
+            {upper}
+          </>
+        ) : (
+          upper
+        )
+      }
+      lower={
+        !hasUpper && hasLower ? (
+          <>
+            {dropHint}
+            {lower}
+          </>
+        ) : (
+          lower
+        )
+      }
+      hasUpper={hasUpper}
+      hasLower={hasLower}
+      dropZoneRef={setNodeRef}
+      dropTone={hint?.tone}
+      containerProps={onMouseLeave ? { onMouseLeave } : undefined}
+    />
   )
 }

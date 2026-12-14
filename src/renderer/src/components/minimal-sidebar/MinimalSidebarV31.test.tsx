@@ -5,7 +5,7 @@ import { makeTestBot } from '../../../../shared/bots/bot.test-fixture'
 import type { BotChatTreeChat } from '../../../../shared/bots/bot-chat-tree'
 import { MinimalSidebarBotsView } from './MinimalSidebarBotsView'
 import type { MinimalSidebarConversationProps } from './MinimalSidebarConversations'
-import { MinimalSidebarActiveDropZone, MinimalSidebarDrag } from './MinimalSidebarDrag'
+import { MinimalSidebarDrag } from './MinimalSidebarDrag'
 import { createMinimalSidebarLiveBotCache } from './MinimalSidebarBotSubscriptions'
 import { MinimalSidebarProjectsView } from './MinimalSidebarProjectsView'
 import { MinimalSidebarSettledDrawer } from './MinimalSidebarSettledDrawer'
@@ -38,6 +38,7 @@ const rowHandlers = {
     onRenameSession: noop,
     onSettleRow: noop,
     onRestoreRow: noop,
+    onCopyText: noop,
     onDeleteSession: noop,
     onMarkHomeChatRead: noop
   },
@@ -213,55 +214,57 @@ function Views({ view = 'status', query = '' }: { view?: 'status' | 'bots'; quer
       onSettle={(row) => void settleMinimalSidebarConversation(row, cache)}
       onRestore={restore}
     >
-      <MinimalSidebarActiveDropZone onMouseLeave={noop} onScroll={noop}>
-        {view === 'status' ? (
-          <MinimalSidebarProjectsView
-            projects={tree.projects}
-            unboundBotSessions={tree.unboundBotSessions}
-            unboundBotsOpen={!query.trim()}
-            collapsedProjectKeys={{}}
-            showMachineBadge={false}
-            onToggleProject={noop}
-            onToggleUnboundBots={noop}
-            onNewProjectSession={noop}
-            projectMenuHandlers={{
-              onNewProjectSession: noop,
-              onNewProjectWorktree: noop,
-              onOpenProjectDir: noop,
-              onCopyText: noop,
-              onCleanupEmptyBranch: noop,
-              onRemoveProject: noop
-            }}
-            rowProps={rowProps}
-          />
-        ) : (
-          <MinimalSidebarBotsView
-            groups={botView.activeGroups}
-            personalProjectSessions={botView.personalProjectSessions}
-            personalSessionsOpen
-            onTogglePersonalSessions={noop}
-            expandedBotKeys={new Set([botKey])}
-            query={query}
-            now={now}
-            onToggleBot={noop}
-            onSelectBot={noop}
-            onSelectRow={noop}
-            onSettleRow={noop}
-            onHoverStart={noop}
-            onHoverEnd={noop}
-            botMenuHandlers={{
-              onRenameBot: noop,
-              onToggleBotPaused: noop,
-              onMarkBotRead: noop,
-              onCopyText: noop,
-              onShareBot: noop,
-              onOpenBotSettings: noop
-            }}
-            sessionMenuHandlers={rowProps.sessionMenuHandlers}
-            botChatMenuHandlers={rowProps.botChatMenuHandlers}
-          />
-        )}
-      </MinimalSidebarActiveDropZone>
+      {view === 'status' ? (
+        <MinimalSidebarProjectsView
+          projects={tree.projects}
+          unboundBotSessions={tree.unboundBotSessions}
+          unboundBotsOpen={!query.trim()}
+          collapsedProjectKeys={{}}
+          showMachineBadge={false}
+          onToggleProject={noop}
+          onToggleUnboundBots={noop}
+          onNewProjectSession={noop}
+          onScroll={noop}
+          onMouseLeave={noop}
+          projectMenuHandlers={{
+            onNewProjectSession: noop,
+            onNewProjectWorktree: noop,
+            onOpenProjectDir: noop,
+            onCopyText: noop,
+            onCleanupEmptyBranch: noop,
+            onRemoveProject: noop
+          }}
+          rowProps={rowProps}
+        />
+      ) : (
+        <MinimalSidebarBotsView
+          groups={botView.activeGroups}
+          personalProjectSessions={botView.personalProjectSessions}
+          personalSessionsOpen
+          onTogglePersonalSessions={noop}
+          onScroll={noop}
+          onMouseLeave={noop}
+          expandedBotKeys={new Set([botKey])}
+          query={query}
+          now={now}
+          onToggleBot={noop}
+          onSelectBot={noop}
+          onSelectRow={noop}
+          onSettleRow={noop}
+          onHoverStart={noop}
+          onHoverEnd={noop}
+          botMenuHandlers={{
+            onRenameBot: noop,
+            onToggleBotPaused: noop,
+            onMarkBotRead: noop,
+            onCopyText: noop,
+            onShareBot: noop,
+            onOpenBotSettings: noop
+          }}
+          sessionMenuHandlers={rowProps.sessionMenuHandlers}
+          botChatMenuHandlers={rowProps.botChatMenuHandlers}
+        />
+      )}
       <MinimalSidebarSettledDrawer
         {...rowProps}
         rows={tree.settledRows}

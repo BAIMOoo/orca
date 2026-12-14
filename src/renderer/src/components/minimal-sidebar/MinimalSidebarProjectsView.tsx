@@ -11,10 +11,16 @@ import {
   MinimalSidebarFallbackGroup,
   type MinimalSidebarConversationProps
 } from './MinimalSidebarConversations'
-import { MinimalSidebarDragItem, MinimalSidebarSortGroup } from './MinimalSidebarDrag'
+import {
+  MinimalSidebarActiveSplitDropZone,
+  MinimalSidebarDragItem,
+  MinimalSidebarSortGroup
+} from './MinimalSidebarDrag'
 import { HighlightedText, statusDotClassName } from './MinimalSidebarRow'
 import { isMinimalSidebarHomeChat } from './minimal-sidebar-row-classification'
 import type { MinimalSidebarProject, MinimalSidebarRow } from './minimal-sidebar-types'
+
+const NOOP_RATIO = (): void => {}
 
 export const MinimalSidebarProjectsView = React.memo(function MinimalSidebarProjectsView({
   projects,
@@ -24,7 +30,15 @@ export const MinimalSidebarProjectsView = React.memo(function MinimalSidebarProj
   collapsedProjectKeys,
   onToggleProject,
   onToggleUnboundBots,
+  onAutoExpandUnboundBots,
   onNewProjectSession,
+  splitRatio,
+  onSplitRatioChange = NOOP_RATIO,
+  onSplitRatioReset,
+  onScroll,
+  onDragStateChange,
+  onMouseLeave,
+  footerSlot,
   projectMenuHandlers,
   rowProps
 }: {
@@ -35,25 +49,55 @@ export const MinimalSidebarProjectsView = React.memo(function MinimalSidebarProj
   collapsedProjectKeys: Readonly<Record<string, boolean>>
   onToggleProject: (projectKey: string) => void
   onToggleUnboundBots: () => void
+  onAutoExpandUnboundBots?: () => void
   onNewProjectSession: (project: MinimalSidebarProject) => void
+  splitRatio?: number
+  onSplitRatioChange?: (nextRatio: number) => void
+  onSplitRatioReset?: () => void
+  onScroll?: () => void
+  onDragStateChange?: (dragging: boolean) => void
+  onMouseLeave?: () => void
+  footerSlot?: React.ReactNode
   projectMenuHandlers: MinimalSidebarProjectMenuHandlers
   rowProps: MinimalSidebarConversationProps
 }): React.JSX.Element {
   const t = useTranslate()
   const { query } = rowProps
   const hasQuery = query.trim().length > 0
+  const hasUpper = projects.length > 0
+  const hasLower = unboundBotSessions.length > 0
+  const splitAriaLabel = t(
+    'minimalSidebar.resizeSessionsSplit',
+    'Resize projects and General Bots panes'
+  )
 
-  if (projects.length === 0 && unboundBotSessions.length === 0) {
+  if (!hasUpper && !hasLower) {
     return (
-      <div className="orca-ms-empty">
-        {hasQuery
-          ? t('minimalSidebar.emptyProjectSearch', 'No matching projects or sessions')
-          : t('minimalSidebar.emptyProjects', 'No projects on this device yet')}
-      </div>
+      <MinimalSidebarActiveSplitDropZone
+        upper={
+          <div className="orca-ms-empty">
+            {hasQuery
+              ? t('minimalSidebar.emptyProjectSearch', 'No matching projects or sessions')
+              : t('minimalSidebar.emptyProjects', 'No projects on this device yet')}
+          </div>
+        }
+        lower={null}
+        hasUpper={false}
+        hasLower={false}
+        lowerOpen={false}
+        ratio={splitRatio}
+        onRatioChange={onSplitRatioChange}
+        onRatioReset={onSplitRatioReset}
+        onScroll={onScroll}
+        onDragStateChange={onDragStateChange}
+        onMouseLeave={onMouseLeave}
+        footerSlot={footerSlot}
+        ariaLabel={splitAriaLabel}
+      />
     )
   }
 
-  return (
+  const upperPane = hasUpper ? (
     <div className="orca-ms-proj-tree" data-project-tree="">
       <MinimalSidebarSortGroup
         group={{ list: 'projects' }}
@@ -156,13 +200,35 @@ export const MinimalSidebarProjectsView = React.memo(function MinimalSidebarProj
           )
         })}
       </MinimalSidebarSortGroup>
-      <MinimalSidebarFallbackGroup
-        {...rowProps}
-        section="unboundBotSessions"
-        rows={unboundBotSessions}
-        open={unboundBotsOpen}
-        onToggle={onToggleUnboundBots}
-      />
     </div>
+  ) : null
+
+  const lowerPane = hasLower ? (
+    <MinimalSidebarFallbackGroup
+      {...rowProps}
+      section="unboundBotSessions"
+      rows={unboundBotSessions}
+      open={unboundBotsOpen}
+      onToggle={onToggleUnboundBots}
+    />
+  ) : null
+
+  return (
+    <MinimalSidebarActiveSplitDropZone
+      upper={upperPane}
+      lower={lowerPane}
+      hasUpper={hasUpper}
+      hasLower={hasLower}
+      lowerOpen={unboundBotsOpen || hasQuery}
+      ratio={splitRatio}
+      onRatioChange={onSplitRatioChange}
+      onRatioReset={onSplitRatioReset}
+      onAutoExpandLower={onAutoExpandUnboundBots}
+      onScroll={onScroll}
+      onDragStateChange={onDragStateChange}
+      onMouseLeave={onMouseLeave}
+      footerSlot={footerSlot}
+      ariaLabel={splitAriaLabel}
+    />
   )
 })

@@ -19,6 +19,7 @@ import {
   ContextMenuSeparator,
   ContextMenuTrigger
 } from '@/components/ui/context-menu'
+import { CopyTabIdMenuItem } from '@/components/tab-bar/pane-actions/CopyTabIdMenuItem'
 import { useTranslate } from '@/i18n/use-translate'
 import { useAppStore } from '@/store/index'
 import { selectFolderWorkspaceOnHost } from '@/store/folder-workspaces/folder-workspace-record-index'
@@ -27,8 +28,11 @@ import { useDeleteBot } from '@/components/bots/use-delete-bot'
 import { useTeamSharingOffered } from '@/runtime/hosts/shared-bot-hosts/shared-bot-host-catalog'
 import type { Bot } from '../../../../shared/bot-types'
 import { botChatOffersDelete } from '../../../../shared/bots/bot-chat-tree'
+import { resolveMinimalSidebarCopyIds } from './minimal-sidebar-tab-reference'
 import type { MinimalSidebarBotGroup, MinimalSidebarRow } from './minimal-sidebar-types'
 import { openBotSettingsForEntity } from './use-minimal-sidebar-bot-actions'
+
+const getAppStoreState = () => useAppStore.getState()
 
 export type MinimalSidebarBotMenuHandlers = {
   readonly onRenameBot: (bot: Bot) => void
@@ -43,6 +47,7 @@ export type MinimalSidebarBotChatMenuHandlers = {
   readonly onRenameSession: (row: MinimalSidebarRow) => void
   readonly onSettleRow: (row: MinimalSidebarRow) => void
   readonly onRestoreRow: (row: MinimalSidebarRow) => void
+  readonly onCopyText: (value: string) => void
   readonly onDeleteSession: (row: MinimalSidebarRow) => void
   readonly onMarkHomeChatRead: (row: MinimalSidebarRow) => void
 }
@@ -149,6 +154,81 @@ export const MinimalSidebarBotContextMenu = React.memo(function MinimalSidebarBo
   )
 })
 
+/** Mounted only while the bot chat context menu is open so closed rows never resolve live store tabs. */
+function BotChatMenuBody({
+  row,
+  settled,
+  handlers
+}: {
+  row: MinimalSidebarRow
+  settled: boolean
+  handlers: MinimalSidebarBotChatMenuHandlers
+}): React.JSX.Element {
+  const t = useTranslate()
+  const isLiveHome = Boolean(row.isHomeChat || row.kind === 'bot_home')
+  const isSettled = settled || row.settledState === 'settled'
+  const canSettle =
+    !isLiveHome && !isSettled && row.status !== 'needs_you' && row.status !== 'working'
+  const canDelete =
+    !isLiveHome && row.target.kind === 'chat' && botChatOffersDelete(row.target.chat)
+  const { tabReference, sessionId } = resolveMinimalSidebarCopyIds(row, getAppStoreState())
+  const copyItems =
+    tabReference || sessionId ? (
+      <>
+        {tabReference ? <CopyTabIdMenuItem menuKind="context" reference={tabReference} /> : null}
+        {sessionId ? (
+          <ContextMenuItem onSelect={() => handlers.onCopyText(sessionId)}>
+            <Copy className="size-3.5" />
+            {t('minimalSidebar.copySessionId', 'Copy session ID')}
+          </ContextMenuItem>
+        ) : null}
+      </>
+    ) : null
+
+  return isLiveHome ? (
+    <>
+      <ContextMenuItem onSelect={() => handlers.onMarkHomeChatRead(row)}>
+        <BellOff className="size-3.5" />
+        {t('minimalSidebar.markRead', 'Mark as read')}
+      </ContextMenuItem>
+      {copyItems ? (
+        <>
+          <ContextMenuSeparator />
+          {copyItems}
+        </>
+      ) : null}
+    </>
+  ) : (
+    <>
+      <ContextMenuItem onSelect={() => handlers.onRenameSession(row)}>
+        <Pencil className="size-3.5" />
+        {t('minimalSidebar.rename', 'Rename…')}
+      </ContextMenuItem>
+      {isSettled ? (
+        <ContextMenuItem onSelect={() => handlers.onRestoreRow(row)}>
+          <RotateCcw className="size-3.5" />
+          {t('minimalSidebar.moveBackToMainList', 'Move back to main list')}
+        </ContextMenuItem>
+      ) : canSettle ? (
+        <ContextMenuItem onSelect={() => handlers.onSettleRow(row)}>
+          <Check className="size-3.5" />
+          {t('minimalSidebar.settleRow', 'Settle')}
+        </ContextMenuItem>
+      ) : null}
+      {copyItems}
+      {canDelete ? (
+        <>
+          <ContextMenuSeparator />
+          <ContextMenuItem variant="destructive" onSelect={() => handlers.onDeleteSession(row)}>
+            <Trash2 className="size-3.5" />
+            {t('minimalSidebar.deleteConversation', 'Delete conversation…')}
+          </ContextMenuItem>
+        </>
+      ) : null}
+    </>
+  )
+}
+
 export const MinimalSidebarBotChatContextMenu = React.memo(
   function MinimalSidebarBotChatContextMenu({
     row,
@@ -161,54 +241,11 @@ export const MinimalSidebarBotChatContextMenu = React.memo(
     handlers: MinimalSidebarBotChatMenuHandlers
     children: React.ReactElement
   }): React.JSX.Element {
-    const t = useTranslate()
-    const isLiveHome = Boolean(row.isHomeChat || row.kind === 'bot_home')
-    const isSettled = settled || row.settledState === 'settled'
-    const canSettle =
-      !isLiveHome && !isSettled && row.status !== 'needs_you' && row.status !== 'working'
-    const canDelete =
-      !isLiveHome && row.target.kind === 'chat' && botChatOffersDelete(row.target.chat)
-
     return (
       <ContextMenu>
         <ContextMenuTrigger asChild>{children}</ContextMenuTrigger>
         <ContextMenuContent className="w-52">
-          {isLiveHome ? (
-            <ContextMenuItem onSelect={() => handlers.onMarkHomeChatRead(row)}>
-              <BellOff className="size-3.5" />
-              {t('minimalSidebar.markRead', 'Mark as read')}
-            </ContextMenuItem>
-          ) : (
-            <>
-              <ContextMenuItem onSelect={() => handlers.onRenameSession(row)}>
-                <Pencil className="size-3.5" />
-                {t('minimalSidebar.rename', 'Rename…')}
-              </ContextMenuItem>
-              {isSettled ? (
-                <ContextMenuItem onSelect={() => handlers.onRestoreRow(row)}>
-                  <RotateCcw className="size-3.5" />
-                  {t('minimalSidebar.moveBackToMainList', 'Move back to main list')}
-                </ContextMenuItem>
-              ) : canSettle ? (
-                <ContextMenuItem onSelect={() => handlers.onSettleRow(row)}>
-                  <Check className="size-3.5" />
-                  {t('minimalSidebar.settleRow', 'Settle')}
-                </ContextMenuItem>
-              ) : null}
-              {canDelete ? (
-                <>
-                  <ContextMenuSeparator />
-                  <ContextMenuItem
-                    variant="destructive"
-                    onSelect={() => handlers.onDeleteSession(row)}
-                  >
-                    <Trash2 className="size-3.5" />
-                    {t('minimalSidebar.deleteConversation', 'Delete conversation…')}
-                  </ContextMenuItem>
-                </>
-              ) : null}
-            </>
-          )}
+          <BotChatMenuBody row={row} settled={settled} handlers={handlers} />
         </ContextMenuContent>
       </ContextMenu>
     )
