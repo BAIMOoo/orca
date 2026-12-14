@@ -284,4 +284,83 @@ describe('MinimalSidebarSplitPane', () => {
     unmount()
     expect(callbackCleanup).toHaveBeenCalled()
   })
+
+  it('cancels drag on pointercancel without committing ratio and restores aria-valuenow', () => {
+    stubSyncRaf()
+    vi.stubGlobal('ResizeObserver', FakeResizeObserver)
+    const dragStates: boolean[] = []
+    const commits: number[] = []
+    const { container } = render(
+      <ControlledSplit
+        initialRatio={0.34}
+        initialLowerOpen
+        onCommit={(next) => commits.push(next)}
+        onDragStateChange={(d) => dragStates.push(d)}
+      />
+    )
+
+    const root = container.querySelector<HTMLElement>('.orca-ms-split-pane')!
+    const lower = container.querySelector<HTMLElement>('.orca-ms-split-lower')!
+    const separator = screen.getByRole('separator')
+    mockHeight(root, 200)
+    mockHeight(lower, 84)
+    act(() => FakeResizeObserver.instances[0]!.emit(root, 200))
+
+    expect(lower.style.flexBasis).toBe('84px')
+    expect(separator.getAttribute('aria-valuemin')).toBe('42')
+    expect(separator.getAttribute('aria-valuenow')).toBe('42')
+    expect(separator.getAttribute('aria-valuemax')).toBe('52')
+
+    fireEvent.pointerDown(separator, { button: 0, buttons: 1, pointerId: 1, clientY: 116 })
+    fireEvent.pointerMove(separator, { pointerId: 1, buttons: 1, clientY: 96 })
+    expect(lower.style.flexBasis).toBe('103px')
+    expect(separator.getAttribute('aria-valuenow')).toBe('52')
+
+    fireEvent.pointerCancel(separator, { pointerId: 1 })
+    expect(commits).toEqual([])
+    expect(dragStates).toEqual([true, false])
+    expect(root.classList.contains('is-dragging')).toBe(false)
+    expect(lower.style.flexBasis).toBe('84px')
+    expect(separator.getAttribute('aria-valuenow')).toBe('42')
+  })
+
+  it('keeps live aria-valuenow within min-max during collapsed auto-expand and commits on pointerup', () => {
+    stubSyncRaf()
+    vi.stubGlobal('ResizeObserver', FakeResizeObserver)
+    const dragStates: boolean[] = []
+    const commits: number[] = []
+    const { container } = render(
+      <ControlledSplit
+        initialRatio={0.34}
+        initialLowerOpen={false}
+        onCommit={(next) => commits.push(next)}
+        onDragStateChange={(d) => dragStates.push(d)}
+      />
+    )
+
+    const root = container.querySelector<HTMLElement>('.orca-ms-split-pane')!
+    const lower = container.querySelector<HTMLElement>('.orca-ms-split-lower')!
+    const separator = screen.getByRole('separator')
+    mockHeight(root, 200)
+    mockHeight(lower, 32)
+    act(() => FakeResizeObserver.instances[0]!.emit(root, 200))
+
+    expect(separator.getAttribute('aria-valuemin')).toBe('0')
+    expect(separator.getAttribute('aria-valuenow')).toBe('0')
+    expect(separator.getAttribute('aria-valuemax')).toBe('52')
+
+    fireEvent.pointerDown(separator, { button: 0, buttons: 1, pointerId: 1, clientY: 168 })
+    fireEvent.pointerMove(separator, { pointerId: 1, buttons: 1, clientY: 151 })
+    expect(lower.classList.contains('is-collapsed')).toBe(false)
+    expect(lower.style.flexBasis).toBe('49px')
+    expect(separator.getAttribute('aria-valuemin')).toBe('42')
+    expect(separator.getAttribute('aria-valuemax')).toBe('52')
+    expect(separator.getAttribute('aria-valuenow')).toBe('42')
+
+    fireEvent.pointerUp(separator, { pointerId: 1, buttons: 0 })
+    expect(commits).toEqual([0.4221])
+    expect(lower.style.flexBasis).toBe('84px')
+    expect(separator.getAttribute('aria-valuenow')).toBe('42')
+    expect(dragStates).toEqual([true, false])
+  })
 })

@@ -101,7 +101,7 @@ function measureBox(container: HTMLElement | null, footer: HTMLElement | null, o
 function paintVisual(lower: HTMLElement | null, handle: HTMLElement | null, px: number, h: number) {
   lower?.style.setProperty('flex-basis', `${px}px`)
   if (handle && h > 0) {
-    handle.setAttribute('aria-valuenow', String(clampNum(Math.round((px / h) * 100), 0, 100)))
+    handle.setAttribute('aria-valuenow', (splitMetrics(px / h, h).effectiveRatio * 100).toFixed())
   }
 }
 
@@ -116,9 +116,6 @@ export function MinimalSidebarSplitPane(props: MinimalSidebarSplitPaneProps): Re
   const footerRef = useRef<HTMLDivElement | null>(null)
   const dragRef = useRef<ActiveDrag | null>(null)
   const lastResetAtRef = useRef(0)
-  const stateRef = useRef<{ props: MinimalSidebarSplitPaneProps; height: number | null } | null>(
-    null
-  )
 
   const [availableHeight, setAvailableHeight] = useState<number | null>(null)
   const [isDragging, setIsDragging] = useState(false)
@@ -135,14 +132,16 @@ export function MinimalSidebarSplitPane(props: MinimalSidebarSplitPaneProps): Re
   }
 
   const metrics = splitMetrics(clampedRatio, availableHeight)
+  const ariaNow = lowerOpen ? Math.round(metrics.effectiveRatio * 100) : 0
   const flexBasis = lowerOpen
     ? metrics.lowerPx !== null
       ? `${metrics.lowerPx}px`
       : `${roundRatio(clampedRatio * 100)}%`
     : ''
+  const stateRef = useRef({ props, height: availableHeight, flexBasis, ariaNow })
 
   useLayoutEffect(() => {
-    stateRef.current = { props, height: availableHeight }
+    stateRef.current = { props, height: availableHeight, flexBasis, ariaNow }
   })
 
   const assignRootRef = useCallback(
@@ -188,18 +187,16 @@ export function MinimalSidebarSplitPane(props: MinimalSidebarSplitPaneProps): Re
   useLayoutEffect(() => {
     const lowerEl = lowerRef.current
     const drag = dragRef.current
-    if (!lowerEl) {
-      return
-    }
-    if (!drag) {
+    if (lowerEl && !drag) {
       lowerEl.style.flexBasis = flexBasis
-    } else if (drag.liveLowerPx !== null) {
+      handleRef.current?.setAttribute('aria-valuenow', String(ariaNow))
+    } else if (lowerEl && drag && drag.liveLowerPx !== null) {
       const h = getBox().height ?? availableHeight
       drag.liveLowerPx =
         h !== null && h >= COMPACT_PX ? clampDragPx(drag, drag.liveLowerPx, h) : drag.liveLowerPx
       paintVisual(lowerEl, handleRef.current, drag.liveLowerPx, h ?? 0)
     }
-  }, [availableHeight, flexBasis, isDragging, lowerOpen, showSplit])
+  }, [ariaNow, availableHeight, flexBasis, isDragging, lowerOpen, showSplit])
 
   useEffect(
     () => () => {
@@ -275,6 +272,9 @@ export function MinimalSidebarSplitPane(props: MinimalSidebarSplitPaneProps): Re
         setAvailableHeight((p) => (p === h ? p : h))
         paintVisual(lowerRef.current, handleRef.current, finalPx, h)
         cur?.props.onRatioChange(clampMinimalSidebarSplitRatio(finalPx / h))
+      } else {
+        lowerRef.current?.style.setProperty('flex-basis', cur.flexBasis)
+        handleRef.current?.setAttribute('aria-valuenow', String(cur.ariaNow))
       }
     }
 
@@ -402,7 +402,7 @@ export function MinimalSidebarSplitPane(props: MinimalSidebarSplitPaneProps): Re
             aria-label={ariaLabel}
             aria-valuemin={lowerOpen ? Math.round(metrics.minRatio * 100) : 0}
             aria-valuemax={Math.round(metrics.maxRatio * 100)}
-            aria-valuenow={lowerOpen ? Math.round(metrics.effectiveRatio * 100) : 0}
+            aria-valuenow={ariaNow}
             tabIndex={0}
             className={sepCls}
             data-split-handle=""
