@@ -1,6 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from 'react'
+import { activateAndRevealWorkspace } from '@/lib/workspace/activation/worktree-activation'
 import { useAppStore } from '@/store/index'
-import { composeWorktreeHostIdentity } from '../../../../shared/worktree/host-qualified-identity'
+import {
+  composeWorktreeHostIdentity,
+  getExecutionHostIdFromWorktreeHostIdentity as hostOfIdentity
+} from '../../../../shared/worktree/host-qualified-identity'
 import {
   collectResurfacedSettlementKeys,
   minimalSidebarRowSettlementKey
@@ -149,15 +153,11 @@ export function useMinimalSidebarController(
   })
 
   const stalePersistedBotChatKeys = useMemo(() => {
-    if (data.freshChatBotKeys.size === 0) {
-      return []
-    }
     const stale: string[] = []
     for (const [key, meta] of Object.entries(prefs.settledBotChats)) {
-      if (!data.freshChatBotKeys.has(meta.botKey)) {
-        continue
-      }
-      const liveChats = data.liveChatsByBotKey.get(meta.botKey)
+      const liveChats = data.freshChatBotKeys.has(meta.botKey)
+        ? data.liveChatsByBotKey.get(meta.botKey)
+        : undefined
       if (liveChats && !liveChats.some((chat) => chat.chatId === meta.chatId)) {
         stale.push(key)
       }
@@ -174,9 +174,8 @@ export function useMinimalSidebarController(
     }
   }, [stalePersistedBotChatKeys, view.botView.settledTopicChats])
 
-  const peekContextKey = `${prefs.view}\u0000${view.effectiveDevice}\u0000${query}`
   const peekControls = useMinimalSidebarPeek(rootRef, {
-    contextKey: peekContextKey,
+    contextKey: `${prefs.view}\u0000${view.effectiveDevice}\u0000${query}`,
     visibleRowIds: view.visibleRowIds
   })
   const { hidePeekImmediate } = peekControls
@@ -205,14 +204,30 @@ export function useMinimalSidebarController(
     onOpenSshRemoveDialog: (request) => modals.setSshRemoveTarget(request),
     onOpenManagedSshRemoveDialog: (label) => modals.setManagedSshRemoveLabel(label)
   })
-  const { projectTree, botView, effectiveDevice, expandedBotKeys } = view
+  const {
+    scopedBotRows: _scopedBotRows,
+    inactiveBotKeys: _inactiveBotKeys,
+    defaultOpenBotKey,
+    isFilterAutoExpandActive: _isFilterAutoExpandActive,
+    ...publicView
+  } = view
+  const { projectTree, botView, effectiveDevice, expandedBotKeys: baseExpanded } = publicView
+  const expandedBotKeys = useMemo(() => {
+    const { openBotKeys: open, hasExplicitBotFolds: exp } = prefs.folds
+    const add = hasSearchQuery
+      ? []
+      : botView.activeGroups.flatMap(({ bot: b }) =>
+          b.offline && (exp ? open[b.botKey] : b.botKey === defaultOpenBotKey) ? [b.botKey] : []
+        )
+    return add.length ? new Set([...baseExpanded, ...add]) : baseExpanded
+  }, [baseExpanded, botView.activeGroups, defaultOpenBotKey, hasSearchQuery, prefs.folds])
   const isBotsView = prefs.view === 'bots'
   const collapseKeys = useMemo(() => {
     if (prefs.view === 'working' || hasSearchQuery) {
       return []
     }
     return prefs.view === 'bots'
-      ? botView.activeGroups.filter(({ bot }) => !bot.offline).map(({ bot }) => bot.botKey)
+      ? botView.activeGroups.map(({ bot }) => bot.botKey)
       : projectTree.projects
           .filter(
             (project) =>
@@ -241,6 +256,13 @@ export function useMinimalSidebarController(
       hidePeekImmediate()
       if (source.kind === 'unassigned_item') {
         openMinimalSidebarAttributedItem(bot.bot, source.item.uid, onOpenTarget)
+        return
+      }
+      const w = source.kind === 'failed_worker' ? source.worker : null
+      const wt = w?.worktreeId.trim()
+      const host = (w && hostOfIdentity(w.worktreeIdentity)) ?? bot.hostId
+      if (wt && activateAndRevealWorkspace(wt, { executionHostId: host, revealInSidebar: false })) {
+        onOpenTarget()
       } else {
         openMinimalSidebarTarget({ kind: 'bot_home', bot: bot.bot }, onOpenTarget)
       }
@@ -269,35 +291,20 @@ export function useMinimalSidebarController(
   )
 
   return {
+    ...publicView,
     liveCache,
     prefs,
     query,
     hasSearchQuery,
-    botsInDeviceScope: view.botsInDeviceScope,
-    subscriptionBots: view.subscriptionBots,
     devices: data.devices,
     hiddenDevices: data.hiddenDevices,
     now: data.now,
-    effectiveDevice: view.effectiveDevice,
-    scopedSessionCounts: view.scopedSessionCounts,
-    scopedBotCounts: view.scopedBotCounts,
-    scopedCounts: view.scopedCounts,
-    readyToSettleCount: view.readyToSettleCount,
-    projectTree: view.projectTree,
-    botView: view.botView,
-    workingView: view.workingView,
-    visibleRowIds: view.visibleRowIds,
     splitRatio: prefs.splitRatio,
     canCollapseAll,
     allCollapsed,
     onToggleCollapseAll,
     handleSelectWorkingBackground,
-    archiveDrawerOpen: view.archiveDrawerOpen,
-    settledBotChatsOpen: view.settledBotChatsOpen,
-    inactiveDrawerOpen: view.inactiveDrawerOpen,
-    itemsSubscribedBotKeys: view.itemsSubscribedBotKeys,
-    chatSubscribedBotKeys: view.chatSubscribedBotKeys,
-    expandedBotKeys: view.expandedBotKeys,
+    expandedBotKeys,
     peekControls,
     ...modals,
     ...actions,

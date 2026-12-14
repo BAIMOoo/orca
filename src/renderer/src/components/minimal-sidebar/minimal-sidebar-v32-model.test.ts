@@ -2,6 +2,7 @@
 import { afterEach, expect, it } from 'vitest'
 import type { Bot } from '../../../../shared/bot-types'
 import type { BotChatTreeChat } from '../../../../shared/bots/bot-chat-tree'
+import { OWNER_UNMADE_HOME_ID } from '../../../../shared/bots/bot-chat-tree-homes'
 import type { ExecutionHostId } from '../../../../shared/execution-host/execution-host'
 import { folderWorkspaceKey } from '../../../../shared/workspace/identity/workspace-scope'
 import { buildBotViewGroups } from './minimal-sidebar-bot-groups'
@@ -217,6 +218,21 @@ it('resolves live reopened tabId and canonical Bot chat tabReference', () => {
     tabReference: null,
     sessionId: null
   })
+  // B2: shared Bot unmade Home placeholders (`no-home` and `no-home:<accountId>`) never fabricate copy IDs.
+  const sharedOwnerUnmadeHome = topicRow(OWNER_UNMADE_HOME_ID, 'working', {
+    origin: 'side',
+    homeOf: 'Owner'
+  })
+  const sharedTeammateUnmadeHome = topicRow('no-home:acct-bob', 'working', {
+    origin: 'side',
+    homeOf: 'Bob'
+  })
+  expect(
+    resolveMinimalSidebarCopyIds(sharedOwnerUnmadeHome, { unifiedTabsByWorktree: {} })
+  ).toEqual({ tabReference: null, sessionId: null })
+  expect(
+    resolveMinimalSidebarCopyIds(sharedTeammateUnmadeHome, { unifiedTabsByWorktree: {} })
+  ).toEqual({ tabReference: null, sessionId: null })
 })
 
 it('omits tabReference for closed PTY sessions without fabricating dead tabId', () => {
@@ -281,21 +297,123 @@ it('copies both terminal IDs for live project and Bot run tabs', () => {
     tabReference: { unifiedTabId: 'unified-terminal', kind: 'terminal', terminalTabId: 'pty-tab' },
     sessionId: 'provider-session'
   })
+  const runPaneKey = 'pty-tab:550e8400-e29b-41d4-a716-446655440000'
   const run = topicRow('run:sample', 'working', {
     run: {
       automationId: 'nightly',
       runId: 'sample',
       worktreeId: 'orca::main',
-      paneKey: 'pty-tab:550e8400-e29b-41d4-a716-446655440000'
+      paneKey: runPaneKey
     }
   })
   expect(resolveMinimalSidebarCopyIds(run, state)).toEqual({
     tabReference: { unifiedTabId: 'unified-terminal', kind: 'terminal', terminalTabId: 'pty-tab' },
     sessionId: null
   })
-  expect(resolveMinimalSidebarCopyIds(run, { unifiedTabsByWorktree: {} })).toEqual({
+  // B4: live Bot PTY automation reads real orcaSessionId (or provider fallback) from agentStatusByPaneKey.
+  expect(
+    resolveMinimalSidebarCopyIds(run, {
+      ...state,
+      agentStatusByPaneKey: new Map([
+        [
+          runPaneKey,
+          {
+            orcaSessionId: 'known-session-id',
+            providerSession: { key: 'session_id', id: 'provider-fallback' }
+          }
+        ]
+      ])
+    })
+  ).toEqual({
+    tabReference: { unifiedTabId: 'unified-terminal', kind: 'terminal', terminalTabId: 'pty-tab' },
+    sessionId: 'known-session-id'
+  })
+  expect(
+    resolveMinimalSidebarCopyIds(run, {
+      ...state,
+      agentStatusByPaneKey: new Map([
+        [runPaneKey, { orcaSessionId: null, providerSession: { key: 'session_id', id: 'prov-9' } }]
+      ])
+    })
+  ).toEqual({
+    tabReference: { unifiedTabId: 'unified-terminal', kind: 'terminal', terminalTabId: 'pty-tab' },
+    sessionId: 'prov-9'
+  })
+  expect(
+    resolveMinimalSidebarCopyIds(run, {
+      unifiedTabsByWorktree: {},
+      agentStatusByPaneKey: new Map([[runPaneKey, { orcaSessionId: 'stale-closed-session' }]])
+    })
+  ).toEqual({
     tabReference: null,
     sessionId: null
+  })
+})
+
+it('resolves terminalTabId for paired-runtime SSH project PTY via worktree host alias (B6)', () => {
+  const sshWorktreeId = 'repo-ssh::/srv/app'
+  const sshPtyRow: MinimalSidebarRow = {
+    ...projectRow('ssh-pty', 'working', 'ssh:box'),
+    sessionId: 'ssh-sess-1',
+    target: {
+      kind: 'session',
+      worktreeId: sshWorktreeId,
+      paneKey: 'pty-ssh-entity:550e8400-e29b-41d4-a716-446655440001',
+      tabId: 'unified-ssh-pty',
+      hostId: 'ssh:box',
+      sessionId: null,
+      isStructuredChat: false
+    }
+  }
+  const pairedState = {
+    repos: [{ id: 'repo-ssh', connectionId: 'box', executionHostId: 'ssh:box' as const }],
+    worktreesByRepo: {
+      'repo-ssh': [
+        {
+          id: sshWorktreeId,
+          repoId: 'repo-ssh',
+          hostId: 'ssh:box' as const,
+          runtimeOwnerEnvironmentId: 'env-box'
+        }
+      ]
+    },
+    unifiedTabsByWorktree: {
+      [sshWorktreeId]: [
+        {
+          id: 'unified-ssh-pty',
+          entityId: 'unrelated-entity',
+          worktreeId: sshWorktreeId,
+          contentType: 'terminal' as const,
+          executionHostId: 'runtime:other' as const
+        },
+        {
+          id: 'unified-ssh-pty',
+          entityId: 'pty-ssh-entity',
+          worktreeId: sshWorktreeId,
+          contentType: 'terminal' as const,
+          executionHostId: 'runtime:env-box' as const
+        }
+      ]
+    }
+  }
+  expect(resolveMinimalSidebarCopyIds(sshPtyRow, pairedState)).toEqual({
+    tabReference: {
+      unifiedTabId: 'unified-ssh-pty',
+      kind: 'terminal',
+      terminalTabId: 'pty-ssh-entity'
+    },
+    sessionId: 'ssh-sess-1'
+  })
+  expect(
+    resolveMinimalSidebarCopyIds(sshPtyRow, {
+      ...pairedState,
+      unifiedTabsByWorktree: {
+        [sshWorktreeId]: [pairedState.unifiedTabsByWorktree[sshWorktreeId][0]]
+      }
+    })
+  ).toEqual({
+    tabReference: { unifiedTabId: 'unified-ssh-pty', kind: 'terminal' },
+    sessionId: 'ssh-sess-1'
   })
 })
 

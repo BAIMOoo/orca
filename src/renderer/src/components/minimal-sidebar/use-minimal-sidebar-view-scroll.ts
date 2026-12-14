@@ -36,7 +36,14 @@ export function useMinimalSidebarElementWidth(
 
 const PRIMARY_SCROLL_SELECTOR =
   '.orca-ms-split-upper, .orca-ms-split-single, .orca-ms-working-scroll'
-const LOWER_SCROLL_SELECTOR = '.orca-ms-fallback-body, .orca-ms-split-lower:not(.is-collapsed)'
+const LOWER_SCROLL_SELECTOR = '.orca-ms-split-lower:not(.is-collapsed)'
+
+function findLowerScrollContainer(root: HTMLElement): HTMLElement | null {
+  return (
+    root.querySelector<HTMLElement>('.orca-ms-fallback-body') ??
+    root.querySelector<HTMLElement>(LOWER_SCROLL_SELECTOR)
+  )
+}
 
 export function useMinimalSidebarViewScroll(
   rootRef: RefObject<HTMLDivElement | null>,
@@ -55,7 +62,7 @@ export function useMinimalSidebarViewScroll(
         return
       }
       const primary = root.querySelector<HTMLElement>(PRIMARY_SCROLL_SELECTOR)
-      const lower = root.querySelector<HTMLElement>(LOWER_SCROLL_SELECTOR)
+      const lower = findLowerScrollContainer(root)
       scrollByViewRef.current[view] = {
         primary: primary?.scrollTop ?? 0,
         lower: lower?.scrollTop ?? 0
@@ -71,7 +78,7 @@ export function useMinimalSidebarViewScroll(
     }
     const saved = scrollByViewRef.current[activeView]
     const primary = root.querySelector<HTMLElement>(PRIMARY_SCROLL_SELECTOR)
-    const lower = root.querySelector<HTMLElement>(LOWER_SCROLL_SELECTOR)
+    const lower = findLowerScrollContainer(root)
     if (primary) {
       primary.scrollTop = saved.primary
     }

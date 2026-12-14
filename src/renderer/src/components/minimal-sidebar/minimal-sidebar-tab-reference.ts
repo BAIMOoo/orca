@@ -1,7 +1,11 @@
 import type { TabReference } from '@/components/tab-bar/pane-actions/tab-reference'
+import { isExecutionHostForWorktree } from '@/lib/workspace/ownership/qualified-worktree-execution-owner'
 import type { WorktreeRuntimeOwnerState } from '@/lib/workspace/ownership/worktree-runtime-owner-state'
 import { structuredAgentSessionOwnerForTab } from '@/runtime/native-chat/session-ownership/structured-agent-session-owner'
 import { structuredAgentSessionTabId } from '../../../../shared/agent-session/view/chat-pane-address'
+import type { AgentStatusEntry } from '../../../../shared/agent-status/contracts/agent-status-types'
+import { OWNER_UNMADE_HOME_ID } from '../../../../shared/bots/bot-chat-tree-homes'
+import { botHomePlaceholderAccount } from '../../../../shared/bots/bot-home-of'
 import { folderWorkspaceKey } from '../../../../shared/workspace/identity/workspace-scope'
 import {
   parseLegacyNumericPaneKey,
@@ -12,10 +16,17 @@ import { isMinimalSidebarHomeChat } from './minimal-sidebar-row-classification'
 import type { MinimalSidebarRow } from './minimal-sidebar-types'
 
 type CopyTab = Pick<Tab, 'id' | 'entityId' | 'contentType' | 'worktreeId' | 'executionHostId'>
+type CopyAgentStatus = Pick<AgentStatusEntry, 'orcaSessionId' | 'providerSession'>
 type CopyIdsState = WorktreeRuntimeOwnerState & {
   readonly unifiedTabsByWorktree: Readonly<Record<string, readonly CopyTab[]>>
+  readonly agentStatusByPaneKey?: ReadonlyMap<string, CopyAgentStatus>
 }
 type CopyIds = { tabReference: TabReference | null; sessionId: string | null }
+
+function realBotSessionId(value: string | null | undefined): string | null {
+  const id = value?.trim()
+  return id && id !== OWNER_UNMADE_HOME_ID && botHomePlaceholderAccount(id) === null ? id : null
+}
 
 function chatReference(tabId: string, sessionId: string | null): TabReference {
   return { unifiedTabId: tabId, kind: 'chat', orcaSessionId: sessionId }
@@ -40,7 +51,13 @@ export function resolveMinimalSidebarCopyIds(row: MinimalSidebarRow, state: Copy
       (candidate) =>
         candidate.contentType === 'terminal' &&
         candidate.id === target.tabId &&
-        (!candidate.executionHostId || candidate.executionHostId === target.hostId)
+        (!candidate.executionHostId ||
+          isExecutionHostForWorktree(
+            state,
+            target.worktreeId,
+            target.hostId,
+            candidate.executionHostId
+          ))
     )
     return {
       tabReference: terminalReference(target.tabId, tab?.entityId),
@@ -60,9 +77,9 @@ export function resolveMinimalSidebarCopyIds(row: MinimalSidebarRow, state: Copy
   const { bot } = target
   const chat = target.kind === 'chat' ? target.chat : undefined
   const sessionId =
-    chat?.liveSessionId?.trim() ||
-    (!chat?.run && chat?.chatId.trim()) ||
-    (isMinimalSidebarHomeChat(row) && bot.chatSessionId?.trim()) ||
+    realBotSessionId(chat?.liveSessionId) ||
+    (!chat?.run ? realBotSessionId(chat?.chatId) : null) ||
+    (isMinimalSidebarHomeChat(row) ? realBotSessionId(bot.chatSessionId) : null) ||
     null
   const workspaceId = folderWorkspaceKey(bot.folderWorkspaceId)
   const tab = sessionId
@@ -86,13 +103,22 @@ export function resolveMinimalSidebarCopyIds(row: MinimalSidebarRow, state: Copy
             (candidate) =>
               candidate.contentType === 'terminal' &&
               (candidate.entityId === pane.tabId || candidate.id === pane.tabId) &&
-              (!candidate.executionHostId || candidate.executionHostId === bot.hostId)
+              (!candidate.executionHostId ||
+                isExecutionHostForWorktree(
+                  state,
+                  worktreeId,
+                  bot.hostId,
+                  candidate.executionHostId
+                ))
           )
         : undefined
+    const paneEntry = terminal && paneKey ? state.agentStatusByPaneKey?.get(paneKey) : undefined
+    const paneSessionId =
+      paneEntry?.orcaSessionId?.trim() || paneEntry?.providerSession?.id?.trim() || null
     if (terminal || !sessionId) {
       return {
         tabReference: terminal ? terminalReference(terminal.id, terminal.entityId) : null,
-        sessionId: sessionId ?? row.sessionId ?? null
+        sessionId: sessionId ?? paneSessionId ?? row.sessionId ?? null
       }
     }
   }

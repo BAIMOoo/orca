@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { stampBotHost } from '@/lib/bot-catalog-snapshot'
 import { botRefKey } from '@/lib/bot-hosts'
 import { useAppStore } from '@/store/index'
 import { chatPaneKey } from '../../../../shared/agent-session/view/chat-pane-address'
@@ -8,8 +9,10 @@ import type { Bot } from '../../../../shared/bot-types'
 import type { BotChatTreeChat } from '../../../../shared/bots/bot-chat-tree'
 import { makeTestBot } from '../../../../shared/bots/bot.test-fixture'
 import type { FolderWorkspace } from '../../../../shared/folder-workspaces/folder-workspace-types'
+import type { Repo } from '../../../../shared/repository/repo-types'
 import { folderWorkspaceKey } from '../../../../shared/workspace/identity/workspace-scope'
 import type { Tab } from '../../../../shared/workspace-layout/tab-groups/tab-types'
+import type { Worktree } from '../../../../shared/worktree/types'
 import type * as MinimalSidebarBotSubscriptionsModule from './MinimalSidebarBotSubscriptions'
 import { MinimalSidebarBotChatContextMenu } from './MinimalSidebarBotMenus'
 import { MinimalSidebarBotsView } from './MinimalSidebarBotsView'
@@ -20,13 +23,15 @@ import { MinimalSidebarHeader } from './MinimalSidebarHeader'
 import { readMinimalSidebarPrefs, resetMinimalSidebarPrefsForTest } from './minimal-sidebar-prefs'
 import type { MinimalSidebarBotGroup, MinimalSidebarRow } from './minimal-sidebar-types'
 
-const { mockBotsState, writeClipboardText } = vi.hoisted(
+const { mockBotsState, writeClipboardText, mockOpenBotHomeTab } = vi.hoisted(
   (): {
     mockBotsState: { enabled: boolean; bots: Bot[]; homes: FolderWorkspace[] }
     writeClipboardText: ReturnType<typeof vi.fn<(text: string) => Promise<void>>>
+    mockOpenBotHomeTab: ReturnType<typeof vi.fn<(bot: Bot) => Promise<boolean>>>
   } => ({
     mockBotsState: { enabled: true, bots: [], homes: [] },
-    writeClipboardText: vi.fn<(text: string) => Promise<void>>(() => Promise.resolve())
+    writeClipboardText: vi.fn<(text: string) => Promise<void>>(() => Promise.resolve()),
+    mockOpenBotHomeTab: vi.fn<(bot: Bot) => Promise<boolean>>(() => Promise.resolve(true))
   })
 )
 
@@ -39,7 +44,8 @@ vi.mock('@/lib/bot-catalog', () => ({
   useBots: () => mockBotsState.bots,
   useBotHomeWorkspaces: () => mockBotsState.homes,
   readBots: () => mockBotsState.bots,
-  readBotAvatarPng: () => Promise.resolve(null)
+  readBotAvatarPng: () => Promise.resolve(null),
+  openBotHomeTab: (bot: Bot) => mockOpenBotHomeTab(bot)
 }))
 
 vi.mock('@/components/dismiss/confirmation/confirmation-dialog-context', () => ({
@@ -55,6 +61,7 @@ vi.mock('./MinimalSidebarBotSubscriptions', async (importOriginal) => {
 })
 
 const NOOP = (): void => {}
+const FIXED_NOW = 1_700_000_000_000
 
 function makeFolder(
   id: string,
@@ -135,12 +142,17 @@ function resetStore(): void {
     runtimeEnvironments: [],
     unifiedTabsByWorktree: {},
     tabsByWorktree: {},
+    activeRepoId: null,
+    activeWorktreeId: null,
+    activeWorkspaceKey: null,
+    activeWorkspaceExecutionHostId: null,
     hydrationSucceeded: true
   })
 }
 
 beforeEach(() => {
   vi.clearAllMocks()
+  vi.spyOn(Date, 'now').mockReturnValue(FIXED_NOW)
   window.localStorage.clear()
   resetMinimalSidebarPrefsForTest()
   resetStore()
@@ -151,6 +163,7 @@ beforeEach(() => {
     configurable: true,
     value: {
       ui: { writeClipboardText },
+      gh: { enqueuePRRefresh: vi.fn(() => Promise.resolve(false)) },
       ssh: { listTargets: vi.fn(() => Promise.resolve([])) },
       aiVault: {
         listSessions: vi.fn(() => Promise.resolve({ sessions: [], issues: [], scannedAt: '' }))
@@ -169,7 +182,7 @@ afterEach(() => {
 
 describe('MinimalSidebar v3.2 UI integration', () => {
   it('switches to Working tab with Option B sections, hides collapse-all and drawers on Working, and toggles collapse-all on directory views', async () => {
-    const now = Date.now()
+    const now = FIXED_NOW
     const folderA = makeFolder('fw-a', 'Alpha', '/work/alpha', now - 1_000)
     const folderB = makeFolder('fw-b', 'Beta', '/work/beta', now - 2_000)
     const botHome = makeFolder('fw-bot', 'CTO Home', '/work/cto', now - 500)
@@ -282,13 +295,23 @@ describe('MinimalSidebar v3.2 UI integration', () => {
     expect(screen.getByRole('region', { name: 'Settled' })).toBeTruthy()
     expect(screen.getByRole('region', { name: 'Inactive bots' })).toBeTruthy()
 
-    // Remember scrollTop on Bots view before switching to Working.
+    // Remember both upper and lower (.orca-ms-fallback-body) scrollTop on Bots view before switching to Working (B1).
+    fireEvent.click(screen.getByRole('button', { name: /Personal project sessions/ }))
     const botsScroll = container.querySelector<HTMLElement>(
       '.orca-ms-split-upper, .orca-ms-split-single'
     )
+    const botsLowerOuter = container.querySelector<HTMLElement>(
+      '.orca-ms-split-lower:not(.is-collapsed)'
+    )
+    const botsFallbackBody = container.querySelector<HTMLElement>('.orca-ms-fallback-body')
     expect(botsScroll).toBeTruthy()
+    expect(botsLowerOuter).toBeTruthy()
+    expect(botsFallbackBody).toBeTruthy()
     botsScroll!.scrollTop = 48
+    botsLowerOuter!.scrollTop = 0
+    botsFallbackBody!.scrollTop = 246
     fireEvent.scroll(botsScroll!)
+    fireEvent.scroll(botsFallbackBody!)
 
     // Switching to Working renders yellow -> red -> blue sections, hides collapse-all, split pane, and drawers.
     fireEvent.click(workingTab)
@@ -320,12 +343,18 @@ describe('MinimalSidebar v3.2 UI integration', () => {
     )
     expect(container.querySelectorAll('[data-working-section]')).toHaveLength(3)
 
-    // Returning to Bots restores its remembered scrollTop.
+    // Returning to Bots restores both upper and lower (.orca-ms-fallback-body) scrollTop (B1).
     fireEvent.click(botsTab)
     const restoredBotsScroll = container.querySelector<HTMLElement>(
       '.orca-ms-split-upper, .orca-ms-split-single'
     )
+    const restoredLowerOuter = container.querySelector<HTMLElement>(
+      '.orca-ms-split-lower:not(.is-collapsed)'
+    )
+    const restoredFallbackBody = container.querySelector<HTMLElement>('.orca-ms-fallback-body')
     expect(restoredBotsScroll?.scrollTop).toBe(48)
+    expect(restoredFallbackBody?.scrollTop).toBe(246)
+    expect(restoredLowerOuter?.scrollTop).toBe(0)
 
     // Compact width (< 252px) caps visual badge at 9+ while keeping true count in aria-label and short placeholder.
     const compactInputRef = { current: null }
@@ -648,5 +677,147 @@ describe('MinimalSidebar v3.2 UI integration', () => {
     // Follow-up F4: expanded fallback group body owns .scrollbar-sleek independently of its sticky header.
     const fallbackBody = container.querySelector<HTMLElement>('.orca-ms-fallback-body')
     expect(fallbackBody?.classList.contains('scrollbar-sleek')).toBe(true)
+  })
+
+  it('opens failed background worker workspace in Working view and falls back to Bot Home when unavailable (B3)', () => {
+    const now = FIXED_NOW
+    const botHome = makeFolder('fw-cto-b3', 'CTO Home', '/work/cto', now - 1_000)
+    const ctoBot = makeTestBot({
+      id: 'cto-b3',
+      name: 'CTO Bot',
+      folderWorkspaceId: 'fw-cto-b3',
+      chatSessionId: 'sess-cto-b3'
+    })
+    // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: minimal Repo fixture.
+    const repo = {
+      id: 'repo-b3',
+      path: '/work/repo-b3',
+      displayName: 'Repo B3',
+      connectionId: null
+    } as unknown as Repo
+    // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: minimal Worktree fixture.
+    const workerWorktree = {
+      id: 'repo-b3::/work/repo-b3-worker',
+      repoId: 'repo-b3',
+      path: '/work/repo-b3-worker',
+      branch: 'worker-fix',
+      displayName: 'worker-fix',
+      isMainWorktree: false,
+      isArchived: false,
+      hostId: 'local',
+      lastActivityAt: now - 500,
+      botOwner: { botId: ctoBot.id, installationId: 'inst-local' }
+    } as unknown as Worktree
+    const workerTab: Tab = {
+      ...makeChatTab('tab-worker-fail', workerWorktree.id, 'sess-worker-fail', 'Worker crash'),
+      agentSessionAgent: 'codex'
+    }
+
+    mockBotsState.bots = [ctoBot]
+    mockBotsState.homes = [botHome]
+    useAppStore.setState({
+      repos: [repo],
+      worktreesByRepo: { [repo.id]: [workerWorktree] },
+      unifiedTabsByWorktree: { [workerWorktree.id]: [workerTab] },
+      activeWorktreeId: null,
+      activeWorkspaceExecutionHostId: null
+    })
+    useAppStore.getState().setAgentStatus(
+      chatPaneKey('sess-worker-fail'),
+      {
+        state: 'done',
+        agentType: 'codex',
+        prompt: 'Worker failed',
+        mainAgent: { state: 'done', stateStartedAt: now - 400, outcome: 'failure' }
+      },
+      'Worker crash',
+      { updatedAt: now - 400, stateStartedAt: now - 400 },
+      { tabId: workerTab.id, worktreeId: workerWorktree.id },
+      { structuredHostOwned: true, terminalResumeEligible: false }
+    )
+
+    const onOpenTarget = vi.fn()
+    const { container } = render(<MinimalSidebar onOpenTarget={onOpenTarget} />)
+    fireEvent.click(screen.getByRole('tab', { name: /^Working,/ }))
+
+    const failedWorkerBtn = container.querySelector<HTMLButtonElement>(
+      '[data-working-bg-source="failed_worker"]'
+    )
+    expect(failedWorkerBtn).toBeTruthy()
+    fireEvent.click(failedWorkerBtn!)
+
+    expect(useAppStore.getState().activeWorktreeId).toBe(workerWorktree.id)
+    expect(useAppStore.getState().activeWorkspaceExecutionHostId).toBe('local')
+    expect(onOpenTarget).toHaveBeenCalledTimes(1)
+    expect(mockOpenBotHomeTab).not.toHaveBeenCalled()
+
+    // Counterexample: when worker worktree is unavailable, clicking falls back to Bot Home.
+    const lookupSpy = vi
+      .spyOn(useAppStore.getState(), 'getKnownWorktreeById')
+      .mockReturnValue(undefined)
+    fireEvent.click(failedWorkerBtn!)
+    lookupSpy.mockRestore()
+    expect(mockOpenBotHomeTab).toHaveBeenCalledWith(ctoBot)
+  })
+
+  it('includes active offline Bots in Bots view collapse-all and expand-all toggles (B5)', () => {
+    const now = FIXED_NOW
+    const localHome = makeFolder('fw-online-bot', 'Online Home', '/work/online', now - 1_000)
+    const remoteHome: FolderWorkspace = {
+      ...makeFolder('fw-offline-bot', 'Offline Home', '/remote/offline', now - 1_000),
+      executionHostId: 'runtime:offline-env'
+    }
+    const onlineBot = makeTestBot({
+      id: 'online-bot',
+      name: 'Online Bot',
+      folderWorkspaceId: 'fw-online-bot',
+      chatSessionId: 'sess-online'
+    })
+    const offlineBot = stampBotHost(
+      'runtime:offline-env',
+      makeTestBot({
+        id: 'offline-bot',
+        name: 'Offline Remote Bot',
+        folderWorkspaceId: 'fw-offline-bot',
+        chatSessionId: 'sess-offline'
+      })
+    )
+    const onlineKey = botRefKey(onlineBot)
+    const offlineKey = botRefKey(offlineBot)
+
+    mockBotsState.bots = [onlineBot, offlineBot]
+    mockBotsState.homes = [localHome, remoteHome]
+    useAppStore.setState({
+      activeWorktreeId: folderWorkspaceKey(remoteHome.id),
+      activeWorkspaceExecutionHostId: 'runtime:offline-env'
+    })
+
+    const { container } = render(<MinimalSidebar onOpenTarget={NOOP} />)
+    fireEvent.click(screen.getByRole('tab', { name: /^Bots,/ }))
+
+    // Offline active Bot starts expanded as defaultOpenBotKey (it is selected) and is collapsible.
+    expect(container.querySelector(`[data-bot-conversations="${offlineKey}"]`)).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Collapse all' }))
+    expect(readMinimalSidebarPrefs().folds.openBotKeys[onlineKey]).toBe(false)
+    expect(readMinimalSidebarPrefs().folds.openBotKeys[offlineKey]).toBe(false)
+    expect(container.querySelector(`[data-bot-conversations="${offlineKey}"]`)).toBeNull()
+    expect(container.querySelector(`[data-bot-conversations="${onlineKey}"]`)).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Expand all' }))
+    expect(readMinimalSidebarPrefs().folds.openBotKeys[onlineKey]).toBe(true)
+    expect(readMinimalSidebarPrefs().folds.openBotKeys[offlineKey]).toBe(true)
+    expect(container.querySelector(`[data-bot-conversations="${offlineKey}"]`)).toBeTruthy()
+    expect(container.querySelector(`[data-bot-conversations="${onlineKey}"]`)).toBeTruthy()
+
+    // Even when only the offline active Bot is visible, collapse-all stays enabled and toggles it.
+    cleanup()
+    mockBotsState.bots = [offlineBot]
+    mockBotsState.homes = [remoteHome]
+    render(<MinimalSidebar onOpenTarget={NOOP} />)
+    const onlyOfflineCollapse = screen.getByRole('button', { name: 'Collapse all' })
+    expect(onlyOfflineCollapse.hasAttribute('disabled')).toBe(false)
+    fireEvent.click(onlyOfflineCollapse)
+    expect(readMinimalSidebarPrefs().folds.openBotKeys[offlineKey]).toBe(false)
+    expect(screen.getByRole('button', { name: 'Expand all' })).toBeTruthy()
   })
 })
