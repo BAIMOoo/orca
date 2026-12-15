@@ -257,31 +257,32 @@ function createWorkspaceSessionsSelector(refs: readonly LineageChildRef[], untit
   }
 }
 
-type HostFeedSubscription = { unsubscribe: () => void; release: () => void }
+type HostFeed = ReturnType<typeof getStructuredAgentSessionStatusFeed>
+type HostSubscriptionMap = Map<HostFeed, { unsubscribe: () => void; release: () => void }>
 
-// Retained hosts keep their subscription and activation untouched, so a departing host never
-// closes their streams; only hosts absent from the key unsubscribe and release.
-type HostSubscriptionMap = Map<string, HostFeedSubscription>
-function syncHostSubscriptions(subs: HostSubscriptionMap, key: string, notify: () => void): void {
-  const desired = new Map(
-    key.split('\0').flatMap((hostId) => {
+// Key by feed instance so host aliases share one listener/activation and retained feeds stay untouched.
+function syncHostSubscriptions(subs: HostSubscriptionMap, key: string, notify?: () => void): void {
+  const desired = new Set(
+    (key ? key.split('\0') : []).flatMap((hostId) => {
       const target = structuredAgentSessionTargetForHost(hostId)
-      return target ? [[hostId, getStructuredAgentSessionStatusFeed(target)] as const] : []
+      return target ? [getStructuredAgentSessionStatusFeed(target)] : []
     })
   )
-  for (const [hostId, subscription] of subs) {
-    if (!desired.has(hostId)) {
+  for (const [feed, subscription] of subs) {
+    if (!desired.has(feed)) {
+      subs.delete(feed)
       subscription.unsubscribe()
       subscription.release()
-      subs.delete(hostId)
     }
   }
-  for (const [hostId, feed] of desired) {
-    if (!subs.has(hostId)) {
-      subs.set(hostId, { unsubscribe: feed.subscribe(notify), release: feed.activate() })
+  for (const feed of desired) {
+    if (!subs.has(feed) && notify) {
+      subs.set(feed, { unsubscribe: feed.subscribe(notify), release: feed.activate() })
     }
   }
 }
+
+const clearHostSubs = (subs: HostSubscriptionMap) => (): void => syncHostSubscriptions(subs, '')
 
 export function useMinimalSidebarWorkspaceSessions(
   refs: readonly LineageChildRef[],
@@ -293,26 +294,24 @@ export function useMinimalSidebarWorkspaceSessions(
     [active, refs, untitledChatLabel]
   )
   const getSnapshot = useCallback(() => select?.(getAppStoreState()) ?? EMPTY_TABS_MAP, [select])
-  const getNamingHostsKey = useCallback(
-    () => (active ? readNamingHostsKey(getAppStoreState(), refs) : ''),
-    [active, refs]
-  )
-  const namingHostsKey = useSyncExternalStore(subscribeAppStore, getNamingHostsKey, () => '')
-  const hostSubscriptions = useMemo(() => new Map<string, HostFeedSubscription>(), [])
+  const getNamingHostsKey = useCallback(() => readNamingHostsKey(getAppStoreState(), refs), [refs])
+  const storeSubscribe = active ? subscribeAppStore : subscribeToNothing
+  const namingHostsKey = useSyncExternalStore(storeSubscribe, getNamingHostsKey, () => '')
+  const hostSubs = useMemo<HostSubscriptionMap>(() => new Map(), [])
   const liveListener = useRef<(() => void) | null>(null)
-  useEffect(() => () => syncHostSubscriptions(hostSubscriptions, '', () => {}), [hostSubscriptions])
+  useEffect(() => (active ? clearHostSubs(hostSubs) : undefined), [active, hostSubs])
   // Naming pushes arrive outside AppStore; wake on a visible chat's host feed change.
   const subscribe = useCallback(
     (listener: () => void) => {
       liveListener.current = listener
-      syncHostSubscriptions(hostSubscriptions, namingHostsKey, () => liveListener.current?.())
+      syncHostSubscriptions(hostSubs, namingHostsKey, () => liveListener.current?.())
       const unsubscribeAppStore = subscribeAppStore(listener)
       return () => {
         liveListener.current = null
         unsubscribeAppStore()
       }
     },
-    [hostSubscriptions, namingHostsKey]
+    [hostSubs, namingHostsKey]
   )
   return useSyncExternalStore(active ? subscribe : subscribeToNothing, getSnapshot, getEmptyTabsMap)
 }

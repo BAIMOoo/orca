@@ -1,11 +1,12 @@
 // @vitest-environment happy-dom
-import { act, renderHook } from '@testing-library/react'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { act, cleanup, renderHook } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useAppStore } from '@/store'
 import type { AppState } from '@/store/types'
 import type { AgentSessionConversationName } from '../../../../shared/agent-session/agent-session-wire'
 import type { Tab } from '../../../../shared/workspace-layout/tab-groups/tab-types'
 import type { ExecutionHostId } from '../../../../shared/execution-host/execution-host'
+import type { Worktree } from '../../../../shared/worktree/types'
 
 type FakeFeed = {
   names: Map<string, AgentSessionConversationName>
@@ -154,6 +155,10 @@ beforeEach(() => {
   fakeFeeds.clear()
 })
 
+afterEach(() => {
+  cleanup()
+})
+
 describe('minimal sidebar workspace session titles', () => {
   it('follows shared priority: host user rename > legacy customLabel > host auto name > tab label', () => {
     const cases: { tab: Tab; note: AgentSessionConversationName | null; expected: string }[] = [
@@ -202,6 +207,7 @@ describe('minimal sidebar workspace session titles', () => {
       const firstTitle = () => result.current.get('local|wt-1')?.[0]?.title
       expect(firstTitle()).toBe('First Name')
       expect(localFeed().activateCount).toBe(1)
+      expect(localFeed().releaseCount).toBe(0)
       expect(localFeed().listeners.size).toBe(1)
 
       setNaming({
@@ -211,11 +217,16 @@ describe('minimal sidebar workspace session titles', () => {
       })
       act(() => localFeed().emit())
       expect(firstTitle()).toBe('Pushed Name')
+      expect(localFeed().releaseCount).toBe(0)
+      expect(localFeed().listeners.size).toBe(1)
 
       act(() => localFeed().emit())
       expect(localFeed().activateCount).toBe(1)
+      expect(localFeed().releaseCount).toBe(0)
+      expect(localFeed().listeners.size).toBe(1)
       unmount()
       expect(localFeed().listeners.size).toBe(0)
+      expect(localFeed().releaseCount).toBe(1)
       expect(localFeed().releaseCount).toBe(localFeed().activateCount)
     } finally {
       useAppStore.setState({ unifiedTabsByWorktree: saved })
@@ -273,6 +284,8 @@ describe('minimal sidebar workspace session titles', () => {
       })
       act(() => remoteFeed().emit())
       expect(remoteTitle()).toBe('Remote Renamed')
+      expect(remoteFeed().releaseCount).toBe(0)
+      expect(remoteFeed().listeners.size).toBe(1)
 
       unmount()
       for (const feed of [localFeed(), remoteFeed()]) {
@@ -282,6 +295,161 @@ describe('minimal sidebar workspace session titles', () => {
       expect(remoteFeed().releaseCount).toBe(1)
     } finally {
       useAppStore.setState({ unifiedTabsByWorktree: saved })
+    }
+  })
+
+  it('releases all host feeds immediately when refs become empty while still mounted', () => {
+    const remoteHost: ExecutionHostId = 'runtime:paired-remote'
+    const localTab = makeTab({ id: 'tab-local', entityId: 'sess-local' })
+    const remoteTab = makeTab({
+      id: 'tab-remote',
+      entityId: 'sess-remote',
+      worktreeId: 'wt-remote',
+      executionHostId: remoteHost
+    })
+    const remoteFeed = (): FakeFeed => feedForHost(remoteHost)
+    setNaming({ sessionId: 'sess-local', conversationName: 'Local Name' })
+    setNamingFor(remoteFeed(), { sessionId: 'sess-remote', conversationName: 'Remote Name' })
+    const saved = useAppStore.getState().unifiedTabsByWorktree
+    useAppStore.setState({
+      unifiedTabsByWorktree: { 'wt-1': [localTab], 'wt-remote': [remoteTab] }
+    })
+    try {
+      const initialRefs: { id: string; hostId: ExecutionHostId }[] = [
+        { id: 'wt-1', hostId: 'local' },
+        { id: 'wt-remote', hostId: remoteHost }
+      ]
+      const { result, unmount, rerender } = renderHook(
+        (props: { refs: { id: string; hostId: ExecutionHostId }[] }) =>
+          useMinimalSidebarWorkspaceSessions(props.refs, 'New chat'),
+        { initialProps: { refs: initialRefs } }
+      )
+      expect(result.current.get('local|wt-1')?.[0]?.title).toBe('Local Name')
+      expect(result.current.get('runtime:paired-remote|wt-remote')?.[0]?.title).toBe('Remote Name')
+      for (const feed of [localFeed(), remoteFeed()]) {
+        expect(feed.activateCount).toBe(1)
+        expect(feed.releaseCount).toBe(0)
+        expect(feed.listeners.size).toBe(1)
+      }
+
+      // Transition to empty refs without unmounting: every feed must unsubscribe and release now.
+      rerender({ refs: [] })
+      expect(result.current.size).toBe(0)
+      for (const feed of [localFeed(), remoteFeed()]) {
+        expect(feed.listeners.size).toBe(0)
+        expect(feed.releaseCount).toBe(1)
+        expect(feed.releaseCount).toBe(feed.activateCount)
+      }
+
+      // Restoring a ref re-subscribes cleanly and receives subsequent naming pushes.
+      rerender({ refs: [{ id: 'wt-remote', hostId: remoteHost }] })
+      expect(remoteFeed().activateCount).toBe(2)
+      expect(remoteFeed().releaseCount).toBe(1)
+      expect(remoteFeed().listeners.size).toBe(1)
+
+      setNamingFor(remoteFeed(), {
+        sessionId: 'sess-remote',
+        conversationName: 'Remote Restored',
+        conversationNameSource: 'user'
+      })
+      act(() => remoteFeed().emit())
+      expect(result.current.get('runtime:paired-remote|wt-remote')?.[0]?.title).toBe(
+        'Remote Restored'
+      )
+      expect(remoteFeed().releaseCount).toBe(1)
+      expect(remoteFeed().listeners.size).toBe(1)
+
+      unmount()
+      expect(localFeed().activateCount).toBe(1)
+      expect(localFeed().releaseCount).toBe(1)
+      expect(localFeed().listeners.size).toBe(0)
+      expect(remoteFeed().activateCount).toBe(2)
+      expect(remoteFeed().releaseCount).toBe(2)
+      expect(remoteFeed().listeners.size).toBe(0)
+    } finally {
+      useAppStore.setState({ unifiedTabsByWorktree: saved })
+    }
+  })
+
+  it('deduplicates aliased WSL host keys onto one feed and keeps listening when one closes', () => {
+    const legacyWslHost: ExecutionHostId = 'runtime:wsl:Ubuntu'
+    const canonicalWslHost: ExecutionHostId = 'runtime:wsl%3AUbuntu'
+    const wslFeed = (): FakeFeed => feedForHost(canonicalWslHost)
+    expect(feedForHost(legacyWslHost)).toBe(wslFeed())
+
+    const legacyTab = makeTab({
+      id: 'tab-legacy',
+      entityId: 'sess-legacy',
+      worktreeId: 'wt-wsl',
+      executionHostId: legacyWslHost
+    })
+    const canonicalTab = makeTab({
+      id: 'tab-canonical',
+      entityId: 'sess-canonical',
+      worktreeId: 'wt-wsl',
+      executionHostId: canonicalWslHost
+    })
+    wslFeed().names.set('sess-legacy', {
+      sessionId: 'sess-legacy',
+      conversationName: 'Legacy Chat'
+    })
+    wslFeed().names.set('sess-canonical', {
+      sessionId: 'sess-canonical',
+      conversationName: 'Canonical Chat'
+    })
+
+    const savedTabs = useAppStore.getState().unifiedTabsByWorktree
+    const savedWorktrees = useAppStore.getState().worktreesByRepo
+    // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: minimal Worktree fixture with the ownership fields isExecutionHostForWorktree reads.
+    const wslWorktree = {
+      id: 'wt-wsl',
+      repoId: 'repo-wsl',
+      hostId: legacyWslHost,
+      runtimeOwnerEnvironmentId: 'wsl:Ubuntu'
+    } as Worktree
+    useAppStore.setState({
+      worktreesByRepo: { 'repo-wsl': [wslWorktree] },
+      unifiedTabsByWorktree: { 'wt-wsl': [legacyTab, canonicalTab] }
+    })
+    try {
+      const refs: { id: string; hostId: ExecutionHostId }[] = [
+        { id: 'wt-wsl', hostId: legacyWslHost }
+      ]
+      const { result, unmount } = renderHook(() =>
+        useMinimalSidebarWorkspaceSessions(refs, 'New chat')
+      )
+      const titles = () => result.current.get(`${legacyWslHost}|wt-wsl`)?.map((tab) => tab.title)
+      expect(titles()).toEqual(['Legacy Chat', 'Canonical Chat'])
+      expect(wslFeed().activateCount).toBe(1)
+      expect(wslFeed().releaseCount).toBe(0)
+      expect(wslFeed().listeners.size).toBe(1)
+
+      // Close the legacy-spelling chat; the canonical-spelling chat shares the same feed.
+      act(() => useAppStore.setState({ unifiedTabsByWorktree: { 'wt-wsl': [canonicalTab] } }))
+      expect(wslFeed().activateCount).toBe(1)
+      expect(wslFeed().releaseCount).toBe(0)
+      expect(wslFeed().listeners.size).toBe(1)
+
+      wslFeed().names.set('sess-canonical', {
+        sessionId: 'sess-canonical',
+        conversationName: 'Canonical Renamed',
+        conversationNameSource: 'user'
+      })
+      act(() => wslFeed().emit())
+      expect(titles()).toEqual(['Canonical Renamed'])
+      expect(wslFeed().activateCount).toBe(1)
+      expect(wslFeed().releaseCount).toBe(0)
+      expect(wslFeed().listeners.size).toBe(1)
+
+      unmount()
+      expect(wslFeed().listeners.size).toBe(0)
+      expect(wslFeed().releaseCount).toBe(1)
+      expect(wslFeed().releaseCount).toBe(wslFeed().activateCount)
+    } finally {
+      useAppStore.setState({
+        unifiedTabsByWorktree: savedTabs,
+        worktreesByRepo: savedWorktrees
+      })
     }
   })
 })
