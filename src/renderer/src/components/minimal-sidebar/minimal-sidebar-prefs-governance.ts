@@ -4,24 +4,23 @@ import {
 } from '../../../../shared/execution-host/execution-host'
 import { collectChatFailedWorkerIds } from './minimal-sidebar-settlement'
 import { minimalSidebarHeldCloses } from './minimal-sidebar-close-recovery'
-import {
-  capClosedSessionsMap,
-  capSettledBotChatsMap,
-  capSettlementMap
-} from './minimal-sidebar-prefs-codec'
+import { capClosedSessionsMap, capSettledBotChatsMap } from './minimal-sidebar-prefs-codec'
 import { omitPrefsRecordKey, updateMinimalSidebarPrefs } from './minimal-sidebar-prefs-store'
 import type {
   MinimalSidebarClosedSession,
   MinimalSidebarRow,
   MinimalSidebarSettledBotChatMeta
 } from './minimal-sidebar-types'
-import { minimalSidebarRowSettlementKey } from './minimal-sidebar-row-classification'
+import {
+  isMinimalSidebarHomeChat,
+  minimalSidebarRowSettlementKey
+} from './minimal-sidebar-row-classification'
 
 export function buildSettledBotChatMetaEntry(
   row: MinimalSidebarRow,
   settledAt?: number
 ): readonly [string, MinimalSidebarSettledBotChatMeta] | null {
-  if (row.target.kind !== 'chat' || !row.botKey) {
+  if (row.target.kind !== 'chat' || !row.botKey || isMinimalSidebarHomeChat(row)) {
     return null
   }
   const key = minimalSidebarRowSettlementKey(row)
@@ -53,6 +52,10 @@ export function buildSettledBotChatMetaEntry(
       ...(row.target.chat.originLabel ? { originLabel: row.target.chat.originLabel } : {}),
       ...(row.path ? { path: row.path } : {}),
       settledAt: settledAt ?? row.settledAt ?? row.lastActivityAt,
+      archiveBaseline: row.archiveBaseline ?? {
+        activityEventAt: row.activityEventAt,
+        versions: row.readVersions
+      },
       ...(settledFailedCount !== undefined ? { settledFailedCount } : {}),
       ...(settledFailedWorkerIds ? { settledFailedWorkerIds } : {})
     }
@@ -64,6 +67,13 @@ export function forgetMinimalSidebarSession(rowId: string, closedSessionKey?: st
   updateMinimalSidebarPrefs((current) => {
     const nextUnsettled = omitPrefsRecordKey(current.unsettledRows, rowId)
     const nextSettled = omitPrefsRecordKey(current.settledRows, rowId)
+    const ledger = current.readLedger ?? {}
+    const readLedger = omitPrefsRecordKey(
+      omitPrefsRecordKey(ledger, rowId),
+      closedSessionKey ?? rowId
+    )
+    const baselines = current.settledRowBaselines ?? {}
+    const nextBaselines = omitPrefsRecordKey(baselines, rowId)
     const nextSettledBotChats = omitPrefsRecordKey(current.settledBotChats, rowId)
     const nextOpenSettledKeys = current.openSettledKeys.filter(
       (key) => key !== rowId && key !== closedSessionKey
@@ -74,6 +84,8 @@ export function forgetMinimalSidebarSession(rowId: string, closedSessionKey?: st
     if (
       nextUnsettled === current.unsettledRows &&
       nextSettled === current.settledRows &&
+      readLedger === ledger &&
+      nextBaselines === baselines &&
       nextSettledBotChats === current.settledBotChats &&
       nextOpenSettledKeys.length === current.openSettledKeys.length &&
       nextClosed === current.closedSessions
@@ -86,6 +98,8 @@ export function forgetMinimalSidebarSession(rowId: string, closedSessionKey?: st
       settledRows: nextSettled,
       openSettledKeys: nextOpenSettledKeys,
       settledBotChats: nextSettledBotChats,
+      settledRowBaselines: nextBaselines,
+      readLedger,
       closedSessions: nextClosed
     }
   })
@@ -103,6 +117,9 @@ export function recordMinimalSidebarClosedSessions(
     let nextUnsettled = current.unsettledRows
     let nextSettled = current.settledRows
     for (const [key, session] of entries) {
+      if (key.startsWith('bot-home:')) {
+        continue
+      }
       merged[key] = session
       closingKeys.add(key)
       nextUnsettled = omitPrefsRecordKey(nextUnsettled, key)
@@ -114,34 +131,10 @@ export function recordMinimalSidebarClosedSessions(
       unsettledRows: nextUnsettled,
       settledRows: nextSettled,
       openSettledKeys: current.openSettledKeys.filter((key) => !closingKeys.has(key)),
+      settledRowBaselines: Object.fromEntries(
+        Object.entries(current.settledRowBaselines ?? {}).filter(([key]) => !closingKeys.has(key))
+      ),
       closedSessions: capClosedSessionsMap(Object.entries(merged))
-    }
-  })
-}
-
-/** Keeps open-settled exemption keys in sync when open tabs close without creating closedSessions entries (B27). */
-export function syncMinimalSidebarOpenSettledKeys(
-  openKeys: ReadonlySet<string>,
-  onlyDropKeys?: ReadonlySet<string>
-): void {
-  updateMinimalSidebarPrefs((current) => {
-    if (current.openSettledKeys.length === 0) {
-      return current
-    }
-    const retained = onlyDropKeys
-      ? current.openSettledKeys.filter(
-          (key) => !onlyDropKeys.has(key) && Object.hasOwn(current.settledRows, key)
-        )
-      : current.openSettledKeys.filter(
-          (key) => openKeys.has(key) && Object.hasOwn(current.settledRows, key)
-        )
-    if (retained.length === current.openSettledKeys.length) {
-      return current
-    }
-    return {
-      ...current,
-      openSettledKeys: retained,
-      settledRows: capSettlementMap(Object.entries(current.settledRows), new Set(retained))
     }
   })
 }
@@ -175,6 +168,7 @@ function settledBotChatMetaEqual(
     prev.originLabel === next.originLabel &&
     prev.path === next.path &&
     prev.settledAt === next.settledAt &&
+    JSON.stringify(prev.archiveBaseline) === JSON.stringify(next.archiveBaseline) &&
     prev.settledFailedCount === next.settledFailedCount &&
     stringArraysEqual(prev.settledFailedWorkerIds, next.settledFailedWorkerIds)
   )
@@ -215,7 +209,14 @@ export function recordMinimalSidebarSettledBotChats(
       }
     }
     for (const [key, meta] of entries) {
+      if (key.startsWith('bot-home:')) {
+        continue
+      }
       const prev = merged[key]
+      const inherited =
+        prev?.settledAt === meta.settledAt && !meta.archiveBaseline && prev.archiveBaseline
+          ? { ...meta, archiveBaseline: prev.archiveBaseline }
+          : meta
       const inheritPrevFailure =
         prev !== undefined &&
         meta.settledFailedCount === undefined &&
@@ -223,13 +224,13 @@ export function recordMinimalSidebarSettledBotChats(
         prev.settledAt === meta.settledAt
       merged[key] = inheritPrevFailure
         ? {
-            ...meta,
+            ...inherited,
             settledFailedCount: prev.settledFailedCount,
             ...(prev.settledFailedWorkerIds
               ? { settledFailedWorkerIds: prev.settledFailedWorkerIds }
               : {})
           }
-        : meta
+        : inherited
     }
     const cappedNext = capSettledBotChatsMap(Object.entries(merged))
     if (settledBotChatsMapsEqual(current.settledBotChats, cappedNext)) {

@@ -180,7 +180,7 @@ it('keeps Home unread separate from the ready-to-settle state and discards legac
 
   for (const row of [projectSession('project'), botChat(bot, 'topic')]) {
     const viewed = applyRowSettlementState(row, { unsettledRows: { [row.id]: 13 } })
-    expect(minimalSidebarRowCompletion(viewed)).toBe('ready_viewed')
+    expect(minimalSidebarRowCompletion(viewed)).toBeNull()
   }
 })
 
@@ -346,7 +346,7 @@ it('clears an acknowledged Home from the cold chat tree even with a retained suc
       botMetaSnapshot: '',
       activeSelection: active,
       now: 20,
-      agentEntryByPaneKey: new Map([[paneKey, entry]]),
+      homePanesByBotKey: new Map([['local\u0000owner', { paneKey, entry, unread }]]),
       previewByBotKey: new Map([
         [
           'local\u0000owner',

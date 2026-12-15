@@ -14,7 +14,6 @@ import {
   highestStatusFromCounts,
   isLocalRootEntryCurrentForBotChat,
   isMinimalBotItemUnread,
-  isMinimalRowHeldUnsettled,
   isMinimalRowSettled,
   mapAgentEntryToMinimalStatus,
   mapBotChatToMinimalStatus,
@@ -412,7 +411,7 @@ describe('minimal-sidebar-model (Invariant 3 unified 5-state + Invariant 2 settl
     expect(resolveDefaultOpenBotKey(botView.groups)).toBe(localSummary.botKey)
   })
 
-  it('keeps opened ready_to_settle rows active until explicitly settled, auto-resurfaces on new activity, and never settles live Home Chat (Invariant 2)', () => {
+  it('keeps idle and unread rows active until explicitly settled and resurfaces on a new event', () => {
     const doneRow = makeRow({
       id: 'session:local\u0000s1',
       settlementKey: 'session:local\u0000s1',
@@ -428,7 +427,6 @@ describe('minimal-sidebar-model (Invariant 3 unified 5-state + Invariant 2 settl
       lastActivityAt: 1_000
     })
 
-    // 1. After click, both unread and store-cleared idle stay ready_to_settle ('viewed').
     const afterOpen = [doneRow, clearedIdleRow].map((row) =>
       applyRowSettlementState(row, {
         unsettledRows: { [doneRow.id]: 1_200, [clearedIdleRow.id]: 1_200 },
@@ -436,8 +434,8 @@ describe('minimal-sidebar-model (Invariant 3 unified 5-state + Invariant 2 settl
       })
     )
     expect(afterOpen.map((r) => [r.id, r.status, r.settledState])).toEqual([
-      [doneRow.id, 'done_unread', 'viewed'],
-      [clearedIdleRow.id, 'done_unread', 'viewed']
+      [doneRow.id, 'done_unread', 'unread'],
+      [clearedIdleRow.id, 'idle', undefined]
     ])
 
     // 2. Explicit settle moves rows to settled immediately.
@@ -452,7 +450,7 @@ describe('minimal-sidebar-model (Invariant 3 unified 5-state + Invariant 2 settl
     expect(summarizeStatusCounts([doneRow, clearedIdleRow], { settledRows }).doneUnread).toBe(0)
 
     // 3. New activity resurfaces settled rows automatically.
-    const newerDone = { ...doneRow, lastActivityAt: 2_000 }
+    const newerDone = { ...doneRow, activityEventAt: 2_000 }
     const resumedWorking = { ...clearedIdleRow, status: 'working' as const, lastActivityAt: 1_200 }
     expect(
       collectResurfacedSettlementKeys([newerDone, resumedWorking], settledRows, 3_000)
@@ -536,15 +534,14 @@ describe('minimal-sidebar-model (Invariant 3 unified 5-state + Invariant 2 settl
       lastActivityAt: 2_000
     })
     const settlement = { unsettledRows: { 'session:local\u0000s1': 1_000 }, settledRows: {} }
-    expect(isMinimalRowHeldUnsettled(stoppedRow, settlement)).toBe(false)
     expect(applyRowSettlementState(stoppedRow, settlement).status).toBe('idle')
 
-    // B20: Terminated failed session can be settled, excluded from counts, and resurfaces only on newer failure.
+    // A new failure event resurfaces a settled session.
     const failedRow: MinimalSidebarRow = {
       ...stoppedRow,
       endedWithoutCompletion: false,
       status: 'failed',
-      lastActivityAt: 2_000
+      activityEventAt: 2_000
     }
     expect(isMinimalRowSettled(failedRow, { 'session:local\u0000s1': 2_500 })).toBe(true)
     expect(
@@ -555,7 +552,7 @@ describe('minimal-sidebar-model (Invariant 3 unified 5-state + Invariant 2 settl
       summarizeStatusCounts([failedRow], { settledRows: { 'session:local\u0000s1': 2_500 } }).failed
     ).toBe(0)
     expect(
-      collectResurfacedSettlementKeys([{ ...failedRow, lastActivityAt: 3_000 }], {
+      collectResurfacedSettlementKeys([{ ...failedRow, activityEventAt: 3_000 }], {
         'session:local\u0000s1': 2_500
       })
     ).toHaveLength(1)
@@ -760,7 +757,7 @@ describe('minimal-sidebar-model (Invariant 3 unified 5-state + Invariant 2 settl
     expect(stripped.turnVerdict).toBeUndefined()
     expect(stripped.turnVerdictAt).toBeUndefined()
 
-    // 5. Suppressed verdicts keep held topics idle across unfresh/fold/re-land; faults & unread stay stripped.
+    // Suppressed verdicts keep topics idle across refresh or cache replay.
     const idleSummary = makeBotSummary(remoteBot, { lastActivityAt: 1_000 })
     const held = { unsettledRows: { [failedTopic.id]: 1_100 }, settledRows: {} }
     type LiveCache = ReturnType<typeof createMinimalSidebarLiveBotCache>
@@ -832,7 +829,7 @@ describe('minimal-sidebar-model (Invariant 3 unified 5-state + Invariant 2 settl
       fallbackUnread: true
     })
     const homeProj = projectCache(homeCache, undefined, liveHome)
-    expect(homeProj).toEqual([undefined, 'idle', 'done_unread', 0, 1, 1])
+    expect(homeProj).toEqual([undefined, 'idle', 'idle', 0, 0, 0])
 
     // 6. Unfresh/folded cancelled Topic still projects a later live unread BotItem as unread (never viewed).
     // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: minimal BotItem fixture for item attribution.

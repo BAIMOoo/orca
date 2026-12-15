@@ -163,8 +163,7 @@ export function useMinimalSidebarBotData(input: {
         offlineHostIds: input.offlineHostIds,
         homeByBotKey: botWorkers.homeByBotKey,
         activityAtByWorktreeIdentity,
-        agentEntryByPaneKey: botPaneSnapshot.agentEntryByPaneKey,
-        siblingChatHomeKeys: botPaneSnapshot.siblingChatHomeKeys,
+        homePanesByBotKey: botPaneSnapshot.homePanesByBotKey,
         now: input.now
       }),
     [
@@ -178,8 +177,7 @@ export function useMinimalSidebarBotData(input: {
       input.offlineHostIds,
       botWorkers.homeByBotKey,
       activityAtByWorktreeIdentity,
-      botPaneSnapshot.agentEntryByPaneKey,
-      botPaneSnapshot.siblingChatHomeKeys,
+      botPaneSnapshot.homePanesByBotKey,
       input.now
     ]
   )
@@ -195,7 +193,7 @@ export function useMinimalSidebarBotData(input: {
       botItemActivityMarks,
       chatsByBotKey: input.liveBotData.chatsByBotKey,
       liveChatBotKeys: input.liveBotData.liveChatBotKeys,
-      agentEntryByPaneKey: botPaneSnapshot.agentEntryByPaneKey,
+      agentEntriesByBotKey: botPaneSnapshot.entriesByBotKey,
       unassignedItemsOut: unassignedOut,
       active: input.activeSelection,
       labels: input.labels,
@@ -211,7 +209,7 @@ export function useMinimalSidebarBotData(input: {
     botItemActivityMarks,
     input.liveBotData.chatsByBotKey,
     input.liveBotData.liveChatBotKeys,
-    botPaneSnapshot.agentEntryByPaneKey,
+    botPaneSnapshot.entriesByBotKey,
     input.activeSelection,
     input.labels,
     input.now

@@ -4,7 +4,9 @@ import {
 } from '../../../../shared/execution-host/execution-host'
 import type { BotChatOrigin, BotChatTreeChat } from '../../../../shared/bots/bot-chat-tree'
 import { composeWorktreeHostIdentity } from '../../../../shared/worktree/host-qualified-identity'
+import { parseMinimalSidebarReadVersions, positiveEventNumber } from './minimal-sidebar-read-ledger'
 import type {
+  MinimalSidebarArchiveBaseline,
   MinimalSidebarClosedSession,
   MinimalSidebarSettledBotChatMeta
 } from './minimal-sidebar-types'
@@ -28,6 +30,34 @@ function parseBotChatOrigin(value: unknown): BotChatOrigin | undefined {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function parseArchiveBaseline(value: unknown): MinimalSidebarArchiveBaseline | undefined {
+  if (!isRecord(value)) {
+    return undefined
+  }
+  const versions = parseMinimalSidebarReadVersions(value.versions)
+  return {
+    ...(positiveEventNumber(value.activityEventAt)
+      ? { activityEventAt: value.activityEventAt }
+      : {}),
+    ...(versions ? { versions } : {})
+  }
+}
+
+export function parseArchiveBaselines(
+  value: unknown,
+  settledRows: Readonly<Record<string, number>>
+): Readonly<Record<string, MinimalSidebarArchiveBaseline>> {
+  if (!isRecord(value)) {
+    return {}
+  }
+  return Object.fromEntries(
+    Object.entries(value).flatMap(([key, raw]) => {
+      const baseline = parseArchiveBaseline(raw)
+      return Object.hasOwn(settledRows, key) && baseline ? [[key, baseline]] : []
+    })
+  )
 }
 
 export function capClosedSessionsMap(
@@ -62,7 +92,7 @@ export function parseClosedSessionsMap(
   }
   const entries: [string, MinimalSidebarClosedSession][] = []
   for (const [key, raw] of Object.entries(value)) {
-    if (!isRecord(raw)) {
+    if (key.startsWith('bot-home:') || !isRecord(raw)) {
       continue
     }
     const hostId = typeof raw.hostId === 'string' ? parseExecutionHostId(raw.hostId)?.id : null
@@ -115,6 +145,7 @@ export function parseClosedSessionsMap(
         ...(typeof raw.lastActivityAt === 'number' && Number.isFinite(raw.lastActivityAt)
           ? { lastActivityAt: raw.lastActivityAt }
           : {}),
+        archiveBaseline: parseArchiveBaseline(raw.archiveBaseline),
         closedAt: raw.closedAt
       }
     ])
@@ -130,7 +161,7 @@ export function parseSettledBotChatsMap(
   }
   const entries: [string, MinimalSidebarSettledBotChatMeta][] = []
   for (const [key, raw] of Object.entries(value)) {
-    if (!isRecord(raw)) {
+    if (key.startsWith('bot-home:') || !isRecord(raw)) {
       continue
     }
     const hostId = typeof raw.hostId === 'string' ? parseExecutionHostId(raw.hostId)?.id : null
@@ -179,6 +210,7 @@ export function parseSettledBotChatsMap(
           ? { originLabel: raw.originLabel }
           : {}),
         ...(typeof raw.path === 'string' && raw.path ? { path: raw.path } : {}),
+        archiveBaseline: parseArchiveBaseline(raw.archiveBaseline),
         settledAt: raw.settledAt,
         ...(settledFailedCount !== undefined ? { settledFailedCount } : {}),
         ...(settledFailedWorkerIds.length > 0 ? { settledFailedWorkerIds } : {})

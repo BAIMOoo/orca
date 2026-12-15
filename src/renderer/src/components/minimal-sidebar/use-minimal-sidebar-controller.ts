@@ -1,23 +1,11 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from 'react'
+import { useCallback, useMemo, useState, type RefObject } from 'react'
 import { activateAndRevealWorkspace } from '@/lib/workspace/activation/worktree-activation'
-import { useAppStore } from '@/store/index'
+import { getExecutionHostIdFromWorktreeHostIdentity as hostOfIdentity } from '../../../../shared/worktree/host-qualified-identity'
+import { reorderMinimalSidebarManualOrder, useMinimalSidebarPrefs } from './minimal-sidebar-prefs'
 import {
-  composeWorktreeHostIdentity,
-  getExecutionHostIdFromWorktreeHostIdentity as hostOfIdentity
-} from '../../../../shared/worktree/host-qualified-identity'
-import {
-  collectResurfacedSettlementKeys,
-  minimalSidebarRowSettlementKey
-} from './minimal-sidebar-model'
-import { collectConfirmedClosedOpenSettledKeys } from './minimal-sidebar-prefs-records'
-import {
-  buildSettledBotChatMetaEntry,
-  recordMinimalSidebarSettledBotChats,
-  reorderMinimalSidebarManualOrder,
-  resurfaceMinimalSidebarRows,
-  syncMinimalSidebarOpenSettledKeys,
-  useMinimalSidebarPrefs
-} from './minimal-sidebar-prefs'
+  useMinimalSidebarOpenSettlementKeys,
+  useMinimalSidebarArchiveSync
+} from './use-minimal-sidebar-settlement-sync'
 import type { MinimalSidebarReorderRequest } from './minimal-sidebar-manual-order'
 import { scopedMinimalSidebarOrderKeys } from './minimal-sidebar-dual-views'
 import {
@@ -37,6 +25,8 @@ import {
 } from './use-minimal-sidebar-keyboard'
 import { useMinimalSidebarMenuActions } from './use-minimal-sidebar-menu-actions'
 import { useMinimalSidebarPeek } from './use-minimal-sidebar-peek'
+import { observeMinimalSidebarRows } from './minimal-sidebar-read-ledger'
+import { useMinimalSidebarReadEvidence } from './use-minimal-sidebar-read-ledger'
 import { useMinimalSidebarProjections } from './use-minimal-sidebar-projections'
 
 export function useMinimalSidebarController(
@@ -58,13 +48,25 @@ export function useMinimalSidebarController(
     useMinimalSidebarFilterCollapsedBots(filterCollapseKey)
 
   const settlement = useMemo(
-    () => ({ unsettledRows: prefs.unsettledRows, settledRows: prefs.settledRows }),
-    [prefs.unsettledRows, prefs.settledRows]
+    () => ({
+      unsettledRows: prefs.unsettledRows,
+      settledRows: prefs.settledRows,
+      settledRowBaselines: prefs.settledRowBaselines,
+      settledBotChats: prefs.settledBotChats,
+      closedSessions: prefs.closedSessions,
+      readLedger: prefs.readLedger
+    }),
+    [
+      prefs.unsettledRows,
+      prefs.settledRows,
+      prefs.settledRowBaselines,
+      prefs.settledBotChats,
+      prefs.closedSessions,
+      prefs.readLedger
+    ]
   )
   const data = useMinimalSidebarData({
     liveCache,
-    settlement,
-    persistedSettledBotChats: prefs.settledBotChats,
     activeDevice: prefs.activeDevice,
     deviceAliases: prefs.deviceAliases,
     hiddenHostIds: prefs.hiddenHostIds,
@@ -76,103 +78,37 @@ export function useMinimalSidebarController(
     deletedSessionKeys
   })
 
-  const hydrationSucceeded = useAppStore((s) => s.hydrationSucceeded)
-  const prevOpenSessionsRef = useRef<ReadonlyMap<string, readonly string[]>>(new Map())
-
   const allLiveRows = useMemo(
     () => [...data.sessionRows, ...data.botRows],
     [data.sessionRows, data.botRows]
   )
-  const openRowSettlementKeys = useMemo<ReadonlySet<string>>(
-    () =>
-      new Set(
-        allLiveRows
-          .filter(
-            (row) =>
-              row.target.kind !== 'chat' || !row.target.chat.closed || Boolean(row.target.chat.tab)
-          )
-          .map((row) => minimalSidebarRowSettlementKey(row))
-      ),
-    [allLiveRows]
+  useMinimalSidebarReadEvidence(allLiveRows)
+  const projectedSettlement = useMemo(
+    () => ({
+      ...settlement,
+      readLedger: observeMinimalSidebarRows(
+        settlement.readLedger ?? {},
+        allLiveRows,
+        prefs.legacyViewedRows
+      )
+    }),
+    [settlement, allLiveRows, prefs.legacyViewedRows]
   )
-  const resurfacedRows = useMemo(
-    () => collectResurfacedSettlementKeys(allLiveRows, prefs.settledRows),
-    [allLiveRows, prefs.settledRows]
-  )
-  useEffect(() => {
-    if (resurfacedRows.length > 0) {
-      resurfaceMinimalSidebarRows(resurfacedRows, Date.now())
-    }
-  }, [resurfacedRows])
-  useEffect(() => {
-    const prevOpenSessions = prevOpenSessionsRef.current
-    const nextOpenSessions = new Map<string, readonly string[]>()
-    for (const row of data.sessionRows) {
-      if (row.target.kind === 'session') {
-        nextOpenSessions.set(minimalSidebarRowSettlementKey(row), [
-          composeWorktreeHostIdentity(row.target.hostId, row.target.worktreeId),
-          composeWorktreeHostIdentity(row.hostId, row.target.worktreeId)
-        ])
-      }
-    }
-    prevOpenSessionsRef.current = nextOpenSessions
-    if (prefs.openSettledKeys.length === 0) {
-      return
-    }
-    // Remove openSettledKeys ONLY on positive closure evidence; never overwrite during phased startup (B27).
-    const confirmedClosed = collectConfirmedClosedOpenSettledKeys({
-      openSettledKeys: prefs.openSettledKeys,
-      openRowSettlementKeys,
-      prevOpenSessions,
-      loadedWorkspaceIdentities: data.loadedWorkspaceIdentities,
-      freshChatBotKeys: data.freshChatBotKeys,
-      liveChatsByBotKey: data.liveChatsByBotKey,
-      hydrationSucceeded,
-      unifiedTabsByWorktree: useAppStore.getState().unifiedTabsByWorktree
-    })
-    if (confirmedClosed.size > 0) {
-      syncMinimalSidebarOpenSettledKeys(openRowSettlementKeys, confirmedClosed)
-    }
-  }, [
-    data.freshChatBotKeys,
-    data.liveChatsByBotKey,
-    data.loadedWorkspaceIdentities,
-    data.sessionRows,
-    hydrationSucceeded,
-    openRowSettlementKeys,
+  const openRowSettlementKeys = useMinimalSidebarOpenSettlementKeys(
+    data,
+    allLiveRows,
     prefs.openSettledKeys
-  ])
-
+  )
   const view = useMinimalSidebarProjections({
     data,
     prefs,
-    settlement,
+    settlement: projectedSettlement,
     query,
     hasSearchQuery,
     activeFilterCollapsedKeys
   })
 
-  const stalePersistedBotChatKeys = useMemo(() => {
-    const stale: string[] = []
-    for (const [key, meta] of Object.entries(prefs.settledBotChats)) {
-      const liveChats = data.freshChatBotKeys.has(meta.botKey)
-        ? data.liveChatsByBotKey.get(meta.botKey)
-        : undefined
-      if (liveChats && !liveChats.some((chat) => chat.chatId === meta.chatId)) {
-        stale.push(key)
-      }
-    }
-    return stale
-  }, [data.freshChatBotKeys, data.liveChatsByBotKey, prefs.settledBotChats])
-
-  useEffect(() => {
-    const entries = view.botView.settledTopicChats
-      .map((row) => buildSettledBotChatMetaEntry(row))
-      .filter((entry): entry is NonNullable<typeof entry> => entry !== null)
-    if (entries.length > 0 || stalePersistedBotChatKeys.length > 0) {
-      recordMinimalSidebarSettledBotChats(entries, stalePersistedBotChatKeys)
-    }
-  }, [stalePersistedBotChatKeys, view.botView.settledTopicChats])
+  useMinimalSidebarArchiveSync(data, prefs, view.allActiveRows, view.allSettledTopicChats)
 
   const { openBotKeys: open, hasExplicitBotFolds: exp } = prefs.folds
   const { botView: bv, defaultOpenBotKey: def, expandedBotKeys: eb, visibleRowIds: vr } = view
@@ -191,7 +127,7 @@ export function useMinimalSidebarController(
     hidePeekImmediate,
     liveCache,
     openRowSettlementKeys,
-    scopedBotRows: view.scopedBotRows,
+
     inactiveBotKeys: view.inactiveBotKeys,
     inactiveBotsFoldOpen: prefs.folds.inactiveBots,
     defaultOpenBotKey: view.defaultOpenBotKey,
@@ -212,6 +148,8 @@ export function useMinimalSidebarController(
   })
   const {
     scopedBotRows: _scopedBotRows,
+    allActiveRows: _allActiveRows,
+    allSettledTopicChats: _allSettledTopicChats,
     inactiveBotKeys: _inactiveBotKeys,
     defaultOpenBotKey: _defaultOpenBotKey,
     isFilterAutoExpandActive: _isFilterAutoExpandActive,
@@ -293,7 +231,7 @@ export function useMinimalSidebarController(
     prefs,
     query,
     hasSearchQuery,
-    devices: data.devices,
+    devices: publicView.devices,
     hiddenDevices: data.hiddenDevices,
     now: data.now,
     splitRatio: prefs.splitRatio,

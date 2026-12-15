@@ -41,7 +41,6 @@ export {
   applyRowSettlementState,
   canDragSettleRow,
   collectResurfacedSettlementKeys,
-  isMinimalRowHeldUnsettled,
   isMinimalRowSettled,
   minimalSidebarRowCompletion,
   summarizeStatusCounts,

@@ -5,20 +5,11 @@ import type { ProjectGroup } from '../../../../shared/project/groups/project-gro
 import type { PublicKnownRuntimeEnvironment } from '../../../../shared/remote-runtime/host-catalog/runtime-environments'
 import type { Repo } from '../../../../shared/repository/repo-types'
 import type { Worktree } from '../../../../shared/worktree/types'
-import { buildBotViewGroups } from './minimal-sidebar-bot-groups'
-import {
-  buildDeviceDescriptors,
-  buildDevicePills,
-  type MinimalSidebarRepoIndex
-} from './minimal-sidebar-devices'
+import { buildDeviceDescriptors, type MinimalSidebarRepoIndex } from './minimal-sidebar-devices'
 import type {
-  MinimalSidebarAttributedItem,
   MinimalSidebarBotSummary,
-  MinimalSidebarDevice,
   MinimalSidebarDeviceDescriptor,
-  MinimalSidebarRow,
-  MinimalSidebarSettledBotChatMeta,
-  MinimalSidebarSettlementMaps
+  MinimalSidebarRow
 } from './minimal-sidebar-types'
 
 export function useMinimalSidebarDeviceState(input: {
@@ -29,8 +20,6 @@ export function useMinimalSidebarDeviceState(input: {
   readonly nonHomeFolders: readonly FolderWorkspace[]
   readonly projectGroups: readonly ProjectGroup[]
   readonly bots: readonly MinimalSidebarBotSummary[]
-  readonly botRows: readonly MinimalSidebarRow[]
-  readonly unassignedItemsByBotKey: ReadonlyMap<string, readonly MinimalSidebarAttributedItem[]>
   readonly allWorktrees: readonly Worktree[]
   readonly sessionRows: readonly MinimalSidebarRow[]
   readonly repoIndex: MinimalSidebarRepoIndex
@@ -44,12 +33,8 @@ export function useMinimalSidebarDeviceState(input: {
   readonly deviceAliases: Readonly<Record<string, string>>
   readonly hiddenHostIds: readonly ExecutionHostId[]
   readonly unhiddenHostIds: readonly ExecutionHostId[]
-  readonly settlement: MinimalSidebarSettlementMaps
-  readonly persistedSettledBotChats?: Readonly<Record<string, MinimalSidebarSettledBotChatMeta>>
-  readonly freshChatBotKeys?: ReadonlySet<string>
-  readonly now: number
 }): {
-  readonly devices: readonly MinimalSidebarDevice[]
+  readonly deviceDescriptors: readonly MinimalSidebarDeviceDescriptor[]
   readonly hiddenDevices: readonly MinimalSidebarDeviceDescriptor[]
 } {
   const {
@@ -60,8 +45,6 @@ export function useMinimalSidebarDeviceState(input: {
     nonHomeFolders,
     projectGroups,
     bots,
-    botRows,
-    unassignedItemsByBotKey,
     allWorktrees,
     sessionRows,
     repoIndex,
@@ -70,34 +53,9 @@ export function useMinimalSidebarDeviceState(input: {
     labels,
     deviceAliases,
     hiddenHostIds,
-    unhiddenHostIds,
-    settlement,
-    persistedSettledBotChats,
-    freshChatBotKeys,
-    now
+    unhiddenHostIds
   } = input
 
-  const allBotGroups = useMemo(
-    () =>
-      buildBotViewGroups(bots, botRows, {
-        activeDevice: 'all',
-        query: '',
-        now,
-        settlement,
-        unassignedItemsByBotKey,
-        persistedSettledBotChats,
-        freshChatBotKeys
-      }).groups,
-    [
-      bots,
-      botRows,
-      freshChatBotKeys,
-      now,
-      persistedSettledBotChats,
-      settlement,
-      unassignedItemsByBotKey
-    ]
-  )
   const sessionHostIds = useMemo(
     () => new Set<ExecutionHostId>(sessionRows.map((row) => row.hostId)),
     [sessionRows]
@@ -122,16 +80,8 @@ export function useMinimalSidebarDeviceState(input: {
       hiddenHostIds,
       unhiddenHostIds
     })
-    // Combine manual sessionRows with unified botGroups so folded Bot worker failures roll up to Device pills (B17).
     return {
-      devices: buildDevicePills(
-        visible,
-        sessionRows,
-        labels.allDevices,
-        labels.allDevicesFull,
-        settlement,
-        allBotGroups
-      ),
+      deviceDescriptors: visible,
       hiddenDevices: hidden
     }
   }, [
@@ -150,9 +100,6 @@ export function useMinimalSidebarDeviceState(input: {
     labels,
     deviceAliases,
     hiddenHostIds,
-    unhiddenHostIds,
-    sessionRows,
-    allBotGroups,
-    settlement
+    unhiddenHostIds
   ])
 }

@@ -1,3 +1,7 @@
+import {
+  markMinimalSidebarRowRead,
+  writeMinimalSidebarRowReadState
+} from './minimal-sidebar-prefs-read'
 import { useCallback } from 'react'
 import { toast } from 'sonner'
 import { useAppStore } from '@/store/index'
@@ -11,9 +15,7 @@ import { openBotSettingsPage, type BotSettingsPlace } from '@/components/bots/bo
 import { setBotSettingsPlace } from '@/components/bots/settings-view/bot-settings-place'
 import { chatPaneKey } from '../../../../shared/agent-session/view/structured-agent-session-projection'
 import type { Bot } from '../../../../shared/bot-types'
-import type { BotChatTreeRead } from '../../../../shared/bots/bot-chat-tree'
 import type { BotItem } from '../../../../shared/bots/bot-items'
-import { folderWorkspaceKey } from '../../../../shared/workspace/identity/workspace-scope'
 import {
   clearMinimalSidebarTargetUnread,
   markDoneBotItemsRead
@@ -124,11 +126,12 @@ export function useMinimalSidebarBotActions(input: {
       const doneItems: BotItem[] = []
 
       // Collect every conversation (Home + all Topics + cached unread chats) and all attributed/unassigned items (B22).
-      const rowsToClear: MinimalSidebarRow[] = [
+      const rowsToClear = group.allConversationRows ?? [
         ...(group.homeRow ? [group.homeRow] : []),
         ...group.topicRows
       ]
       for (const row of rowsToClear) {
+        writeMinimalSidebarRowReadState(row, false)
         if (row.attributedItems) {
           for (const entry of row.attributedItems) {
             doneItems.push(entry.item)
@@ -182,51 +185,13 @@ export function useMinimalSidebarBotActions(input: {
         unread: true,
         liveCache
       })
-
-      // Cold/folded Bots have not loaded their chat tree yet; fetch on demand so unread Topics are also cleared (B22).
-      const hasLiveChatTree = snapshot.liveChatBotKeys.has(botKey) && cachedChats.length > 0
-      if (!hasLiveChatTree && !group.bot.offline) {
-        void callBotRpc<BotChatTreeRead>(bot, 'bots.chatTree', { botId: bot.id })
-          .then((tree) => {
-            const fetchedSessionIds = new Set<string>()
-            const fetchedPaneKeys = new Set<string>()
-            for (const chat of tree?.chats ?? []) {
-              if (chat.unread || chat.unseen || Boolean(chat.turnDone)) {
-                fetchedSessionIds.add(chat.chatId)
-                const paneKey =
-                  chat.turnDone?.paneKey ?? (!chat.run ? chatPaneKey(chat.chatId) : undefined)
-                if (paneKey) {
-                  fetchedPaneKeys.add(paneKey)
-                }
-              }
-            }
-            if (fetchedPaneKeys.size > 0) {
-              useAppStore.getState().acknowledgeAgents([...fetchedPaneKeys], undefined, 'explicit')
-            }
-            for (const sessionId of fetchedSessionIds) {
-              liveCache.markChatSeenOptimistic(botKey, sessionId)
-            }
-            if (fetchedSessionIds.size > 0) {
-              void callBotRpc(bot, 'bots.chats.seen', {
-                sessionIds: [...fetchedSessionIds]
-              }).catch(() => undefined)
-            }
-            useAppStore
-              .getState()
-              .setWorkspaceUnreadByUser(
-                folderWorkspaceKey(bot.folderWorkspaceId),
-                false,
-                bot.hostId
-              )
-          })
-          .catch(() => undefined)
-      }
     },
     [liveCache]
   )
 
   const handleMarkHomeChatRead = useCallback(
     (row: MinimalSidebarRow) => {
+      markMinimalSidebarRowRead(row)
       clearMinimalSidebarTargetUnread(row.target, {
         status: row.status === 'done_unread' ? 'done_unread' : 'idle',
         unread: true,

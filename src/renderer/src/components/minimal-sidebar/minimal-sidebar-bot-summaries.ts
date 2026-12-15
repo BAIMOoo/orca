@@ -6,8 +6,8 @@ import {
   selectWorkspaceLastActivityAt,
   type WorkspaceActivityStampSlots
 } from '@/store/slices/worktrees/session/workspace-activity-stamps'
-import { chatPaneKey } from '../../../../shared/agent-session/view/structured-agent-session-projection'
-import type { AgentStatusEntry } from '../../../../shared/agent-status/contracts/agent-status-types'
+import { agentCompletionEvidence } from './minimal-sidebar-read-ledger'
+import type { MinimalSidebarHomePane } from './use-minimal-sidebar-bot-pane-entries'
 import { agentVerdictDisplayMark } from '../../../../shared/agent-status/lifecycle/agent-main-agent-verdict'
 import type { Bot } from '../../../../shared/bot-types'
 import {
@@ -174,8 +174,7 @@ export function buildBotSummaries(input: {
   readonly offlineHostIds: ReadonlySet<ExecutionHostId>
   readonly homeByBotKey?: ReadonlyMap<string, FolderWorkspace>
   readonly activityAtByWorktreeIdentity?: ReadonlyMap<string, number>
-  readonly agentEntryByPaneKey?: ReadonlyMap<string, AgentStatusEntry>
-  readonly siblingChatHomeKeys?: ReadonlySet<string>
+  readonly homePanesByBotKey?: ReadonlyMap<string, MinimalSidebarHomePane>
   readonly now?: number
 }): readonly MinimalSidebarBotSummary[] {
   const parsedMeta = input.botMetaSnapshot ? input.botMetaSnapshot.split('|') : []
@@ -192,25 +191,15 @@ export function buildBotSummaries(input: {
       : askFlag === '1'
         ? maxMinimalStatus(baseStatus, 'needs_you')
         : baseStatus
-    // Scope folded Home Chat status to Home's own pane when available (or avoid folder rollup bleed when sibling Topics are open — B14).
-    const homeEntry = bot.chatSessionId
-      ? input.agentEntryByPaneKey?.get(chatPaneKey(bot.chatSessionId))
-      : undefined
-    const hasSiblingChats = Boolean(input.siblingChatHomeKeys?.has(botKey))
-    const homeUnread = Boolean(fact?.unread)
-    const ownStatus = homeEntry
-      ? mapAgentEntryToMinimalStatus(homeEntry, homeUnread, input.now)
-      : hasSiblingChats
-        ? 'idle'
-        : fact
-          ? mapWorktreeStatusToMinimal(fact.ownStatus, fact.unread)
-          : 'idle'
-    const ownBaseStatus = ownStatus === 'done_unread' && !homeUnread ? 'idle' : ownStatus
-    const homeStatus = paused
-      ? 'idle'
-      : askFlag === '1'
-        ? maxMinimalStatus(ownBaseStatus, 'needs_you')
-        : ownBaseStatus
+    const homePane = input.homePanesByBotKey?.get(botKey)
+    const offline = downFlag === '1' || input.offlineHostIds.has(bot.hostId)
+    const homeEntry = !paused && !offline ? homePane?.entry : undefined
+    const homeNativeUnread = Boolean(homeEntry && homePane?.unread)
+    const homeCompletion = agentCompletionEvidence(homeEntry, homeNativeUnread)
+    const ownStatus = mapAgentEntryToMinimalStatus(homeEntry, homeNativeUnread, input.now)
+    const pairedAsk = !paused && !offline && askFlag === '1'
+    const homeStatus = pairedAsk ? 'needs_you' : ownStatus
+    const homeVerdict = homeEntry ? agentVerdictDisplayMark(homeEntry) : null
     const home = input.homeByBotKey?.get(botKey)
     const homeActivityAt = home
       ? (input.activityAtByWorktreeIdentity?.get(
@@ -229,13 +218,23 @@ export function buildBotSummaries(input: {
         input.deviceAliases
       ),
       ...(home?.folderPath ? { homePath: home.folderPath } : {}),
-      offline: downFlag === '1' || input.offlineHostIds.has(bot.hostId),
+      offline,
       paused,
       lastActivityAt: homeActivityAt,
       sidebarIndex: index,
       listedNeedsOwner: paused ? 0 : Number.parseInt(needsRaw, 10) || 0,
       fallbackStatus,
       homeStatus,
+      ...(homePane ? { homePaneKey: homePane.paneKey } : {}),
+      ...(homeCompletion ? { homeCompletion } : {}),
+      homeNativeUnread,
+      homeEndedWithoutCompletion: Boolean(
+        homeEntry?.sessionBoundary ||
+        homeEntry?.restoredUnconfirmed ||
+        homeVerdict === 'interrupted' ||
+        homeVerdict === 'unconfirmed'
+      ),
+      pairedAsk,
       ...(fact?.workerCounts && !paused ? { fallbackWorkerCounts: fact.workerCounts } : {}),
       ...(fact?.failedWorkers && fact.failedWorkers.length > 0 && !paused
         ? { fallbackFailedWorkers: fact.failedWorkers }
@@ -245,9 +244,7 @@ export function buildBotSummaries(input: {
         : {}),
       // Only treat Home unread as a completion signal when a turn actually completed (no fake green on inactive — A2).
       fallbackUnread:
-        !paused &&
-        homeUnread &&
-        (ownBaseStatus === 'done_unread' || fact?.ownStatus === 'done' || fact?.status === 'done'),
+        !paused && Boolean(fact?.unread) && (fact?.ownStatus === 'done' || fact?.status === 'done'),
       active:
         input.activeSelection.activeWorktreeId === folderWorkspaceKey(bot.folderWorkspaceId) &&
         (input.activeSelection.activeWorkspaceExecutionHostId === null ||

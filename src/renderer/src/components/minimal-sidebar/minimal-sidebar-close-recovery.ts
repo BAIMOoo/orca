@@ -220,6 +220,7 @@ export function captureMinimalSidebarClosedSession(
     isStructuredChat: target.isStructuredChat,
     path: row.path,
     lastActivityAt: row.lastActivityAt,
+    archiveBaseline: { activityEventAt: row.activityEventAt, versions: row.readVersions },
     closedAt: row.lastActivityAt
   }
 }

@@ -1,3 +1,8 @@
+import {
+  observeMinimalSidebarRows,
+  projectMinimalSidebarReadState
+} from './minimal-sidebar-read-ledger'
+import type { MinimalSidebarRow } from './minimal-sidebar-types'
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
@@ -28,7 +33,7 @@ import {
   unhideMinimalSidebarDevice
 } from './minimal-sidebar-prefs'
 
-describe('minimal-sidebar-prefs (v3 schema, fusion toggle, closed sessions, device governance)', () => {
+describe('minimal-sidebar-prefs (v4 schema, fusion toggle, closed sessions, device governance)', () => {
   beforeEach(() => {
     window.localStorage.clear()
     resetMinimalSidebarPrefsForTest()
@@ -97,7 +102,7 @@ describe('minimal-sidebar-prefs (v3 schema, fusion toggle, closed sessions, devi
     )
     resetMinimalSidebarPrefsForTest()
     const migrated = readMinimalSidebarPrefs()
-    expect(migrated.version).toBe(3)
+    expect(migrated.version).toBe(4)
     expect(migrated.fuseProjectBots).toBe(true)
     expect(migrated.folds.archive).toBe(false)
     expect(migrated.folds.settledBotChats).toBe(false)
@@ -263,4 +268,54 @@ describe('minimal-sidebar-prefs (v3 schema, fusion toggle, closed sessions, devi
     expect(readMinimalSidebarPrefs().openSettledKeys).not.toContain(sessionKey)
     expect(readMinimalSidebarPrefs().closedSessions[sessionKey]?.closedAt).toBe(100)
   })
+})
+
+it('baselines viewed and historical v3 completions while preserving genuine unread and archived rows', () => {
+  const viewed = 'session:local\u0000viewed'
+  const archived = 'session:local\u0000archived'
+  window.localStorage.setItem(
+    MINIMAL_SIDEBAR_PREFS_KEY,
+    JSON.stringify({
+      version: 3,
+      unsettledRows: { [viewed]: 70 },
+      settledRows: { [archived]: 80 }
+    })
+  )
+  resetMinimalSidebarPrefsForTest()
+  const prefs = readMinimalSidebarPrefs()
+  const rows = ['active', 'viewed', 'history'].map((id): MinimalSidebarRow => ({
+    id: `session:local\u0000${id}`,
+    kind: 'session',
+    botKey: null,
+    botName: null,
+    hostId: 'local',
+    hostLabel: 'Local',
+    title: id,
+    summary: '',
+    repoName: '',
+    branch: '',
+    path: '',
+    selected: false,
+    status: 'done_unread',
+    unread: id !== 'history',
+    lastActivityAt: 1000,
+    completionEvidence: [{ source: 'turn', at: 50, unread: id !== 'history' }],
+    target: {
+      kind: 'session',
+      hostId: 'local',
+      worktreeId: 'project',
+      tabId: id,
+      paneKey: id,
+      sessionId: id,
+      isStructuredChat: true
+    }
+  }))
+  const ledger = observeMinimalSidebarRows(prefs.readLedger ?? {}, rows, prefs.legacyViewedRows)
+  expect(prefs.version).toBe(4)
+  expect(prefs.settledRows[archived]).toBe(80)
+  expect(rows.map((row) => projectMinimalSidebarReadState(row, ledger).status)).toEqual([
+    'done_unread',
+    'idle',
+    'idle'
+  ])
 })

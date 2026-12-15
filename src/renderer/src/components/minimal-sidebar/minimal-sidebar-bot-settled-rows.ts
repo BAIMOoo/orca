@@ -1,29 +1,28 @@
 import type {
+  MinimalSidebarArchiveBaseline,
   MinimalSidebarBotSummary,
   MinimalSidebarSettledBotChatMeta,
   MinimalSidebarSettlementMaps,
   MinimalSidebarRow
 } from './minimal-sidebar-types'
+import { hasMinimalSidebarArchiveActivity } from './minimal-sidebar-settlement'
 import { matchesMinimalSidebarQuery } from './minimal-sidebar-search'
 import { buildPersistedSettledBotChatRow } from './minimal-sidebar-bot-subscriptions-plan'
 
 export function resolveMinimalSidebarTopicSettlement(
   row: MinimalSidebarRow,
   settledAt: number | undefined,
-  unsettledAt: number | undefined
+  unsettledAt: number | undefined,
+  baseline?: MinimalSidebarArchiveBaseline
 ) {
   const chat = row.target.kind === 'chat' ? row.target.chat : undefined
-  const closedAt = chat?.closedAt
+  const closedAt = chat?.closedAt ?? settledAt
   const restored =
-    chat?.closed === true &&
     unsettledAt !== undefined &&
-    unsettledAt > (closedAt ?? row.lastActivityAt) &&
-    (settledAt === undefined || unsettledAt > settledAt)
-  const resurfaced =
-    row.status === 'working' ||
-    row.status === 'needs_you' ||
-    (closedAt !== undefined && row.lastActivityAt > closedAt && row.status !== 'idle')
-  return { restored, closedAt, settled: chat?.closed === true && !restored && !resurfaced }
+    unsettledAt > (closedAt ?? chat?.lastActiveAt ?? row.lastActivityAt)
+  const resurfaced = hasMinimalSidebarArchiveActivity(row, closedAt, baseline)
+  const archived = chat?.closed === true || chat?.tab === false || settledAt !== undefined
+  return { closedAt, settled: archived && !restored && !resurfaced }
 }
 
 export function projectPersistedSettledBotChats(

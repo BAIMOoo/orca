@@ -248,7 +248,7 @@ export async function settleMinimalSidebarConversation(
   openRowSettlementKeys?: ReadonlySet<string>
 ): Promise<boolean> {
   const key = minimalSidebarRowSettlementKey(row)
-  const stamped = Math.max(row.lastActivityAt, Date.now())
+  const stamped = Date.now()
   return minimalSidebarHeldCloses.settle(
     row,
     planMinimalSidebarNativeSettle(row),
@@ -265,7 +265,10 @@ export async function settleMinimalSidebarConversation(
           return
         }
       }
-      settleMinimalSidebarRow(key, stamped, openRowSettlementKeys)
+      settleMinimalSidebarRow(key, stamped, openRowSettlementKeys, {
+        activityEventAt: row.activityEventAt,
+        versions: row.readVersions
+      })
       const settledBotEntry = buildSettledBotChatMetaEntry(row, stamped)
       if (settledBotEntry) {
         recordMinimalSidebarSettledBotChats([settledBotEntry])
