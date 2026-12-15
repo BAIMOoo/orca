@@ -5,6 +5,9 @@ import { callRuntimeEnvironment } from '../ipc/runtime-environments/requests/run
 import { isAgentSessionProviderContextBoundary } from '../../shared/agent-session/conversation-context/agent-session-provider-context'
 import { messageFromJournalItem, type BriefTranscript } from './chat-margins-local-journal'
 
+const RECENT_PAGE_LIMIT = 90
+const RECENT_PAGE_COUNT = 3
+
 const cursorSchema = lazyZodSchema(() =>
   z.object({ epoch: z.string(), sequence: z.number().int().nonnegative() })
 )
@@ -36,6 +39,7 @@ export async function readRemoteBriefTranscript(
   signal: AbortSignal
 ): Promise<BriefTranscript | null> {
   async function history(input: Omit<AgentSessionHistoryRequest, 'sessionId'>) {
+    signal.throwIfAborted()
     const response = await callRuntimeEnvironment(
       directory,
       environmentId,
@@ -51,53 +55,58 @@ export async function readRemoteBriefTranscript(
   }
 
   try {
-    const tail = await history({ direction: 'tail', limit: 90 })
-    if (!tail) {
+    const tail = await history({ direction: 'tail', limit: RECENT_PAGE_LIMIT })
+    if (!tail?.ok) {
       return null
     }
     let page = tail.page
-    const rows = new Map(page.items.map((item) => [item.itemId, item]))
-    const latestClear = () =>
-      [...rows.values()]
-        .filter(
-          (item) =>
-            item.body.kind === 'status' &&
-            isAgentSessionProviderContextBoundary(item.body.contextClear)
-        )
-        .sort((a, b) => b.sequence - a.sequence)[0]
+    type Row = (typeof page.items)[number]
+    const rows = new Map<string, Row>()
+    let clear: Row | undefined
+    let opening: Row | undefined
 
-    for (let index = 0; index < 2 && page.hasOlder && !latestClear(); index++) {
+    for (let index = 0; ; index++) {
+      clear = page.items.findLast(
+        (item) =>
+          item.body.kind === 'status' &&
+          isAgentSessionProviderContextBoundary(item.body.contextClear)
+      )
+      if (index < RECENT_PAGE_COUNT) {
+        for (const item of page.items) {
+          rows.set(item.itemId, item)
+        }
+      } else {
+        opening =
+          page.items.find(
+            (item) =>
+              item.sequence > (clear?.sequence ?? 0) &&
+              item.body.role === 'user' &&
+              messageFromJournalItem(item) !== null
+          ) ?? opening
+      }
+      if (clear || !page.hasOlder) {
+        break
+      }
+
+      // Same-session clears leave the epoch unchanged, so the opening search must scan each page.
+      const cursor = page.window.nextCursor
       const earlier = await history({
         direction: 'before',
-        cursor: page.window.nextCursor,
-        limit: 90
+        cursor,
+        limit: index + 1 < RECENT_PAGE_COUNT ? RECENT_PAGE_LIMIT : 150
       })
-      if (!earlier?.ok || earlier.page.epoch !== tail.page.epoch) {
+      if (
+        !earlier?.ok ||
+        earlier.page.epoch !== tail.page.epoch ||
+        earlier.page.window.nextCursor.sequence >= cursor.sequence
+      ) {
         break
       }
       page = earlier.page
-      for (const item of page.items) {
-        rows.set(item.itemId, item)
-      }
     }
-    const clear = latestClear()
-    if (page.hasOlder && (clear || !tail.page.epoch.startsWith('context-v1:'))) {
-      const floor = clear?.sequence ?? 0
-      const oldest = tail.page.window.nextCursor
-      const opening = await history({
-        direction: 'before',
-        cursor: { epoch: oldest.epoch, sequence: Math.min(oldest.sequence, floor + 150) },
-        fromSequence: floor + 1,
-        limit: 150
-      })
-      if (opening?.ok && opening.page.epoch === tail.page.epoch) {
-        const firstUser = opening.page.items.find(
-          (item) => item.body.role === 'user' && messageFromJournalItem(item) !== null
-        )
-        if (firstUser) {
-          rows.set(firstUser.itemId, firstUser)
-        }
-      }
+
+    if (opening && !rows.has(opening.itemId)) {
+      rows.set(opening.itemId, opening)
     }
     const boundary = clear?.body.contextClear
     return {

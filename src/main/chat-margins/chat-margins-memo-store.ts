@@ -45,10 +45,14 @@ export class ChatMarginsMemoStore {
       predecessor && predecessor !== address.sessionId
         ? this.read(addressOf({ ...address, sessionId: predecessor }).storageKey)
         : null
+    const memo = entry?.memo ?? null
+    const clearAt = entry?.clearAt ?? context.clearAt ?? null
     return {
-      memo: entry?.memo ?? null,
+      memo,
       preClearMemo: entry?.preClearMemo ?? previous?.memo ?? null,
-      ...(entry?.preClearMemo ? { clearedInSession: true } : {})
+      ...(clearAt !== null
+        ? { clearedInSession: !memo?.brief || memo.brief.generatedAt < clearAt }
+        : {})
     }
   }
 

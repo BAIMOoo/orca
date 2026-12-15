@@ -18,11 +18,7 @@ export const SESSION_LINEAGE_METHOD = defineOrchestrationMethod({
       .openAgentSessionRecordStore()
       .then(conversationRecordReader)
       .catch(() => null)
-    const result = readSessionLineage(
-      input,
-      runtime.getCrewReadModelHost().getOrchestrationDb(),
-      records
-    )
+    const result = readSessionLineage(input, runtime.getExistingOrchestrationDb(), records)
     const items = new Map<string, Promise<{ number: number; title: string } | null>>()
     await Promise.all(
       result.nodes.map(async (node) => {
@@ -32,9 +28,12 @@ export const SESSION_LINEAGE_METHOD = defineOrchestrationMethod({
         const id = node.botItemId
         let pending = items.get(id)
         if (!pending) {
-          pending = Promise.resolve()
-            .then(() => {
-              const store = runtime.botItems.store()
+          pending = runtime.botItems
+            .existingStore(false)
+            .then((store) => {
+              if (!store) {
+                return null
+              }
               return /^\d+$/.test(id) ? store.byNumber(Number(id)) : store.get(id)
             })
             .catch(() => null)

@@ -87,7 +87,7 @@ it('preserves manual notes across brief refreshes and persists in sidecar sqlite
 })
 
 it('surfaces preClearMemo across /clear boundary without leaking stale brief', () => {
-  const { directory, store } = openSidecar()
+  const { store } = openSidecar()
   const before = store.save({ ...address, notes, brief })
   expect(
     store.get({ ...address, sessionId: 'new-session', clearedFromSessionId: address.sessionId })
@@ -100,15 +100,27 @@ it('surfaces preClearMemo across /clear boundary without leaking stale brief', (
     preClearMemo: before,
     clearedInSession: true
   })
-  const fresh = { ...brief, text: 'The new session starts a second task.', generatedAt: 40 }
-  store.save({ ...address, brief: fresh }, 30)
-  store.close()
-  expect(openSidecar(directory).store.get(address, { clearAt: 30 })).toMatchObject({
-    memo: { brief: fresh, notes },
-    preClearMemo: before,
-    clearedInSession: true
-  })
 })
+
+it.each([30, 40])(
+  'returns the regenerated brief after reopening with generatedAt %i',
+  (generatedAt) => {
+    const { directory, store } = openSidecar()
+    const before = store.save({ ...address, notes, brief })
+    expect(store.get(address).memo?.brief).toEqual(brief)
+    expect(store.get(address, { clearAt: 30 }).clearedInSession).toBe(true)
+    const fresh = { ...brief, text: 'The new session starts a second task.', generatedAt }
+    store.save({ ...address, brief: fresh }, 30)
+    store.close()
+    const reopened = openSidecar(directory).store
+    expect(reopened.get(address, { clearAt: 30 })).toMatchObject({
+      memo: { brief: fresh, notes },
+      preClearMemo: before,
+      clearedInSession: false
+    })
+    expect(reopened.get(address).clearedInSession).toBe(false)
+  }
+)
 
 it('retains the original prompt across compaction and cuts history at the last journal clear', async () => {
   const { directory, store } = openSidecar()

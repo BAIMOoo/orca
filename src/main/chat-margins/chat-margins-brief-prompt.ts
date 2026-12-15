@@ -41,7 +41,7 @@ export function sanitizeSessionBrief(raw: string): string {
     .slice(0, 2)
     .map((sentence) => sentence.trim())
     .join(chinese ? '' : ' ')
-  const limit = chinese ? 60 : 235
+  const limit = chinese ? 90 : 235
   if (prose.length <= limit) {
     return prose
   }

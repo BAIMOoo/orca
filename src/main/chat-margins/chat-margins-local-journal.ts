@@ -147,7 +147,11 @@ export async function readLocalBriefTranscript(
       clearAt(journal, sessionId, floor)
     ])
     const confirmed = await journal.contextFloor()
-    if (confirmed?.epoch !== floor?.epoch || (floor && context.cursor.epoch !== floor.epoch)) {
+    if (
+      confirmed?.epoch !== floor?.epoch ||
+      confirmed?.sequence !== floor?.sequence ||
+      (floor && context.cursor.epoch !== floor.epoch)
+    ) {
       return { messages: [], clearAt: timestamp }
     }
     const messages = context.items.flatMap((item) => messageFromJournalItem(item) ?? [])

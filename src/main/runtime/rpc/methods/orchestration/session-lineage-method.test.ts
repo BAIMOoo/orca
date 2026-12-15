@@ -1,4 +1,12 @@
-﻿import { afterEach, expect, it } from 'vitest'
+﻿import { existsSync } from 'node:fs'
+import { afterEach, expect, it, vi } from 'vitest'
+import { getAppEnvironment } from '../../../../../shared/app-lifecycle/app-environment'
+import { botItemsStoreFile } from '../../../../bots/bot-items-input'
+import { inProcessBotsDbWorkerClient } from '../../../../bots/bot-work-worker.test-fixture'
+import { closeBotsDbStores } from '../../../../bots/db-worker/bots-db-worker-entry'
+import { OrcaRuntimeService } from '../../../orca-runtime'
+import { orchestrationDbFile } from '../../../orchestration/db/orchestration-db-file'
+import { SESSION_LINEAGE_METHOD } from './session-lineage-method'
 import { OrchestrationDb } from '../../../orchestration/db/orchestration-db'
 import { readSessionLineage } from '../../../../chat-margins/session-lineage-tree'
 import { SessionLineageParamsSchema } from '../../../../../shared/chat-margins/session-lineage-params'
@@ -21,9 +29,11 @@ afterEach(() => {
   }
 })
 
-function graph() {
-  const db = new OrchestrationDb(':memory:')
-  databases.push(db)
+function graph(existing?: OrchestrationDb) {
+  const db = existing ?? new OrchestrationDb(':memory:')
+  if (!existing) {
+    databases.push(db)
+  }
   db.db
     .prepare(
       "INSERT INTO tasks(id, task_title, spec) VALUES ('task', 'Investigate startup', 'Details')"
@@ -54,6 +64,46 @@ function graph() {
       )
   }
 }
+
+it('reads persisted lineage on a cold runtime without creating a bot items database', async () => {
+  const directory = getAppEnvironment().getPath('userData')
+  const db = new OrchestrationDb(orchestrationDbFile(directory))
+  try {
+    const { worker } = graph(db)
+    worker('first', first, root, { origin: 'bot-item:42' })
+  } finally {
+    db.close()
+  }
+
+  class TestRuntime extends OrcaRuntimeService {
+    protected override createBotsDbWorkerClient() {
+      return inProcessBotsDbWorkerClient()
+    }
+  }
+
+  const runtime = new TestRuntime()
+  vi.spyOn(runtime, 'openAgentSessionRecordStore').mockRejectedValue(new Error('No chat records'))
+  const crew = runtime.getCrewReadModelHost()
+  const read = () => SESSION_LINEAGE_METHOD.handler({ sessionId: first }, { runtime })
+  try {
+    expect(crew.getOrchestrationDb()).toBeNull()
+    const cold = await read()
+    expect(cold).toMatchObject({ rootId: root, currentNodeId: first, truncated: false })
+    expect(cold.nodes.map(({ id, parentId }) => [id, parentId])).toEqual([
+      [root, null],
+      ['item:["session-root","42"]', root],
+      [first, 'item:["session-root","42"]']
+    ])
+    expect(await read()).toEqual(cold)
+    expect(existsSync(botItemsStoreFile(directory))).toBe(false)
+  } finally {
+    runtime.botItems.dispose()
+    closeBotsDbStores()
+    runtime.stopOrchestrationFederationRelay()
+    runtime.stopRestoredMailRedrive()
+    crew.getOrchestrationDb()?.close()
+  }
+})
 
 it('resolves upward ancestors and multi-hop workers without flattening', () => {
   const { db, worker } = graph()
