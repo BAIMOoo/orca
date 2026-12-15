@@ -47,7 +47,8 @@ function collectMessages(
 function collectUsageRows(
   rows: Iterable<OpenCodeUsageRow>,
   parsed: ParsedUsageFile,
-  claimed: Set<string>
+  claimed: Set<string>,
+  sessionAggregate = false
 ): void {
   const alreadyClaimed = new Set(claimed)
   for (const row of rows) {
@@ -68,6 +69,7 @@ function collectUsageRows(
           cacheWriteTokens: cacheWrite,
           // OpenCode records reasoning separately from visible output.
           outputTokens: usage.outputTokens + usage.reasoningOutputTokens,
+          contextTokens: sessionAggregate ? 0 : undefined,
           reasoningTokens: usage.reasoningOutputTokens
         })
         if (event) {
@@ -86,15 +88,21 @@ export function parseOpenCodeUsageEvents(path: string) {
   const parsed: ParsedUsageFile = { events: [], corrupt: false }
   const claimed = new Set<string>()
   try {
-    if (tableExists(db, 'session_message') && tableExists(db, 'session_v2')) {
+    const hasSessionV2 = tableExists(db, 'session_v2')
+    if (tableExists(db, 'session_message') && hasSessionV2) {
       collectMessages(db, 'session_message', 'session_v2', parsed, claimed)
     } else if (tableExists(db, 'session_message') && tableExists(db, 'session')) {
       collectMessages(db, 'session_message', 'session', parsed, claimed)
     }
+    if (hasSessionV2) {
+      collectUsageRows(selectOpenCodeSessionUsageRows(db), parsed, claimed, true)
+    }
     if (tableExists(db, 'message') && tableExists(db, 'session')) {
       collectMessages(db, 'message', 'session', parsed, claimed)
     }
-    collectUsageRows(selectOpenCodeSessionUsageRows(db), parsed, claimed)
+    if (!hasSessionV2) {
+      collectUsageRows(selectOpenCodeSessionUsageRows(db), parsed, claimed, true)
+    }
     return parsed
   } finally {
     db.close()

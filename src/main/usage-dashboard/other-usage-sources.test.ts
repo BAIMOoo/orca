@@ -3,6 +3,7 @@ import { expect, it } from 'vitest'
 import { writeOpenCodeUsageDatabase } from '../opencode-usage/opencode-usage-sqlite-fixture'
 import Database from '../sqlite/sync-database'
 import { parseOpenCodeUsageEvents } from './opencode-usage-events'
+import { aggregateUsageDashboard } from './usage-dashboard-aggregator'
 import { UsageDashboardService } from './usage-dashboard-service'
 import { dashboardFixture, writeDashboardFixture } from './usage-dashboard-test-fixture'
 
@@ -179,6 +180,114 @@ it('opencode-migrated-dedupe-and-external-muse', async () => {
     expect(
       (await fixture.service.query({ ...query, scope: 'all' })).totals.totalProcessedTokens
     ).toBe(6600)
+  } finally {
+    await fixture.cleanup()
+  }
+})
+
+it('opencode-migrated-resumed-and-session-context-pricing', async () => {
+  const fixture = await dashboardFixture()
+  try {
+    const database = join(fixture.userData, 'opencode.db')
+    const directory = fixture.home
+    writeOpenCodeUsageDatabase(database, {
+      generation: 'migrated',
+      legacySessions: [{ id: 'resumed', directory }],
+      v2Sessions: [
+        {
+          id: 'resumed',
+          directory,
+          model: null,
+          timeUpdated: eventMs,
+          tokensInput: 50_000,
+          tokensOutput: 10_000
+        },
+        {
+          id: 'multi-turn',
+          directory,
+          timeUpdated: eventMs,
+          tokensInput: 50_000,
+          tokensCacheRead: 300_000,
+          tokensOutput: 20_000
+        }
+      ],
+      assistantMessages: [{ sessionId: 'resumed', model: 'claude-sonnet-4-5' }]
+    })
+    const db = new Database(database)
+    try {
+      const oldMs = eventMs - 10 * 86_400_000
+      db.prepare('INSERT INTO message VALUES (?, ?, ?, ?, ?)').run(
+        'frozen',
+        'resumed',
+        oldMs,
+        oldMs,
+        JSON.stringify({ role: 'assistant', tokens: { input: 1000, output: 200 } })
+      )
+    } finally {
+      db.close()
+    }
+
+    const { events } = parseOpenCodeUsageEvents(database)
+    expect
+      .soft(events.filter((event) => event.cacheReadTokens === 0))
+      .toMatchObject([{ timestampMs: eventMs, uncachedInputTokens: 50_000, outputTokens: 10_000 }])
+    const multiTurn = events.filter((event) => event.cacheReadTokens > 0)
+    expect.soft(multiTurn).toMatchObject([{ contextTokens: 0 }])
+    const { totals } = aggregateUsageDashboard(
+      multiTurn.map((event) => ({ ...event, provider: 'opencode' })),
+      { range: '24h', scope: 'all' },
+      nowMs,
+      { zstFilesScanned: 0, zstFilesSkipped: 0, corruptFilesSkipped: 0, scanDurationMs: 0 }
+    )
+    expect.soft(totals.costUsd).toBeCloseTo(0.54, 6)
+    expect.soft(totals.cacheSavingsUsd).toBeCloseTo(0.81, 6)
+  } finally {
+    await fixture.cleanup()
+  }
+})
+
+it('opencode-v1-only-message-granularity', async () => {
+  const fixture = await dashboardFixture()
+  try {
+    const database = join(fixture.userData, 'opencode.db')
+    writeOpenCodeUsageDatabase(database, {
+      generation: 'v1',
+      legacySessions: [
+        {
+          id: 'legacy',
+          directory: fixture.home,
+          timeUpdated: eventMs + 60_000,
+          tokensInput: 30_000,
+          tokensCacheRead: 300_000
+        }
+      ]
+    })
+    const db = new Database(database)
+    try {
+      const insert = db.prepare('INSERT INTO message VALUES (?, ?, ?, ?, ?)')
+      insert.run(
+        'first',
+        'legacy',
+        eventMs,
+        eventMs,
+        JSON.stringify({ role: 'assistant', tokens: { input: 10_000, cache: { read: 80_000 } } })
+      )
+      insert.run(
+        'second',
+        'legacy',
+        eventMs + 1000,
+        eventMs + 1000,
+        JSON.stringify({ role: 'assistant', tokens: { input: 20_000, cache: { read: 220_000 } } })
+      )
+    } finally {
+      db.close()
+    }
+
+    const { events } = parseOpenCodeUsageEvents(database)
+    expect(events.sort((a, b) => a.timestampMs - b.timestampMs)).toMatchObject([
+      { timestampMs: eventMs, contextTokens: 90_000 },
+      { timestampMs: eventMs + 1000, contextTokens: 240_000 }
+    ])
   } finally {
     await fixture.cleanup()
   }
