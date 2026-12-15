@@ -1,4 +1,7 @@
-import type { OpenCodeUsageRow } from '../opencode-usage/opencode-usage-row-queries'
+import {
+  selectOpenCodeSessionUsageRows,
+  type OpenCodeUsageRow
+} from '../opencode-usage/opencode-usage-row-queries'
 import { parseOpenCodeUsageRow } from '../opencode-usage/opencode-usage-row-parsing'
 import { columnExists, tableExists } from '../opencode-usage/schema-helpers'
 import Database from '../sqlite/sync-database'
@@ -13,7 +16,8 @@ function collectMessages(
   db: Database,
   table: 'session_message' | 'message',
   sessions: 'session_v2' | 'session',
-  parsed: ParsedUsageFile
+  parsed: ParsedUsageFile,
+  claimed: Set<string>
 ): void {
   const sessionMetadata = (name: string) => column(db, sessions, 's', name)
   const data = 'CASE WHEN json_valid(m.data) THEN m.data END'
@@ -36,14 +40,26 @@ function collectMessages(
     FROM ${table} m LEFT JOIN ${sessions} s ON m.session_id = s.id ${projectJoin}
     WHERE ${assistant}`
   )
-  for (const row of query.iterate()) {
+  // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: SELECT projects the existing usage row contract.
+  collectUsageRows(query.iterate() as Iterable<OpenCodeUsageRow>, parsed, claimed)
+}
+
+function collectUsageRows(
+  rows: Iterable<OpenCodeUsageRow>,
+  parsed: ParsedUsageFile,
+  claimed: Set<string>
+): void {
+  const alreadyClaimed = new Set(claimed)
+  for (const row of rows) {
+    if (alreadyClaimed.has(row.session_id)) {
+      continue
+    }
     if (typeof row.data !== 'string') {
       parsed.corrupt = true
       continue
     }
     try {
-      // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: SELECT projects the existing usage row contract.
-      const usage = parseOpenCodeUsageRow(row as OpenCodeUsageRow)
+      const usage = parseOpenCodeUsageRow(row)
       if (usage) {
         const cacheWrite = countTokens(usage.cacheWriteInputTokens)
         const event = toUsageEvent(usage, JSON.stringify([row.session_id, row.id]), {
@@ -56,6 +72,7 @@ function collectMessages(
         })
         if (event) {
           parsed.events.push(event)
+          claimed.add(row.session_id)
         }
       }
     } catch {
@@ -67,15 +84,17 @@ function collectMessages(
 export function parseOpenCodeUsageEvents(path: string) {
   const db = new Database(path, { readonly: true, timeout: 250 })
   const parsed: ParsedUsageFile = { events: [], corrupt: false }
+  const claimed = new Set<string>()
   try {
     if (tableExists(db, 'session_message') && tableExists(db, 'session_v2')) {
-      collectMessages(db, 'session_message', 'session_v2', parsed)
+      collectMessages(db, 'session_message', 'session_v2', parsed, claimed)
     } else if (tableExists(db, 'session_message') && tableExists(db, 'session')) {
-      collectMessages(db, 'session_message', 'session', parsed)
+      collectMessages(db, 'session_message', 'session', parsed, claimed)
     }
     if (tableExists(db, 'message') && tableExists(db, 'session')) {
-      collectMessages(db, 'message', 'session', parsed)
+      collectMessages(db, 'message', 'session', parsed, claimed)
     }
+    collectUsageRows(selectOpenCodeSessionUsageRows(db), parsed, claimed)
     return parsed
   } finally {
     db.close()

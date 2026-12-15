@@ -19,7 +19,7 @@ import type { UsageStoreHost } from '../usage/usage-store-host'
 import { readSourceDirectory, type DashboardSource } from './dashboard-source'
 import { readDashboardOpenCodeViaWorker } from '../usage/scan-worker/usage-scan-worker-spawn'
 import { readUsageJsonl } from './read-usage-jsonl'
-import { toUsageEvent, type UsageEvent } from './usage-dashboard-event'
+import { toUsageEvent, usageCwd, type UsageEvent } from './usage-dashboard-event'
 
 async function parseClaude(path: string, signal: AbortSignal) {
   return readUsageJsonl(path, false, signal, (row, line) => {
@@ -101,7 +101,7 @@ async function collectClaudeLogs(root: string, paths: string[]): Promise<void> {
 
 async function parseMuse(log: MuseSessionLogRef, signal: AbortSignal) {
   const context: MuseUsageParseContext = { sessionId: log.sessionId, cwd: null, currentModel: null }
-  return readUsageJsonl(log.path, false, signal, (_row, line) => {
+  const parsed = await readUsageJsonl(log.path, false, signal, (_row, line) => {
     const events: UsageEvent[] = []
     for (const usage of parseMuseUsageLine(line, context)) {
       const event = toUsageEvent(usage, usage.eventKey, {
@@ -116,17 +116,19 @@ async function parseMuse(log: MuseSessionLogRef, signal: AbortSignal) {
     }
     return events
   })
+  return log.isSubagent ? parsed : { ...parsed, sessionCwd: usageCwd(context.cwd) ?? undefined }
 }
 
 export async function dashboardMuseSources(sessionsDir: string): Promise<DashboardSource[]> {
-  return (await listMuseSessionLogFiles(sessionsDir).catch(() => [])).map(
-    (log): DashboardSource => ({
+  return (await listMuseSessionLogFiles(sessionsDir).catch(() => []))
+    .sort((a, b) => Number(a.isSubagent) - Number(b.isSubagent))
+    .map((log): DashboardSource => ({
       path: log.path,
       provider: 'muse',
       managed: false,
+      museSession: { id: log.sessionId, isSubagent: log.isSubagent },
       parse: (signal) => parseMuse(log, signal)
-    })
-  )
+    }))
 }
 
 export async function dashboardOpenCodeSources(

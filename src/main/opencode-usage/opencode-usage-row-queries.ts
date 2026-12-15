@@ -247,6 +247,11 @@ function selectSessionUsageRows(db: Database.Database, sessionSource: string): O
   }))
 }
 
+export function selectOpenCodeSessionUsageRows(db: Database.Database): OpenCodeUsageRow[] {
+  const tables = listSessionTables(db)
+  return tables.length === 0 ? [] : selectSessionUsageRows(db, buildSessionSource(db, tables))
+}
+
 export function selectUsageRows(db: Database.Database): OpenCodeUsageRow[] {
   const sessionTables = listSessionTables(db)
   if (sessionTables.length === 0) {

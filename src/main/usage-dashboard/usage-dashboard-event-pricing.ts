@@ -28,7 +28,7 @@ function resolvePricing(model: string): DashboardModelPricing | undefined {
     return dashboardRates
   }
   const claude = normalizeClaude(model)
-  if (claude && /^claude-|^model_placeholder_/.test(model)) {
+  if (claude && /^(?:(?:[a-z0-9-]+\.)?anthropic\.)?claude-|^model_placeholder_/.test(model)) {
     return claudePricing[claude]
   }
   const codex = normalizeCodex(model)

@@ -10,7 +10,7 @@ const modelId = lazyZodSchema(() =>
   z
     .string()
     .max(160)
-    .regex(/^[a-zA-Z0-9][a-zA-Z0-9._:/-]*(?: \([a-zA-Z]+\))?$/)
+    .regex(/^[a-z0-9][a-z0-9._:/-]*(?:@\d{8})?(?:\[1m\])?(?: \([a-z]+\))?$/i)
 )
 
 export const usageEventSchema = lazyZodSchema(() => {
@@ -52,6 +52,10 @@ export function countTokens(value: unknown): number {
   return Math.min(MAX_EVENT_TOKENS, Math.max(0, Math.trunc(ensureNumber(value))))
 }
 
+export function usageCwd(value: unknown): string | null {
+  return typeof value === 'string' && value.length <= 4096 && isAbsolute(value) ? value : null
+}
+
 export function toUsageEvent(
   source: { timestamp: string; sessionId: string; model: string | null; cwd: string | null },
   eventKey: string,
@@ -75,10 +79,7 @@ export function toUsageEvent(
     timestampMs,
     sessionId: usageKey(source.sessionId),
     key: usageKey(eventKey),
-    cwd:
-      typeof source.cwd === 'string' && source.cwd.length <= 4096 && isAbsolute(source.cwd)
-        ? source.cwd
-        : null,
+    cwd: usageCwd(source.cwd),
     rawModel: usageModelId(source.model),
     uncachedInputTokens,
     cacheReadTokens,

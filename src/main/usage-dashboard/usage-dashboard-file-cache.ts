@@ -1,5 +1,5 @@
 import { lstat } from 'node:fs/promises'
-import { join } from 'node:path'
+import { isAbsolute, join } from 'node:path'
 import { z } from 'zod'
 import { lazyZodSchema } from '../../shared/schema/lazy-zod-schema'
 import { isDefinitiveAbsence } from '../../shared/errors/definitive-filesystem-absence'
@@ -8,6 +8,8 @@ import { UsageCacheSnapshotWriter } from '../usage/cache/usage-cache-snapshot-wr
 import type { DashboardSource, ParsedUsageFile } from './dashboard-source'
 import { usageEventSchema, usageKey, usageModelId } from './usage-dashboard-event'
 
+const CACHE_SCHEMA_VERSION = 2
+
 const entrySchema = lazyZodSchema(() =>
   z.object({
     fingerprint: z.string(),
@@ -15,7 +17,8 @@ const entrySchema = lazyZodSchema(() =>
       events: z.array(usageEventSchema),
       corrupt: z.boolean(),
       archiveSkipped: z.boolean().optional(),
-      lastModel: z.string().transform(usageModelId).optional()
+      lastModel: z.string().transform(usageModelId).optional(),
+      sessionCwd: z.string().max(4096).refine(isAbsolute).optional()
     })
   })
 )
@@ -71,7 +74,7 @@ export class UsageDashboardFileCache {
       !data ||
       typeof data !== 'object' ||
       !('schemaVersion' in data) ||
-      data.schemaVersion !== 1 ||
+      data.schemaVersion !== CACHE_SCHEMA_VERSION ||
       !('files' in data) ||
       !data.files ||
       typeof data.files !== 'object'
@@ -129,7 +132,10 @@ export class UsageDashboardFileCache {
     }
     await this.writer
       .write(() =>
-        encodeUsageCacheJson({ schemaVersion: 1, files: Object.fromEntries(this.entries) })
+        encodeUsageCacheJson({
+          schemaVersion: CACHE_SCHEMA_VERSION,
+          files: Object.fromEntries(this.entries)
+        })
       )
       .then(
         () => {

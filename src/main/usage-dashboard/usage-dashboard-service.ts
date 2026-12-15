@@ -78,6 +78,7 @@ export class UsageDashboardService {
     const retained = new Set<string>()
     const events = new Map<string, DashboardEvent>()
     const agyModels = new Map<string, string>()
+    const museCwds = new Map<string, string>()
     await this.cache.load()
     for (const source of sources) {
       host.signal.throwIfAborted()
@@ -105,8 +106,14 @@ export class UsageDashboardService {
         } else if (source.compressed && !result.cacheHit) {
           diagnostics.zstFilesScanned++
         }
+        const museSession = source.museSession
+        if (museSession && !museSession.isSubagent && parsed.sessionCwd) {
+          museCwds.set(museSession.id, parsed.sessionCwd)
+        }
+        const inheritedCwd = museSession?.isSubagent ? museCwds.get(museSession.id) : undefined
         for (const event of parsed.events) {
-          if (all || source.managed || (event.cwd && resolveWorktree?.(event.cwd))) {
+          const cwd = event.cwd ?? inheritedCwd
+          if (all || source.managed || (cwd && resolveWorktree?.(cwd))) {
             const rawModel =
               event.rawModel ??
               (event.inheritModel && source.agySession

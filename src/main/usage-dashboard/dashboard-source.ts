@@ -7,6 +7,7 @@ export type ParsedUsageFile = {
   corrupt: boolean
   archiveSkipped?: boolean
   lastModel?: string
+  sessionCwd?: string
 }
 
 export type DashboardSource = {
@@ -15,6 +16,7 @@ export type DashboardSource = {
   managed: boolean
   parse(signal: AbortSignal): Promise<ParsedUsageFile>
   agySession?: string
+  museSession?: { id: string; isSubagent: boolean }
   compressed?: boolean
   wal?: boolean
 }
