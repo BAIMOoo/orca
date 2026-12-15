@@ -369,10 +369,6 @@
   will-change: transform;
 }
 
-.orca-gc-world.is-viewport-animating {
-  transition: transform 240ms cubic-bezier(0.22, 1, 0.36, 1);
-}
-
 .orca-gc-edges-layer {
   position: absolute;
   left: 0;
@@ -714,10 +710,6 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .orca-gc-world.is-viewport-animating {
-    transition: none;
-  }
-
   .orca-gc-dot.is-working {
     animation: none;
     border-color: var(--gc-blue);

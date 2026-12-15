@@ -345,7 +345,8 @@
 /* Overview LOD (< 0.58 zoom) */
 .orca-gc-world.is-overview .orca-gc-card-summary,
 .orca-gc-world.is-overview .orca-gc-card-foot,
-.orca-gc-world.is-overview .orca-gc-hub-foot {
+.orca-gc-world.is-overview .orca-gc-hub-foot,
+.orca-gc-world.is-overview .orca-gc-note-controls {
   display: none;
 }
 
@@ -436,6 +437,13 @@
   align-items: center;
   gap: 0;
   flex-shrink: 0;
+}
+
+.orca-gc-note-delete {
+  width: 24px;
+  height: 24px;
+  min-width: 24px;
+  min-height: 24px;
 }
 
 .orca-gc-note-swatch {

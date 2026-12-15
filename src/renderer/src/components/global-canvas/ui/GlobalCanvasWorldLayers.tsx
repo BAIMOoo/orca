@@ -215,6 +215,7 @@ export const GlobalCanvasWorldLayers = React.memo(function GlobalCanvasWorldLaye
             note={note}
             dragOffset={offset}
             isDragging={isNoteDragging}
+            isOverview={overviewMode}
             onPointerDownDrag={onNotePointerDown}
             onUpdateNote={onUpdateNote}
             onDeleteNote={onDeleteNote}

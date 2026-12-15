@@ -57,8 +57,8 @@ export function computeWheelViewportUpdate(
     const panDx = event.deltaX === 0 ? event.deltaY : event.deltaX
     const panDy = event.deltaX === 0 ? 0 : event.deltaY
     return {
-      panX: Math.round(current.panX - panDx),
-      panY: Math.round(current.panY - panDy),
+      panX: current.panX - panDx,
+      panY: current.panY - panDy,
       zoom: current.zoom
     }
   }
@@ -75,8 +75,8 @@ export function computeWheelViewportUpdate(
   }
 
   return {
-    panX: Math.round(current.panX - event.deltaX),
-    panY: Math.round(current.panY - event.deltaY),
+    panX: current.panX - event.deltaX,
+    panY: current.panY - event.deltaY,
     zoom: current.zoom
   }
 }

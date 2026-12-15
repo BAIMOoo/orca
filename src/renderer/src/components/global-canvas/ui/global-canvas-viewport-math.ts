@@ -5,6 +5,7 @@ import {
   CANVAS_COLUMN_GAP,
   CANVAS_FIT_PADDING,
   CANVAS_FOCUS_MIN_ZOOM,
+  CANVAS_FOCUS_NARROW_MIN_ZOOM,
   CANVAS_HUB_HEIGHT,
   CANVAS_HUB_WIDTH,
   CANVAS_MAX_ZOOM,
@@ -25,34 +26,13 @@ import type {
   GlobalCanvasNoteRecord
 } from './global-canvas-ui-types'
 
-export type CanvasNodeSize = {
-  width: number
-  height: number
-}
-
-export type CanvasStageInsets = {
-  right?: number
-}
-
-export type CanvasRect = {
-  x: number
-  y: number
-  width: number
-  height: number
-}
-
-export type CanvasBounds = {
-  minX: number
-  minY: number
-  maxX: number
-  maxY: number
-}
+export type CanvasNodeSize = { width: number; height: number }
+export type CanvasStageInsets = { right?: number }
+export type CanvasRect = { x: number; y: number; width: number; height: number }
+export type CanvasBounds = { minX: number; minY: number; maxX: number; maxY: number }
 
 export function clampZoom(zoom: number): number {
-  if (!Number.isFinite(zoom)) {
-    return 1
-  }
-  return Math.min(CANVAS_MAX_ZOOM, Math.max(CANVAS_MIN_ZOOM, zoom))
+  return Number.isFinite(zoom) ? Math.min(CANVAS_MAX_ZOOM, Math.max(CANVAS_MIN_ZOOM, zoom)) : 1
 }
 
 export function isOverviewLod(zoom: number): boolean {
@@ -70,10 +50,7 @@ export function screenPointToWorldPoint(
   viewport: CanvasViewport
 ): CanvasPoint {
   const safeZoom = Math.max(CANVAS_MIN_ZOOM, viewport.zoom)
-  return {
-    x: (screenX - viewport.panX) / safeZoom,
-    y: (screenY - viewport.panY) / safeZoom
-  }
+  return { x: (screenX - viewport.panX) / safeZoom, y: (screenY - viewport.panY) / safeZoom }
 }
 
 export function zoomAtPoint(
@@ -97,14 +74,12 @@ export function resolveHostPosition(
   hostPositions: Readonly<Record<string, CanvasPoint>>,
   fallbackIndex: number
 ): CanvasPoint {
-  const saved = hostPositions[hostId]
-  if (saved) {
-    return saved
-  }
-  return {
-    x: 36 + fallbackIndex * (CANVAS_HUB_WIDTH + CANVAS_COLUMN_GAP),
-    y: 24
-  }
+  return (
+    hostPositions[hostId] ?? {
+      x: 36 + fallbackIndex * (CANVAS_HUB_WIDTH + CANVAS_COLUMN_GAP),
+      y: 24
+    }
+  )
 }
 
 export function resolveCardPosition(
@@ -112,14 +87,7 @@ export function resolveCardPosition(
   cardPositions: Readonly<Record<string, CanvasPoint>>,
   fallbackIndex: number
 ): CanvasPoint {
-  const saved = cardPositions[card.rowKey]
-  if (saved) {
-    return saved
-  }
-  return {
-    x: 36,
-    y: 174 + fallbackIndex * CANVAS_CARD_VERTICAL_GAP
-  }
+  return cardPositions[card.rowKey] ?? { x: 36, y: 174 + fallbackIndex * CANVAS_CARD_VERTICAL_GAP }
 }
 
 export function resolveCardSize(
@@ -127,13 +95,12 @@ export function resolveCardSize(
   measuredSizes?: Readonly<Record<string, CanvasNodeSize>>
 ): CanvasNodeSize {
   const measured = measuredSizes?.[card.rowKey]
-  if (measured && measured.width > 0 && measured.height > 0) {
-    return measured
-  }
-  return {
-    width: card.customSize?.width ?? CANVAS_CARD_DEFAULT_WIDTH,
-    height: card.customSize?.height ?? CANVAS_CARD_DEFAULT_HEIGHT
-  }
+  return measured && measured.width > 0 && measured.height > 0
+    ? measured
+    : {
+        width: card.customSize?.width ?? CANVAS_CARD_DEFAULT_WIDTH,
+        height: card.customSize?.height ?? CANVAS_CARD_DEFAULT_HEIGHT
+      }
 }
 
 export function resolveHostSize(
@@ -141,10 +108,9 @@ export function resolveHostSize(
   measuredSizes?: Readonly<Record<string, CanvasNodeSize>>
 ): CanvasNodeSize {
   const measured = measuredSizes?.[hostId]
-  if (measured && measured.width > 0 && measured.height > 0) {
-    return measured
-  }
-  return { width: CANVAS_HUB_WIDTH, height: CANVAS_HUB_HEIGHT }
+  return measured && measured.width > 0 && measured.height > 0
+    ? measured
+    : { width: CANVAS_HUB_WIDTH, height: CANVAS_HUB_HEIGHT }
 }
 
 export function resolveVisibleStageInsets(
@@ -246,14 +212,28 @@ export function computeFocusCardViewport(
   const rightInset =
     insets?.right && insets.right > 0 && insets.right < safeWidth ? insets.right : 0
   const visibleWidth = safeWidth - rightInset
-  const zoom = clampZoom(Math.max(currentViewport.zoom, CANVAS_FOCUS_MIN_ZOOM))
-  const centerX = position.x + size.width / 2
-  const centerY = position.y + size.height / 2
-  return {
-    panX: Math.round(visibleWidth / 2 - centerX * zoom),
-    panY: Math.round(safeHeight / 2 - centerY * zoom),
-    zoom
-  }
+  const desiredZoom = clampZoom(Math.max(currentViewport.zoom, CANVAS_FOCUS_MIN_ZOOM))
+  const zoom =
+    size.width > 0 && size.width * desiredZoom > visibleWidth
+      ? clampZoom(
+          Math.min(
+            desiredZoom,
+            Math.max(
+              CANVAS_FOCUS_NARROW_MIN_ZOOM,
+              (visibleWidth - CANVAS_OVERLAY_MARGIN * 2) / size.width
+            )
+          )
+        )
+      : desiredZoom
+  const panX =
+    size.width * zoom <= visibleWidth
+      ? Math.round(visibleWidth / 2 - (position.x + size.width / 2) * zoom)
+      : Math.ceil(CANVAS_OVERLAY_MARGIN - position.x * zoom)
+  const panY =
+    size.height * zoom <= safeHeight
+      ? Math.round(safeHeight / 2 - (position.y + size.height / 2) * zoom)
+      : Math.ceil(CANVAS_OVERLAY_MARGIN - position.y * zoom)
+  return { panX, panY, zoom }
 }
 
 export function computeNoteSpawnPosition(
@@ -272,11 +252,7 @@ export function computeNoteSpawnPosition(
   }
 }
 
-export type ComputedEdgeGeometry = {
-  path: string
-  endX: number
-  endY: number
-}
+export type ComputedEdgeGeometry = { path: string; endX: number; endY: number }
 
 export function computeLineageEdgeGeometry(
   from: CanvasRect,

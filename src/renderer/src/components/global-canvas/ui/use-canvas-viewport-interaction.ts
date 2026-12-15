@@ -1,12 +1,13 @@
 import type React from 'react'
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { startViewportTransition, type ViewportAnimationHandle } from './canvas-viewport-animation'
 import { computeWheelViewportUpdate, isScrollableOverlayTarget } from './canvas-wheel-gesture'
 import {
   CANVAS_VIEWPORT_TRANSITION_MS,
   CANVAS_WHEEL_COMMIT_DEBOUNCE_MS,
   CANVAS_ZOOM_STEP
 } from './global-canvas-constants'
-import type { CanvasActiveDragPreview, CanvasPoint, CanvasViewport } from './global-canvas-ui-types'
+import type { CanvasPoint, CanvasViewport } from './global-canvas-ui-types'
 import {
   clampZoom,
   computeFitViewport,
@@ -17,12 +18,10 @@ import {
   type CanvasBounds,
   type CanvasNodeSize
 } from './global-canvas-viewport-math'
-import { useCanvasPointerDrag } from './use-canvas-pointer-drag'
+import { useCanvasPointerDrag, type UseCanvasPointerDragResult } from './use-canvas-pointer-drag'
 
-type TransientViewportState = {
-  base: CanvasViewport
-  current: CanvasViewport
-}
+type TransientViewportState = { base: CanvasViewport; current: CanvasViewport }
+type StageOverlayOptions = { avoidQuickPeek?: boolean }
 
 export type UseCanvasViewportInteractionParams = {
   stageRef: React.RefObject<HTMLDivElement | null>
@@ -33,28 +32,14 @@ export type UseCanvasViewportInteractionParams = {
   onCommitNotePosition: (noteId: string, position: CanvasPoint) => void
 }
 
-export type UseCanvasViewportInteractionResult = {
+export type UseCanvasViewportInteractionResult = UseCanvasPointerDragResult & {
   effectiveViewport: CanvasViewport
-  dragPreview: CanvasActiveDragPreview | null
-  isPanning: boolean
   isViewportAnimating: boolean
-  shouldSuppressClick: () => boolean
   flushPendingWheel: () => CanvasViewport | null
-  startPanDrag: (event: React.PointerEvent<HTMLDivElement>) => void
-  startItemDrag: (
-    kind: 'card' | 'host' | 'note',
-    id: string,
-    originPos: CanvasPoint,
-    event: React.PointerEvent<HTMLDivElement>
-  ) => void
   zoomByDirection: (direction: 'in' | 'out') => void
   resetZoom: () => void
-  fitBounds: (bounds: CanvasBounds | null, options?: { avoidQuickPeek?: boolean }) => void
-  focusRect: (
-    position: CanvasPoint,
-    size: CanvasNodeSize,
-    options?: { avoidQuickPeek?: boolean }
-  ) => void
+  fitBounds: (bounds: CanvasBounds | null, options?: StageOverlayOptions) => void
+  focusRect: (position: CanvasPoint, size: CanvasNodeSize, options?: StageOverlayOptions) => void
   resolveDropWorldPoint: (clientX: number, clientY: number) => CanvasPoint | null
 }
 
@@ -67,100 +52,121 @@ export function useCanvasViewportInteraction({
   onCommitNotePosition
 }: UseCanvasViewportInteractionParams): UseCanvasViewportInteractionResult {
   const [transientViewport, setTransientViewport] = useState<TransientViewportState | null>(null)
-  const [isViewportAnimating, setIsViewportAnimating] = useState(false)
+  const [animatedViewport, setAnimatedViewport] = useState<CanvasViewport | null>(null)
+  const isViewportAnimating = animatedViewport !== null
   const effectiveViewport =
-    transientViewport && transientViewport.base === viewport ? transientViewport.current : viewport
+    animatedViewport ??
+    (transientViewport && transientViewport.base === viewport
+      ? transientViewport.current
+      : viewport)
 
   const latestRef = useRef({ viewport, effectiveViewport, onCommitViewport })
   const wheelCommitTimerRef = useRef<number | null>(null)
   const pendingWheelViewportRef = useRef<CanvasViewport | null>(null)
-  const viewportAnimTimerRef = useRef<number | null>(null)
+  const viewportAnimRef = useRef<ViewportAnimationHandle | null>(null)
 
   useEffect(() => {
     latestRef.current = { viewport, effectiveViewport, onCommitViewport }
   }, [viewport, effectiveViewport, onCommitViewport])
 
-  const stopViewportAnimation = useCallback(() => {
-    if (viewportAnimTimerRef.current !== null) {
-      window.clearTimeout(viewportAnimTimerRef.current)
-      viewportAnimTimerRef.current = null
+  const stopViewportAnimation = useCallback((preserveFrame = true): CanvasViewport | null => {
+    const active = viewportAnimRef.current
+    if (!active) {
+      return null
     }
-    setIsViewportAnimating(false)
+    viewportAnimRef.current = null
+    const frame = active.cancel()
+    setAnimatedViewport(null)
+    if (preserveFrame) {
+      setTransientViewport({ base: latestRef.current.viewport, current: frame })
+    }
+    return frame
   }, [])
 
-  const startViewportAnimation = useCallback(() => {
-    if (viewportAnimTimerRef.current !== null) {
-      window.clearTimeout(viewportAnimTimerRef.current)
-    }
-    setIsViewportAnimating(true)
-    viewportAnimTimerRef.current = window.setTimeout(() => {
-      viewportAnimTimerRef.current = null
-      setIsViewportAnimating(false)
-    }, CANVAS_VIEWPORT_TRANSITION_MS)
-  }, [])
-
-  const cancelPendingWheelCommit = useCallback(() => {
-    if (wheelCommitTimerRef.current !== null) {
-      window.clearTimeout(wheelCommitTimerRef.current)
-      wheelCommitTimerRef.current = null
-    }
-    pendingWheelViewportRef.current = null
-  }, [])
-
-  const flushPendingWheelCommit = useCallback((): CanvasViewport | null => {
+  const clearPendingWheelCommit = useCallback((commit: boolean): CanvasViewport | null => {
     if (wheelCommitTimerRef.current !== null) {
       window.clearTimeout(wheelCommitTimerRef.current)
       wheelCommitTimerRef.current = null
     }
     const pending = pendingWheelViewportRef.current
     pendingWheelViewportRef.current = null
-    if (pending) {
+    if (commit && pending) {
       latestRef.current.onCommitViewport(pending)
     }
     return pending
   }, [])
 
+  const flushPendingWheelCommit = useCallback(
+    (): CanvasViewport | null => clearPendingWheelCommit(true),
+    [clearPendingWheelCommit]
+  )
+
   const handleTransientPan = useCallback(
     (nextViewport: CanvasViewport) => {
-      stopViewportAnimation()
+      stopViewportAnimation(false)
       setTransientViewport({ base: latestRef.current.viewport, current: nextViewport })
     },
     [stopViewportAnimation]
   )
 
   const handleCancelPan = useCallback((originViewport: CanvasViewport) => {
-    if (originViewport === latestRef.current.viewport) {
-      setTransientViewport(null)
-      return
-    }
-    setTransientViewport({ base: latestRef.current.viewport, current: originViewport })
+    setTransientViewport(
+      originViewport === latestRef.current.viewport
+        ? null
+        : { base: latestRef.current.viewport, current: originViewport }
+    )
   }, [])
 
   const commitImmediateViewport = useCallback(
-    (nextViewport: CanvasViewport, options?: { animate?: boolean }) => {
-      cancelPendingWheelCommit()
-      if (options?.animate) {
-        startViewportAnimation()
-      } else {
-        stopViewportAnimation()
-      }
+    (nextViewport: CanvasViewport) => {
+      clearPendingWheelCommit(false)
+      stopViewportAnimation(false)
       setTransientViewport({ base: latestRef.current.viewport, current: nextViewport })
       latestRef.current.onCommitViewport(nextViewport)
     },
-    [cancelPendingWheelCommit, startViewportAnimation, stopViewportAnimation]
+    [clearPendingWheelCommit, stopViewportAnimation]
+  )
+
+  const animateViewportTo = useCallback(
+    (nextViewport: CanvasViewport) => {
+      const from =
+        stopViewportAnimation(false) ??
+        pendingWheelViewportRef.current ??
+        latestRef.current.effectiveViewport
+      clearPendingWheelCommit(false)
+      const commitFinal = (finalViewport: CanvasViewport): void => {
+        viewportAnimRef.current = null
+        setAnimatedViewport(null)
+        setTransientViewport({ base: latestRef.current.viewport, current: finalViewport })
+        latestRef.current.onCommitViewport(finalViewport)
+      }
+      const handle = startViewportTransition({
+        from,
+        to: nextViewport,
+        durationMs: CANVAS_VIEWPORT_TRANSITION_MS,
+        onFrame: setAnimatedViewport,
+        onComplete: commitFinal
+      })
+      if (!handle) {
+        commitFinal(nextViewport)
+        return
+      }
+      viewportAnimRef.current = handle
+    },
+    [clearPendingWheelCommit, stopViewportAnimation]
   )
 
   const pointerDrag = useCanvasPointerDrag({
     effectiveViewport,
     onTransientPan: handleTransientPan,
     onCancelPan: handleCancelPan,
-    onCommitPan: (finalViewport) => commitImmediateViewport(finalViewport),
+    onCommitPan: commitImmediateViewport,
     onCommitCardPosition,
     onCommitHostColumnMove,
     onCommitNotePosition,
     onFlushPendingWheel: () => {
-      stopViewportAnimation()
-      return flushPendingWheelCommit()
+      const interrupted = stopViewportAnimation(true)
+      return flushPendingWheelCommit() ?? interrupted
     }
   })
 
@@ -174,105 +180,100 @@ export function useCanvasViewportInteraction({
         return
       }
       event.preventDefault()
-      stopViewportAnimation()
-      const current = pendingWheelViewportRef.current ?? latestRef.current.effectiveViewport
+      const current =
+        stopViewportAnimation(false) ??
+        pendingWheelViewportRef.current ??
+        latestRef.current.effectiveViewport
       const next = computeWheelViewportUpdate(event, stageEl.getBoundingClientRect(), current)
       pendingWheelViewportRef.current = next
       setTransientViewport({ base: latestRef.current.viewport, current: next })
       if (wheelCommitTimerRef.current !== null) {
         window.clearTimeout(wheelCommitTimerRef.current)
       }
-      wheelCommitTimerRef.current = window.setTimeout(() => {
-        const committed = pendingWheelViewportRef.current
-        wheelCommitTimerRef.current = null
-        pendingWheelViewportRef.current = null
-        if (committed) {
-          latestRef.current.onCommitViewport(committed)
-        }
-      }, CANVAS_WHEEL_COMMIT_DEBOUNCE_MS)
+      wheelCommitTimerRef.current = window.setTimeout(
+        flushPendingWheelCommit,
+        CANVAS_WHEEL_COMMIT_DEBOUNCE_MS
+      )
     }
-
     stageEl.addEventListener('wheel', handleWheel, { passive: false })
-    return () => {
-      stageEl.removeEventListener('wheel', handleWheel)
-    }
-  }, [stageRef, stopViewportAnimation])
+    return () => stageEl.removeEventListener('wheel', handleWheel)
+  }, [flushPendingWheelCommit, stageRef, stopViewportAnimation])
 
   useEffect(
     () => () => {
-      if (viewportAnimTimerRef.current !== null) {
-        window.clearTimeout(viewportAnimTimerRef.current)
-        viewportAnimTimerRef.current = null
-      }
+      viewportAnimRef.current?.cancel()
+      viewportAnimRef.current = null
       flushPendingWheelCommit()
     },
     [flushPendingWheelCommit]
   )
 
-  const readStageSize = useCallback((): { width: number; height: number } => {
-    const rect = stageRef.current?.getBoundingClientRect()
-    return {
-      width: rect && rect.width > 0 ? rect.width : 960,
-      height: rect && rect.height > 0 ? rect.height : 640
-    }
-  }, [stageRef])
+  const readCurrentViewport = useCallback(
+    (): CanvasViewport =>
+      viewportAnimRef.current?.getCurrent() ??
+      pendingWheelViewportRef.current ??
+      latestRef.current.effectiveViewport,
+    []
+  )
 
-  const resolveStageInsets = useCallback(
-    (stageWidth: number, avoidQuickPeek?: boolean) => {
-      if (!avoidQuickPeek) {
-        return { right: 0 }
-      }
-      const drawerEl = stageRef.current?.querySelector<HTMLElement>('[data-quick-peek-drawer]')
-      return resolveVisibleStageInsets(stageWidth, true, drawerEl?.offsetWidth ?? 0)
+  const readStageMetrics = useCallback(
+    (avoidQuickPeek?: boolean) => {
+      const rect = stageRef.current?.getBoundingClientRect()
+      const width = rect && rect.width > 0 ? rect.width : 960
+      const height = rect && rect.height > 0 ? rect.height : 640
+      const drawerEl = avoidQuickPeek
+        ? stageRef.current?.querySelector<HTMLElement>('[data-quick-peek-drawer]')
+        : null
+      const insets = avoidQuickPeek
+        ? resolveVisibleStageInsets(width, true, drawerEl?.offsetWidth ?? 0)
+        : { right: 0 }
+      return { width, height, insets }
     },
     [stageRef]
   )
 
   const zoomByDirection = useCallback(
     (direction: 'in' | 'out') => {
-      const current = pendingWheelViewportRef.current ?? latestRef.current.effectiveViewport
-      const { width, height } = readStageSize()
+      const current = readCurrentViewport()
+      const { width, height } = readStageMetrics()
       const targetZoom = clampZoom(
         direction === 'in' ? current.zoom * CANVAS_ZOOM_STEP : current.zoom / CANVAS_ZOOM_STEP
       )
       commitImmediateViewport(zoomAtPoint(current, width / 2, height / 2, targetZoom))
     },
-    [commitImmediateViewport, readStageSize]
+    [commitImmediateViewport, readCurrentViewport, readStageMetrics]
   )
 
   const resetZoom = useCallback(() => {
-    const current = pendingWheelViewportRef.current ?? latestRef.current.effectiveViewport
-    const { width, height } = readStageSize()
-    commitImmediateViewport(zoomAtPoint(current, width / 2, height / 2, 1))
-  }, [commitImmediateViewport, readStageSize])
+    const { width, height } = readStageMetrics()
+    commitImmediateViewport(zoomAtPoint(readCurrentViewport(), width / 2, height / 2, 1))
+  }, [commitImmediateViewport, readCurrentViewport, readStageMetrics])
 
   const fitBounds = useCallback(
-    (bounds: CanvasBounds | null, options?: { avoidQuickPeek?: boolean }) => {
-      const { width, height } = readStageSize()
-      const insets = resolveStageInsets(width, options?.avoidQuickPeek)
-      commitImmediateViewport(computeFitViewport(bounds, width, height, insets), { animate: true })
+    (bounds: CanvasBounds | null, options?: StageOverlayOptions) => {
+      const { width, height, insets } = readStageMetrics(options?.avoidQuickPeek)
+      animateViewportTo(computeFitViewport(bounds, width, height, insets))
     },
-    [commitImmediateViewport, readStageSize, resolveStageInsets]
+    [animateViewportTo, readStageMetrics]
   )
 
   const focusRect = useCallback(
-    (position: CanvasPoint, size: CanvasNodeSize, options?: { avoidQuickPeek?: boolean }) => {
-      const { width, height } = readStageSize()
-      const insets = resolveStageInsets(width, options?.avoidQuickPeek)
-      const current = pendingWheelViewportRef.current ?? latestRef.current.effectiveViewport
-      const next = computeFocusCardViewport(position, size, current, width, height, insets)
-      commitImmediateViewport(next, { animate: true })
+    (position: CanvasPoint, size: CanvasNodeSize, options?: StageOverlayOptions) => {
+      const { width, height, insets } = readStageMetrics(options?.avoidQuickPeek)
+      animateViewportTo(
+        computeFocusCardViewport(position, size, readCurrentViewport(), width, height, insets)
+      )
     },
-    [commitImmediateViewport, readStageSize, resolveStageInsets]
+    [animateViewportTo, readCurrentViewport, readStageMetrics]
   )
 
   const resolveDropWorldPoint = useCallback(
     (clientX: number, clientY: number): CanvasPoint | null => {
       const rect = stageRef.current?.getBoundingClientRect()
-      if (!rect || rect.width <= 0 || rect.height <= 0) {
-        return null
-      }
       if (
+        !rect ||
+        rect.width <= 0 ||
+        rect.height <= 0 ||
         clientX < rect.left ||
         clientX > rect.right ||
         clientY < rect.top ||
@@ -280,24 +281,16 @@ export function useCanvasViewportInteraction({
       ) {
         return null
       }
-      return screenPointToWorldPoint(
-        clientX - rect.left,
-        clientY - rect.top,
-        pendingWheelViewportRef.current ?? latestRef.current.effectiveViewport
-      )
+      return screenPointToWorldPoint(clientX - rect.left, clientY - rect.top, readCurrentViewport())
     },
-    [stageRef]
+    [readCurrentViewport, stageRef]
   )
 
   return {
+    ...pointerDrag,
     effectiveViewport,
-    dragPreview: pointerDrag.dragPreview,
-    isPanning: pointerDrag.isPanning,
     isViewportAnimating,
-    shouldSuppressClick: pointerDrag.shouldSuppressClick,
     flushPendingWheel: flushPendingWheelCommit,
-    startPanDrag: pointerDrag.startPanDrag,
-    startItemDrag: pointerDrag.startItemDrag,
     zoomByDirection,
     resetZoom,
     fitBounds,

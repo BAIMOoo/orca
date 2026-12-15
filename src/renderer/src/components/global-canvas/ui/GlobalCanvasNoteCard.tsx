@@ -15,6 +15,7 @@ export type GlobalCanvasNoteCardProps = {
   note: GlobalCanvasNoteRecord
   dragOffset: CanvasPoint | null
   isDragging: boolean
+  isOverview?: boolean
   onPointerDownDrag: (noteId: string, event: React.PointerEvent<HTMLDivElement>) => void
   onUpdateNote: (noteId: string, patch: CanvasNoteUpdatePatch) => void
   onDeleteNote: (noteId: string) => void
@@ -69,6 +70,7 @@ export const GlobalCanvasNoteCard = React.memo(function GlobalCanvasNoteCard({
   note,
   dragOffset,
   isDragging,
+  isOverview = false,
   onPointerDownDrag,
   onUpdateNote,
   onDeleteNote
@@ -108,40 +110,42 @@ export const GlobalCanvasNoteCard = React.memo(function GlobalCanvasNoteCard({
           <StickyNote className="size-3 shrink-0" aria-hidden="true" />
           <span className="min-w-0 truncate">{t('globalCanvas.noteHeading', 'Canvas note')}</span>
         </span>
-        <div className="orca-gc-note-controls">
-          {CANVAS_NOTE_COLORS.map((color) => {
-            const label = noteColorLabel(color, t)
-            return (
-              <button
-                key={color}
-                type="button"
-                className={cn('orca-gc-note-swatch', activeColor === color && 'is-active')}
-                data-note-swatch={color}
-                aria-label={t('globalCanvas.noteColorAria', 'Set note color to {{color}}', {
-                  color: label
-                })}
-                aria-pressed={activeColor === color}
-                onPointerDown={(event) => event.stopPropagation()}
-                onClick={() => onUpdateNote(note.id, { color })}
-              >
-                <span
-                  className={cn('orca-gc-note-swatch-dot', noteSwatchClass(color))}
-                  aria-hidden="true"
-                />
-              </button>
-            )
-          })}
-          <button
-            type="button"
-            className="orca-gc-icon-btn"
-            data-note-delete={note.id}
-            aria-label={t('globalCanvas.deleteNote', 'Delete note')}
-            onPointerDown={(event) => event.stopPropagation()}
-            onClick={() => onDeleteNote(note.id)}
-          >
-            <X className="size-3" aria-hidden="true" />
-          </button>
-        </div>
+        {!isOverview ? (
+          <div className="orca-gc-note-controls">
+            {CANVAS_NOTE_COLORS.map((color) => {
+              const label = noteColorLabel(color, t)
+              return (
+                <button
+                  key={color}
+                  type="button"
+                  className={cn('orca-gc-note-swatch', activeColor === color && 'is-active')}
+                  data-note-swatch={color}
+                  aria-label={t('globalCanvas.noteColorAria', 'Set note color to {{color}}', {
+                    color: label
+                  })}
+                  aria-pressed={activeColor === color}
+                  onPointerDown={(event) => event.stopPropagation()}
+                  onClick={() => onUpdateNote(note.id, { color })}
+                >
+                  <span
+                    className={cn('orca-gc-note-swatch-dot', noteSwatchClass(color))}
+                    aria-hidden="true"
+                  />
+                </button>
+              )
+            })}
+            <button
+              type="button"
+              className="orca-gc-icon-btn orca-gc-note-delete"
+              data-note-delete={note.id}
+              aria-label={t('globalCanvas.deleteNote', 'Delete note')}
+              onPointerDown={(event) => event.stopPropagation()}
+              onClick={() => onDeleteNote(note.id)}
+            >
+              <X className="size-3" aria-hidden="true" />
+            </button>
+          </div>
+        ) : null}
       </div>
 
       <ImeTextarea

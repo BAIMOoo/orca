@@ -215,10 +215,15 @@ describe('GlobalCanvasBoard', () => {
   })
 
   it('handles external Focus Jump with viewport pan, radar ping, and zero settle/navigation side effects', () => {
+    vi.useFakeTimers()
     const props = makeBoardProps({
       focusJumpRequest: { rowKey: 'card-fail', seq: 9 }
     })
     const { container } = render(<GlobalCanvasBoard {...props} />)
+
+    act(() => {
+      vi.advanceTimersByTime(250)
+    })
 
     expect(props.onConsumeFocusJump).toHaveBeenCalledWith(9)
     expect(props.onCommitViewport).toHaveBeenCalledTimes(1)
@@ -646,6 +651,11 @@ describe('GlobalCanvasBoard', () => {
     const world = container.querySelector<HTMLElement>('[data-canvas-world]')!
     expect(world.classList.contains('is-viewport-animating')).toBe(true)
 
+    act(() => {
+      vi.advanceTimersByTime(250)
+    })
+    expect(world.classList.contains('is-viewport-animating')).toBe(false)
+
     const committed = vi.mocked(baseProps.onCommitViewport).mock.calls.at(-1)?.[0]
     expect(committed).toEqual({ panX: -338, panY: 24, zoom: 1 })
     // Rendered card x span [344 - 338 = 6, 262] stays completely left of Quick Peek drawer at x=268.
@@ -656,14 +666,7 @@ describe('GlobalCanvasBoard', () => {
     const firstRing = targetCard.querySelector('[data-focus-ping-ring]')!
     expect(firstRing.getAttribute('data-focus-ping-ring')).toBe('focus:9')
 
-    // Manual wheel immediately turns off viewport transition for zero-lag responsiveness.
-    fireEvent.wheel(stage, { deltaY: 60, clientX: 100, clientY: 100 })
-    expect(world.classList.contains('is-viewport-animating')).toBe(false)
-
     // Repeat Focus Jump to the same card within 950ms must remount the ping ring to restart animation.
-    act(() => {
-      vi.advanceTimersByTime(300)
-    })
     rerender(
       <GlobalCanvasBoard
         {...baseProps}
@@ -671,9 +674,14 @@ describe('GlobalCanvasBoard', () => {
         viewport={{ panX: 0, panY: 0, zoom: 1 }}
       />
     )
+    expect(world.classList.contains('is-viewport-animating')).toBe(true)
     const secondRing = targetCard.querySelector('[data-focus-ping-ring]')!
     expect(secondRing.getAttribute('data-focus-ping-ring')).toBe('focus:10')
     expect(secondRing).not.toBe(firstRing)
+
+    // Manual wheel immediately turns off viewport transition for zero-lag responsiveness.
+    fireEvent.wheel(stage, { deltaY: 60, clientX: 100, clientY: 100 })
+    expect(world.classList.contains('is-viewport-animating')).toBe(false)
   })
 
   it('keeps tray hover preview unclipped, validates drop bounds, and cleans up tray window listeners on unmount (B6, B7)', () => {

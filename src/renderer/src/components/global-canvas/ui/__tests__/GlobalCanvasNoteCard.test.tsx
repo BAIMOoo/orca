@@ -153,5 +153,31 @@ describe('GlobalCanvasNoteCard', () => {
 
     const textareaFocusCss = cssBlock(COMPONENTS_CSS, '.orca-gc-note-textarea:focus-visible')
     expect(textareaFocusCss).toContain('outline: 2px solid var(--gc-focus-ring)')
+
+    const deleteBtn = container.querySelector<HTMLButtonElement>('[data-note-delete="n-a11y"]')!
+    expect(deleteBtn.classList.contains('orca-gc-note-delete')).toBe(true)
+    const deleteCss = cssBlock(COMPONENTS_CSS, '.orca-gc-note-delete')
+    expect(deleteCss).toContain('width: 24px')
+    expect(deleteCss).toContain('height: 24px')
+
+    expect(COMPONENTS_CSS).toContain('.orca-gc-world.is-overview .orca-gc-note-controls')
+  })
+
+  it('hides note controls in Overview LOD (< 0.58 zoom) and restores them at 100% zoom (B13)', () => {
+    const props = makeBoardProps({
+      notes: [makeNoteRecord({ id: 'n-lod', color: 'amber', text: 'Zoom note' })],
+      viewport: { panX: 0, panY: 0, zoom: 0.5 }
+    })
+    const { container, rerender } = render(<GlobalCanvasBoard {...props} />)
+
+    expect(container.querySelector('[data-canvas-world]')?.classList.contains('is-overview')).toBe(
+      true
+    )
+    expect(container.querySelectorAll('[data-note-swatch]')).toHaveLength(0)
+    expect(container.querySelector('[data-note-delete="n-lod"]')).toBeNull()
+
+    rerender(<GlobalCanvasBoard {...props} viewport={{ panX: 0, panY: 0, zoom: 1 }} />)
+    expect(container.querySelectorAll('[data-note-swatch]')).toHaveLength(5)
+    expect(container.querySelector('[data-note-delete="n-lod"]')).toBeTruthy()
   })
 })

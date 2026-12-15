@@ -1,7 +1,11 @@
 import React, { useEffect, useRef, useState } from 'react'
 import { ChevronDown, ChevronRight, PanelBottom, RotateCcw } from 'lucide-react'
 import { useTranslate } from '@/i18n/use-translate'
-import { CANVAS_DRAG_THRESHOLD_PX } from './global-canvas-constants'
+import {
+  CANVAS_DRAG_THRESHOLD_PX,
+  CANVAS_OVERLAY_MARGIN,
+  CANVAS_PEEK_DRAWER_WIDTH
+} from './global-canvas-constants'
 import { GlobalCanvasStatusSymbol, visualStateLabel } from './GlobalCanvasStatusSymbol'
 import type { CanvasPoint, CanvasSessionCardModel } from './global-canvas-ui-types'
 
@@ -15,6 +19,11 @@ function resolvePointerId(event: { pointerId?: number }): number {
   return typeof event.pointerId === 'number' ? event.pointerId : 0
 }
 
+const BLOCKING_DROP_OVERLAY_SELECTOR = '.orca-gc-peek, .orca-gc-popover'
+const TARGET_BLOCKING_OVERLAY_SELECTOR =
+  '.orca-gc-tray, .orca-gc-peek, .orca-gc-popover, [role="menu"], [data-radix-menu-content], [data-slot="context-menu-content"]'
+const PEEK_RAISED_BOTTOM_OFFSET = 66
+
 function isPointInsideRect(clientX: number, clientY: number, rect: DOMRect | undefined): boolean {
   if (!rect || rect.width <= 0 || rect.height <= 0) {
     return false
@@ -22,6 +31,52 @@ function isPointInsideRect(clientX: number, clientY: number, rect: DOMRect | und
   return (
     clientX >= rect.left && clientX <= rect.right && clientY >= rect.top && clientY <= rect.bottom
   )
+}
+
+function isPointInsideBlockingOverlay(
+  clientX: number,
+  clientY: number,
+  target: EventTarget | null,
+  trayEl: HTMLElement | null
+): boolean {
+  if (target instanceof Element && target.closest(TARGET_BLOCKING_OVERLAY_SELECTOR)) {
+    return true
+  }
+  if (isPointInsideRect(clientX, clientY, trayEl?.getBoundingClientRect())) {
+    return true
+  }
+  const stageEl = trayEl?.closest<HTMLElement>('[data-canvas-stage]')
+  if (!stageEl) {
+    return false
+  }
+  const stageRect = stageEl.getBoundingClientRect()
+  for (const overlay of stageEl.querySelectorAll<HTMLElement>(BLOCKING_DROP_OVERLAY_SELECTOR)) {
+    const overlayRect = overlay.getBoundingClientRect()
+    if (overlayRect.width > 0 && overlayRect.height > 0) {
+      if (isPointInsideRect(clientX, clientY, overlayRect)) {
+        return true
+      }
+      continue
+    }
+    if (overlay.classList.contains('orca-gc-peek') && stageRect.width > 0 && stageRect.height > 0) {
+      const drawerWidth = Math.min(
+        CANVAS_PEEK_DRAWER_WIDTH,
+        Math.max(0, stageRect.width - CANVAS_OVERLAY_MARGIN * 2)
+      )
+      const right = stageRect.right - CANVAS_OVERLAY_MARGIN
+      const left = right - drawerWidth
+      const top = stageRect.top + CANVAS_OVERLAY_MARGIN
+      const bottom =
+        stageRect.bottom -
+        (overlay.classList.contains('is-raised')
+          ? PEEK_RAISED_BOTTOM_OFFSET
+          : CANVAS_OVERLAY_MARGIN)
+      if (clientX >= left && clientX <= right && clientY >= top && clientY <= bottom) {
+        return true
+      }
+    }
+  }
+  return false
 }
 
 export const GlobalCanvasTray = React.memo(function GlobalCanvasTray({
@@ -100,10 +155,11 @@ export const GlobalCanvasTray = React.memo(function GlobalCanvasTray({
         return
       }
       if (
-        isPointInsideRect(
+        isPointInsideBlockingOverlay(
           upEvent.clientX,
           upEvent.clientY,
-          trayRef.current?.getBoundingClientRect()
+          upEvent.target,
+          trayRef.current
         )
       ) {
         return
