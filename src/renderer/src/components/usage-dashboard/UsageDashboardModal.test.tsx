@@ -166,6 +166,8 @@ describe('UsageDashboardModal', () => {
   const prevWindowApi: unknown = Reflect.get(window, 'api')
 
   beforeEach(() => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    vi.setSystemTime(new Date(2026, 11, 15, 15, 0, 0, 0))
     window.localStorage.clear()
     useUsageDashboardStore.getState().resetForTests()
     useAppStore.setState({
@@ -211,6 +213,7 @@ describe('UsageDashboardModal', () => {
       runtimeStatusByEnvironmentId: prevStatuses,
       refreshRateLimits: prevRefreshRateLimits
     })
+    vi.useRealTimers()
   })
 
   it('streams fast local host and never displays stale filter data', async () => {
