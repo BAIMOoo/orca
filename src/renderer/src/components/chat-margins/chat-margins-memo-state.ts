@@ -234,16 +234,14 @@ export function applyIncomingMemoUpdate(
 
   const pendingOps = collectPendingMemoOps(rt)
   if (
-    incomingMemo !== null &&
-    rt.lastCommitUpdatedAt > 0 &&
-    incomingMemo.updatedAt < rt.lastCommitUpdatedAt
+    stalePreClearBrief ||
+    (incomingMemo !== null &&
+      rt.lastCommitUpdatedAt > 0 &&
+      incomingMemo.updatedAt < rt.lastCommitUpdatedAt)
   ) {
     return {
       brief: rt.brief,
-      notes:
-        pendingOps.length > 0
-          ? applyPendingNoteOps(rt.confirmedNotes, pendingOps)
-          : rt.confirmedNotes,
+      notes: applyPendingNoteOps(rt.confirmedNotes, pendingOps),
       needsReconcileDrain: false,
       shouldRefreshPreClear: false
     }

@@ -129,13 +129,13 @@ export async function generateChatMarginBrief(
   }
 }
 
-export async function listChatMarginBriefModels(request?: {
+export async function listChatMarginBriefModels(_request?: {
   executionHostId?: string
   sessionId?: string
 }): Promise<ChatMarginBriefModelOption[]> {
   const bridge = getNativeBridge()
   if (bridge && typeof bridge.listBriefModels === 'function') {
-    const models = await bridge.listBriefModels(request)
+    const models = await bridge.listBriefModels()
     return Array.isArray(models) ? models : []
   }
   return []

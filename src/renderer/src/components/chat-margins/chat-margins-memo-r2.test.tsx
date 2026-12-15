@@ -288,6 +288,61 @@ describe('chat-margins-memo R2 regressions', () => {
     }
   })
 
+  it('drops entire stale pre-clear broadcast including legacy notes even with newer updatedAt', async () => {
+    const briefBase = { agentId: 'a', model: null, sourceMessageCount: 5 }
+    const preClearRecord: ChatMarginMemoRecord = {
+      schemaVersion: 1,
+      storageKey: 'local:b8-archived-note',
+      executionHostId: 'local',
+      sessionId: 'b8-archived-note',
+      brief: { ...briefBase, text: 'pre-clear brief', generatedAt: 5_000 },
+      notes: [],
+      updatedAt: 5_000
+    }
+    let cleared = false
+    const { bridge, emitMemoUpdated } = installMockBridge({
+      getMemo: vi.fn(async () =>
+        cleared
+          ? {
+              memo: { ...preClearRecord, brief: null, notes: [], updatedAt: 10_000 },
+              preClearMemo: preClearRecord,
+              clearedInSession: true
+            }
+          : { memo: preClearRecord, preClearMemo: null, clearedInSession: false }
+      )
+    })
+    const { container, rerender } = render(<MemoHarness sessionId="b8-archived-note" />)
+    await screen.findByText('pre-clear brief')
+    cleared = true
+    rerender(<MemoHarness sessionId="b8-archived-note" clearCount={1} />)
+    await waitFor(() => {
+      expect(container.querySelector('[data-memo-preclear-strip="true"]')).not.toBeNull()
+    })
+    const saveMock = vi.mocked(bridge.saveMemo)
+    saveMock.mockClear()
+    act(() => {
+      emitMemoUpdated({
+        storageKey: 'local:b8-archived-note',
+        memo: {
+          ...preClearRecord,
+          brief: { ...briefBase, text: 'stale brief', generatedAt: 9_500 },
+          notes: [{ id: 'a1', text: 'Archived note', createdAt: 5_000, updatedAt: 5_000 }],
+          updatedAt: 10_200
+        }
+      })
+    })
+    expect(screen.queryByText('Archived note')).toBeNull()
+    expect(screen.queryByText('stale brief')).toBeNull()
+    expect(saveMock).not.toHaveBeenCalled()
+    const input = container.querySelector<HTMLInputElement>('[data-memo-add-input="true"]')!
+    fireEvent.change(input, { target: { value: 'fresh note' } })
+    fireEvent.submit(input.closest('form')!)
+    await screen.findByText('fresh note')
+    const lastNotes = saveMock.mock.calls.at(-1)?.[0]?.notes ?? []
+    expect(screen.queryByText('Archived note')).toBeNull()
+    expect(lastNotes.map((n) => n.text)).toEqual(['fresh note'])
+  })
+
   it('retries listBriefModels after transient IPC failure and aborts instead of falling back when preferred model is unresolved (B15)', async () => {
     const modelOptions: ChatMarginBriefModelOption[] = [
       {
