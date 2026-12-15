@@ -705,9 +705,21 @@ it('keeps the folder rollup on the Bot and rejects the old Home pane after clear
   expect(project(live, oldPane)).toMatchObject({ kind: 'chat', status: 'idle', unread: false })
   expect(project(live, { ...oldPane, paneKey: chatPaneKey('home-next') })?.status).toBe('needs_you')
   const worker = { key: 'worker', title: 'Worker', startedAt: 20, state: 'needs-you' } as const
-  expect(project({ ...live, running: [worker], runningTotal: 1 })).toMatchObject({
+  const failedWorker = { ...worker, key: 'failed-worker', state: 'failed' } as const
+  const workingWorker = { ...worker, key: 'working-worker', state: 'running' } as const
+  expect(
+    project({ ...live, running: [worker, failedWorker, workingWorker], runningTotal: 3 })
+  ).toMatchObject({
     status: 'needs_you',
-    activitySource: { kind: 'home_workers', count: 1 }
+    activitySource: { kind: 'home_workers', workerStatus: 'needs_you', count: 1 }
+  })
+  expect(
+    project({ ...live, running: [failedWorker, workingWorker], runningTotal: 2 })?.activitySource
+  ).toEqual({ kind: 'home_workers', workerStatus: 'failed', count: 1 })
+  expect(project({ ...live, running: [workingWorker], runningTotal: 1 })?.activitySource).toEqual({
+    kind: 'home_workers',
+    workerStatus: 'working',
+    count: 1
   })
   expect(
     project({ ...live, running: [{ ...worker, note: 'from-closed-chat' }], runningTotal: 1 })

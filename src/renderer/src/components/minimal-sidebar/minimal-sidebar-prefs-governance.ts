@@ -67,6 +67,7 @@ export function forgetMinimalSidebarSession(rowId: string, closedSessionKey?: st
   updateMinimalSidebarPrefs((current) => {
     const nextUnsettled = omitPrefsRecordKey(current.unsettledRows, rowId)
     const nextSettled = omitPrefsRecordKey(current.settledRows, rowId)
+    const resurfacedBotTopicKeys = current.resurfacedBotTopicKeys?.filter((key) => key !== rowId)
     const ledger = current.readLedger ?? {}
     const readLedger = omitPrefsRecordKey(
       omitPrefsRecordKey(ledger, rowId),
@@ -84,6 +85,7 @@ export function forgetMinimalSidebarSession(rowId: string, closedSessionKey?: st
     if (
       nextUnsettled === current.unsettledRows &&
       nextSettled === current.settledRows &&
+      resurfacedBotTopicKeys?.length === current.resurfacedBotTopicKeys?.length &&
       readLedger === ledger &&
       nextBaselines === baselines &&
       nextSettledBotChats === current.settledBotChats &&
@@ -94,6 +96,7 @@ export function forgetMinimalSidebarSession(rowId: string, closedSessionKey?: st
     }
     return {
       ...current,
+      resurfacedBotTopicKeys,
       unsettledRows: nextUnsettled,
       settledRows: nextSettled,
       openSettledKeys: nextOpenSettledKeys,

@@ -11,6 +11,7 @@ import type {
 } from './minimal-sidebar-types'
 
 export type MinimalSidebarSettlementMaps = {
+  readonly resurfacedBotTopicKeys?: readonly string[]
   readonly settledBotChats?: Readonly<Record<string, MinimalSidebarSettledBotChatMeta>>
   readonly readLedger?: MinimalSidebarReadLedger
   readonly closedSessions?: Readonly<Record<string, MinimalSidebarClosedSession>>
@@ -20,6 +21,7 @@ export type MinimalSidebarSettlementMaps = {
 }
 
 export type MinimalSidebarPrefs = {
+  readonly resurfacedBotTopicKeys?: readonly string[]
   readonly readLedger?: MinimalSidebarReadLedger
   readonly legacyViewedRows?: Readonly<Record<string, number>>
   readonly version?: number

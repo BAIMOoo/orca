@@ -45,6 +45,21 @@ function reply(at: number, unread = true, startedAt?: number): MinimalSidebarRow
 }
 
 describe('local completion versions', () => {
+  it.each([
+    { first: 'the chat tree', evidence: [] },
+    { first: 'a Bot Item', evidence: [{ source: 'item:archived', at: 5, unread: false }] }
+  ])('keeps the first read turn gray when $first hydrates first', ({ evidence }) => {
+    const hydrated = observeMinimalSidebarRows({}, [{ ...session, completionEvidence: evidence }])
+    const history = observeMinimalSidebarRows(hydrated, [reply(700, false)])
+    expect(projectMinimalSidebarReadState(session, history).status).toBe('idle')
+  })
+
+  it('latches the first completion from a previously observed working turn after native ack', () => {
+    const working = observeMinimalSidebarRows({}, [{ ...session, status: 'working' }])
+    const completed = observeMinimalSidebarRows(working, [reply(701, false)])
+    expect(projectMinimalSidebarReadState(session, completed).status).toBe('done_unread')
+  })
+
   it('latches an observed reply, keeps its identity across reload and preserves a concurrently arriving reply', () => {
     const ledger = observeMinimalSidebarRows({}, [reply(700)])
     const reloaded = parseMinimalSidebarReadLedger(JSON.parse(JSON.stringify(ledger)))
@@ -203,6 +218,7 @@ describe('local completion versions', () => {
     const resolved = { ...row, completionAlias: alias }
     expect(ledger[alias]?.versions.turn?.unread).toBe(false)
     const resolvedLedger = observeMinimalSidebarRows(ledger, [resolved])
+    expect(resolvedLedger[alias]).toBeUndefined()
     expect(projectMinimalSidebarReadState(row, resolvedLedger)).toMatchObject({
       status: 'idle',
       canMarkUnread: true
@@ -213,6 +229,24 @@ describe('local completion versions', () => {
         observeMinimalSidebarRows({}, [resolved], { [alias]: 100 })
       ).status
     ).toBe('idle')
+  })
+
+  it('evicts older history while preserving recently observed completion state', () => {
+    const history = Object.fromEntries(
+      Array.from({ length: 1_100 }, (_, idx) => [
+        `session:old-${idx}`,
+        { versions: { turn: { at: 700, unread: false } } }
+      ])
+    )
+    const active = { ...reply(700, false), id: 'session:old-0' }
+    const ledger = observeMinimalSidebarRows(history, [active])
+    const restored = parseMinimalSidebarReadLedger(JSON.parse(JSON.stringify(ledger)))
+    expect(restored['session:old-1']).toBeUndefined()
+    expect(restored['session:old-1099']?.versions.turn?.at).toBe(700)
+    expect(projectMinimalSidebarReadState(active, restored)).toMatchObject({
+      status: 'idle',
+      canMarkUnread: true
+    })
   })
 
   it('compares a new pane with the archive snapshot and ignores suppressed turns', () => {

@@ -81,6 +81,7 @@ export function useMinimalSidebarActions(input: {
         const { target } = row
         const key = minimalSidebarRowSettlementKey(row)
         if (target.kind === 'closed_session' && !readMinimalSidebarPrefs().closedSessions[key]) {
+          const closedAt = row.settledAt ?? row.lastActivityAt
           recordMinimalSidebarClosedSessions([
             [
               key,
@@ -90,8 +91,11 @@ export function useMinimalSidebarActions(input: {
                 title: row.title,
                 projectKey: row.projectKey ?? '',
                 projectName: row.projectName ?? row.repoName,
-                closedAt: row.settledAt ?? row.lastActivityAt,
-                archiveBaseline: { versions: seen.readVersions }
+                closedAt,
+                archiveBaseline: {
+                  activityEventAt: row.archiveBaseline?.activityEventAt ?? closedAt,
+                  versions: seen.readVersions
+                }
               }
             ]
           ])
@@ -120,7 +124,10 @@ export function useMinimalSidebarActions(input: {
       const seen = captureMinimalSidebarRowReadVersions(row)
       const restore = () => {
         writeMinimalSidebarRowReadState(seen, false)
-        markMinimalSidebarRowUnsettled(key, Math.max(row.settledAt ?? 0, Date.now()) + 1)
+        markMinimalSidebarRowUnsettled(
+          key,
+          Math.max(row.settledAt ?? 0, row.activityEventAt ?? 0, Date.now()) + 1
+        )
         removeMinimalSidebarClosedSessions([key])
       }
       if (

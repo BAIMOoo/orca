@@ -6,17 +6,29 @@ import { readMinimalSidebarPrefs, updateMinimalSidebarPrefs } from './minimal-si
 import { minimalSidebarRowSettlementKey } from './minimal-sidebar-row-classification'
 import type { MinimalSidebarRow } from './minimal-sidebar-types'
 
-export function recordMinimalSidebarReadEvidence(rows: readonly MinimalSidebarRow[]): void {
+export function recordMinimalSidebarReadEvidence(
+  rows: readonly MinimalSidebarRow[],
+  allLiveRows = false
+): void {
   updateMinimalSidebarPrefs((prefs) => {
     const current = prefs.readLedger ?? {}
-    const readLedger = observeMinimalSidebarRows(current, rows, prefs.legacyViewedRows)
-    if (readLedger === current) {
+    const readLedger = observeMinimalSidebarRows(current, rows, prefs.legacyViewedRows, allLiveRows)
+    const migratedAliases = new Set<string>()
+    for (const row of rows) {
+      if (
+        row.completionAlias &&
+        prefs.legacyViewedRows?.[row.completionAlias] !== undefined &&
+        readLedger[minimalSidebarRowSettlementKey(row)]
+      ) {
+        migratedAliases.add(row.completionAlias)
+      }
+    }
+    const viewed = Object.entries(prefs.legacyViewedRows ?? {})
+    const unmigrated = viewed.filter(([key]) => !readLedger[key] && !migratedAliases.has(key))
+    if (readLedger === current && viewed.length === unmigrated.length) {
       return prefs
     }
-    const legacyViewedRows = Object.fromEntries(
-      Object.entries(prefs.legacyViewedRows ?? {}).filter(([key]) => !readLedger[key])
-    )
-    return { ...prefs, readLedger, legacyViewedRows }
+    return { ...prefs, readLedger, legacyViewedRows: Object.fromEntries(unmigrated) }
   })
 }
 

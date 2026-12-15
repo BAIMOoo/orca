@@ -297,6 +297,7 @@ export function parseMinimalSidebarPrefs(raw: string | null): MinimalSidebarPref
       },
       // Exempt active unsettledRows from 200-entry LRU eviction; cap settled history only (A5/B27).
       unsettledRows,
+      resurfacedBotTopicKeys: parseUniqueStringList(parsed.resurfacedBotTopicKeys),
       ...(isV4Plus && isRecord(parsed.readLedger)
         ? { readLedger: parseMinimalSidebarReadLedger(parsed.readLedger) }
         : {}),

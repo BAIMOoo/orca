@@ -107,7 +107,7 @@ export function homeActivitySource(
     return { kind: 'handed_over_agent' }
   }
   if (workers.length > 0) {
-    return { kind: 'home_workers', count: workers.length }
+    return { kind: 'home_workers', count: workers.length, workerStatus: status }
   }
   return status === itemStatus ? { kind: 'items_active' } : undefined
 }

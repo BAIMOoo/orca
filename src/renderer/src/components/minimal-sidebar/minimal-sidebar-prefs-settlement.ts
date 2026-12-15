@@ -75,6 +75,7 @@ export function settleMinimalSidebarRow(
     const openSettledKeys = [...nextProtected].filter((key) => Object.hasOwn(nextSettled, key))
     return {
       ...current,
+      resurfacedBotTopicKeys: current.resurfacedBotTopicKeys?.filter((key) => key !== rowId),
       unsettledRows: omitPrefsRecordKey(current.unsettledRows, rowId),
       settledRows: nextSettled,
       settledRowBaselines: {
@@ -95,10 +96,12 @@ export function resurfaceMinimalSidebarRows(
     readonly key: string
     readonly timestamp: number
     readonly promoteToUnsettled?: boolean
+    readonly keepTopicActive?: boolean
   }[],
-  now = Date.now()
+  now = Date.now(),
+  openedTopicKeys: ReadonlySet<string> = new Set()
 ): void {
-  if (entries.length === 0) {
+  if (entries.length === 0 && openedTopicKeys.size === 0) {
     return
   }
   updateMinimalSidebarPrefs((current) => {
@@ -110,8 +113,15 @@ export function resurfaceMinimalSidebarRows(
       Object.entries(current.settledBotChats).filter(([key]) => !evictKeys.has(key))
     )
     const nextOpenSettledKeys = current.openSettledKeys.filter((key) => !evictKeys.has(key))
+    const resurfacedBotTopicKeys = new Set(current.resurfacedBotTopicKeys)
+    for (const key of openedTopicKeys) {
+      resurfacedBotTopicKeys.delete(key)
+    }
     let nextUnsettled: Record<string, number> | null = null
     for (const entry of entries) {
+      if (entry.keepTopicActive) {
+        resurfacedBotTopicKeys.add(entry.key)
+      }
       if (entry.promoteToUnsettled === false) {
         continue
       }
@@ -122,6 +132,7 @@ export function resurfaceMinimalSidebarRows(
     }
     return {
       ...current,
+      resurfacedBotTopicKeys: [...resurfacedBotTopicKeys],
       unsettledRows: nextUnsettled ?? current.unsettledRows,
       settledRows: nextSettled,
       settledRowBaselines: Object.fromEntries(

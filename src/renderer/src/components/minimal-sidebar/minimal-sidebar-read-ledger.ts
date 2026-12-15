@@ -1,4 +1,7 @@
-import { positiveEventNumber } from './minimal-sidebar-read-ledger-codec'
+import {
+  capMinimalSidebarReadLedger,
+  positiveEventNumber
+} from './minimal-sidebar-read-ledger-codec'
 export {
   parseMinimalSidebarReadLedger,
   parseMinimalSidebarReadVersions,
@@ -30,6 +33,7 @@ export type MinimalSidebarReadEntry = {
   readonly paneKey?: string
   readonly retiredPaneKeys?: readonly string[]
   readonly stopped?: true
+  readonly turnInProgress?: true
 }
 export type MinimalSidebarReadLedger = Readonly<Record<string, MinimalSidebarReadEntry>>
 
@@ -95,6 +99,8 @@ function observeRow(
     return previous
   }
   const paneChanged = Boolean(paneKey && previous?.paneKey && paneKey !== previous.paneKey)
+  const turnInProgress =
+    row.turnInProgress ?? (row.target.kind === 'session' && row.status === 'working')
   const retiredPaneKeys =
     paneChanged && previous?.paneKey
       ? [...(previous.retiredPaneKeys ?? []), previous.paneKey]
@@ -120,7 +126,9 @@ function observeRow(
     }
     // A newly hydrated stream may already contain history. Subsequent versions are independent of native ack.
     const initialUnread = legacyViewed ? false : unread
-    const advanced = current !== undefined || (source === 'turn' && previous !== undefined)
+    const advanced =
+      current !== undefined ||
+      (source === 'turn' && !paneChanged && previous?.turnInProgress && !turnInProgress)
     versions = { ...versions, [source]: { ...next, unread: advanced || initialUnread } }
     if (source === 'turn') {
       stopped = false
@@ -129,44 +137,53 @@ function observeRow(
   if (
     previous?.versions === versions &&
     previous.paneKey === paneKey &&
-    Boolean(previous.stopped) === Boolean(stopped)
+    Boolean(previous.stopped) === stopped &&
+    Boolean(previous.turnInProgress) === turnInProgress
   ) {
     return previous
   }
-  if (!previous && row.completionEvidence === undefined) {
+  if (!previous && row.completionEvidence === undefined && !turnInProgress) {
     return undefined
   }
   return {
     versions,
     ...(paneKey ? { paneKey } : {}),
     ...(retiredPaneKeys ? { retiredPaneKeys } : {}),
-    ...(stopped ? { stopped: true } : {})
+    ...(stopped ? { stopped: true } : {}),
+    ...(turnInProgress ? { turnInProgress: true } : {})
   }
 }
 
 export function observeMinimalSidebarRows(
   ledger: MinimalSidebarReadLedger,
   rows: readonly MinimalSidebarRow[],
-  legacyViewedRows?: Readonly<Record<string, number>>
+  legacyViewedRows?: Readonly<Record<string, number>>,
+  allLiveRows = true
 ): MinimalSidebarReadLedger {
   let next: Record<string, MinimalSidebarReadEntry> | undefined
+  const activeKeys = allLiveRows ? new Set<string>() : undefined
   for (const row of rows) {
     const key = minimalSidebarRowSettlementKey(row)
+    const alias = row.completionAlias
     const exact = (next ?? ledger)[key]
-    const previous =
-      exact ?? (row.completionAlias ? (next ?? ledger)[row.completionAlias] : undefined)
+    const provisional = alias && alias !== key ? (next ?? ledger)[alias] : undefined
+    activeKeys?.add(key)
     const entry = observeRow(
-      previous,
+      exact ?? provisional,
       row,
       legacyViewedRows?.[key] !== undefined ||
-        Boolean(row.completionAlias && legacyViewedRows?.[row.completionAlias] !== undefined)
+        Boolean(alias && legacyViewedRows?.[alias] !== undefined)
     )
-    if (entry && entry !== exact) {
+    if (entry && (entry !== exact || provisional)) {
       next ??= { ...ledger }
+      if (alias && provisional) {
+        delete next[alias]
+      }
+      delete next[key]
       next[key] = entry
     }
   }
-  return next ?? ledger
+  return activeKeys ? capMinimalSidebarReadLedger(next ?? ledger, activeKeys) : (next ?? ledger)
 }
 
 export function projectMinimalSidebarReadState(
@@ -232,7 +249,13 @@ export function updateMinimalSidebarReadState(
       }
     }
   }
-  return versions === entry.versions ? ledger : { ...ledger, [key]: { ...entry, versions } }
+  if (versions === entry.versions) {
+    return ledger
+  }
+  const next = { ...ledger }
+  delete next[key]
+  next[key] = { ...entry, versions }
+  return next
 }
 
 export function hasNewMinimalSidebarCompletion(

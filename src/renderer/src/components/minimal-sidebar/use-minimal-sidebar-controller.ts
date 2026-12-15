@@ -49,6 +49,7 @@ export function useMinimalSidebarController(
 
   const settlement = useMemo(
     () => ({
+      resurfacedBotTopicKeys: prefs.resurfacedBotTopicKeys,
       unsettledRows: prefs.unsettledRows,
       settledRows: prefs.settledRows,
       settledRowBaselines: prefs.settledRowBaselines,
@@ -57,6 +58,7 @@ export function useMinimalSidebarController(
       readLedger: prefs.readLedger
     }),
     [
+      prefs.resurfacedBotTopicKeys,
       prefs.unsettledRows,
       prefs.settledRows,
       prefs.settledRowBaselines,

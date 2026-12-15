@@ -13,7 +13,8 @@ export function resolveMinimalSidebarTopicSettlement(
   row: MinimalSidebarRow,
   settledAt: number | undefined,
   unsettledAt: number | undefined,
-  baseline?: MinimalSidebarArchiveBaseline
+  baseline?: MinimalSidebarArchiveBaseline,
+  keepActive = false
 ) {
   const chat = row.target.kind === 'chat' ? row.target.chat : undefined
   const closedAt = chat?.closedAt ?? settledAt
@@ -22,7 +23,10 @@ export function resolveMinimalSidebarTopicSettlement(
     unsettledAt > (closedAt ?? chat?.lastActiveAt ?? row.lastActivityAt)
   const resurfaced = hasMinimalSidebarArchiveActivity(row, closedAt, baseline)
   const archived = chat?.closed === true || chat?.tab === false || settledAt !== undefined
-  return { closedAt, settled: archived && !restored && !resurfaced }
+  return {
+    closedAt,
+    settled: archived && !(keepActive && settledAt === undefined) && !restored && !resurfaced
+  }
 }
 
 export function projectPersistedSettledBotChats(
