@@ -152,6 +152,7 @@ export default function MinimalSidebar({
   const sessionMenuHandlers = useMemo<MinimalSidebarSessionMenuHandlers>(
     () => ({
       onRenameSession: menuActions.handleRenameSession,
+      onRegenerateSessionTitle: menuActions.handleRegenerateSessionTitle,
       onSettleRow: ctrl.handleSettleRow,
       onRestoreRow: ctrl.handleRestoreRow,
       onTogglePinSession: menuActions.handleTogglePinSession,
@@ -178,6 +179,7 @@ export default function MinimalSidebar({
   const botChatMenuHandlers = useMemo<MinimalSidebarBotChatMenuHandlers>(
     () => ({
       onRenameSession: menuActions.handleRenameSession,
+      onRegenerateSessionTitle: menuActions.handleRegenerateSessionTitle,
       onSettleRow: ctrl.handleSettleRow,
       onRestoreRow: ctrl.handleRestoreRow,
       onCopyText: menuActions.handleCopyText,
