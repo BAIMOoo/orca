@@ -3,16 +3,21 @@ import { RuntimeRpcCallError } from '@/runtime/rpc/calls/runtime-rpc-result'
 import { executionHostIdForStructuredTarget } from '@/runtime/native-chat/session-ownership/structured-agent-session-owner'
 import type { BotChatTreeChat } from '../../../../shared/bots/bot-chat-tree'
 import type { AgentSessionConversationNames } from '../../../../shared/agent-session/conversation-naming/agent-session-conversation-names'
+import type { StructuredAgentSubagentRoster } from '../../../../shared/agent-session/view/structured-agent-session-subagent-roster'
+import type { NativeChatSubagentState } from '../../../../shared/native-chat/native-chat-types'
 import type { OrchestrationSessionWorker } from '../../../../shared/orchestration-session-workers'
 import type { RuntimeClientTarget } from '../../../../shared/remote-runtime/host-catalog/runtime-client-target'
-import { SESSION_LINEAGE_RPC_METHOD, type SessionLineageResult } from './chat-margins-contracts'
-import type { ChatMarginsCopy } from './chat-margins-i18n'
 import {
-  buildClientFallbackLineage,
-  mergeSubagentRosterIntoLineage
-} from './chat-margins-lineage-fallback'
+  SESSION_LINEAGE_RPC_METHOD,
+  type ChatMarginTreeModel,
+  type ChatMarginTreeNode,
+  type SessionLineageNodeStatus,
+  type SessionLineageResult
+} from './chat-margins-contracts'
+import type { ChatMarginsCopy } from './chat-margins-i18n'
+import { buildClientFallbackLineage } from './chat-margins-lineage-fallback'
 
-export { buildClientFallbackLineage, mergeSubagentRosterIntoLineage }
+export { buildClientFallbackLineage }
 
 const unsupportedLineageHosts = new Set<string>()
 
@@ -47,6 +52,69 @@ export function isLineageMethodNotFoundError(error: unknown): boolean {
   return false
 }
 
+function mapSubagentState(state: NativeChatSubagentState): SessionLineageNodeStatus {
+  switch (state) {
+    case 'working':
+      return 'working'
+    case 'failed':
+      return 'failed'
+    case 'completed':
+      return 'done'
+    case 'idle':
+    case 'stopped':
+    case 'unverifiable':
+      return 'idle'
+  }
+}
+
+export function mergeSubagentRosterIntoLineage(
+  result: SessionLineageResult | ChatMarginTreeModel,
+  subagentRoster: StructuredAgentSubagentRoster,
+  copy: ChatMarginsCopy
+): ChatMarginTreeModel {
+  const nodes: ChatMarginTreeNode[] = result.nodes.map((node) => ({ ...node }))
+  const existingIds = new Set(nodes.map((node) => node.id))
+  const parentId = existingIds.has(result.currentNodeId) ? result.currentNodeId : result.rootId
+
+  for (const [agentId, rosterEntry] of subagentRoster) {
+    const nodeId = `subagent:${agentId}`
+    if (existingIds.has(nodeId)) {
+      continue
+    }
+    existingIds.add(nodeId)
+    const status = mapSubagentState(rosterEntry.entry.state)
+    const detail =
+      rosterEntry.entry.operation?.toolName ??
+      rosterEntry.entry.agentType ??
+      rosterEntry.entry.model ??
+      copy.kindLabels.subagent
+    nodes.push({
+      id: nodeId,
+      parentId,
+      kind: 'subagent',
+      subagentId: agentId,
+      sessionId: null,
+      dispatchId: null,
+      botItemId: null,
+      workspaceId: null,
+      environmentId: null,
+      label: rosterEntry.entry.label.trim() || copy.kindLabels.subagent,
+      meta: `${copy.statusLabels[status]} · ${detail}`,
+      status,
+      createdAt: rosterEntry.entry.startedAt ?? null,
+      isCurrent: false
+    })
+  }
+
+  return {
+    rootId: result.rootId,
+    currentNodeId: result.currentNodeId,
+    nodes,
+    clearedFromSessionId: result.clearedFromSessionId,
+    truncated: result.truncated
+  }
+}
+
 export type SessionLineageRpcCaller = (
   target: RuntimeClientTarget,
   method: string,
@@ -62,10 +130,11 @@ export async function fetchSessionLineageWithFallback(args: {
   currentIsWorking: boolean
   namingSnapshot: AgentSessionConversationNames
   workers: readonly OrchestrationSessionWorker[]
+  workersBySession?: ReadonlyMap<string, readonly OrchestrationSessionWorker[]>
   botChats?: readonly BotChatTreeChat[]
   copy: ChatMarginsCopy
   callRpc?: SessionLineageRpcCaller
-}): Promise<{ result: SessionLineageResult; degraded: boolean }> {
+}): Promise<{ result: ChatMarginTreeModel; degraded: boolean }> {
   const {
     target,
     sessionId,
@@ -74,6 +143,7 @@ export async function fetchSessionLineageWithFallback(args: {
     currentIsWorking,
     namingSnapshot,
     workers,
+    workersBySession,
     botChats,
     copy
   } = args
@@ -109,6 +179,7 @@ export async function fetchSessionLineageWithFallback(args: {
       currentIsWorking,
       namingSnapshot,
       workers,
+      workersBySession,
       botChats,
       copy
     }),

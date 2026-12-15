@@ -8,6 +8,7 @@ import { executionHostIdForStructuredTarget } from '@/runtime/native-chat/sessio
 import { useOrchestrationSessionsWorkers } from '@/lib/orchestration-session-workers'
 import { useBotChatTree } from '@/components/bots/use-bot-chat-tree'
 import { recomputeOn } from '@/lib/recompute-on'
+import { installWindowVisibilityInterval } from '@/lib/window-activity/window-visibility-interval'
 import type { Bot } from '../../../../shared/bot-types'
 import type { StructuredAgentSubagentRoster } from '../../../../shared/agent-session/view/structured-agent-session-subagent-roster'
 import type { RuntimeClientTarget } from '../../../../shared/remote-runtime/host-catalog/runtime-client-target'
@@ -26,6 +27,8 @@ import {
   mergeSubagentRosterIntoLineage
 } from './chat-margins-lineage'
 
+export const CHAT_MARGIN_LINEAGE_POLL_INTERVAL_MS = 4_000
+const MAX_DEGRADED_EXTRA_SESSIONS = 12
 const NO_WORKERS: readonly OrchestrationSessionWorker[] = []
 
 function useStatusFeedNamingRevision(feed: StructuredAgentSessionStatusFeedOwner): number {
@@ -35,6 +38,18 @@ function useStatusFeedNamingRevision(feed: StructuredAgentSessionStatusFeedOwner
   )
   const read = useMemo(() => () => feed.getNamingRevision(), [feed])
   return useSyncExternalStore(subscribe, read, read)
+}
+
+function sameStringList(a: readonly string[], b: readonly string[]): boolean {
+  if (a.length !== b.length) {
+    return false
+  }
+  for (let index = 0; index < a.length; index += 1) {
+    if (a[index] !== b[index]) {
+      return false
+    }
+  }
+  return true
 }
 
 export function useChatMarginLineage(args: {
@@ -66,11 +81,6 @@ export function useChatMarginLineage(args: {
 
   const feed = useMemo(() => getStructuredAgentSessionStatusFeed(target), [target])
   const namingRevision = useStatusFeedNamingRevision(feed)
-  const sessionIds = useMemo(() => [sessionId], [sessionId])
-  const workersBySession = useOrchestrationSessionsWorkers(target, sessionIds, {
-    visible: isVisible
-  })
-  const workers = workersBySession.get(sessionId) ?? NO_WORKERS
   const hostKey = executionHostIdForStructuredTarget(target)
 
   const hostUnsupported = isLineageHostUnsupported(hostKey)
@@ -85,8 +95,41 @@ export function useChatMarginLineage(args: {
     result: null,
     degraded: hostUnsupported
   })
+  const [pollTick, setPollTick] = useState(0)
+  const [degradedExtraSessionIds, setDegradedExtraSessionIds] = useState<string[]>([])
 
   const effectiveDegraded = hostUnsupported || rpcState.degraded
+  const querySessionIds = useMemo(
+    () =>
+      effectiveDegraded
+        ? [sessionId, ...degradedExtraSessionIds.filter((id) => id !== sessionId)]
+        : [sessionId],
+    [degradedExtraSessionIds, effectiveDegraded, sessionId]
+  )
+  const workersBySession = useOrchestrationSessionsWorkers(target, querySessionIds, {
+    visible: isVisible
+  })
+  const workers = workersBySession.get(sessionId) ?? NO_WORKERS
+
+  // When degraded, also query direct worker chat sessions so grandchildren attach under their true parent worker.
+  useEffect(() => {
+    if (!effectiveDegraded || !isVisible) {
+      return
+    }
+    const discovered: string[] = []
+    const seen = new Set<string>([sessionId])
+    for (const worker of workers) {
+      if (worker.chatSessionId && !seen.has(worker.chatSessionId)) {
+        seen.add(worker.chatSessionId)
+        discovered.push(worker.chatSessionId)
+        if (discovered.length >= MAX_DEGRADED_EXTRA_SESSIONS) {
+          break
+        }
+      }
+    }
+    setDegradedExtraSessionIds((prev) => (sameStringList(prev, discovered) ? prev : discovered))
+  }, [effectiveDegraded, isVisible, sessionId, workers])
+
   // Only read bots.chatTree when falling back to client-only lineage assembly.
   const botTree = useBotChatTree(effectiveDegraded && isVisible ? bot : null)
   const workerSignature = useMemo(
@@ -124,19 +167,60 @@ export function useChatMarginLineage(args: {
         }
         if (isLineageMethodNotFoundError(error)) {
           markLineageHostUnsupported(hostKey)
+          setRpcState({ sessionId, hostKey, result: null, degraded: true })
+          return
         }
-        setRpcState({ sessionId, hostKey, result: null, degraded: true })
+        // Keep last valid RPC tree on transient poll errors; fall back when none loaded yet.
+        setRpcState((prev) =>
+          prev.sessionId === sessionId && prev.hostKey === hostKey && prev.result !== null
+            ? prev
+            : { sessionId, hostKey, result: null, degraded: true }
+        )
       })
     return () => {
       cancelled = true
     }
-  }, [hostKey, hostUnsupported, isVisible, namingRevision, sessionId, target, workerSignature])
+  }, [
+    hostKey,
+    hostUnsupported,
+    isVisible,
+    namingRevision,
+    pollTick,
+    sessionId,
+    target,
+    workerSignature
+  ])
+
+  const activeRpcResult =
+    rpcState.sessionId === sessionId && rpcState.hostKey === hostKey ? rpcState.result : null
+  const hasActiveLineageNodes = useMemo(
+    () =>
+      activeRpcResult !== null &&
+      activeRpcResult.nodes.some((node) => node.status === 'working' || node.status === 'needs'),
+    [activeRpcResult]
+  )
+
+  // Gently poll `orchestration.sessionLineage` while descendant nodes remain active and the window is visible.
+  useEffect(() => {
+    if (!isVisible || hostUnsupported || !hasActiveLineageNodes) {
+      return
+    }
+    let mounted = false
+    return installWindowVisibilityInterval({
+      intervalMs: CHAT_MARGIN_LINEAGE_POLL_INTERVAL_MS,
+      run: () => setPollTick((tick) => tick + 1),
+      runOnVisible: () => {
+        if (mounted) {
+          setPollTick((tick) => tick + 1)
+        }
+        mounted = true
+      }
+    })
+  }, [hasActiveLineageNodes, hostUnsupported, isVisible])
 
   const baseLineage = useMemo(() => {
-    const activeRpc =
-      rpcState.sessionId === sessionId && rpcState.hostKey === hostKey ? rpcState.result : null
-    if (activeRpc) {
-      return activeRpc
+    if (activeRpcResult) {
+      return activeRpcResult
     }
     const environmentId = target.kind === 'environment' ? target.environmentId : null
     return recomputeOn([namingRevision], () =>
@@ -148,24 +232,23 @@ export function useChatMarginLineage(args: {
         currentIsWorking,
         namingSnapshot: feed.getNamingSnapshot(),
         workers,
+        workersBySession,
         botChats: botTree.chats,
         copy
       })
     )
   }, [
+    activeRpcResult,
     botTree.chats,
     copy,
     currentIsWorking,
     currentTitle,
     feed,
-    hostKey,
     namingRevision,
-    rpcState.hostKey,
-    rpcState.result,
-    rpcState.sessionId,
     sessionId,
     target,
     workers,
+    workersBySession,
     worktreeId
   ])
 
@@ -177,6 +260,6 @@ export function useChatMarginLineage(args: {
   return {
     tree,
     clearedFromSessionId: baseLineage.clearedFromSessionId,
-    degraded: effectiveDegraded || rpcState.result === null
+    degraded: effectiveDegraded || activeRpcResult === null
   }
 }

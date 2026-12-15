@@ -1,0 +1,235 @@
+// @vitest-environment happy-dom
+import { act, cleanup, render } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { SessionLineageResult } from './chat-margins-contracts'
+import { getChatMarginsCopy } from './chat-margins-i18n'
+import { resetUnsupportedLineageHostsForTest } from './chat-margins-lineage'
+
+const callRuntimeRpcMock = vi.fn()
+const openBotAutomationMock = vi.fn()
+const revealWorkerPaneMock = vi.fn()
+const emptyWorkersMap = new Map()
+const emptyBotTree = { chats: [] }
+const fakeFeed = {
+  subscribe: () => () => undefined,
+  getNamingRevision: () => 0,
+  getNamingSnapshot: () => new Map()
+}
+
+vi.mock('@/runtime/rpc/calls/runtime-rpc-call', () => ({
+  callRuntimeRpc: (...args: unknown[]) => callRuntimeRpcMock(...args)
+}))
+
+vi.mock('@/components/bots/bot-automation-open', () => ({
+  openBotAutomation: (...args: unknown[]) => openBotAutomationMock(...args)
+}))
+
+vi.mock('@/lib/open-orchestration-worker', () => ({
+  revealWorkerPane: (...args: unknown[]) => revealWorkerPaneMock(...args)
+}))
+
+vi.mock('@/runtime/native-chat/status/structured-agent-session-status-feed', () => ({
+  getStructuredAgentSessionStatusFeed: () => fakeFeed
+}))
+
+vi.mock('@/lib/orchestration-session-workers', () => ({
+  useOrchestrationSessionsWorkers: () => emptyWorkersMap
+}))
+
+vi.mock('@/components/bots/use-bot-chat-tree', () => ({
+  useBotChatTree: () => emptyBotTree
+}))
+
+import {
+  CHAT_MARGIN_LINEAGE_POLL_INTERVAL_MS,
+  useChatMarginLineage
+} from './use-chat-margin-lineage'
+import { openChatMarginTreeNode } from './chat-margins-navigation'
+
+const copy = getChatMarginsCopy('zh')
+const emptyRoster = new Map()
+const localTarget = { kind: 'local' as const }
+
+function makeLineage(
+  w1Status: 'working' | 'done',
+  w2Status: 'working' | 'done'
+): SessionLineageResult {
+  return {
+    rootId: 'root',
+    currentNodeId: 'root',
+    clearedFromSessionId: null,
+    truncated: false,
+    nodes: [
+      {
+        id: 'root',
+        parentId: null,
+        kind: 'root',
+        sessionId: 'root-sid',
+        dispatchId: null,
+        botItemId: null,
+        workspaceId: 'wt-1',
+        environmentId: null,
+        label: '主聊天',
+        meta: '空闲',
+        status: 'idle',
+        createdAt: 100,
+        isCurrent: true
+      },
+      {
+        id: 'w1',
+        parentId: 'root',
+        kind: 'worker',
+        sessionId: 'w1-sid',
+        dispatchId: 'd-1',
+        botItemId: null,
+        workspaceId: 'wt-1',
+        environmentId: null,
+        label: 'W1',
+        meta: w1Status,
+        status: w1Status,
+        createdAt: 200,
+        isCurrent: false
+      },
+      {
+        id: 'w2',
+        parentId: 'w1',
+        kind: 'worker',
+        sessionId: 'w2-sid',
+        dispatchId: 'd-2',
+        botItemId: null,
+        workspaceId: 'wt-1',
+        environmentId: null,
+        label: 'W2 孙节点',
+        meta: w2Status,
+        status: w2Status,
+        createdAt: 300,
+        isCurrent: false
+      }
+    ]
+  }
+}
+
+function LineageProbe({ isVisible = true }: { isVisible?: boolean }) {
+  const { tree } = useChatMarginLineage({
+    target: localTarget,
+    sessionId: 'root-sid',
+    worktreeId: 'wt-1',
+    bot: null,
+    subagentRoster: emptyRoster,
+    isVisible,
+    currentTitle: '主聊天',
+    currentIsWorking: false,
+    copy
+  })
+  const w1 = tree.nodes.find((n) => n.id === 'w1')?.status ?? ''
+  const w2 = tree.nodes.find((n) => n.id === 'w2')?.status ?? ''
+  return <div data-w1-status={w1} data-w2-status={w2} />
+}
+
+describe('use-chat-margin-lineage live grandchild refresh (B17)', () => {
+  beforeEach(() => {
+    vi.useFakeTimers()
+    callRuntimeRpcMock.mockReset()
+    resetUnsupportedLineageHostsForTest()
+  })
+
+  afterEach(() => {
+    cleanup()
+    vi.useRealTimers()
+  })
+
+  it('polls sessionLineage while grandchild worker is active and stops once all nodes settle', async () => {
+    callRuntimeRpcMock
+      .mockResolvedValueOnce(makeLineage('working', 'working'))
+      .mockResolvedValueOnce(makeLineage('working', 'done'))
+      .mockResolvedValueOnce(makeLineage('done', 'done'))
+
+    const { container } = render(<LineageProbe />)
+    const readStatus = (attr: 'w1Status' | 'w2Status'): string | undefined =>
+      container.querySelector<HTMLElement>('[data-w1-status]')?.dataset[attr]
+
+    await act(async () => {
+      await Promise.resolve()
+    })
+    expect(callRuntimeRpcMock).toHaveBeenCalledTimes(1)
+    expect(readStatus('w2Status')).toBe('working')
+
+    // First poll: W1 still working, grandchild W2 transitions from working -> done!
+    await act(async () => {
+      vi.advanceTimersByTime(CHAT_MARGIN_LINEAGE_POLL_INTERVAL_MS)
+      await Promise.resolve()
+    })
+    expect(callRuntimeRpcMock).toHaveBeenCalledTimes(2)
+    expect(readStatus('w1Status')).toBe('working')
+    expect(readStatus('w2Status')).toBe('done')
+
+    // Second poll: W1 finishes too -> entire tree settled.
+    await act(async () => {
+      vi.advanceTimersByTime(CHAT_MARGIN_LINEAGE_POLL_INTERVAL_MS)
+      await Promise.resolve()
+    })
+    expect(callRuntimeRpcMock).toHaveBeenCalledTimes(3)
+    expect(readStatus('w1Status')).toBe('done')
+    expect(readStatus('w2Status')).toBe('done')
+
+    // Timer must stop automatically once no active working/needs nodes remain.
+    await act(async () => {
+      vi.advanceTimersByTime(CHAT_MARGIN_LINEAGE_POLL_INTERVAL_MS * 4)
+      await Promise.resolve()
+    })
+    expect(callRuntimeRpcMock).toHaveBeenCalledTimes(3)
+  })
+
+  it('opens fallback automation run and handed-over pane nodes via preserved metadata (B14)', () => {
+    openBotAutomationMock.mockReset()
+    revealWorkerPaneMock.mockReset()
+
+    const autoOutcome = openChatMarginTreeNode({
+      node: {
+        id: 'worker:bot-auto-run',
+        parentId: 'session:root',
+        kind: 'worker',
+        sessionId: null,
+        dispatchId: null,
+        botItemId: null,
+        workspaceId: null,
+        environmentId: 'runtime:env-1',
+        automationRun: { automationId: 'auto-1', runId: 'run-99', hostId: 'runtime:env-1' },
+        label: '定时巡检',
+        meta: '',
+        status: 'working',
+        createdAt: 100,
+        isCurrent: false
+      },
+      currentWorktreeId: 'wt-1',
+      target: localTarget,
+      paneKey: 'chat:root'
+    })
+    expect(autoOutcome).toBe('opened-automation-run')
+    expect(openBotAutomationMock).toHaveBeenCalledWith('runtime:env-1', 'auto-1', 'run-99')
+
+    const paneOutcome = openChatMarginTreeNode({
+      node: {
+        id: 'worker:bot-handed-pane',
+        parentId: 'session:root',
+        kind: 'worker',
+        sessionId: null,
+        dispatchId: null,
+        botItemId: null,
+        workspaceId: 'wt-handed',
+        environmentId: 'env-2',
+        paneKey: 'tab-9:leaf-3',
+        label: '交接终端 Worker',
+        meta: '',
+        status: 'working',
+        createdAt: 100,
+        isCurrent: false
+      },
+      currentWorktreeId: 'wt-1',
+      target: localTarget,
+      paneKey: 'chat:root'
+    })
+    expect(paneOutcome).toBe('opened-pane')
+    expect(revealWorkerPaneMock).toHaveBeenCalledWith('wt-handed', 'tab-9:leaf-3', 'runtime:env-2')
+  })
+})

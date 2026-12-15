@@ -49,6 +49,10 @@ export type ChatMarginsCopy = {
   memoPreClearCarried: string
   memoPreClearHeading: string
   memoBridgeUnavailable: string
+  memoLoading: string
+  memoLoadError: string
+  memoSaveError: string
+  memoRetry: string
   briefErrorMessages: Record<ChatMarginGenerateBriefErrorCode, string>
 }
 
@@ -111,6 +115,10 @@ const ZH_COPY: ChatMarginsCopy = {
   memoPreClearCarried: '已延续',
   memoPreClearHeading: '清空前备忘',
   memoBridgeUnavailable: '本地备忘服务暂未就绪，改动仅在当前窗口保留。',
+  memoLoading: '正在加载备忘…',
+  memoLoadError: '备忘读取失败，暂不可写入以免覆盖旧短句。',
+  memoSaveError: '备忘保存失败，改动未落盘，请重试。',
+  memoRetry: '重试',
   briefErrorMessages: {
     EMPTY_TRANSCRIPT: '当前对话还没有可总结的内容。',
     NO_AVAILABLE_MODEL: '未找到可用的轻量模型，请先登录任意受支持的 Agent。',
@@ -179,6 +187,10 @@ const EN_COPY: ChatMarginsCopy = {
   memoPreClearCarried: 'Carried over',
   memoPreClearHeading: 'Before /clear',
   memoBridgeUnavailable: 'Local memo service is not ready yet; edits stay in memory.',
+  memoLoading: 'Loading memo…',
+  memoLoadError: 'Could not load memo. Retry before editing to protect saved notes.',
+  memoSaveError: 'Could not save note changes. Retry to persist.',
+  memoRetry: 'Retry',
   briefErrorMessages: {
     EMPTY_TRANSCRIPT: 'There is no conversation content to summarize yet.',
     NO_AVAILABLE_MODEL: 'No lightweight model is available. Sign in to a supported agent first.',

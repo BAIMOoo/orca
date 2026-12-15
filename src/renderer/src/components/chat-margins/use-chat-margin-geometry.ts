@@ -8,6 +8,16 @@ import {
   type ChatMarginMeasuredColumnBounds
 } from './chat-margins-geometry'
 
+function findTranscriptColumnElement(rootElement: HTMLElement): HTMLElement | null {
+  const direct = rootElement.querySelector<HTMLElement>('[data-native-chat-transcript-column]')
+  if (direct) {
+    return direct
+  }
+  const scrollRoot = rootElement.querySelector<HTMLElement>('[data-native-chat-scroll]')
+  const candidate = scrollRoot?.firstElementChild?.firstElementChild
+  return candidate instanceof HTMLElement ? candidate : null
+}
+
 function readMeasuredGeometry(rootElement: HTMLElement): ChatMarginGeometry {
   const rootRect = rootElement.getBoundingClientRect()
   const computed = getComputedStyle(rootElement)
@@ -18,9 +28,7 @@ function readMeasuredGeometry(rootElement: HTMLElement): ChatMarginGeometry {
     '[data-native-chat-find-bar], [role="search"]'
   )
   const railEl = rootElement.querySelector<HTMLElement>('[data-native-chat-rail]')
-  const scrollRoot = rootElement.querySelector<HTMLElement>('[data-native-chat-scroll]')
-  const candidate = scrollRoot?.firstElementChild?.firstElementChild
-  const columnEl = candidate instanceof HTMLElement ? candidate : null
+  const columnEl = findTranscriptColumnElement(rootElement)
   let measuredColumnBounds: ChatMarginMeasuredColumnBounds | null = null
   if (columnEl && rootRect.width > 0) {
     const colRect = columnEl.getBoundingClientRect()
@@ -77,6 +85,15 @@ export function useChatMarginGeometry(args: {
       return
     }
     let frameId: number | null = null
+
+    const stripSelector = groupId
+      ? `[data-tab-group-strip-id="${escapeCssAttributeValue(groupId)}"]`
+      : null
+    const stripElement = stripSelector ? document.querySelector<HTMLElement>(stripSelector) : null
+    const scrollerElement =
+      stripElement?.querySelector<HTMLElement>('[data-tab-strip-scroller]') ??
+      document.querySelector<HTMLElement>('[data-tab-strip-scroller]')
+
     const measureNow = (): void => {
       frameId = null
       if (!rootElement.isConnected) {
@@ -90,6 +107,7 @@ export function useChatMarginGeometry(args: {
         return prev === resolved ? prev : resolved
       })
     }
+
     const schedule = (): void => {
       if (typeof requestAnimationFrame === 'undefined') {
         measureNow()
@@ -101,32 +119,53 @@ export function useChatMarginGeometry(args: {
       frameId = requestAnimationFrame(measureNow)
     }
 
-    measureNow()
     const resizeObserver =
       typeof ResizeObserver !== 'undefined' ? new ResizeObserver(schedule) : null
     resizeObserver?.observe(rootElement)
-    const stripSelector = groupId
-      ? `[data-tab-group-strip-id="${escapeCssAttributeValue(groupId)}"]`
-      : null
-    const stripElement = stripSelector ? document.querySelector<HTMLElement>(stripSelector) : null
+    const columnEl = findTranscriptColumnElement(rootElement)
+    if (columnEl) {
+      resizeObserver?.observe(columnEl)
+    }
+
     if (stripElement) {
       resizeObserver?.observe(stripElement)
-      stripElement.addEventListener('scroll', schedule, { passive: true })
+      // Capture phase catches non-bubbling scroll events from `[data-tab-strip-scroller]` even across remounts.
+      stripElement.addEventListener('scroll', schedule, { passive: true, capture: true })
     }
-    const mutationObserver =
+    if (scrollerElement) {
+      resizeObserver?.observe(scrollerElement)
+      scrollerElement.addEventListener('scroll', schedule, { passive: true })
+    }
+    measureNow()
+
+    const rootMutationObserver =
       typeof MutationObserver !== 'undefined' ? new MutationObserver(schedule) : null
-    mutationObserver?.observe(rootElement, {
+    rootMutationObserver?.observe(rootElement, {
       attributes: true,
       attributeFilter: ['style', 'class']
     })
+
+    const stripMutationObserver =
+      stripElement && typeof MutationObserver !== 'undefined'
+        ? new MutationObserver(schedule)
+        : null
+    stripMutationObserver?.observe(stripElement!, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ['data-tab-id', 'class', 'style']
+    })
+
     window.addEventListener('resize', schedule)
     return () => {
       if (frameId !== null && typeof cancelAnimationFrame !== 'undefined') {
         cancelAnimationFrame(frameId)
       }
       resizeObserver?.disconnect()
-      mutationObserver?.disconnect()
-      stripElement?.removeEventListener('scroll', schedule)
+      rootMutationObserver?.disconnect()
+      stripMutationObserver?.disconnect()
+      scrollerElement?.removeEventListener('scroll', schedule)
+      stripElement?.removeEventListener('scroll', schedule, { capture: true })
       window.removeEventListener('resize', schedule)
     }
   }, [rootRef, groupId, tabId, isVisible, contentMaxWidthToken])

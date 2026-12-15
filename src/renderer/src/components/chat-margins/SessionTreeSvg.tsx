@@ -1,4 +1,4 @@
-import type { KeyboardEvent, MouseEvent } from 'react'
+import { useEffect, useId, useRef, type KeyboardEvent, type MouseEvent } from 'react'
 import { cn } from '@/lib/class-names'
 import type { SessionLineageNodeStatus } from './chat-margins-contracts'
 import type { ChatMarginsCopy } from './chat-margins-i18n'
@@ -9,6 +9,8 @@ export type SessionTreePanState = {
   y: number
   scale: number
 }
+
+export const TREE_BRANCH_SINGLE_CLICK_DELAY_MS = 220
 
 function statusStrokeColor(status: SessionLineageNodeStatus): string {
   switch (status) {
@@ -115,40 +117,98 @@ export function SessionTreeSvg({
   pan,
   viewWidth,
   viewHeight,
+  stageWidth,
   anchorX,
   showAnchorLine = true,
   copy,
   onSelectNode,
   onToggleBranch,
-  onHoverNode
+  onHoverNode,
+  onFocusNode
 }: {
   layout: SessionTreeLayoutResult
   pan: SessionTreePanState
   viewWidth: number
   viewHeight: number
+  stageWidth?: number
   anchorX: number | null
   showAnchorLine?: boolean
   copy: ChatMarginsCopy
   onSelectNode: (node: PositionedTreeNode) => void
   onToggleBranch: (nodeId: string) => void
   onHoverNode: (event: MouseEvent<SVGGElement> | null, node: PositionedTreeNode | null) => void
+  onFocusNode?: (node: PositionedTreeNode) => void
 }): React.JSX.Element {
+  const clipId = useId()
+  const pendingClickRef = useRef<{ timer: ReturnType<typeof setTimeout>; nodeId: string } | null>(
+    null
+  )
+
+  useEffect(() => {
+    return () => {
+      if (pendingClickRef.current) {
+        clearTimeout(pendingClickRef.current.timer)
+        pendingClickRef.current = null
+      }
+    }
+  }, [])
+
   const safeW = Math.max(160, Math.round(viewWidth))
   const safeH = Math.max(200, Math.round(viewHeight))
+  const maxAnchorW = Math.max(safeW, Math.round(stageWidth ?? safeW))
   const dimEdges = layout.edges.filter((edge) => !edge.isHighlighted)
   const hiEdges = layout.edges.filter((edge) => edge.isHighlighted)
 
   const rootScreenX = layout.rootPosition ? layout.rootPosition.x * pan.scale + pan.x : null
   const rootScreenY = layout.rootPosition ? layout.rootPosition.y * pan.scale + pan.y : null
-  const clampedAnchorX =
+  // Keep anchor aligned with the real active Tab center across the full stage width (unclipped by left band).
+  const resolvedAnchorX =
     rootScreenX !== null
-      ? Math.max(16, Math.min(safeW - 16, anchorX !== null ? anchorX : rootScreenX))
+      ? Math.max(8, Math.min(maxAnchorW - 8, anchorX !== null ? anchorX : rootScreenX))
       : null
+
+  const cancelPendingClick = (): void => {
+    if (pendingClickRef.current) {
+      clearTimeout(pendingClickRef.current.timer)
+      pendingClickRef.current = null
+    }
+  }
+
+  const handleNodeClick = (event: MouseEvent<SVGGElement>, item: PositionedTreeNode): void => {
+    event.stopPropagation()
+    if (!item.hasChildren) {
+      cancelPendingClick()
+      onSelectNode(item)
+      return
+    }
+    if (event.detail >= 2) {
+      cancelPendingClick()
+      return
+    }
+    cancelPendingClick()
+    const timer = setTimeout(() => {
+      pendingClickRef.current = null
+      onSelectNode(item)
+    }, TREE_BRANCH_SINGLE_CLICK_DELAY_MS)
+    pendingClickRef.current = { timer, nodeId: item.node.id }
+  }
+
+  const handleNodeDoubleClick = (
+    event: MouseEvent<SVGGElement>,
+    item: PositionedTreeNode
+  ): void => {
+    event.stopPropagation()
+    cancelPendingClick()
+    if (item.hasChildren) {
+      onToggleBranch(item.node.id)
+    }
+  }
 
   const handleNodeKeyDown = (event: KeyboardEvent<SVGGElement>, item: PositionedTreeNode): void => {
     if (event.key === 'Enter' || event.key === ' ') {
       event.preventDefault()
       event.stopPropagation()
+      cancelPendingClick()
       if (event.shiftKey && item.hasChildren) {
         onToggleBranch(item.node.id)
       } else {
@@ -164,125 +224,134 @@ export function SessionTreeSvg({
       preserveAspectRatio="xMinYMin meet"
       data-session-tree-svg="true"
     >
-      {showAnchorLine && clampedAnchorX !== null && rootScreenX !== null && rootScreenY !== null ? (
+      <defs>
+        <clipPath id={clipId}>
+          <rect x={0} y={0} width={safeW} height={safeH} />
+        </clipPath>
+      </defs>
+
+      {showAnchorLine &&
+      resolvedAnchorX !== null &&
+      rootScreenX !== null &&
+      rootScreenY !== null ? (
         <line
           data-tree-anchor-line="true"
-          x1={clampedAnchorX}
+          x1={resolvedAnchorX}
           y1={0}
           x2={rootScreenX}
           y2={rootScreenY}
           stroke="var(--k-accent)"
           strokeWidth={1.5}
           strokeLinecap="round"
+          pointerEvents="none"
         />
       ) : null}
 
-      <g transform={`translate(${pan.x},${pan.y}) scale(${pan.scale})`}>
-        {dimEdges.map((edge) => (
-          <line
-            key={edge.id}
-            data-tree-edge="dim"
-            x1={edge.x1}
-            y1={edge.y1}
-            x2={edge.x2}
-            y2={edge.y2}
-            stroke="var(--k-pencil)"
-            strokeWidth={1.15}
-            strokeLinecap="round"
-          />
-        ))}
-        {hiEdges.map((edge) => (
-          <line
-            key={edge.id}
-            data-tree-edge="active"
-            x1={edge.x1}
-            y1={edge.y1}
-            x2={edge.x2}
-            y2={edge.y2}
-            stroke="var(--k-accent)"
-            strokeWidth={1.65}
-            strokeLinecap="round"
-          />
-        ))}
+      <g clipPath={`url(#${clipId})`}>
+        <g
+          data-tree-pan-group="true"
+          transform={`translate(${pan.x},${pan.y}) scale(${pan.scale})`}
+        >
+          {dimEdges.map((edge) => (
+            <line
+              key={edge.id}
+              data-tree-edge="dim"
+              x1={edge.x1}
+              y1={edge.y1}
+              x2={edge.x2}
+              y2={edge.y2}
+              stroke="var(--k-pencil)"
+              strokeWidth={1.15}
+              strokeLinecap="round"
+            />
+          ))}
+          {hiEdges.map((edge) => (
+            <line
+              key={edge.id}
+              data-tree-edge="active"
+              x1={edge.x1}
+              y1={edge.y1}
+              x2={edge.x2}
+              y2={edge.y2}
+              stroke="var(--k-accent)"
+              strokeWidth={1.65}
+              strokeLinecap="round"
+            />
+          ))}
 
-        {layout.nodes.map((item) => {
-          const { node, x, y, labelPlacement, shortLabel, isActive, isOnActivePath } = item
-          const labelX = labelPlacement === 'right' ? x + 13 : x
-          const labelY = labelPlacement === 'right' ? y + 4 : y + 20
-          const textAnchor = labelPlacement === 'right' ? 'start' : 'middle'
-          const ariaLabel = `${node.label} (${copy.statusLabels[node.status]})`
+          {layout.nodes.map((item) => {
+            const { node, x, y, labelPlacement, shortLabel, isActive, isOnActivePath } = item
+            const labelX = labelPlacement === 'right' ? x + 13 : x
+            const labelY = labelPlacement === 'right' ? y + 4 : y + 20
+            const textAnchor = labelPlacement === 'right' ? 'start' : 'middle'
+            const ariaLabel = `${node.label} (${copy.statusLabels[node.status]})`
 
-          return (
-            <g
-              key={node.id}
-              data-tree-node-id={node.id}
-              data-tree-node-kind={node.kind}
-              data-tree-node-status={node.status}
-              role="button"
-              tabIndex={0}
-              aria-label={ariaLabel}
-              aria-current={isActive ? 'true' : undefined}
-              className={cn('orca-cm-node', isActive && 'is-active', !isOnActivePath && 'is-dim')}
-              onClick={(event) => {
-                event.stopPropagation()
-                onSelectNode(item)
-              }}
-              onDoubleClick={(event) => {
-                event.stopPropagation()
-                if (item.hasChildren) {
-                  onToggleBranch(node.id)
-                }
-              }}
-              onKeyDown={(event) => handleNodeKeyDown(event, item)}
-              onMouseEnter={(event) => onHoverNode(event, item)}
-              onMouseLeave={() => onHoverNode(null, null)}
-            >
-              <circle cx={x} cy={y} r={13} fill="transparent" />
-              <circle cx={x} cy={y} r={8} fill="var(--k-canvas)" />
-              {isActive && node.kind !== 'root' ? (
-                <circle
-                  cx={x}
-                  cy={y}
-                  r={9.5}
-                  fill="none"
-                  stroke="var(--k-accent)"
-                  strokeWidth={1}
-                  opacity={0.45}
-                />
-              ) : null}
-              {renderNodeGlyph(item)}
-              {isActive && item.hasVisibleChildren ? (
-                <line
-                  x1={x + 8}
-                  y1={y}
-                  x2={x + 12}
-                  y2={y}
-                  stroke="var(--k-accent)"
-                  strokeWidth={1}
-                  opacity={0.75}
-                />
-              ) : null}
-              <text className="orca-cm-node-label" x={labelX} y={labelY} textAnchor={textAnchor}>
-                {shortLabel}
-              </text>
-              {item.isCollapsed && item.hiddenDescendantCount > 0 ? (
-                <text
-                  data-tree-collapsed-count={node.id}
-                  className="orca-cm-node-count"
-                  x={x + 12}
-                  y={y + 4}
-                  aria-label={copy.expandBranchLabel(item.hiddenDescendantCount)}
-                  onClick={(event) => {
-                    event.stopPropagation()
-                    onToggleBranch(node.id)
-                  }}
-                >
-                  +{item.hiddenDescendantCount}
+            return (
+              <g
+                key={node.id}
+                data-tree-node-id={node.id}
+                data-tree-node-kind={node.kind}
+                data-tree-node-status={node.status}
+                role="button"
+                tabIndex={0}
+                aria-label={ariaLabel}
+                aria-current={isActive ? 'true' : undefined}
+                className={cn('orca-cm-node', isActive && 'is-active', !isOnActivePath && 'is-dim')}
+                onClick={(event) => handleNodeClick(event, item)}
+                onDoubleClick={(event) => handleNodeDoubleClick(event, item)}
+                onKeyDown={(event) => handleNodeKeyDown(event, item)}
+                onFocus={() => onFocusNode?.(item)}
+                onMouseEnter={(event) => onHoverNode(event, item)}
+                onMouseLeave={() => onHoverNode(null, null)}
+              >
+                <circle cx={x} cy={y} r={13} fill="transparent" />
+                <circle cx={x} cy={y} r={8} fill="var(--k-canvas)" />
+                {isActive && node.kind !== 'root' ? (
+                  <circle
+                    cx={x}
+                    cy={y}
+                    r={9.5}
+                    fill="none"
+                    stroke="var(--k-accent)"
+                    strokeWidth={1}
+                    opacity={0.45}
+                  />
+                ) : null}
+                {renderNodeGlyph(item)}
+                {isActive && item.hasVisibleChildren ? (
+                  <line
+                    x1={x + 8}
+                    y1={y}
+                    x2={x + 12}
+                    y2={y}
+                    stroke="var(--k-accent)"
+                    strokeWidth={1}
+                    opacity={0.75}
+                  />
+                ) : null}
+                <text className="orca-cm-node-label" x={labelX} y={labelY} textAnchor={textAnchor}>
+                  {shortLabel}
                 </text>
-              ) : null}
-            </g>
-          )
-        })}
+                {item.isCollapsed && item.hiddenDescendantCount > 0 ? (
+                  <text
+                    data-tree-collapsed-count={node.id}
+                    className="orca-cm-node-count"
+                    x={x + 12}
+                    y={y + 4}
+                    aria-label={copy.expandBranchLabel(item.hiddenDescendantCount)}
+                    onClick={(event) => {
+                      event.stopPropagation()
+                      cancelPendingClick()
+                      onToggleBranch(node.id)
+                    }}
+                  >
+                    +{item.hiddenDescendantCount}
+                  </text>
+                ) : null}
+              </g>
+            )
+          })}
+        </g>
       </g>
     </svg>
   )

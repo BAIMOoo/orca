@@ -140,9 +140,7 @@ export type ChatMarginGenerateBriefResult =
     }
 
 export type ChatMarginsMemoUpdatedEvent = {
-  executionHostId: string
-  sessionId: string
-  storageKey?: string
+  storageKey: string
   memo: ChatMarginMemoRecord | null
 }
 
@@ -161,9 +159,18 @@ export type ChatMarginsBridgeApi = {
 // Renderer-only tree presentation extensions.
 export type ChatMarginTreeNodeKind = SessionLineageNodeKind | 'subagent'
 
+export type ChatMarginAutomationRunRef = {
+  automationId: string
+  runId: string
+  hostId?: string | null
+}
+
 export type ChatMarginTreeNode = Omit<SessionLineageNode, 'kind'> & {
   kind: ChatMarginTreeNodeKind
   subagentId?: string | null
+  paneKey?: string | null
+  automationRun?: ChatMarginAutomationRunRef | null
+  neverStarted?: boolean
 }
 
 export type ChatMarginTreeModel = {

@@ -1,4 +1,6 @@
 // @vitest-environment happy-dom
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import {
   CHAT_MARGIN_MIN_SIDE_WIDTH_PX,
@@ -6,7 +8,8 @@ import {
   clampFloatingMemoPosition,
   computeChatMarginLayout,
   measureActiveTabAnchorX,
-  parseChatContentMaxWidthPx
+  parseChatContentMaxWidthPx,
+  resolveFloatingMemoBox
 } from './chat-margins-geometry'
 
 describe('chat-margins-geometry', () => {
@@ -127,5 +130,105 @@ describe('chat-margins-geometry', () => {
     // Tab center is 260 + 60 = 320; relative to root.left (200) -> 120.
     expect(measureActiveTabAnchorX(root, 'group-1', 'tab-active', 74)).toBe(120)
     expect(measureActiveTabAnchorX(root, 'group-1', 'missing-tab', 74)).toBe(74)
+  })
+
+  it('clamps floating memo to measured height and computes dynamic maxHeight without clipping bottom input (B4)', () => {
+    // Repro: 1160x700 stage, short memo dragged to y=490, then grows into long memo.
+    const shortAtBottom = resolveFloatingMemoBox({
+      position: { left: 600, top: 490 },
+      cardWidth: 212,
+      measuredHeight: 150,
+      collapsed: false,
+      containerWidth: 1160,
+      containerHeight: 700,
+      topInsetPx: 46
+    })
+    expect(shortAtBottom.top).toBe(490)
+    expect(shortAtBottom.maxHeight).toBe(194)
+    expect(shortAtBottom.top + (shortAtBottom.maxHeight ?? 0)).toBeLessThanOrEqual(700 - 16)
+
+    // Tall card dragged down is clamped upward using its real measured height.
+    const tallCard = resolveFloatingMemoBox({
+      position: { left: 600, top: 490 },
+      cardWidth: 212,
+      measuredHeight: 360,
+      collapsed: false,
+      containerWidth: 1160,
+      containerHeight: 700,
+      topInsetPx: 46
+    })
+    expect(tallCard.top).toBe(324)
+    expect(tallCard.maxHeight).toBe(360)
+    expect(tallCard.top + (tallCard.maxHeight ?? 0)).toBeLessThanOrEqual(700 - 16)
+
+    // Narrow / short split pane clamps to real stage bounds rather than a hardcoded minimum.
+    const narrowStage = resolveFloatingMemoBox({
+      position: { left: 500, top: 500 },
+      cardWidth: 236,
+      measuredHeight: 210,
+      collapsed: false,
+      containerWidth: 220,
+      containerHeight: 240,
+      topInsetPx: 38
+    })
+    expect(narrowStage.left + narrowStage.width).toBeLessThanOrEqual(220 - 8)
+    expect(narrowStage.top + (narrowStage.maxHeight ?? 0)).toBeLessThanOrEqual(240 - 16)
+  })
+
+  it('meets WCAG AA (>= 4.5:1) contrast in dark and light tokens and wraps /clear and overview headers (B5/B6/B7)', () => {
+    const css = readFileSync(resolve(__dirname, 'chat-margins.css'), 'utf8')
+    const darkBlock = css.match(/\.orca-cm-layer\s*\{([\s\S]*?)\n\}/)?.[1] ?? ''
+    const lightBlock = css.match(/\.orca-cm-layer\.is-light\s*\{([\s\S]*?)\n\}/)?.[1] ?? ''
+
+    const readHex = (block: string, token: string): string => {
+      const match = block.match(new RegExp(`${token}:\\s*(#[0-9a-fA-F]{6})`))
+      expect(match?.[1], `expected hex token ${token}`).toBeTruthy()
+      return match![1]!
+    }
+    const linear = (channel: number): number => {
+      const c = channel / 255
+      return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4
+    }
+    const luminance = (hex: string): number => {
+      const value = Number.parseInt(hex.slice(1), 16)
+      return (
+        0.2126 * linear((value >> 16) & 255) +
+        0.7152 * linear((value >> 8) & 255) +
+        0.0722 * linear(value & 255)
+      )
+    }
+    const contrast = (fg: string, bg: string): number => {
+      const l1 = luminance(fg)
+      const l2 = luminance(bg)
+      return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05)
+    }
+
+    const darkTokens = ['--k-ink', '--k-ink-2', '--k-ink-3', '--k-accent', '--k-amber', '--k-red']
+    for (const token of darkTokens) {
+      const fg = readHex(darkBlock, token)
+      for (const bg of ['#161616', '#18181b', '#222227']) {
+        expect(contrast(fg, bg), `dark ${token} (${fg}) on ${bg}`).toBeGreaterThanOrEqual(4.5)
+      }
+    }
+
+    const lightTokens = ['--k-ink', '--k-ink-2', '--k-ink-3', '--k-accent', '--k-amber', '--k-red']
+    for (const token of lightTokens) {
+      const fg = readHex(lightBlock, token)
+      for (const bg of ['#ffffff', '#fcfbf8', '#efece4']) {
+        expect(contrast(fg, bg), `light ${token} (${fg}) on ${bg}`).toBeGreaterThanOrEqual(4.5)
+      }
+    }
+
+    // No resting sub-1.0 opacity dilution on readable text chrome.
+    expect(css).toMatch(/\.orca-cm-node\.is-dim\s+\.orca-cm-node-label\s*\{[^}]*opacity:\s*1;/)
+    expect(css).toMatch(/\.orca-cm-draft-bar\s*\{[^}]*opacity:\s*1;/)
+    expect(css).toMatch(/\.orca-cm-memo-ops\s*\{[^}]*opacity:\s*1;/)
+    expect(css).toMatch(/\.orca-cm-add-input\s*\{[^}]*opacity:\s*1;/)
+    expect(css).toMatch(/\.orca-cm-add-input::placeholder\s*\{[^}]*opacity:\s*1;/)
+
+    // B7 & B5: /clear strip and overview modal header wrap cleanly on narrow widths.
+    expect(css).toMatch(/\.orca-cm-preclear-row\s*\{[^}]*flex-wrap:\s*wrap;/)
+    expect(css).toMatch(/\.orca-cm-preclear-row\s+\.orca-cm-op-btn\s*\{[^}]*white-space:\s*normal;/)
+    expect(css).toMatch(/\.orca-cm-overview-head\s*\{[^}]*flex-wrap:\s*wrap;/)
   })
 })

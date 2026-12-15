@@ -1,4 +1,4 @@
-import { useRef, useState, type CSSProperties, type PointerEvent, type RefObject } from 'react'
+import { useEffect, useRef, useState, type CSSProperties, type RefObject } from 'react'
 import { cn } from '@/lib/class-names'
 import { useKeepFloatingTerminalTriggerClear } from '@/components/floating-terminal/trigger/floating-terminal-trigger-keep-clear'
 import type {
@@ -7,41 +7,20 @@ import type {
   ChatMarginManualNote,
   ChatMarginMemoRecord
 } from './chat-margins-contracts'
-import { clampFloatingMemoPosition, type ChatMarginGeometry } from './chat-margins-geometry'
+import { resolveFloatingMemoBox, type ChatMarginGeometry } from './chat-margins-geometry'
 import type { ChatMarginsCopy } from './chat-margins-i18n'
 import type { ChatMarginFloatingPoint } from './chat-margins-prefs'
+import type { ChatMarginMemoHydrationStatus } from './use-chat-margin-memo'
+import {
+  SessionMemoModelPicker,
+  SessionMemoPreClearStrip,
+  useMemoFloatingDrag
+} from './SessionMemoModelPicker'
 import { SessionMemoNotes } from './SessionMemoNotes'
 
-const DRAG_THRESHOLD_PX = 4
-
-export function SessionMemoPanel({
-  rootRef,
-  geometry,
-  isVisible,
-  collapsed,
-  lifted,
-  floatingPosition,
-  preferredModelId,
-  brief,
-  notes,
-  preClearMemo,
-  preClearCarried,
-  generating,
-  errorMessage,
-  models,
-  copy,
-  onLoadModels,
-  onSelectModelId,
-  onChangeCollapsed,
-  onCommitFloatingPosition,
-  onResetDock,
-  onTriggerBrief,
-  onAddNote,
-  onUpdateNote,
-  onDeleteNote,
-  onCarryOverPreClear
-}: {
+type SessionMemoPanelProps = {
   rootRef: RefObject<HTMLElement | null>
+  sessionKey?: string
   geometry: ChatMarginGeometry
   isVisible: boolean
   collapsed: boolean
@@ -52,126 +31,125 @@ export function SessionMemoPanel({
   notes: readonly ChatMarginManualNote[]
   preClearMemo: ChatMarginMemoRecord | null
   preClearCarried: boolean
+  carrying?: boolean
+  hydrationStatus?: ChatMarginMemoHydrationStatus
   generating: boolean
   errorMessage: string | null
+  noteErrorMessage?: string | null
+  loadErrorMessage?: string | null
   models: readonly ChatMarginBriefModelOption[]
   copy: ChatMarginsCopy
-  onLoadModels: () => void
+  onLoadModels: () => Promise<ChatMarginBriefModelOption[]> | void
+  onRetryLoad?: () => void
   onSelectModelId: (modelId: string | null) => void
   onChangeCollapsed: (collapsed: boolean) => void
   onCommitFloatingPosition: (position: ChatMarginFloatingPoint) => void
   onResetDock: () => void
   onTriggerBrief: (model?: ChatMarginBriefModelOption | null) => void
-  onAddNote: (text: string) => void
-  onUpdateNote: (noteId: string, text: string) => void
-  onDeleteNote: (noteId: string) => void
-  onCarryOverPreClear: () => void
-}): React.JSX.Element {
+  onAddNote: (text: string) => Promise<boolean> | boolean | void
+  onUpdateNote: (noteId: string, text: string) => Promise<boolean> | boolean | void
+  onDeleteNote: (noteId: string) => Promise<boolean> | boolean | void
+  onCarryOverPreClear: () => Promise<boolean> | boolean | void
+}
+
+export function SessionMemoPanel(props: SessionMemoPanelProps): React.JSX.Element {
+  const {
+    rootRef,
+    sessionKey = '',
+    geometry,
+    isVisible,
+    collapsed,
+    lifted,
+    floatingPosition,
+    preferredModelId,
+    brief,
+    notes,
+    preClearMemo,
+    preClearCarried,
+    carrying = false,
+    hydrationStatus = 'ready',
+    generating,
+    errorMessage,
+    noteErrorMessage = null,
+    loadErrorMessage = null,
+    models,
+    copy,
+    onLoadModels,
+    onRetryLoad,
+    onSelectModelId,
+    onChangeCollapsed,
+    onCommitFloatingPosition,
+    onResetDock,
+    onTriggerBrief,
+    onAddNote,
+    onUpdateNote,
+    onDeleteNote,
+    onCarryOverPreClear
+  } = props
   const memoRef = useRef<HTMLDivElement | null>(null)
-  const dragRef = useRef<{
-    pointerId: number
-    startX: number
-    startY: number
-    offsetX: number
-    offsetY: number
-    cardWidth: number
-    cardHeight: number
-    containerLeft: number
-    containerTop: number
-    containerWidth: number
-    containerHeight: number
-    moved: boolean
-    lastPos: ChatMarginFloatingPoint | null
+  const [modelMenuOpen, setModelMenuOpen] = useState(false)
+  const [expandedPreClearKey, setExpandedPreClearKey] = useState<string | null>(null)
+  const [measuredHeight, setMeasuredHeight] = useState<number | null>(null)
+  const [narrowOverlay, setNarrowOverlay] = useState<{
+    sessionKey: string
+    position: ChatMarginFloatingPoint | null
   } | null>(null)
 
-  const [dragPos, setDragPos] = useState<ChatMarginFloatingPoint | null>(null)
-  const [isDragging, setIsDragging] = useState(false)
-  const [modelMenuOpen, setModelMenuOpen] = useState(false)
-  const [preClearExpanded, setPreClearExpanded] = useState(false)
+  const isNarrowMode = !geometry.canDockRight
+  const drag = useMemoFloatingDrag({
+    rootRef,
+    memoRef,
+    geometry,
+    measuredHeight,
+    onCommit: (pos) => {
+      if (isNarrowMode) {
+        setNarrowOverlay({ sessionKey, position: pos })
+      } else {
+        onCommitFloatingPosition(pos)
+      }
+    }
+  })
 
-  const effectiveLifted = isDragging || (lifted && floatingPosition !== null)
-  const shouldRetreatToPill = !geometry.canDockRight && !effectiveLifted
+  const isNarrowTransientOpen =
+    isNarrowMode && narrowOverlay !== null && narrowOverlay.sessionKey === sessionKey
+  const shouldRetreatToPill = isNarrowMode && !isNarrowTransientOpen
+  const effectiveCollapsed = isNarrowMode ? false : collapsed
+  const effectiveLifted =
+    isNarrowTransientOpen ||
+    drag.isDragging ||
+    (!isNarrowMode && lifted && floatingPosition !== null)
+  const notesDisabled = hydrationStatus !== 'ready'
 
   useKeepFloatingTerminalTriggerClear(
     memoRef,
-    isVisible && !shouldRetreatToPill && !collapsed && !effectiveLifted
+    isVisible && !shouldRetreatToPill && !effectiveCollapsed && !effectiveLifted
   )
 
+  useEffect(() => {
+    const el = memoRef.current
+    if (!el || shouldRetreatToPill || typeof ResizeObserver === 'undefined') {
+      return
+    }
+    const update = (): void => {
+      const nextHeight = Math.round(el.getBoundingClientRect().height)
+      if (nextHeight > 0) {
+        setMeasuredHeight((prev) => (prev === nextHeight ? prev : nextHeight))
+      }
+    }
+    update()
+    const observer = new ResizeObserver(update)
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [effectiveCollapsed, isNarrowTransientOpen, shouldRetreatToPill])
+
+  const preClearKey = preClearMemo
+    ? `${sessionKey}:${preClearMemo.storageKey}:${preClearMemo.updatedAt}`
+    : null
+  const preClearExpanded = preClearKey !== null && expandedPreClearKey === preClearKey
   const showPreClearStrip =
     Boolean(preClearMemo) &&
     brief === null &&
     ((preClearMemo?.brief?.text.trim().length ?? 0) > 0 || (preClearMemo?.notes.length ?? 0) > 0)
-
-  const handleHeadPointerDown = (event: PointerEvent<HTMLDivElement>): void => {
-    if (event.button !== 0) {
-      return
-    }
-    if (event.target instanceof Element && event.target.closest('button')) {
-      return
-    }
-    const containerEl = rootRef.current
-    const cardEl = memoRef.current
-    if (!containerEl || !cardEl) {
-      return
-    }
-    const containerRect = containerEl.getBoundingClientRect()
-    const cardRect = cardEl.getBoundingClientRect()
-    dragRef.current = {
-      pointerId: event.pointerId,
-      startX: event.clientX,
-      startY: event.clientY,
-      offsetX: event.clientX - cardRect.left,
-      offsetY: event.clientY - cardRect.top,
-      cardWidth: cardRect.width || geometry.rightMemoWidth,
-      cardHeight: cardRect.height || 180,
-      containerLeft: containerRect.left,
-      containerTop: containerRect.top,
-      containerWidth: containerRect.width || geometry.containerWidth,
-      containerHeight: containerRect.height || geometry.containerHeight,
-      moved: false,
-      lastPos: null
-    }
-    event.currentTarget.setPointerCapture?.(event.pointerId)
-  }
-
-  const handleHeadPointerMove = (event: PointerEvent<HTMLDivElement>): void => {
-    const drag = dragRef.current
-    if (!drag || drag.pointerId !== event.pointerId) {
-      return
-    }
-    const dx = event.clientX - drag.startX
-    const dy = event.clientY - drag.startY
-    if (!drag.moved && Math.hypot(dx, dy) < DRAG_THRESHOLD_PX) {
-      return
-    }
-    drag.moved = true
-    const raw = {
-      left: event.clientX - drag.containerLeft - drag.offsetX,
-      top: event.clientY - drag.containerTop - drag.offsetY
-    }
-    const clamped = clampFloatingMemoPosition(
-      raw,
-      { width: drag.cardWidth, height: drag.cardHeight },
-      { width: drag.containerWidth, height: drag.containerHeight },
-      geometry.topInsetPx
-    )
-    drag.lastPos = clamped
-    setIsDragging(true)
-    setDragPos(clamped)
-  }
-
-  const finishDrag = (event: PointerEvent<HTMLDivElement>): void => {
-    const drag = dragRef.current
-    if (!drag || drag.pointerId !== event.pointerId) {
-      return
-    }
-    dragRef.current = null
-    setIsDragging(false)
-    if (drag.moved && drag.lastPos) {
-      onCommitFloatingPosition(drag.lastPos)
-    }
-    setDragPos(null)
-  }
 
   if (shouldRetreatToPill) {
     return (
@@ -183,20 +161,8 @@ export function SessionMemoPanel({
         style={{ right: geometry.rightRailOffsetPx, top: geometry.memoDockedTopPx }}
         aria-label={copy.memoRegionLabel}
         onClick={() => {
-          onChangeCollapsed(false)
-          const initialPos = clampFloatingMemoPosition(
-            {
-              left: Math.max(
-                12,
-                geometry.containerWidth - geometry.rightMemoWidth - geometry.rightRailOffsetPx
-              ),
-              top: geometry.memoDockedTopPx
-            },
-            { width: geometry.rightMemoWidth, height: 220 },
-            { width: geometry.containerWidth, height: geometry.containerHeight },
-            geometry.topInsetPx
-          )
-          onCommitFloatingPosition(initialPos)
+          void onLoadModels()
+          setNarrowOverlay({ sessionKey, position: null })
         }}
       >
         <span className="orca-cm-edge-dot" aria-hidden="true" />
@@ -205,32 +171,45 @@ export function SessionMemoPanel({
     )
   }
 
-  const resolvedPosition =
-    dragPos ??
-    (lifted && floatingPosition
-      ? clampFloatingMemoPosition(
-          floatingPosition,
-          { width: geometry.rightMemoWidth, height: collapsed ? 36 : 200 },
-          {
-            width: Math.max(geometry.containerWidth, geometry.rightMemoWidth + 24),
-            height: Math.max(geometry.containerHeight, 260)
-          },
-          geometry.topInsetPx
-        )
-      : null)
+  const defaultNarrowPos: ChatMarginFloatingPoint = {
+    left: Math.max(
+      8,
+      geometry.containerWidth - geometry.rightMemoWidth - geometry.rightRailOffsetPx
+    ),
+    top: geometry.memoDockedTopPx
+  }
+  const anchorFloatingPos =
+    drag.dragPos ??
+    (isNarrowTransientOpen
+      ? (narrowOverlay?.position ?? defaultNarrowPos)
+      : !isNarrowMode && lifted && floatingPosition
+        ? floatingPosition
+        : null)
 
-  const panelStyle: CSSProperties = resolvedPosition
+  const resolvedFloatingBox = anchorFloatingPos
+    ? resolveFloatingMemoBox({
+        position: anchorFloatingPos,
+        cardWidth: geometry.rightMemoWidth,
+        measuredHeight,
+        collapsed: effectiveCollapsed,
+        containerWidth: geometry.containerWidth,
+        containerHeight: geometry.containerHeight,
+        topInsetPx: geometry.topInsetPx
+      })
+    : null
+
+  const panelStyle: CSSProperties = resolvedFloatingBox
     ? {
-        left: resolvedPosition.left,
-        top: resolvedPosition.top,
-        width: collapsed ? undefined : geometry.rightMemoWidth,
-        maxHeight: collapsed ? undefined : geometry.memoMaxDockedHeightPx
+        left: resolvedFloatingBox.left,
+        top: resolvedFloatingBox.top,
+        width: effectiveCollapsed ? undefined : resolvedFloatingBox.width,
+        maxHeight: resolvedFloatingBox.maxHeight
       }
     : {
         right: geometry.rightRailOffsetPx,
         top: geometry.memoDockedTopPx,
-        width: collapsed ? undefined : geometry.rightMemoWidth,
-        maxHeight: collapsed ? undefined : geometry.memoMaxDockedHeightPx
+        width: effectiveCollapsed ? undefined : geometry.rightMemoWidth,
+        maxHeight: effectiveCollapsed ? undefined : geometry.memoMaxDockedHeightPx
       }
 
   return (
@@ -238,99 +217,50 @@ export function SessionMemoPanel({
       ref={memoRef}
       aria-label={copy.memoRegionLabel}
       data-session-memo-panel={effectiveLifted ? 'lifted' : 'docked'}
+      data-memo-hydration={hydrationStatus}
       data-native-chat-typing-redirect-ignore="true"
       className={cn(
         'orca-cm-memo',
         effectiveLifted && 'is-lifted',
-        isDragging && 'is-dragging',
-        collapsed && 'is-collapsed'
+        drag.isDragging && 'is-dragging',
+        effectiveCollapsed && 'is-collapsed'
       )}
       style={panelStyle}
-      onMouseEnter={onLoadModels}
+      onMouseEnter={() => void onLoadModels()}
+      onFocusCapture={() => void onLoadModels()}
     >
       <div
         className="orca-cm-memo-head"
         data-session-memo-head="true"
         title={copy.memoDragTitle}
-        onPointerDown={handleHeadPointerDown}
-        onPointerMove={handleHeadPointerMove}
-        onPointerUp={finishDrag}
-        onPointerCancel={finishDrag}
+        onPointerDown={drag.onPointerDown}
+        onPointerMove={drag.onPointerMove}
+        onPointerUp={drag.onPointerUp}
+        onPointerCancel={drag.onPointerCancel}
+        onLostPointerCapture={drag.onLostPointerCapture}
         onDoubleClick={() => {
-          setDragPos(null)
-          setIsDragging(false)
-          onResetDock()
+          drag.resetDrag()
+          if (isNarrowMode) {
+            setNarrowOverlay(null)
+          } else {
+            onResetDock()
+          }
         }}
       >
         <span className="orca-cm-memo-title">{copy.memoTitle}</span>
         <div className="orca-cm-memo-ops">
-          {!collapsed ? (
-            <div className="orca-cm-model-wrap">
-              <button
-                type="button"
-                data-memo-ai-brief-btn="true"
-                className="orca-cm-op-btn is-accent"
-                disabled={generating}
-                onClick={(event) => {
-                  event.stopPropagation()
-                  setModelMenuOpen(false)
-                  onTriggerBrief()
-                }}
-              >
-                {generating ? copy.memoGenerating : copy.memoAiBrief}
-              </button>
-              {models.length > 1 ? (
-                <button
-                  type="button"
-                  className="orca-cm-op-btn"
-                  aria-label={copy.memoModelPickerLabel}
-                  aria-expanded={modelMenuOpen}
-                  onClick={(event) => {
-                    event.stopPropagation()
-                    onLoadModels()
-                    setModelMenuOpen((open) => !open)
-                  }}
-                >
-                  ▾
-                </button>
-              ) : null}
-              {modelMenuOpen && models.length > 1 ? (
-                <div className="orca-cm-model-menu" role="menu">
-                  <button
-                    type="button"
-                    role="menuitem"
-                    className={cn('orca-cm-model-item', preferredModelId === null && 'is-selected')}
-                    onClick={() => {
-                      onSelectModelId(null)
-                      setModelMenuOpen(false)
-                    }}
-                  >
-                    <span>{copy.memoModelDefault}</span>
-                  </button>
-                  {models.map((option) => (
-                    <button
-                      key={option.id}
-                      type="button"
-                      role="menuitem"
-                      className={cn(
-                        'orca-cm-model-item',
-                        preferredModelId === option.id && 'is-selected'
-                      )}
-                      onClick={() => {
-                        onSelectModelId(option.id)
-                        setModelMenuOpen(false)
-                        onTriggerBrief(option)
-                      }}
-                    >
-                      <span>{option.label}</span>
-                      {option.leavesCliHistory ? (
-                        <span className="orca-cm-model-warn">{copy.memoModelLeavesHistory}</span>
-                      ) : null}
-                    </button>
-                  ))}
-                </div>
-              ) : null}
-            </div>
+          {!effectiveCollapsed ? (
+            <SessionMemoModelPicker
+              models={models}
+              preferredModelId={preferredModelId}
+              generating={generating}
+              open={modelMenuOpen}
+              copy={copy}
+              onOpenChange={setModelMenuOpen}
+              onLoadModels={onLoadModels}
+              onSelectModelId={onSelectModelId}
+              onTriggerBrief={() => onTriggerBrief()}
+            />
           ) : null}
 
           <button
@@ -340,47 +270,33 @@ export function SessionMemoPanel({
             onClick={(event) => {
               event.stopPropagation()
               setModelMenuOpen(false)
-              onChangeCollapsed(!collapsed)
+              if (isNarrowMode) {
+                setNarrowOverlay(null)
+              } else {
+                onChangeCollapsed(!collapsed)
+              }
             }}
           >
-            {collapsed ? copy.memoExpand : copy.memoCollapse}
+            {effectiveCollapsed ? copy.memoExpand : copy.memoCollapse}
           </button>
         </div>
       </div>
 
-      {!collapsed ? (
+      {!effectiveCollapsed ? (
         <div className="orca-cm-memo-body scrollbar-sleek">
           {showPreClearStrip && preClearMemo ? (
-            <div className="orca-cm-preclear" data-memo-preclear-strip="true">
-              <div className="orca-cm-preclear-row">
-                <button
-                  type="button"
-                  className="orca-cm-op-btn is-accent"
-                  onClick={() => setPreClearExpanded((open) => !open)}
-                >
-                  {preClearExpanded ? copy.memoPreClearToggleHide : copy.memoPreClearToggleShow}
-                </button>
-                {preClearMemo.notes.length > 0 ? (
-                  <button
-                    type="button"
-                    data-memo-preclear-carry-btn="true"
-                    className="orca-cm-op-btn"
-                    disabled={preClearCarried}
-                    onClick={onCarryOverPreClear}
-                  >
-                    {preClearCarried ? copy.memoPreClearCarried : copy.memoPreClearCarryOver}
-                  </button>
-                ) : null}
-              </div>
-              {preClearExpanded ? (
-                <div className="orca-cm-preclear-preview">
-                  {preClearMemo.brief?.text ? <div>{preClearMemo.brief.text}</div> : null}
-                  {preClearMemo.notes.map((note) => (
-                    <div key={note.id}>· {note.text}</div>
-                  ))}
-                </div>
-              ) : null}
-            </div>
+            <SessionMemoPreClearStrip
+              preClearMemo={preClearMemo}
+              expanded={preClearExpanded}
+              carried={preClearCarried}
+              carrying={carrying}
+              notesDisabled={notesDisabled}
+              copy={copy}
+              onToggleExpanded={() =>
+                setExpandedPreClearKey((cur) => (cur === preClearKey ? null : preClearKey))
+              }
+              onCarryOver={() => void onCarryOverPreClear()}
+            />
           ) : null}
 
           <p
@@ -395,15 +311,38 @@ export function SessionMemoPanel({
           </p>
 
           {errorMessage ? (
-            <p className="orca-cm-brief-error" role="status">
+            <p className="orca-cm-brief-error" data-memo-brief-error="true" role="status">
               {errorMessage}
             </p>
           ) : null}
 
           <hr className="orca-cm-sep" />
 
+          {loadErrorMessage ? (
+            <div className="orca-cm-error-row" data-memo-load-error="true" role="alert">
+              <p className="orca-cm-brief-error">{loadErrorMessage}</p>
+              {onRetryLoad ? (
+                <button
+                  type="button"
+                  data-memo-retry-load-btn="true"
+                  className="orca-cm-op-btn is-accent"
+                  onClick={onRetryLoad}
+                >
+                  {copy.memoRetry}
+                </button>
+              ) : null}
+            </div>
+          ) : null}
+
+          {noteErrorMessage ? (
+            <p className="orca-cm-brief-error" data-memo-save-error="true" role="alert">
+              {noteErrorMessage}
+            </p>
+          ) : null}
+
           <SessionMemoNotes
             notes={notes}
+            disabled={notesDisabled}
             copy={copy}
             onAddNote={onAddNote}
             onUpdateNote={onUpdateNote}

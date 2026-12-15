@@ -166,19 +166,75 @@ export function computeChatMarginLayout(input: ChatMarginGeometryInput): ChatMar
   }
 }
 
+export const CHAT_MARGIN_FLOATING_BOTTOM_MARGIN_PX = 16
+export const CHAT_MARGIN_FLOATING_MIN_HEIGHT_PX = 160
+
 export function clampFloatingMemoPosition(
   position: { left: number; top: number },
   cardSize: ChatMarginRectSize,
   containerSize: ChatMarginRectSize,
-  topInsetPx = 8
+  topInsetPx = 8,
+  bottomMarginPx = 8
 ): { left: number; top: number } {
   const minLeft = 8
   const maxLeft = Math.max(minLeft, Math.floor(containerSize.width - cardSize.width - 8))
   const minTop = Math.max(8, Math.floor(topInsetPx))
-  const maxTop = Math.max(minTop, Math.floor(containerSize.height - cardSize.height - 8))
+  const maxTop = Math.max(
+    minTop,
+    Math.floor(containerSize.height - cardSize.height - bottomMarginPx)
+  )
   return {
     left: Math.round(Math.max(minLeft, Math.min(maxLeft, position.left))),
     top: Math.round(Math.max(minTop, Math.min(maxTop, position.top)))
+  }
+}
+
+export function resolveFloatingMemoBox(args: {
+  position: { left: number; top: number }
+  cardWidth: number
+  measuredHeight: number | null
+  collapsed: boolean
+  containerWidth: number
+  containerHeight: number
+  topInsetPx: number
+}): { left: number; top: number; width: number; maxHeight: number | undefined } {
+  const marginX = 8
+  const bottomMargin = CHAT_MARGIN_FLOATING_BOTTOM_MARGIN_PX
+  const safeContainerW = Math.max(0, Math.floor(args.containerWidth))
+  const safeContainerH = Math.max(0, Math.floor(args.containerHeight))
+  const minTop = Math.max(8, Math.floor(args.topInsetPx))
+  const width = Math.max(
+    Math.min(args.collapsed ? 96 : 152, Math.max(0, safeContainerW - marginX * 2)),
+    Math.min(Math.round(args.cardWidth), Math.max(0, safeContainerW - marginX * 2))
+  )
+  const fullAvailableH = Math.max(0, safeContainerH - minTop - bottomMargin)
+  const minUsableHeight = args.collapsed
+    ? 36
+    : Math.min(CHAT_MARGIN_FLOATING_MIN_HEIGHT_PX, Math.max(80, fullAvailableH))
+  const rawMeasured =
+    args.measuredHeight !== null && Number.isFinite(args.measuredHeight) && args.measuredHeight > 0
+      ? Math.round(args.measuredHeight)
+      : args.collapsed
+        ? 36
+        : minUsableHeight
+  const effectiveHeight = args.collapsed
+    ? Math.max(36, Math.min(rawMeasured, Math.max(36, fullAvailableH)))
+    : Math.max(minUsableHeight, Math.min(rawMeasured, Math.max(minUsableHeight, fullAvailableH)))
+  const clamped = clampFloatingMemoPosition(
+    args.position,
+    { width, height: effectiveHeight },
+    { width: safeContainerW, height: safeContainerH },
+    minTop,
+    bottomMargin
+  )
+  const maxHeight = args.collapsed
+    ? undefined
+    : Math.max(minUsableHeight, Math.floor(safeContainerH - clamped.top - bottomMargin))
+  return {
+    left: clamped.left,
+    top: clamped.top,
+    width,
+    maxHeight
   }
 }
 
@@ -199,11 +255,12 @@ export function measureActiveTabAnchorX(
     return fallbackX
   }
   const escapedTab = escapeCssAttributeValue(tabId)
-  const selector = groupId
-    ? `[data-tab-group-strip-id="${escapeCssAttributeValue(groupId)}"] [data-tab-id="${escapedTab}"]`
-    : `[data-tab-id="${escapedTab}"]`
+  const stripSelector = groupId
+    ? `[data-tab-group-strip-id="${escapeCssAttributeValue(groupId)}"]`
+    : null
+  const stripElement = stripSelector ? document.querySelector<HTMLElement>(stripSelector) : null
   const tabElement =
-    document.querySelector<HTMLElement>(selector) ??
+    stripElement?.querySelector<HTMLElement>(`[data-tab-id="${escapedTab}"]`) ??
     document.querySelector<HTMLElement>(`[data-tab-id="${escapedTab}"]`)
   if (!tabElement) {
     return fallbackX
@@ -213,5 +270,16 @@ export function measureActiveTabAnchorX(
   if (rootRect.width <= 0 || tabRect.width <= 0) {
     return fallbackX
   }
-  return Math.round(tabRect.left + tabRect.width / 2 - rootRect.left)
+  let centerClientX = tabRect.left + tabRect.width / 2
+  const scroller = tabElement.closest<HTMLElement>('[data-tab-strip-scroller]')
+  if (scroller) {
+    const scrollerRect = scroller.getBoundingClientRect()
+    if (scrollerRect.width > 0) {
+      const minX = scrollerRect.left + Math.min(8, scrollerRect.width / 2)
+      const maxX = scrollerRect.right - Math.min(8, scrollerRect.width / 2)
+      centerClientX = Math.max(minX, Math.min(maxX, centerClientX))
+    }
+  }
+  const relativeX = Math.round(centerClientX - rootRect.left)
+  return Math.max(8, Math.min(Math.max(8, Math.round(rootRect.width) - 8), relativeX))
 }

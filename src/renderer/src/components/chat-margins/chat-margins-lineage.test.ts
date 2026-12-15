@@ -6,11 +6,13 @@ import type { OrchestrationSessionWorker } from '../../../../shared/orchestratio
 import type { BotChatTreeChat } from '../../../../shared/bots/bot-chat-tree'
 import { getChatMarginsCopy } from './chat-margins-i18n'
 import {
+  buildClientFallbackLineage,
   fetchSessionLineageWithFallback,
   mergeSubagentRosterIntoLineage,
   resetUnsupportedLineageHostsForTest,
   type SessionLineageRpcCaller
 } from './chat-margins-lineage'
+import { isChatMarginTreeNodeNavigable } from './chat-margins-navigation'
 import { SESSION_LINEAGE_RPC_METHOD, type SessionLineageResult } from './chat-margins-contracts'
 
 const copy = getChatMarginsCopy('zh')
@@ -228,5 +230,142 @@ describe('chat-margins-lineage', () => {
     expect(fetched.degraded).toBe(false)
     expect(fetched.result.clearedFromSessionId).toBe('old-session-0')
     expect(fetched.result.nodes).toHaveLength(2)
+  })
+
+  it('prioritizes sessionWorkers over flattened bots.chatTree, never mislabels grandchildren as direct, and preserves run/pane metadata (B14)', () => {
+    const w1: OrchestrationSessionWorker = {
+      dispatchId: 'disp-w1',
+      taskId: 'task-w1',
+      runId: 'run-w1',
+      title: '直属 Worker W1',
+      agent: 'codex',
+      state: 'working',
+      liveness: 'live',
+      host: 'local',
+      worktreeId: 'wt-1',
+      paneKey: 'tab-w1:leaf-1',
+      chatSessionId: 's-w1',
+      startedAt: 1000,
+      settledAt: null
+    }
+    const w2: OrchestrationSessionWorker = {
+      dispatchId: 'disp-w2',
+      taskId: 'task-w2',
+      runId: 'run-w2',
+      title: '孙 Worker W2',
+      agent: 'claude',
+      state: 'working',
+      liveness: 'live',
+      host: 'local',
+      worktreeId: 'wt-1',
+      paneKey: null,
+      chatSessionId: 's-w2',
+      startedAt: 1500,
+      settledAt: null
+    }
+    const botChats: BotChatTreeChat[] = [
+      {
+        chatId: 'root-bot',
+        title: 'Bot 主会话',
+        origin: 'home',
+        live: 'replying',
+        lastActiveAt: 2000,
+        unread: false,
+        closed: false,
+        running: [
+          {
+            key: 'bot-w1',
+            dispatchId: 'disp-w1',
+            title: '直属 Worker W1',
+            state: 'running',
+            startedAt: 1000,
+            worktreeId: 'wt-1',
+            agent: 'codex'
+          },
+          {
+            key: 'bot-w2',
+            dispatchId: 'disp-w2',
+            title: '孙 Worker W2',
+            state: 'running',
+            startedAt: 1500,
+            worktreeId: 'wt-1',
+            agent: 'claude'
+          },
+          {
+            key: 'bot-auto-run',
+            title: '定时巡检任务',
+            state: 'running',
+            startedAt: 1600,
+            hostId: 'runtime:env-1',
+            run: { automationId: 'auto-1', runId: 'run-99' }
+          },
+          {
+            key: 'bot-handed-pane',
+            title: '交接终端 Worker',
+            state: 'running',
+            startedAt: 1700,
+            worktreeId: 'wt-handed',
+            paneKey: 'tab-9:leaf-3',
+            note: 'handed-over'
+          }
+        ],
+        runningTotal: 4,
+        finished: [],
+        finishedTotal: 0,
+        failedTotal: 0
+      }
+    ]
+
+    // Case 1: Only Root's direct sessionWorkers ([w1]) are known — flattened grandchild w2 must NOT be mislabeled as Root's direct child.
+    const rootOnly = buildClientFallbackLineage({
+      sessionId: 'root-bot',
+      worktreeId: 'wt-1',
+      environmentId: null,
+      currentTitle: 'Bot 主会话',
+      currentIsWorking: false,
+      namingSnapshot: new Map(),
+      workers: [w1],
+      botChats,
+      copy
+    })
+    const w1Node = rootOnly.nodes.find((n) => n.id === 'worker:disp-w1')
+    expect(w1Node?.parentId).toBe('session:root-bot')
+    expect(w1Node?.sessionId).toBe('s-w1')
+    expect(w1Node?.paneKey).toBe('tab-w1:leaf-1')
+    expect(rootOnly.nodes.find((n) => n.id === 'worker:disp-w2')).toBeUndefined()
+
+    // Non-dispatch automation run & handed-over pane entries preserve navigation metadata.
+    const autoNode = rootOnly.nodes.find((n) => n.id === 'worker:bot-auto-run')
+    expect(autoNode?.automationRun).toEqual({
+      automationId: 'auto-1',
+      runId: 'run-99',
+      hostId: 'runtime:env-1'
+    })
+    expect(isChatMarginTreeNodeNavigable(autoNode!)).toBe(true)
+
+    const paneNode = rootOnly.nodes.find((n) => n.id === 'worker:bot-handed-pane')
+    expect(paneNode?.paneKey).toBe('tab-9:leaf-3')
+    expect(paneNode?.workspaceId).toBe('wt-handed')
+    expect(isChatMarginTreeNodeNavigable(paneNode!)).toBe(true)
+
+    // Case 2: Multi-session workersBySession includes W1 -> [W2], placing W2 accurately under W1.
+    const multiLevel = buildClientFallbackLineage({
+      sessionId: 'root-bot',
+      worktreeId: 'wt-1',
+      environmentId: null,
+      currentTitle: 'Bot 主会话',
+      currentIsWorking: false,
+      namingSnapshot: new Map(),
+      workers: [w1],
+      workersBySession: new Map([
+        ['root-bot', [w1]],
+        ['s-w1', [w2]]
+      ]),
+      botChats,
+      copy
+    })
+    const w2Node = multiLevel.nodes.find((n) => n.id === 'worker:disp-w2')
+    expect(w2Node?.parentId).toBe('worker:disp-w1')
+    expect(w2Node?.sessionId).toBe('s-w2')
   })
 })

@@ -1,79 +1,43 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import type { NativeChatMessage } from '../../../../shared/native-chat/native-chat-types'
+import { chatMarginMemoStorageKey, type ChatMarginBriefModelOption } from './chat-margins-contracts'
 import {
-  chatMarginMemoStorageKey,
-  type ChatMarginBriefModelOption,
-  type ChatMarginBriefState,
-  type ChatMarginManualNote,
-  type ChatMarginMemoRecord
-} from './chat-margins-contracts'
-import {
-  generateChatMarginBrief,
   getChatMarginMemo,
+  hasNativeChatMarginsGetMemo,
   listChatMarginBriefModels,
-  saveChatMarginMemo,
   subscribeChatMarginMemoUpdates
 } from './chat-margins-bridge'
-import type { ChatMarginsCopy } from './chat-margins-i18n'
 import {
-  appendManualNote,
-  extractFallbackTranscript,
-  mergePreClearNotes,
-  updateManualNoteText
+  applyPendingNoteOps,
+  computeCarryOverNotes,
+  createManualNote,
+  type ChatMarginMemoHydrationStatus,
+  type UseChatMarginMemoArgs,
+  type UseChatMarginMemoResult
 } from './chat-margins-memo-notes'
+import {
+  drainMemoWriteQueue,
+  runMemoBriefGeneration,
+  runMemoSegmentHydration
+} from './chat-margins-memo-actions'
+import {
+  applyIncomingMemoUpdate,
+  collectPendingMemoOps,
+  createInitialMemoSlice,
+  createMemoRuntimeState,
+  memoSegmentKey,
+  type MemoRuntimeState,
+  type MemoSessionSlice,
+  type QueuedNoteWrite
+} from './chat-margins-memo-state'
 
-type MemoSessionSlice = {
-  storageKey: string
-  brief: ChatMarginBriefState | null
-  notes: ChatMarginManualNote[]
-  preClearMemo: ChatMarginMemoRecord | null
-  loading: boolean
-  generating: boolean
-  errorMessage: string | null
-  preClearCarried: boolean
-}
+export type { ChatMarginMemoHydrationStatus, UseChatMarginMemoArgs, UseChatMarginMemoResult }
 
-function createEmptySlice(storageKey: string): MemoSessionSlice {
-  return {
-    storageKey,
-    brief: null,
-    notes: [],
-    preClearMemo: null,
-    loading: true,
-    generating: false,
-    errorMessage: null,
-    preClearCarried: false
-  }
-}
-
-export function useChatMarginMemo(args: {
-  executionHostId: string
-  sessionId: string
-  clearedFromSessionId: string | null
-  messages: readonly NativeChatMessage[]
-  preferredModelId: string | null
-  isVisible: boolean
-  copy: ChatMarginsCopy
-}): {
-  brief: ChatMarginBriefState | null
-  notes: ChatMarginManualNote[]
-  preClearMemo: ChatMarginMemoRecord | null
-  preClearCarried: boolean
-  loading: boolean
-  generating: boolean
-  errorMessage: string | null
-  models: ChatMarginBriefModelOption[]
-  loadModels: () => void
-  addNote: (text: string) => void
-  updateNote: (noteId: string, text: string) => void
-  deleteNote: (noteId: string) => void
-  carryOverPreClearNotes: () => void
-  triggerGenerateBrief: (overrideModel?: ChatMarginBriefModelOption | null) => void
-} {
+export function useChatMarginMemo(args: UseChatMarginMemoArgs): UseChatMarginMemoResult {
   const {
     executionHostId,
     sessionId,
     clearedFromSessionId,
+    clearCount = 0,
     messages,
     preferredModelId,
     isVisible,
@@ -81,226 +45,263 @@ export function useChatMarginMemo(args: {
   } = args
 
   const storageKey = chatMarginMemoStorageKey(executionHostId, sessionId)
-  const [slice, setSlice] = useState<MemoSessionSlice>(() => createEmptySlice(storageKey))
+  const segmentKey = memoSegmentKey(storageKey, clearCount)
+
+  const [slice, setSlice] = useState<MemoSessionSlice>(() =>
+    createInitialMemoSlice({
+      executionHostId,
+      sessionId,
+      clearedFromSessionId,
+      storageKey,
+      segmentKey
+    })
+  )
   const [models, setModels] = useState<ChatMarginBriefModelOption[]>([])
-  const modelsLoadedRef = useRef(false)
-  const activeKeyRef = useRef(storageKey)
-  const notesRef = useRef<ChatMarginManualNote[]>(slice.notes)
+  const [reloadNonce, setReloadNonce] = useState(0)
+
+  const runtimeRef = useRef<MemoRuntimeState | null>(null)
   const messagesRef = useRef(messages)
-  const mutationVersionRef = useRef(0)
-
-  useEffect(() => {
-    activeKeyRef.current = storageKey
-  }, [storageKey])
-
-  useEffect(() => {
-    notesRef.current = slice.storageKey === storageKey ? slice.notes : []
-  }, [slice.notes, slice.storageKey, storageKey])
+  const copyRef = useRef(copy)
+  const clearedFromRef = useRef(clearedFromSessionId)
 
   useEffect(() => {
     messagesRef.current = messages
   }, [messages])
 
   useEffect(() => {
+    copyRef.current = copy
+  }, [copy])
+
+  useEffect(() => {
+    clearedFromRef.current = clearedFromSessionId
+  }, [clearedFromSessionId])
+
+  const getRuntime = useCallback((): MemoRuntimeState => {
+    if (!runtimeRef.current) {
+      runtimeRef.current = createMemoRuntimeState()
+    }
+    return runtimeRef.current
+  }, [])
+
+  const drainQueue = useCallback(() => {
+    drainMemoWriteQueue({
+      rt: getRuntime(),
+      executionHostId,
+      sessionId,
+      setSlice,
+      readCopy: () => copyRef.current
+    })
+  }, [executionHostId, getRuntime, sessionId])
+
+  const enqueueOp = useCallback(
+    (
+      buildOp: (opId: number) => NonNullable<QueuedNoteWrite['op']>,
+      carried = false
+    ): Promise<boolean> => {
+      const rt = getRuntime()
+      if (rt.segmentKey !== segmentKey || rt.hydration !== 'ready') {
+        return Promise.resolve(false)
+      }
+      const opId = rt.nextOpId
+      rt.nextOpId += 1
+      return new Promise<boolean>((resolve) => {
+        rt.queue.push({ op: buildOp(opId), carried, resolve })
+        const displayed = applyPendingNoteOps(rt.confirmedNotes, collectPendingMemoOps(rt))
+        setSlice((prev) =>
+          prev.segmentKey !== segmentKey
+            ? prev
+            : {
+                ...prev,
+                notes: displayed,
+                noteError: null,
+                ...(carried ? { carrying: true } : {})
+              }
+        )
+        drainQueue()
+      })
+    },
+    [drainQueue, getRuntime, segmentKey]
+  )
+
+  useEffect(() => {
     if (!isVisible) {
       return
     }
-    let cancelled = false
-    const loadVersion = mutationVersionRef.current
-    void getChatMarginMemo({ executionHostId, sessionId, clearedFromSessionId })
-      .then((result) => {
-        if (cancelled || activeKeyRef.current !== storageKey) {
-          return
-        }
-        setSlice((prev) => {
-          // If the user edited or generated while getMemo was in flight, keep newer local state.
-          if (mutationVersionRef.current !== loadVersion && prev.storageKey === storageKey) {
-            return {
-              ...prev,
-              preClearMemo: result.preClearMemo ?? prev.preClearMemo,
-              loading: false
-            }
-          }
-          return {
-            storageKey,
-            brief: result.memo?.brief ?? null,
-            notes: result.memo?.notes ?? [],
-            preClearMemo: result.preClearMemo ?? null,
-            loading: false,
-            generating: false,
-            errorMessage: null,
-            preClearCarried: false
-          }
-        })
-      })
-      .catch(() => {
-        if (cancelled || activeKeyRef.current !== storageKey) {
-          return
-        }
-        setSlice((prev) => ({ ...prev, storageKey, loading: false }))
-      })
-    return () => {
-      cancelled = true
-    }
-  }, [clearedFromSessionId, executionHostId, isVisible, sessionId, storageKey])
+    return runMemoSegmentHydration({
+      rt: getRuntime(),
+      executionHostId,
+      sessionId,
+      clearedFromSessionId,
+      storageKey,
+      segmentKey,
+      reloadNonce,
+      readCopy: () => copyRef.current,
+      setSlice
+    })
+  }, [
+    clearedFromSessionId,
+    clearCount,
+    executionHostId,
+    getRuntime,
+    isVisible,
+    reloadNonce,
+    segmentKey,
+    sessionId,
+    storageKey
+  ])
 
   useEffect(() => {
+    const rt = getRuntime()
     return subscribeChatMarginMemoUpdates((event) => {
-      const eventKey =
-        event.storageKey ?? chatMarginMemoStorageKey(event.executionHostId, event.sessionId)
-      if (eventKey !== activeKeyRef.current) {
+      if (event.storageKey !== rt.storageKey || rt.hydration !== 'ready') {
         return
       }
-      setSlice((prev) =>
-        prev.storageKey !== eventKey
-          ? prev
-          : {
-              ...prev,
-              brief: event.memo?.brief ?? null,
-              notes: event.memo?.notes ?? [],
-              loading: false
+      const activeSegmentKey = rt.segmentKey
+      const epoch = rt.segmentEpoch
+      const outcome = applyIncomingMemoUpdate(rt, event)
+      if (outcome.shouldRefreshPreClear && hasNativeChatMarginsGetMemo()) {
+        void getChatMarginMemo({
+          executionHostId,
+          sessionId,
+          clearedFromSessionId: clearedFromRef.current
+        })
+          .then((refreshed) => {
+            if (rt.segmentEpoch !== epoch || !refreshed.preClearMemo) {
+              return
             }
+            rt.preClearMemo = refreshed.preClearMemo
+            setSlice((prev) =>
+              prev.segmentKey !== activeSegmentKey
+                ? prev
+                : { ...prev, preClearMemo: refreshed.preClearMemo }
+            )
+          })
+          .catch(() => undefined)
+      }
+      setSlice((prev) =>
+        prev.segmentKey !== activeSegmentKey
+          ? prev
+          : { ...prev, brief: outcome.brief, notes: outcome.notes }
       )
+      if (outcome.needsReconcileDrain) {
+        drainQueue()
+      }
     })
-  }, [])
+  }, [drainQueue, executionHostId, getRuntime, sessionId])
 
-  const loadModels = useCallback(() => {
-    if (modelsLoadedRef.current) {
-      return
+  const loadModels = useCallback((): Promise<ChatMarginBriefModelOption[]> => {
+    const rt = getRuntime()
+    if (rt.modelsKey === storageKey && rt.modelsPromise) {
+      return rt.modelsPromise
     }
-    modelsLoadedRef.current = true
-    void listChatMarginBriefModels({ executionHostId, sessionId }).then((list) => {
-      setModels(list)
+    rt.modelsKey = storageKey
+    const promise = listChatMarginBriefModels({ executionHostId, sessionId }).then((list) => {
+      if (rt.modelsKey === storageKey) {
+        rt.models = list
+        setModels(list)
+      }
+      return list
     })
-  }, [executionHostId, sessionId])
+    rt.modelsPromise = promise
+    return promise
+  }, [executionHostId, getRuntime, sessionId, storageKey])
 
-  const persistNotes = useCallback(
-    (nextNotes: ChatMarginManualNote[], carried = false) => {
-      mutationVersionRef.current += 1
-      notesRef.current = nextNotes
-      setSlice((prev) => ({
-        ...prev,
-        storageKey,
-        notes: nextNotes,
-        ...(carried ? { preClearCarried: true } : {})
-      }))
-      void saveChatMarginMemo({ executionHostId, sessionId, notes: nextNotes }).catch(
-        () => undefined
-      )
-    },
-    [executionHostId, sessionId, storageKey]
-  )
+  useEffect(() => {
+    if (isVisible) {
+      void loadModels()
+    }
+  }, [isVisible, loadModels])
+
+  const retryLoad = useCallback(() => setReloadNonce((n) => n + 1), [])
 
   const addNote = useCallback(
-    (rawText: string) => {
-      const nextNotes = appendManualNote(notesRef.current, rawText)
-      if (nextNotes) {
-        persistNotes(nextNotes)
-      }
+    (rawText: string): Promise<boolean> => {
+      const created = createManualNote(rawText)
+      return created
+        ? enqueueOp((opId) => ({ opId, kind: 'add', note: created }))
+        : Promise.resolve(false)
     },
-    [persistNotes]
+    [enqueueOp]
   )
 
   const updateNote = useCallback(
-    (noteId: string, rawText: string) => {
-      const nextNotes = updateManualNoteText(notesRef.current, noteId, rawText)
-      if (nextNotes) {
-        persistNotes(nextNotes)
-      }
+    (noteId: string, rawText: string): Promise<boolean> => {
+      const text = rawText.trim()
+      return text
+        ? enqueueOp((opId) => ({ opId, kind: 'update', noteId, text, updatedAt: Date.now() }))
+        : Promise.resolve(false)
     },
-    [persistNotes]
+    [enqueueOp]
   )
 
   const deleteNote = useCallback(
-    (noteId: string) => {
-      persistNotes(notesRef.current.filter((note) => note.id !== noteId))
-    },
-    [persistNotes]
+    (noteId: string): Promise<boolean> => enqueueOp((opId) => ({ opId, kind: 'delete', noteId })),
+    [enqueueOp]
   )
 
-  const carryOverPreClearNotes = useCallback(() => {
-    const sourceNotes = slice.storageKey === storageKey ? (slice.preClearMemo?.notes ?? []) : []
+  const carryOverPreClearNotes = useCallback((): Promise<boolean> => {
+    const rt = getRuntime()
+    if (rt.segmentKey !== segmentKey || rt.hydration !== 'ready') {
+      return Promise.resolve(false)
+    }
+    const sourceNotes = rt.preClearMemo?.notes ?? []
     if (sourceNotes.length === 0) {
-      return
+      return Promise.resolve(false)
     }
-    const merged = mergePreClearNotes(notesRef.current, sourceNotes)
-    if (merged.length > notesRef.current.length) {
-      persistNotes(merged, true)
-    } else {
-      setSlice((prev) => ({ ...prev, preClearCarried: true }))
+    const displayed = applyPendingNoteOps(rt.confirmedNotes, collectPendingMemoOps(rt))
+    const appended = computeCarryOverNotes(displayed, sourceNotes)
+    if (appended.length === 0) {
+      setSlice((prev) =>
+        prev.segmentKey !== segmentKey ? prev : { ...prev, preClearCarried: true }
+      )
+      return Promise.resolve(true)
     }
-  }, [persistNotes, slice.preClearMemo, slice.storageKey, storageKey])
+    return enqueueOp((opId) => ({ opId, kind: 'carry', notes: appended }), true)
+  }, [enqueueOp, getRuntime, segmentKey])
 
   const triggerGenerateBrief = useCallback(
     (overrideModel?: ChatMarginBriefModelOption | null) => {
-      mutationVersionRef.current += 1
-      const requestKey = storageKey
-      const chosenModel =
-        overrideModel ??
-        (preferredModelId ? (models.find((m) => m.id === preferredModelId) ?? null) : null)
-
-      setSlice((prev) => ({
-        ...prev,
-        storageKey: requestKey,
-        generating: true,
-        errorMessage: null
-      }))
-
-      void generateChatMarginBrief({
+      runMemoBriefGeneration({
+        rt: getRuntime(),
         executionHostId,
         sessionId,
-        ...(chosenModel ? { agentId: chosenModel.agentId, model: chosenModel.model } : {}),
-        language: copy.locale,
-        fallbackTranscript: extractFallbackTranscript(messagesRef.current)
+        preferredModelId,
+        overrideModel,
+        loadModels,
+        readCopy: () => copyRef.current,
+        readMessages: () => messagesRef.current,
+        setSlice
       })
-        .then((result) => {
-          if (activeKeyRef.current !== requestKey) {
-            return
-          }
-          if (result.ok) {
-            setSlice((prev) => ({
-              ...prev,
-              storageKey: requestKey,
-              brief: result.brief,
-              generating: false,
-              errorMessage: null
-            }))
-            return
-          }
-          setSlice((prev) => ({
-            ...prev,
-            storageKey: requestKey,
-            generating: false,
-            errorMessage: copy.briefErrorMessages[result.errorCode] ?? result.message
-          }))
-        })
-        .catch(() => {
-          if (activeKeyRef.current !== requestKey) {
-            return
-          }
-          setSlice((prev) => ({
-            ...prev,
-            storageKey: requestKey,
-            generating: false,
-            errorMessage: copy.briefErrorMessages.GENERATION_FAILED
-          }))
-        })
     },
-    [copy, executionHostId, models, preferredModelId, sessionId, storageKey]
+    [executionHostId, getRuntime, loadModels, preferredModelId, sessionId]
   )
 
-  const activeSlice = slice.storageKey === storageKey ? slice : createEmptySlice(storageKey)
+  const activeSlice =
+    slice.segmentKey === segmentKey
+      ? slice
+      : createInitialMemoSlice({
+          executionHostId,
+          sessionId,
+          clearedFromSessionId,
+          storageKey,
+          segmentKey
+        })
 
   return {
     brief: activeSlice.brief,
     notes: activeSlice.notes,
     preClearMemo: activeSlice.preClearMemo,
     preClearCarried: activeSlice.preClearCarried,
-    loading: activeSlice.loading,
+    carrying: activeSlice.carrying,
+    loading: activeSlice.hydration === 'loading',
+    hydrationStatus: activeSlice.hydration,
     generating: activeSlice.generating,
-    errorMessage: activeSlice.errorMessage,
+    errorMessage: activeSlice.briefError,
+    noteErrorMessage: activeSlice.noteError,
+    loadErrorMessage: activeSlice.loadError,
     models,
     loadModels,
+    retryLoad,
     addNote,
     updateNote,
     deleteNote,

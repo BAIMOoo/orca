@@ -42,6 +42,23 @@ export function hasNativeChatMarginsBridge(): boolean {
   )
 }
 
+export function hasNativeChatMarginsGetMemo(): boolean {
+  const bridge = getNativeBridge()
+  return Boolean(bridge && typeof bridge.getMemo === 'function')
+}
+
+export function readFallbackChatMarginMemo(
+  request: ChatMarginGetMemoRequest
+): ChatMarginGetMemoResult {
+  const key = chatMarginMemoStorageKey(request.executionHostId, request.sessionId)
+  const memo = fallbackStore.get(key) ?? null
+  const preClearKey = request.clearedFromSessionId
+    ? chatMarginMemoStorageKey(request.executionHostId, request.clearedFromSessionId)
+    : null
+  const preClearMemo = preClearKey ? (fallbackStore.get(preClearKey) ?? null) : null
+  return { memo, preClearMemo, clearedInSession: false }
+}
+
 function emitFallbackUpdate(event: ChatMarginsMemoUpdatedEvent): void {
   for (const listener of fallbackListeners) {
     listener(event)
@@ -55,13 +72,7 @@ export async function getChatMarginMemo(
   if (bridge && typeof bridge.getMemo === 'function') {
     return bridge.getMemo(request)
   }
-  const key = chatMarginMemoStorageKey(request.executionHostId, request.sessionId)
-  const memo = fallbackStore.get(key) ?? null
-  const preClearKey = request.clearedFromSessionId
-    ? chatMarginMemoStorageKey(request.executionHostId, request.clearedFromSessionId)
-    : null
-  const preClearMemo = preClearKey ? (fallbackStore.get(preClearKey) ?? null) : null
-  return { memo, preClearMemo, clearedInSession: false }
+  return readFallbackChatMarginMemo(request)
 }
 
 export async function saveChatMarginMemo(
@@ -84,8 +95,6 @@ export async function saveChatMarginMemo(
   }
   fallbackStore.set(storageKey, nextMemo)
   emitFallbackUpdate({
-    executionHostId: request.executionHostId,
-    sessionId: request.sessionId,
     storageKey,
     memo: nextMemo
   })
@@ -101,8 +110,6 @@ export async function deleteChatMarginMemo(request: ChatMarginDeleteMemoRequest)
   const storageKey = chatMarginMemoStorageKey(request.executionHostId, request.sessionId)
   fallbackStore.delete(storageKey)
   emitFallbackUpdate({
-    executionHostId: request.executionHostId,
-    sessionId: request.sessionId,
     storageKey,
     memo: null
   })

@@ -34,6 +34,7 @@ export type ChatMarginsLayerProps = {
     isWorking: boolean
     subagentRoster: StructuredAgentSubagentRoster
     messages: readonly NativeChatMessage[]
+    contextClear?: { clears: number }
   }
   surface: {
     rootRef: RefObject<HTMLDivElement | null>
@@ -85,10 +86,14 @@ function ChatMarginsLayer({
     copy
   })
 
+  const clearCount = controller.contextClear?.clears ?? 0
+  const memoSessionKey = `${executionHostId}:${pane.sessionId}`
+
   const memo = useChatMarginMemo({
     executionHostId,
     sessionId: pane.sessionId,
     clearedFromSessionId,
+    clearCount,
     messages: controller.messages,
     preferredModelId: prefs.preferredBriefModelId,
     isVisible: pane.isVisible,
@@ -114,7 +119,7 @@ function ChatMarginsLayer({
         copy={copy}
         onChangeSpanPreset={setChatMarginTreeSpanPreset}
         onChangePanelCollapsed={setChatMarginTreePanelCollapsed}
-        onSelectNode={(item, toggleBranch) => {
+        onSelectNode={(item, toggleBranch) =>
           openChatMarginTreeNode({
             node: item.node,
             currentWorktreeId: worktreeId,
@@ -122,11 +127,12 @@ function ChatMarginsLayer({
             paneKey,
             onToggleBranch: toggleBranch
           })
-        }}
+        }
       />
 
       <SessionMemoPanel
         rootRef={surface.rootRef}
+        sessionKey={memoSessionKey}
         geometry={geometry}
         isVisible={pane.isVisible}
         collapsed={prefs.memoCollapsed}
@@ -137,11 +143,16 @@ function ChatMarginsLayer({
         notes={memo.notes}
         preClearMemo={memo.preClearMemo}
         preClearCarried={memo.preClearCarried}
+        carrying={memo.carrying}
+        hydrationStatus={memo.hydrationStatus}
         generating={memo.generating}
         errorMessage={memo.errorMessage}
+        noteErrorMessage={memo.noteErrorMessage}
+        loadErrorMessage={memo.loadErrorMessage}
         models={memo.models}
         copy={copy}
         onLoadModels={memo.loadModels}
+        onRetryLoad={memo.retryLoad}
         onSelectModelId={setChatMarginPreferredBriefModelId}
         onChangeCollapsed={setChatMarginMemoCollapsed}
         onCommitFloatingPosition={setChatMarginMemoFloatingPosition}
