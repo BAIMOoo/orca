@@ -19,9 +19,11 @@ function resolvePointerId(event: { pointerId?: number }): number {
   return typeof event.pointerId === 'number' ? event.pointerId : 0
 }
 
-const BLOCKING_DROP_OVERLAY_SELECTOR = '.orca-gc-peek, .orca-gc-popover'
-const TARGET_BLOCKING_OVERLAY_SELECTOR =
-  '.orca-gc-tray, .orca-gc-peek, .orca-gc-popover, [role="menu"], [data-radix-menu-content], [data-slot="context-menu-content"]'
+const BLOCKING_STAGE_OVERLAY_SELECTOR = '.orca-gc-peek, .orca-gc-popover'
+const BLOCKING_MENU_SELECTOR =
+  '[role="menu"], [data-radix-menu-content], [data-slot="context-menu-content"]'
+const NON_TRAY_OVERLAY_SELECTOR = `${BLOCKING_STAGE_OVERLAY_SELECTOR}, ${BLOCKING_MENU_SELECTOR}`
+const ALL_BLOCKING_OVERLAY_SELECTOR = `.orca-gc-tray, ${NON_TRAY_OVERLAY_SELECTOR}`
 const PEEK_RAISED_BOTTOM_OFFSET = 66
 
 function isPointInsideRect(clientX: number, clientY: number, rect: DOMRect | undefined): boolean {
@@ -39,18 +41,40 @@ function isPointInsideBlockingOverlay(
   target: EventTarget | null,
   trayEl: HTMLElement | null
 ): boolean {
-  if (target instanceof Element && target.closest(TARGET_BLOCKING_OVERLAY_SELECTOR)) {
-    return true
-  }
   if (isPointInsideRect(clientX, clientY, trayEl?.getBoundingClientRect())) {
     return true
+  }
+  if (
+    typeof document.elementsFromPoint === 'function' &&
+    document
+      .elementsFromPoint(clientX, clientY)
+      .some((el) => Boolean(el.closest(ALL_BLOCKING_OVERLAY_SELECTOR)))
+  ) {
+    return true
+  }
+  for (const menu of document.querySelectorAll<HTMLElement>(BLOCKING_MENU_SELECTOR)) {
+    if (isPointInsideRect(clientX, clientY, menu.getBoundingClientRect())) {
+      return true
+    }
+  }
+  const targetOverlay =
+    target instanceof Element ? target.closest<HTMLElement>(NON_TRAY_OVERLAY_SELECTOR) : null
+  if (targetOverlay) {
+    const targetRect = targetOverlay.getBoundingClientRect()
+    if (
+      targetRect.width <= 0 ||
+      targetRect.height <= 0 ||
+      isPointInsideRect(clientX, clientY, targetRect)
+    ) {
+      return true
+    }
   }
   const stageEl = trayEl?.closest<HTMLElement>('[data-canvas-stage]')
   if (!stageEl) {
     return false
   }
   const stageRect = stageEl.getBoundingClientRect()
-  for (const overlay of stageEl.querySelectorAll<HTMLElement>(BLOCKING_DROP_OVERLAY_SELECTOR)) {
+  for (const overlay of stageEl.querySelectorAll<HTMLElement>(BLOCKING_STAGE_OVERLAY_SELECTOR)) {
     const overlayRect = overlay.getBoundingClientRect()
     if (overlayRect.width > 0 && overlayRect.height > 0) {
       if (isPointInsideRect(clientX, clientY, overlayRect)) {

@@ -175,6 +175,75 @@ describe('GlobalCanvasViewportInteraction regressions', () => {
     expect(props.onRestoreFromTray).toHaveBeenCalledWith('card-tray-overlay', { x: 150, y: 296 })
   })
 
+  it('restores tray chip on blank stage under touch implicit pointer capture while still rejecting tray and overlay drops (B7)', () => {
+    const tucked = makeSessionCard({
+      rowKey: 'card-tray-touch',
+      title: 'Touch dragged chip',
+      visualState: 'done_unread',
+      tuckedInTray: true
+    })
+    const props = makeBoardProps({
+      trayCards: [tucked],
+      quickPeek: makeQuickPeekState({ rowKey: 'card-need' }),
+      viewport: { panX: 0, panY: 0, zoom: 1 }
+    })
+    const { container } = render(<GlobalCanvasBoard {...props} />)
+
+    const stage = container.querySelector<HTMLElement>('[data-canvas-stage]')!
+    const tray = container.querySelector<HTMLElement>('[data-canvas-tray]')!
+    const chip = tray.querySelector<HTMLElement>('[data-tray-card="card-tray-touch"]')!
+    vi.spyOn(stage, 'getBoundingClientRect').mockReturnValue(makeRect(0, 84, 600, 460))
+    vi.spyOn(tray, 'getBoundingClientRect').mockReturnValue(makeRect(12, 480, 576, 54))
+
+    fireEvent.click(container.querySelector('[data-host-detail-btn="local"]')!)
+    const popover = container.querySelector<HTMLElement>('[data-host-detail-popover="local"]')!
+    vi.spyOn(popover, 'getBoundingClientRect').mockReturnValue(makeRect(12, 96, 312, 240))
+
+    // Touch implicit pointer capture delivers pointerup back to the original tray chip.
+    // Releasing inside tray, Quick Peek, or Host Detail popover must still reject restore.
+    fireEvent.pointerDown(chip, {
+      button: 0,
+      pointerId: 10,
+      pointerType: 'touch',
+      clientX: 120,
+      clientY: 500
+    })
+    fireEvent.pointerUp(chip, { pointerId: 10, pointerType: 'touch', clientX: 260, clientY: 500 })
+    expect(props.onRestoreFromTray).toHaveBeenCalledTimes(0)
+
+    fireEvent.pointerDown(chip, {
+      button: 0,
+      pointerId: 11,
+      pointerType: 'touch',
+      clientX: 120,
+      clientY: 500
+    })
+    fireEvent.pointerUp(chip, { pointerId: 11, pointerType: 'touch', clientX: 475, clientY: 230 })
+    expect(props.onRestoreFromTray).toHaveBeenCalledTimes(0)
+
+    fireEvent.pointerDown(chip, {
+      button: 0,
+      pointerId: 12,
+      pointerType: 'touch',
+      clientX: 120,
+      clientY: 500
+    })
+    fireEvent.pointerUp(chip, { pointerId: 12, pointerType: 'touch', clientX: 120, clientY: 200 })
+    expect(props.onRestoreFromTray).toHaveBeenCalledTimes(0)
+
+    // Releasing on uncovered blank stage (180, 380) with target still on the tray chip restores once.
+    fireEvent.pointerDown(chip, {
+      button: 0,
+      pointerId: 13,
+      pointerType: 'touch',
+      clientX: 120,
+      clientY: 500
+    })
+    fireEvent.pointerUp(chip, { pointerId: 13, pointerType: 'touch', clientX: 180, clientY: 380 })
+    expect(props.onRestoreFromTray).toHaveBeenCalledTimes(1)
+    expect(props.onRestoreFromTray).toHaveBeenCalledWith('card-tray-touch', { x: 180, y: 296 })
+  })
+
   it('cancels smooth Focus Jump rAF mid-flight on wheel or pointer drag from the live interpolated frame without teleporting (B16)', () => {
     expect(cssBlock(THEME_CSS, '.orca-gc-world.is-viewport-animating')).toBe('')
 
