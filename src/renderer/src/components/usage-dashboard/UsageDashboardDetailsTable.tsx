@@ -1,0 +1,229 @@
+import React, { useMemo } from 'react'
+import { useIntlLocale, useTranslate } from '@/i18n/use-translate'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
+import { SettingsSegmentedControl } from '@/components/settings/form-controls/SettingsSegmentedControl'
+import { ProviderIcon } from '@/components/status-bar/usage/provider-usage-panel'
+import type { UsageDashboardMode, UsageDashboardQueryResponse } from './usage-dashboard-contract'
+import {
+  formatCompactTokens,
+  formatDashboardCurrency,
+  formatSeriesBucketLabel,
+  formatSharePercent,
+  getUsageDashboardProviderMeta
+} from './usage-dashboard-format'
+import type { UsageDashboardDetailTab } from './usage-dashboard-store'
+
+export type UsageDashboardDetailsTableProps = {
+  readonly data: UsageDashboardQueryResponse
+  readonly mode: Exclude<UsageDashboardMode, 'limits'>
+  readonly detailTab: UsageDashboardDetailTab
+  readonly onDetailTabChange: (tab: UsageDashboardDetailTab) => void
+}
+
+export const UsageDashboardDetailsTable = React.memo(function UsageDashboardDetailsTable({
+  data,
+  mode,
+  detailTab,
+  onDetailTabChange
+}: UsageDashboardDetailsTableProps): React.JSX.Element {
+  const t = useTranslate()
+  const intlLocale = useIntlLocale()
+  const isCost = mode === 'cost'
+
+  const timeColumnLabel =
+    data.granularity === 'hour'
+      ? t('usageDashboard.detailsTabHour', 'Hour')
+      : t('usageDashboard.detailsTabDay', 'Day')
+
+  const detailTabOptions: readonly { value: UsageDashboardDetailTab; label: string }[] = [
+    { value: 'model', label: t('usageDashboard.detailsTabModel', 'Model') },
+    { value: 'time', label: timeColumnLabel }
+  ]
+
+  const sortedModels = useMemo(
+    () =>
+      [...data.models].sort((left, right) =>
+        isCost
+          ? right.costUsd - left.costUsd || right.totalProcessedTokens - left.totalProcessedTokens
+          : right.totalProcessedTokens - left.totalProcessedTokens || right.costUsd - left.costUsd
+      ),
+    [data.models, isCost]
+  )
+
+  const reversedSeries = useMemo(() => data.series.toReversed(), [data.series])
+
+  const maxModelMetric = useMemo(
+    () =>
+      Math.max(1, ...sortedModels.map((row) => (isCost ? row.costUsd : row.totalProcessedTokens))),
+    [sortedModels, isCost]
+  )
+
+  const maxBucketMetric = useMemo(
+    () =>
+      Math.max(
+        1,
+        ...reversedSeries.map((bucket) => (isCost ? bucket.totalCostUsd : bucket.totalTokens))
+      ),
+    [reversedSeries, isCost]
+  )
+
+  const totalMetric = isCost ? data.totals.costUsd : data.totals.totalProcessedTokens
+
+  return (
+    <section>
+      <div className="orca-ud-details-header">
+        <div className="orca-ud-section-title">{t('usageDashboard.detailsHeading', 'Details')}</div>
+        <SettingsSegmentedControl
+          value={detailTab}
+          onChange={onDetailTabChange}
+          options={detailTabOptions}
+          size="sm"
+          ariaLabel={t('usageDashboard.detailsTabAria', 'Breakdown view')}
+        />
+      </div>
+
+      <table className="orca-ud-table">
+        <thead>
+          <tr>
+            <th>#</th>
+            <th>
+              {detailTab === 'model' ? t('usageDashboard.colModel', 'Model') : timeColumnLabel}
+            </th>
+            <th className="orca-ud-num">{t('usageDashboard.colCost', 'Cost')}</th>
+            <th className="orca-ud-num">{t('usageDashboard.colShare', 'Share')}</th>
+            <th className="orca-ud-num">{t('usageDashboard.colTokens', 'Tokens')}</th>
+          </tr>
+        </thead>
+        <tbody>
+          {detailTab === 'model' ? (
+            sortedModels.length === 0 ? (
+              <tr>
+                <td colSpan={5} className="orca-ud-empty-state">
+                  {t('usageDashboard.detailsEmpty', 'No usage records in this view')}
+                </td>
+              </tr>
+            ) : (
+              sortedModels.map((row, index) => {
+                const meta = getUsageDashboardProviderMeta(row.provider)
+                const metricVal = isCost ? row.costUsd : row.totalProcessedTokens
+                const barPct = Math.max(2, (metricVal / maxModelMetric) * 100)
+                const hasMergedTiers =
+                  row.rawModels.length > 1 ||
+                  (row.rawModels.length === 1 && row.rawModels[0] !== row.model)
+
+                return (
+                  <tr key={`${row.provider}::${row.model}`}>
+                    <td className="orca-ud-rank">{index + 1}</td>
+                    <td>
+                      <div className="orca-ud-model-cell">
+                        <div className="orca-ud-model-name-row">
+                          <ProviderIcon
+                            provider={row.provider === 'opencode' ? 'opencode-go' : row.provider}
+                            size={14}
+                          />
+                          <span>{row.model}</span>
+                          {hasMergedTiers ? (
+                            <Tooltip>
+                              <TooltipTrigger asChild>
+                                <span className="orca-ud-tag" tabIndex={0}>
+                                  {t('usageDashboard.mergedTiersBadge', '{{count}} tiers', {
+                                    count: row.rawModels.length
+                                  })}
+                                </span>
+                              </TooltipTrigger>
+                              <TooltipContent side="top" sideOffset={4}>
+                                {t('usageDashboard.mergedTiersTooltip', 'Merged from: {{models}}', {
+                                  models: row.rawModels.join(', ')
+                                })}
+                              </TooltipContent>
+                            </Tooltip>
+                          ) : null}
+                          {row.unpriced ? (
+                            <Tooltip>
+                              <TooltipTrigger asChild>
+                                <span className="orca-ud-tag" tabIndex={0}>
+                                  {t('usageDashboard.unpricedTag', 'Unpriced')}
+                                </span>
+                              </TooltipTrigger>
+                              <TooltipContent side="top" sideOffset={4}>
+                                {t(
+                                  'usageDashboard.unpricedTooltip',
+                                  'No official API rate recorded for this model; cost is counted as US$0.00.'
+                                )}
+                              </TooltipContent>
+                            </Tooltip>
+                          ) : null}
+                        </div>
+                        <div className="orca-ud-model-bar-track">
+                          <div
+                            className="orca-ud-model-bar-fill"
+                            style={{
+                              width: `${barPct.toFixed(1)}%`,
+                              backgroundColor: meta.colorVar
+                            }}
+                          />
+                        </div>
+                      </div>
+                    </td>
+                    <td className="orca-ud-num orca-ud-cost-cell">
+                      {formatDashboardCurrency(row.costUsd, intlLocale)}
+                    </td>
+                    <td className="orca-ud-num orca-ud-share-cell">
+                      {formatSharePercent(metricVal, totalMetric)}
+                    </td>
+                    <td className="orca-ud-num orca-ud-tok-cell">
+                      {formatCompactTokens(row.totalProcessedTokens)}
+                    </td>
+                  </tr>
+                )
+              })
+            )
+          ) : reversedSeries.length === 0 ? (
+            <tr>
+              <td colSpan={5} className="orca-ud-empty-state">
+                {t('usageDashboard.detailsEmpty', 'No usage records in this view')}
+              </td>
+            </tr>
+          ) : (
+            reversedSeries.map((bucket, index) => {
+              const metricVal = isCost ? bucket.totalCostUsd : bucket.totalTokens
+              const barPct = metricVal > 0 ? Math.max(2, (metricVal / maxBucketMetric) * 100) : 0
+              return (
+                <tr key={bucket.bucketKey}>
+                  <td className="orca-ud-rank">{index + 1}</td>
+                  <td>
+                    <div className="orca-ud-model-cell">
+                      <div className="orca-ud-model-name-row">
+                        <span>{formatSeriesBucketLabel(bucket, data.granularity, intlLocale)}</span>
+                      </div>
+                      <div className="orca-ud-model-bar-track">
+                        {barPct > 0 ? (
+                          <div
+                            className="orca-ud-model-bar-fill"
+                            style={{
+                              width: `${barPct.toFixed(1)}%`,
+                              backgroundColor: 'var(--foreground)'
+                            }}
+                          />
+                        ) : null}
+                      </div>
+                    </div>
+                  </td>
+                  <td className="orca-ud-num orca-ud-cost-cell">
+                    {formatDashboardCurrency(bucket.totalCostUsd, intlLocale)}
+                  </td>
+                  <td className="orca-ud-num orca-ud-share-cell">
+                    {formatSharePercent(metricVal, totalMetric)}
+                  </td>
+                  <td className="orca-ud-num orca-ud-tok-cell">
+                    {formatCompactTokens(bucket.totalTokens)}
+                  </td>
+                </tr>
+              )
+            })
+          )}
+        </tbody>
+      </table>
+    </section>
+  )
+})

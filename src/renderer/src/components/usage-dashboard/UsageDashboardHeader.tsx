@@ -1,0 +1,271 @@
+import React from 'react'
+import { ChevronDown, RefreshCw, X } from 'lucide-react'
+import { useTranslate } from '@/i18n/use-translate'
+import { Button } from '@/components/ui/button'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
+  DropdownMenuTrigger
+} from '@/components/ui/dropdown-menu'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
+import { SettingsSegmentedControl } from '@/components/settings/form-controls/SettingsSegmentedControl'
+import { ProviderIcon } from '@/components/status-bar/usage/provider-usage-panel'
+import {
+  USAGE_DASHBOARD_PROVIDER_ORDER,
+  type UsageDashboardMode,
+  type UsageDashboardProviderId,
+  type UsageDashboardRange,
+  type UsageDashboardScope
+} from './usage-dashboard-contract'
+
+function isUsageDashboardProviderFilter(value: string): value is UsageDashboardProviderFilter {
+  return (
+    value === 'all' ||
+    USAGE_DASHBOARD_PROVIDER_ORDER.some((provider: UsageDashboardProviderId) => provider === value)
+  )
+}
+import type { UsageDashboardEnvironmentDescriptor } from './usage-dashboard-client'
+import { getUsageDashboardProviderMeta } from './usage-dashboard-format'
+import type { UsageDashboardEnvFilter, UsageDashboardProviderFilter } from './usage-dashboard-store'
+
+export type UsageDashboardHeaderProps = {
+  readonly environments: readonly UsageDashboardEnvironmentDescriptor[]
+  readonly envFilter: UsageDashboardEnvFilter
+  readonly providerFilter: UsageDashboardProviderFilter
+  readonly scope: UsageDashboardScope
+  readonly range: UsageDashboardRange
+  readonly mode: UsageDashboardMode
+  readonly isLoading: boolean
+  readonly onEnvFilterChange: (next: UsageDashboardEnvFilter) => void
+  readonly onProviderFilterChange: (next: UsageDashboardProviderFilter) => void
+  readonly onScopeChange: (next: UsageDashboardScope) => void
+  readonly onRangeChange: (next: UsageDashboardRange) => void
+  readonly onModeChange: (next: UsageDashboardMode) => void
+  readonly onRefresh: () => void
+  readonly onClose: () => void
+}
+
+export const UsageDashboardHeader = React.memo(function UsageDashboardHeader({
+  environments,
+  envFilter,
+  providerFilter,
+  scope,
+  range,
+  mode,
+  isLoading,
+  onEnvFilterChange,
+  onProviderFilterChange,
+  onScopeChange,
+  onRangeChange,
+  onModeChange,
+  onRefresh,
+  onClose
+}: UsageDashboardHeaderProps): React.JSX.Element {
+  const t = useTranslate()
+
+  const activeEnvLabel =
+    envFilter === 'all'
+      ? t('usageDashboard.allEnvironments', 'All environments')
+      : (environments.find((env) => env.id === envFilter)?.label ??
+        t('usageDashboard.allEnvironments', 'All environments'))
+
+  const activeProviderLabel =
+    providerFilter === 'all'
+      ? t('usageDashboard.allProviders', 'All providers')
+      : getUsageDashboardProviderMeta(providerFilter).displayName
+
+  const scopeOptions: readonly { value: UsageDashboardScope; label: string }[] = [
+    { value: 'orca', label: t('usageDashboard.scopeOrcaOnly', 'Orca only') },
+    { value: 'all', label: t('usageDashboard.scopeAllSessions', 'All sessions') }
+  ]
+
+  const rangeOptions: readonly { value: UsageDashboardRange; label: string }[] = [
+    { value: '24h', label: t('usageDashboard.range24h', 'Past 24h') },
+    { value: '7d', label: t('usageDashboard.range7d', '7d') },
+    { value: '30d', label: t('usageDashboard.range30d', '30d') },
+    { value: '90d', label: t('usageDashboard.range90d', '90d') }
+  ]
+
+  const modeOptions: readonly { value: UsageDashboardMode; label: string }[] = [
+    { value: 'cost', label: t('usageDashboard.modeCost', 'Cost') },
+    { value: 'tokens', label: t('usageDashboard.modeTokens', 'Tokens') },
+    { value: 'limits', label: t('usageDashboard.modeLimits', 'Limits') }
+  ]
+
+  const environmentItems = environments
+
+  return (
+    <header className="orca-ud-topbar">
+      <div className="orca-ud-breadcrumbs">
+        <span className="orca-ud-title">{t('usageDashboard.title', 'Usage')}</span>
+        <span aria-hidden="true" className="orca-ud-sep">
+          /
+        </span>
+
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <button
+              type="button"
+              className="orca-ud-dd-trigger"
+              aria-label={t('usageDashboard.filterEnvironmentAria', 'Filter by environment')}
+            >
+              <span>{activeEnvLabel}</span>
+              <ChevronDown className="size-3.5 text-muted-foreground" />
+            </button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="start">
+            <DropdownMenuRadioGroup
+              value={envFilter}
+              onValueChange={(value) => onEnvFilterChange(value)}
+            >
+              <DropdownMenuRadioItem value="all" indicator="check">
+                <span className="flex w-full items-center justify-between gap-4">
+                  <span>{t('usageDashboard.allEnvironments', 'All environments')}</span>
+                  {environmentItems.length > 1 ? (
+                    <span className="text-2xs text-muted-foreground">
+                      {t('usageDashboard.environmentCount', '{{count}} hosts', {
+                        count: environmentItems.length
+                      })}
+                    </span>
+                  ) : null}
+                </span>
+              </DropdownMenuRadioItem>
+              {environmentItems.map((env) => (
+                <DropdownMenuRadioItem key={env.id} value={env.id} indicator="check">
+                  <span className="flex w-full items-center justify-between gap-4">
+                    <span>{env.label}</span>
+                    <span className="text-2xs text-muted-foreground">
+                      {env.kind === 'local'
+                        ? t('usageDashboard.envBadgeLocal', 'This computer')
+                        : env.online
+                          ? t('usageDashboard.envBadgeOnline', 'Online')
+                          : t('usageDashboard.envBadgeOffline', 'Offline')}
+                    </span>
+                  </span>
+                </DropdownMenuRadioItem>
+              ))}
+            </DropdownMenuRadioGroup>
+          </DropdownMenuContent>
+        </DropdownMenu>
+
+        <span aria-hidden="true" className="orca-ud-sep">
+          /
+        </span>
+
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <button
+              type="button"
+              className="orca-ud-dd-trigger"
+              aria-label={t('usageDashboard.filterProviderAria', 'Filter by provider')}
+            >
+              <span>{activeProviderLabel}</span>
+              <ChevronDown className="size-3.5 text-muted-foreground" />
+            </button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="start">
+            <DropdownMenuRadioGroup
+              value={providerFilter}
+              onValueChange={(value) => {
+                if (isUsageDashboardProviderFilter(value)) {
+                  onProviderFilterChange(value)
+                }
+              }}
+            >
+              <DropdownMenuRadioItem value="all" indicator="check">
+                {t('usageDashboard.allProviders', 'All providers')}
+              </DropdownMenuRadioItem>
+              {USAGE_DASHBOARD_PROVIDER_ORDER.map((providerId) => {
+                const meta = getUsageDashboardProviderMeta(providerId)
+                return (
+                  <DropdownMenuRadioItem key={providerId} value={providerId} indicator="check">
+                    <span className="inline-flex items-center gap-2">
+                      <ProviderIcon
+                        provider={providerId === 'opencode' ? 'opencode-go' : providerId}
+                        size={13}
+                      />
+                      <span>{meta.displayName}</span>
+                    </span>
+                  </DropdownMenuRadioItem>
+                )
+              })}
+            </DropdownMenuRadioGroup>
+          </DropdownMenuContent>
+        </DropdownMenu>
+
+        {mode !== 'limits' ? (
+          <div className="orca-ud-scope-wrap">
+            <SettingsSegmentedControl
+              value={scope}
+              onChange={onScopeChange}
+              options={scopeOptions}
+              size="sm"
+              ariaLabel={t('usageDashboard.scopeAria', 'Session scope')}
+            />
+          </div>
+        ) : null}
+      </div>
+
+      <div className="orca-ud-topbar-right">
+        <div className={mode === 'limits' ? 'orca-ud-range-dimmed' : undefined}>
+          <SettingsSegmentedControl
+            value={range}
+            onChange={onRangeChange}
+            options={rangeOptions}
+            size="sm"
+            ariaLabel={t('usageDashboard.rangeAria', 'Time range')}
+          />
+        </div>
+
+        <SettingsSegmentedControl
+          value={mode}
+          onChange={onModeChange}
+          options={modeOptions}
+          size="sm"
+          ariaLabel={t('usageDashboard.modeAria', 'Display metric')}
+        />
+
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <Button
+              type="button"
+              variant="ghost-muted"
+              size="icon-toolbar"
+              disabled={isLoading}
+              aria-label={t('usageDashboard.refreshTooltip', 'Refresh usage data')}
+              onClick={onRefresh}
+            >
+              <RefreshCw
+                className={
+                  isLoading ? 'size-3.5 animate-spin motion-reduce:animate-none' : 'size-3.5'
+                }
+              />
+            </Button>
+          </TooltipTrigger>
+          <TooltipContent side="top" sideOffset={4}>
+            {t('usageDashboard.refreshTooltip', 'Refresh usage data')}
+          </TooltipContent>
+        </Tooltip>
+
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <Button
+              type="button"
+              variant="ghost-muted"
+              size="icon-toolbar"
+              aria-label={t('usageDashboard.closeTooltip', 'Close usage dashboard')}
+              onClick={onClose}
+            >
+              <X className="size-3.5" />
+            </Button>
+          </TooltipTrigger>
+          <TooltipContent side="top" sideOffset={4}>
+            {t('usageDashboard.closeTooltip', 'Close usage dashboard')}
+          </TooltipContent>
+        </Tooltip>
+      </div>
+    </header>
+  )
+})
