@@ -1,9 +1,8 @@
 import type { Translate } from '@/i18n/use-translate'
-import type {
-  UsageDashboardProviderId,
-  UsageDashboardSeriesBucket
-} from './usage-dashboard-contract'
+import type { UsageDashboardProviderId } from './usage-dashboard-contract'
 import type { UsageDashboardNotice } from './usage-dashboard-client'
+
+export { formatSeriesBucketLabel } from './usage-dashboard-buckets'
 
 export type UsageDashboardProviderMeta = {
   readonly id: UsageDashboardProviderId
@@ -145,28 +144,6 @@ export function formatSharePercent(part: number, total: number): string {
   return `${((part / total) * 100).toFixed(1)}%`
 }
 
-export function formatSeriesBucketLabel(
-  bucket: Pick<UsageDashboardSeriesBucket, 'bucketKey' | 'bucketStartMs'>,
-  granularity: 'hour' | 'day',
-  intlLocale: string
-): string {
-  const isZh = intlLocale.toLowerCase().startsWith('zh')
-  if (granularity === 'hour') {
-    const hourFromKey = /T(\d{2})$/.exec(bucket.bucketKey)?.[1]
-    const hourText =
-      hourFromKey ?? String(new Date(bucket.bucketStartMs).getHours()).padStart(2, '0')
-    return isZh ? `${hourText}:00时` : `${hourText}:00`
-  }
-  const dayMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(bucket.bucketKey)
-  if (dayMatch) {
-    return `${dayMatch[2]}/${dayMatch[3]}`
-  }
-  const date = new Date(bucket.bucketStartMs)
-  const month = String(date.getMonth() + 1).padStart(2, '0')
-  const day = String(date.getDate()).padStart(2, '0')
-  return `${month}/${day}`
-}
-
 export function formatUsageDashboardNotice(notice: UsageDashboardNotice, t: Translate): string {
   switch (notice.kind) {
     case 'legacy-24h-skipped':
@@ -193,6 +170,27 @@ export function formatUsageDashboardNotice(notice: UsageDashboardNotice, t: Tran
             'Legacy usage tracking is turned off on {{host}} (enable in Settings → Stats & Usage or update Orca).',
             { host: notice.hostLabel }
           )
+    case 'legacy-not-scanned':
+      return notice.detail
+        ? t(
+            'usageDashboard.noticeLegacyProvidersNotScanned',
+            '{{host}} has not completed its initial legacy usage scan yet for {{providers}}.',
+            { host: notice.hostLabel, providers: notice.detail }
+          )
+        : t(
+            'usageDashboard.noticeLegacyNotScanned',
+            '{{host}} has not completed its initial legacy usage scan yet.',
+            { host: notice.hostLabel }
+          )
+    case 'legacy-refresh-failed':
+      return t(
+        'usageDashboard.noticeLegacyRefreshFailed',
+        'Latest legacy usage scan failed on {{host}} ({{detail}}); showing cached data that may be outdated.',
+        {
+          host: notice.hostLabel,
+          detail: notice.detail ?? t('usageDashboard.unknownError', 'Unknown error')
+        }
+      )
     case 'legacy-unavailable':
       return t(
         'usageDashboard.noticeLegacyUnavailable',
@@ -218,6 +216,12 @@ export function formatUsageDashboardNotice(notice: UsageDashboardNotice, t: Tran
       return t(
         'usageDashboard.noticeHostConnecting',
         '{{host}} is still connecting and was not waited on.',
+        { host: notice.hostLabel }
+      )
+    case 'host-offline':
+      return t(
+        'usageDashboard.noticeHostOffline',
+        '{{host}} is currently offline. Reconnect this host to view live usage data.',
         { host: notice.hostLabel }
       )
     case 'host-unsupported':

@@ -6,7 +6,46 @@ import {
 import type { PublicKnownRuntimeEnvironment } from '../../../../shared/remote-runtime/host-catalog/runtime-environments'
 import { isUserManagedRuntimeEnvironment } from '../../../../shared/remote-runtime/host-catalog/runtime-environments'
 import type { RuntimeHostConnectionState } from '../../../../shared/remote-runtime/host-status/runtime-host-connection-state'
+import type { UsageDashboardProviderId } from './usage-dashboard-contract'
 import type { UsageDashboardEnvFilter } from './usage-dashboard-store'
+
+export type UsageDashboardNoticeKind =
+  | 'legacy-24h-skipped'
+  | 'legacy-degraded'
+  | 'legacy-disabled'
+  | 'legacy-not-scanned'
+  | 'legacy-refresh-failed'
+  | 'legacy-unavailable'
+  | 'legacy-partial-failed'
+  | 'legacy-antigravity-unavailable'
+  | 'host-connecting'
+  | 'host-offline'
+  | 'host-unsupported'
+  | 'host-failed'
+  | 'local-backend-unavailable'
+
+export type UsageDashboardNotice = {
+  readonly kind: UsageDashboardNoticeKind
+  readonly hostId: string
+  readonly hostLabel: string
+  readonly detail?: string
+}
+
+export type UsageDashboardCoverage = 'full' | 'partial' | 'unavailable'
+
+export type UsageDashboardDegradedFlags = {
+  readonly dailyCostCoverage: UsageDashboardCoverage
+  readonly cacheSavingsCoverage: UsageDashboardCoverage
+  readonly combinedCacheReadWrite: boolean
+  readonly legacyOnlyDailyCostProviders?: readonly UsageDashboardProviderId[]
+  readonly legacyOnlyDailyCostBucketKeys?: readonly string[]
+}
+
+export const FULL_DEGRADED_FLAGS: UsageDashboardDegradedFlags = {
+  dailyCostCoverage: 'full',
+  cacheSavingsCoverage: 'full',
+  combinedCacheReadWrite: false
+}
 
 export type UsageDashboardEnvironmentDescriptor = {
   readonly id: string
@@ -25,11 +64,17 @@ export function resolveEnvironmentConnectionState(
   return env.connectionState ?? (env.online ? 'connected' : 'disconnected')
 }
 
-export function isEnvironmentConnected(
+export function isUsageDashboardHostReachableState(state: RuntimeHostConnectionState): boolean {
+  return state === 'connected' || state === 'workspace-window-closed'
+}
+
+export function isUsageDashboardHostReachable(
   env: Pick<UsageDashboardEnvironmentDescriptor, 'kind' | 'online' | 'connectionState'>
 ): boolean {
-  return resolveEnvironmentConnectionState(env) === 'connected'
+  return isUsageDashboardHostReachableState(resolveEnvironmentConnectionState(env))
 }
+
+export const isEnvironmentConnected = isUsageDashboardHostReachable
 
 export function isEnvironmentConnecting(
   env: Pick<UsageDashboardEnvironmentDescriptor, 'kind' | 'online' | 'connectionState'>
@@ -80,7 +125,7 @@ export function buildUsageDashboardEnvironments(input: {
       id: env.id,
       label: input.remoteLabels[index] ?? env.name,
       kind: 'remote',
-      online: connectionState === 'connected',
+      online: isUsageDashboardHostReachableState(connectionState),
       connectionState
     })
   })

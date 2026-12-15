@@ -333,4 +333,63 @@ describe('UsageDashboardLimitsView', () => {
       useAppStore.setState({ refreshRateLimits: prevRefresh })
     }
   })
+
+  it('includes workspace-window-closed in all and never calls RPC for disconnected explicit host', () => {
+    const resetAt = FIXED_NOW_MS + 3_600_000
+    mockStream.states.set('env-window-closed', {
+      snapshot: makeAccountsSnapshot(
+        makeEmptyRateLimits({ codex: makeProviderLimit('codex', 20, resetAt, 'Pro') })
+      ),
+      failure: null
+    })
+    const refreshRemoteSpy = vi.fn(async () => makeAccountsSnapshot(makeEmptyRateLimits()))
+    const environments: UsageDashboardEnvironmentDescriptor[] = [
+      {
+        id: 'env-window-closed',
+        label: 'Window Closed Host',
+        kind: 'remote',
+        online: true,
+        connectionState: 'workspace-window-closed'
+      },
+      {
+        id: 'env-offline',
+        label: 'Offline Host',
+        kind: 'remote',
+        online: false,
+        connectionState: 'disconnected'
+      }
+    ]
+
+    // N1: workspace-window-closed host is included in 'all' and subscribed; disconnected host is skipped.
+    const { rerender } = render(
+      <UsageDashboardLimitsView
+        environments={environments}
+        envFilter="all"
+        providerFilter="all"
+        refreshRemoteLimits={refreshRemoteSpy}
+      />
+    )
+    expect(document.querySelector('[data-limits-env="env-window-closed"]')?.textContent).toContain(
+      '80% left'
+    )
+    expect(document.querySelector('[data-limits-env="env-offline"]')).toBeNull()
+    expect(mockStream.listeners.get('env-window-closed')?.size ?? 0).toBe(1)
+    expect(mockStream.listeners.get('env-offline')?.size ?? 0).toBe(0)
+
+    // B6: Explicitly selecting disconnected host shows readable offline state and never subscribes or calls RPC.
+    rerender(
+      <UsageDashboardLimitsView
+        environments={environments}
+        envFilter="env-offline"
+        providerFilter="all"
+        refreshRequest={{ id: 7, mode: 'limits', force: true }}
+        refreshRemoteLimits={refreshRemoteSpy}
+      />
+    )
+    const offlineGroup = document.querySelector<HTMLElement>('[data-limits-env="env-offline"]')
+    expect(offlineGroup).not.toBeNull()
+    expect(offlineGroup?.textContent).toContain('currently offline')
+    expect(mockStream.listeners.get('env-offline')?.size ?? 0).toBe(0)
+    expect(refreshRemoteSpy).not.toHaveBeenCalled()
+  })
 })

@@ -13,7 +13,8 @@ import { formatResetsInCaption } from '@/components/status-bar/usage/usage-reset
 import type { OwnerAccountsState } from '@/runtime/provider-accounts/observations/owner-accounts-stream'
 import type { Translate } from '@/i18n/use-translate'
 import {
-  isEnvironmentConnected,
+  isEnvironmentConnecting,
+  isUsageDashboardHostReachable,
   resolveEffectiveEnvFilter,
   type UsageDashboardEnvironmentDescriptor
 } from './usage-dashboard-environments'
@@ -56,41 +57,25 @@ export type LimitsEnvironmentGroupView = {
   readonly error?: string | null
   readonly statusNote?: string | null
   readonly loading?: boolean
+  readonly offline?: boolean
+  readonly connecting?: boolean
 }
 
-const RATE_LIMIT_PROVIDER_KEYS: readonly {
-  readonly field: keyof Pick<
-    RateLimitState,
-    | 'antigravity'
-    | 'codex'
-    | 'claude'
-    | 'gemini'
-    | 'opencodeGo'
-    | 'kimi'
-    | 'minimax'
-    | 'grok'
-    | 'cursor'
-    | 'copilot'
-    | 'zcode'
-    | 'muse'
-    | 'deepseek'
-  >
-  readonly providerId: ProviderRateLimits['provider']
-}[] = [
-  { field: 'antigravity', providerId: 'antigravity' },
-  { field: 'codex', providerId: 'codex' },
-  { field: 'claude', providerId: 'claude' },
-  { field: 'gemini', providerId: 'gemini' },
-  { field: 'opencodeGo', providerId: 'opencode-go' },
-  { field: 'kimi', providerId: 'kimi' },
-  { field: 'minimax', providerId: 'minimax' },
-  { field: 'grok', providerId: 'grok' },
-  { field: 'cursor', providerId: 'cursor' },
-  { field: 'copilot', providerId: 'copilot' },
-  { field: 'zcode', providerId: 'zcode' },
-  { field: 'muse', providerId: 'muse' },
-  { field: 'deepseek', providerId: 'deepseek' }
-]
+const RATE_LIMIT_PROVIDER_FIELDS = [
+  'antigravity',
+  'codex',
+  'claude',
+  'gemini',
+  'opencodeGo',
+  'kimi',
+  'minimax',
+  'grok',
+  'cursor',
+  'copilot',
+  'zcode',
+  'muse',
+  'deepseek'
+] as const
 
 const LIMIT_BAR_COLOR_BY_PROVIDER: Readonly<Record<ProviderRateLimits['provider'], string>> = {
   antigravity: 'var(--ud-prov-antigravity)',
@@ -106,10 +91,6 @@ const LIMIT_BAR_COLOR_BY_PROVIDER: Readonly<Record<ProviderRateLimits['provider'
   copilot: 'var(--ud-prov-other)',
   zcode: 'var(--ud-prov-other)',
   deepseek: 'var(--ud-prov-other)'
-}
-
-function limitBarColorVar(provider: ProviderRateLimits['provider']): string {
-  return LIMIT_BAR_COLOR_BY_PROVIDER[provider]
 }
 
 export function matchesLimitsProviderFilter(
@@ -160,7 +141,7 @@ export function collectLimitsResetTimestamps(
     if (!source.rateLimits) {
       continue
     }
-    for (const { field } of RATE_LIMIT_PROVIDER_KEYS) {
+    for (const field of RATE_LIMIT_PROVIDER_FIELDS) {
       const provider = source.rateLimits[field]
       if (!provider) {
         continue
@@ -191,7 +172,7 @@ export function buildLimitsEnvironmentGroups(input: {
   const effectiveEnvFilter = resolveEffectiveEnvFilter(envFilter, sources)
   const filteredSources =
     effectiveEnvFilter === 'all'
-      ? sources.filter((source) => isEnvironmentConnected(source))
+      ? sources.filter((source) => isUsageDashboardHostReachable(source))
       : sources.filter((source) => source.id === effectiveEnvFilter)
 
   const groups: LimitsEnvironmentGroupView[] = []
@@ -199,7 +180,7 @@ export function buildLimitsEnvironmentGroups(input: {
   for (const source of filteredSources) {
     const cards: LimitsProviderCardView[] = []
     if (source.rateLimits) {
-      for (const { field } of RATE_LIMIT_PROVIDER_KEYS) {
+      for (const field of RATE_LIMIT_PROVIDER_FIELDS) {
         const provider = source.rateLimits[field]
         if (!provider || !matchesLimitsProviderFilter(provider.provider, providerFilter)) {
           continue
@@ -237,7 +218,7 @@ export function buildLimitsEnvironmentGroups(input: {
           provider: provider.provider,
           displayName: getProviderDisplayName(provider.provider),
           accountCaption: buildAccountCaption(provider, source.rateLimits),
-          colorVar: limitBarColorVar(provider.provider),
+          colorVar: LIMIT_BAR_COLOR_BY_PROVIDER[provider.provider],
           windows,
           prepaidText,
           errorText: provider.error
@@ -246,6 +227,9 @@ export function buildLimitsEnvironmentGroups(input: {
     }
 
     if (cards.length > 0 || source.error || source.loading || source.statusNote) {
+      const connecting = isEnvironmentConnecting(source)
+      const offline =
+        source.kind === 'remote' && !connecting && !isUsageDashboardHostReachable(source)
       groups.push({
         id: source.id,
         label: source.label,
@@ -253,7 +237,9 @@ export function buildLimitsEnvironmentGroups(input: {
         cards,
         error: source.error,
         statusNote: source.statusNote,
-        loading: source.loading
+        loading: source.loading,
+        offline,
+        connecting
       })
     }
   }
@@ -274,10 +260,36 @@ export function buildRemoteLimitsSource(args: {
   readonly t: Translate
 }): LimitsEnvironmentSource {
   const { env, ownerState, manual, t } = args
+  const reachable = isUsageDashboardHostReachable(env)
+  const connecting = isEnvironmentConnecting(env)
   const rateLimits = ownerState?.snapshot?.rateLimits ?? manual?.fallbackRateLimits ?? null
-  const failure = ownerState?.failure ?? null
+  const statusNote = !reachable
+    ? connecting
+      ? t(
+          'usageDashboard.noticeHostConnecting',
+          '{{host}} is still connecting and was not waited on.',
+          {
+            host: env.label
+          }
+        )
+      : t(
+          'usageDashboard.noticeHostOffline',
+          '{{host}} is currently offline. Reconnect this host to view live usage data.',
+          { host: env.label }
+        )
+    : ownerState?.failure === 'usage-not-published'
+      ? t(
+          'usageDashboard.limitsNotPublished',
+          'Update Orca on this host to publish live rate limits.'
+        )
+      : ownerState?.failure === 'accounts-managed-by-desktop'
+        ? t(
+            'usageDashboard.limitsManagedByDesktop',
+            'Accounts on this host are managed by desktop.'
+          )
+        : null
   const streamError =
-    failure === 'unreachable'
+    reachable && ownerState?.failure === 'unreachable'
       ? rateLimits
         ? t(
             'usageDashboard.limitsHostUnreachableCached',
@@ -285,32 +297,21 @@ export function buildRemoteLimitsSource(args: {
           )
         : t('usageDashboard.limitsHostUnreachable', 'Could not reach host for live limits.')
       : null
-  const statusNote =
-    failure === 'usage-not-published'
-      ? t(
-          'usageDashboard.limitsNotPublished',
-          'Update Orca on this host to publish live rate limits.'
-        )
-      : failure === 'accounts-managed-by-desktop'
-        ? t(
-            'usageDashboard.limitsManagedByDesktop',
-            'Accounts on this host are managed by desktop.'
-          )
-        : null
-  const manualError = manual?.error
-    ? t('usageDashboard.limitsLoadError', 'Could not refresh limits: {{detail}}', {
-        detail: manual.error
-      })
-    : null
+  const manualError =
+    reachable && manual?.error
+      ? t('usageDashboard.limitsLoadError', 'Could not refresh limits: {{detail}}', {
+          detail: manual.error
+        })
+      : null
   return {
     id: env.id,
     label: env.label,
     kind: 'remote',
-    online: env.online,
+    online: reachable,
     connectionState: env.connectionState,
     rateLimits,
     loading:
-      Boolean(manual?.refreshing) || (env.online && ownerState === null && rateLimits === null),
+      reachable && (Boolean(manual?.refreshing) || (ownerState === null && rateLimits === null)),
     error: manualError ?? streamError,
     statusNote
   }

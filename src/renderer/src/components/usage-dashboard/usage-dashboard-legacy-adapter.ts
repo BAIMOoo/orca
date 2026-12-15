@@ -25,6 +25,7 @@ export type LegacyUsageSnapshots = {
   opencode?: OpenCodeUsageSnapshot | null
   muse?: MuseUsageSnapshot | null
   errors?: Partial<Record<LegacyUsageProviderId, string>>
+  refreshErrors?: Partial<Record<LegacyUsageProviderId, string>>
 }
 
 export type LegacyConversionResult = {

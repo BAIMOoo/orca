@@ -20,8 +20,8 @@ import {
   type UsageDashboardScope
 } from './usage-dashboard-contract'
 import {
-  isEnvironmentConnected,
   isEnvironmentConnecting,
+  isUsageDashboardHostReachable,
   resolveEffectiveEnvFilter,
   type UsageDashboardEnvironmentDescriptor
 } from './usage-dashboard-environments'
@@ -105,7 +105,7 @@ export const UsageDashboardHeader = React.memo(function UsageDashboardHeader({
     if (env.kind === 'local') {
       return t('usageDashboard.envBadgeLocal', 'This computer')
     }
-    if (isEnvironmentConnected(env)) {
+    if (isUsageDashboardHostReachable(env)) {
       return t('usageDashboard.envBadgeOnline', 'Online')
     }
     if (isEnvironmentConnecting(env)) {

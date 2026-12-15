@@ -19,6 +19,8 @@ export type LegacyHostNotice = {
   readonly kind:
     | 'legacy-degraded'
     | 'legacy-disabled'
+    | 'legacy-not-scanned'
+    | 'legacy-refresh-failed'
     | 'legacy-unavailable'
     | 'legacy-partial-failed'
     | 'legacy-antigravity-unavailable'
@@ -34,6 +36,12 @@ export type EvaluatedLegacyOutcome = {
   readonly combinedCacheReadWrite: boolean
   readonly notices: readonly LegacyHostNotice[]
 }
+
+type LegacyProviderSnapshot =
+  | ClaudeUsageSnapshot
+  | CodexUsageSnapshot
+  | OpenCodeUsageSnapshot
+  | MuseUsageSnapshot
 
 export function withTimeout<T>(
   promise: Promise<T>,
@@ -62,35 +70,81 @@ export function errorMessageOf(error: unknown): string {
   return String(error)
 }
 
+function extractScanError(value: unknown): string | null {
+  if (typeof value !== 'object' || value === null) {
+    return null
+  }
+  const direct = Reflect.get(value, 'lastScanError')
+  if (typeof direct === 'string' && direct.trim().length > 0) {
+    return direct.trim()
+  }
+  const nested = Reflect.get(value, 'scanState')
+  const nestedErr =
+    typeof nested === 'object' && nested !== null ? Reflect.get(nested, 'lastScanError') : null
+  return typeof nestedErr === 'string' && nestedErr.trim().length > 0 ? nestedErr.trim() : null
+}
+
+function hasLegacySnapshotData(snap: LegacyProviderSnapshot): boolean {
+  return (
+    snap.summary.sessions > 0 ||
+    snap.summary.inputTokens > 0 ||
+    snap.summary.outputTokens > 0 ||
+    snap.daily.length > 0 ||
+    snap.modelBreakdown.length > 0
+  )
+}
+
+function makeLegacyNotice(
+  kind: LegacyHostNotice['kind'],
+  env: UsageDashboardEnvironmentDescriptor,
+  detail?: string
+): LegacyHostNotice {
+  return { kind, hostId: env.id, hostLabel: env.label, ...(detail ? { detail } : {}) }
+}
+
 export function requestedLegacyProviders(
   request: UsageDashboardQueryRequest
 ): LegacyUsageProviderId[] {
   if (!request.provider || request.provider === 'all') {
     return ['claude', 'codex', 'opencode', 'muse']
   }
-  if (request.provider === 'antigravity') {
-    return []
-  }
-  return [request.provider]
+  return request.provider === 'antigravity' ? [] : [request.provider]
+}
+
+type LegacyProviderApi<T> = {
+  refresh?: (args?: { force?: boolean }) => Promise<unknown>
+  getSnapshot: (args: {
+    scope: 'orca' | 'all'
+    range: '7d' | '30d' | '90d'
+    limit?: number
+  }) => Promise<T>
 }
 
 async function fetchSingleLegacyProvider<T>(
-  api: {
-    refresh?: (args?: { force?: boolean }) => Promise<unknown>
-    getSnapshot: (args: {
-      scope: 'orca' | 'all'
-      range: '7d' | '30d' | '90d'
-      limit?: number
-    }) => Promise<T>
-  },
+  api: LegacyProviderApi<T>,
   args: { scope: 'orca' | 'all'; range: '7d' | '30d' | '90d'; limit: number },
   forceRefresh: boolean,
   timeoutMs: number
-): Promise<T> {
+): Promise<{ snapshot: T; refreshError: string | null }> {
+  let refreshError: string | null = null
   if (forceRefresh && typeof api.refresh === 'function') {
-    await withTimeout(api.refresh({ force: true }), timeoutMs, 'Legacy usage refresh timed out')
+    try {
+      const refreshState = await withTimeout(
+        api.refresh({ force: true }),
+        timeoutMs,
+        'Legacy usage refresh timed out'
+      )
+      refreshError = extractScanError(refreshState)
+    } catch (error: unknown) {
+      refreshError = errorMessageOf(error)
+    }
   }
-  return withTimeout(api.getSnapshot(args), timeoutMs, 'Legacy usage snapshot timed out')
+  const snapshot = await withTimeout(
+    api.getSnapshot(args),
+    timeoutMs,
+    'Legacy usage snapshot timed out'
+  )
+  return { snapshot, refreshError }
 }
 
 export async function fetchLegacyHostSnapshots(
@@ -107,76 +161,52 @@ export async function fetchLegacyHostSnapshots(
   }
   const legacyArgs = { scope: request.scope, range: request.range, limit: 1 }
   const force = Boolean(request.forceRefresh)
+  const fetchOne = <T>(pid: LegacyUsageProviderId, getApi: () => LegacyProviderApi<T>) =>
+    requested.has(pid)
+      ? fetchSingleLegacyProvider(getApi(), legacyArgs, force, timeoutMs)
+      : Promise.resolve(null)
 
   const [claudeRes, codexRes, opencodeRes, museRes] = await Promise.allSettled([
-    requested.has('claude')
-      ? fetchSingleLegacyProvider(
-          usageApiForHost(target, 'claudeUsage'),
-          legacyArgs,
-          force,
-          timeoutMs
-        )
-      : Promise.resolve(null),
-    requested.has('codex')
-      ? fetchSingleLegacyProvider(
-          usageApiForHost(target, 'codexUsage'),
-          legacyArgs,
-          force,
-          timeoutMs
-        )
-      : Promise.resolve(null),
-    requested.has('opencode')
-      ? fetchSingleLegacyProvider(
-          usageApiForHost(target, 'openCodeUsage'),
-          legacyArgs,
-          force,
-          timeoutMs
-        )
-      : Promise.resolve(null),
-    requested.has('muse')
-      ? fetchSingleLegacyProvider(
-          usageApiForHost(target, 'museUsage'),
-          legacyArgs,
-          force,
-          timeoutMs
-        )
-      : Promise.resolve(null)
+    fetchOne('claude', () => usageApiForHost(target, 'claudeUsage')),
+    fetchOne('codex', () => usageApiForHost(target, 'codexUsage')),
+    fetchOne('opencode', () => usageApiForHost(target, 'openCodeUsage')),
+    fetchOne('muse', () => usageApiForHost(target, 'museUsage'))
   ])
 
   const snapshots: LegacyUsageSnapshots = {}
   const errors: Partial<Record<LegacyUsageProviderId, string>> = {}
+  const refreshErrors: Partial<Record<LegacyUsageProviderId, string>> = {}
 
-  const apply = <T>(
-    id: LegacyUsageProviderId,
-    res: PromiseSettledResult<T | null>,
-    assign: (value: T) => void
+  const apply = <K extends LegacyUsageProviderId>(
+    id: K,
+    res: PromiseSettledResult<{
+      snapshot: NonNullable<LegacyUsageSnapshots[K]>
+      refreshError: string | null
+    } | null>
   ): void => {
     if (!requested.has(id)) {
       return
     }
-    if (res.status === 'fulfilled') {
-      if (res.value !== null) {
-        assign(res.value)
+    if (res.status === 'fulfilled' && res.value !== null) {
+      snapshots[id] = res.value.snapshot
+      if (res.value.refreshError) {
+        refreshErrors[id] = res.value.refreshError
       }
-    } else {
+    } else if (res.status === 'rejected') {
       errors[id] = errorMessageOf(res.reason)
     }
   }
 
-  apply<ClaudeUsageSnapshot>('claude', claudeRes, (v) => {
-    snapshots.claude = v
-  })
-  apply<CodexUsageSnapshot>('codex', codexRes, (v) => {
-    snapshots.codex = v
-  })
-  apply<OpenCodeUsageSnapshot>('opencode', opencodeRes, (v) => {
-    snapshots.opencode = v
-  })
-  apply<MuseUsageSnapshot>('muse', museRes, (v) => {
-    snapshots.muse = v
-  })
+  apply('claude', claudeRes)
+  apply('codex', codexRes)
+  apply('opencode', opencodeRes)
+  apply('muse', museRes)
 
-  return Object.keys(errors).length > 0 ? { ...snapshots, errors } : snapshots
+  return {
+    ...snapshots,
+    ...(Object.keys(errors).length > 0 ? { errors } : {}),
+    ...(Object.keys(refreshErrors).length > 0 ? { refreshErrors } : {})
+  }
 }
 
 export function evaluateLegacyHostOutcome(
@@ -190,116 +220,88 @@ export function evaluateLegacyHostOutcome(
       response: null,
       source: null,
       combinedCacheReadWrite: false,
-      notices: [{ kind: 'legacy-antigravity-unavailable', hostId: env.id, hostLabel: env.label }]
+      notices: [makeLegacyNotice('legacy-antigravity-unavailable', env)]
     }
   }
 
   const usable: LegacyUsageSnapshots = {}
   const failedDetails: string[] = []
+  const staleRefreshDetails: string[] = []
   const disabledNames: string[] = []
+  const notScannedNames: string[] = []
   let succeededCount = 0
 
-  const inspect = <
-    T extends {
-      scanState: {
-        enabled: boolean
-        lastScanError: string | null
-        lastScanCompletedAt: number | null
-      }
-    }
-  >(
-    pid: LegacyUsageProviderId,
-    snap: T | null | undefined,
-    assign: (value: T) => void
-  ): void => {
+  const inspect = <K extends LegacyUsageProviderId>(pid: K): void => {
     if (!requested.includes(pid)) {
       return
     }
+    const label = getUsageDashboardProviderMeta(pid).displayName
     const err = legacy.errors?.[pid]
     if (err) {
-      failedDetails.push(`${getUsageDashboardProviderMeta(pid).displayName}: ${err}`)
+      failedDetails.push(`${label}: ${err}`)
       return
     }
+    const snap = legacy[pid]
     if (!snap) {
       return
     }
     if (!snap.scanState.enabled) {
-      disabledNames.push(getUsageDashboardProviderMeta(pid).displayName)
+      disabledNames.push(label)
       return
     }
-    if (snap.scanState.lastScanError && !snap.scanState.lastScanCompletedAt) {
-      failedDetails.push(
-        `${getUsageDashboardProviderMeta(pid).displayName}: ${snap.scanState.lastScanError}`
-      )
+    const scanError =
+      legacy.refreshErrors?.[pid] ??
+      (snap.scanState.lastScanError?.trim() ? snap.scanState.lastScanError.trim() : null)
+    if (scanError) {
+      if (!snap.scanState.lastScanCompletedAt) {
+        failedDetails.push(`${label}: ${scanError}`)
+        return
+      }
+      staleRefreshDetails.push(`${label}: ${scanError}`)
+    } else if (snap.scanState.lastScanCompletedAt === null && !hasLegacySnapshotData(snap)) {
+      notScannedNames.push(label)
       return
     }
-    assign(snap)
+    usable[pid] = snap
     succeededCount += 1
   }
 
-  inspect('claude', legacy.claude, (v) => {
-    usable.claude = v
-  })
-  inspect('codex', legacy.codex, (v) => {
-    usable.codex = v
-  })
-  inspect('opencode', legacy.opencode, (v) => {
-    usable.opencode = v
-  })
-  inspect('muse', legacy.muse, (v) => {
-    usable.muse = v
-  })
+  inspect('claude')
+  inspect('codex')
+  inspect('opencode')
+  inspect('muse')
 
   if (succeededCount === 0) {
+    const emptyNotices: LegacyHostNotice[] = []
     if (failedDetails.length > 0) {
-      return {
-        response: null,
-        source: null,
-        combinedCacheReadWrite: false,
-        notices: [
-          {
-            kind: 'host-failed',
-            hostId: env.id,
-            hostLabel: env.label,
-            detail: failedDetails.join('; ')
-          }
-        ]
+      emptyNotices.push(makeLegacyNotice('host-failed', env, failedDetails.join('; ')))
+    } else {
+      if (notScannedNames.length > 0) {
+        emptyNotices.push(makeLegacyNotice('legacy-not-scanned', env, notScannedNames.join(', ')))
+      }
+      if (disabledNames.length > 0) {
+        emptyNotices.push(makeLegacyNotice('legacy-disabled', env, disabledNames.join(', ')))
+      }
+      if (emptyNotices.length === 0) {
+        emptyNotices.push(makeLegacyNotice('legacy-unavailable', env))
       }
     }
-    return {
-      response: null,
-      source: null,
-      combinedCacheReadWrite: false,
-      notices: [
-        {
-          kind: disabledNames.length > 0 ? 'legacy-disabled' : 'legacy-unavailable',
-          hostId: env.id,
-          hostLabel: env.label,
-          ...(disabledNames.length > 0 ? { detail: disabledNames.join(', ') } : {})
-        }
-      ]
-    }
+    return { response: null, source: null, combinedCacheReadWrite: false, notices: emptyNotices }
   }
 
   const converted = convertLegacySnapshotsWithMetadata(usable, request)
-  const notices: LegacyHostNotice[] = [
-    { kind: 'legacy-degraded', hostId: env.id, hostLabel: env.label }
-  ]
+  const notices: LegacyHostNotice[] = [makeLegacyNotice('legacy-degraded', env)]
+  if (staleRefreshDetails.length > 0) {
+    notices.push(makeLegacyNotice('legacy-refresh-failed', env, staleRefreshDetails.join('; ')))
+  }
   if (failedDetails.length > 0) {
-    notices.push({
-      kind: 'legacy-partial-failed',
-      hostId: env.id,
-      hostLabel: env.label,
-      detail: failedDetails.join('; ')
-    })
+    notices.push(makeLegacyNotice('legacy-partial-failed', env, failedDetails.join('; ')))
+  }
+  if (notScannedNames.length > 0) {
+    notices.push(makeLegacyNotice('legacy-not-scanned', env, notScannedNames.join(', ')))
   }
   if (disabledNames.length > 0) {
-    notices.push({
-      kind: 'legacy-disabled',
-      hostId: env.id,
-      hostLabel: env.label,
-      detail: disabledNames.join(', ')
-    })
+    notices.push(makeLegacyNotice('legacy-disabled', env, disabledNames.join(', ')))
   }
   return {
     response: converted.response,

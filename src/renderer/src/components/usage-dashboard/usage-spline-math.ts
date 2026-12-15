@@ -1,6 +1,44 @@
+import type {
+  UsageDashboardProviderId,
+  UsageDashboardSeriesBucket
+} from './usage-dashboard-contract'
+
 export type SplinePoint = {
   readonly x: number
   readonly y: number
+}
+
+/** Excludes legacy-only providers with missing daily cost when rendering mixed-host cost curves. */
+export function resolveChartProviderIds(input: {
+  readonly providerIds: readonly UsageDashboardProviderId[]
+  readonly series: readonly UsageDashboardSeriesBucket[]
+  readonly dailyCostPartial: boolean
+  readonly excludedDailyCostProviders?: readonly UsageDashboardProviderId[]
+}): readonly UsageDashboardProviderId[] {
+  if (!input.dailyCostPartial) {
+    return input.providerIds
+  }
+  if (input.excludedDailyCostProviders !== undefined) {
+    const excluded = new Set(input.excludedDailyCostProviders)
+    return input.providerIds.filter((pid) => !excluded.has(pid))
+  }
+  return input.providerIds.filter((pid) => {
+    let hasTokens = false
+    let hasCost = false
+    for (const bucket of input.series) {
+      const entry = bucket.byProvider[pid]
+      if (!entry) {
+        continue
+      }
+      if (entry.tokens > 0) {
+        hasTokens = true
+      }
+      if (entry.costUsd > 0) {
+        hasCost = true
+      }
+    }
+    return hasCost || !hasTokens
+  })
 }
 
 export type CubicBezierSegment = {

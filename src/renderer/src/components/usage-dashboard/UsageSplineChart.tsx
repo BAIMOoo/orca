@@ -17,6 +17,7 @@ import {
 import {
   buildMonotoneCubicSpline,
   computeNiceAxisMax,
+  resolveChartProviderIds,
   resolveHoveredBucketIndex
 } from './usage-spline-math'
 
@@ -38,6 +39,7 @@ export type UsageSplineChartProps = {
   readonly granularity: 'hour' | 'day'
   readonly mode: Exclude<UsageDashboardMode, 'limits'>
   readonly dailyCostCoverage?: UsageDashboardCoverage
+  readonly excludedDailyCostProviders?: readonly UsageDashboardProviderId[]
 }
 
 export const UsageSplineChart = React.memo(function UsageSplineChart({
@@ -46,17 +48,28 @@ export const UsageSplineChart = React.memo(function UsageSplineChart({
   range,
   granularity,
   mode,
-  dailyCostCoverage = 'full'
+  dailyCostCoverage = 'full',
+  excludedDailyCostProviders
 }: UsageSplineChartProps): React.JSX.Element {
   const t = useTranslate()
   const intlLocale = useIntlLocale()
   const svgRef = useRef<SVGSVGElement | null>(null)
-  const readoutRef = useRef<HTMLDivElement | null>(null)
   const [hoveredIndex, setHoveredIndex] = useState<number | null>(null)
 
   const isCost = mode === 'cost'
   const dailyCostUnavailable = isCost && dailyCostCoverage === 'unavailable'
   const dailyCostPartial = isCost && dailyCostCoverage === 'partial'
+
+  const chartProviderIds = useMemo(
+    () =>
+      resolveChartProviderIds({
+        providerIds,
+        series,
+        dailyCostPartial,
+        excludedDailyCostProviders
+      }),
+    [providerIds, series, dailyCostPartial, excludedDailyCostProviders]
+  )
 
   // Capture Escape before Radix Dialog so dismissing an active chart readout never closes the modal.
   useEffect(() => {
@@ -89,7 +102,7 @@ export const UsageSplineChart = React.memo(function UsageSplineChart({
   const { niceMax, curves, xTickIndices } = useMemo(() => {
     let rawMax = 0
     for (const bucket of series) {
-      for (const pid of providerIds) {
+      for (const pid of chartProviderIds) {
         const entry = bucket.byProvider[pid]
         const value = entry ? (isCost ? entry.costUsd : entry.tokens) : 0
         if (value > rawMax) {
@@ -102,7 +115,7 @@ export const UsageSplineChart = React.memo(function UsageSplineChart({
       PAD_LEFT + (series.length <= 1 ? PLOT_WIDTH / 2 : (index / (series.length - 1)) * PLOT_WIDTH)
     const yAt = (value: number): number => BASELINE_Y - (Math.max(0, value) / maxVal) * PLOT_HEIGHT
 
-    const builtCurves = providerIds.map((pid) => {
+    const builtCurves = chartProviderIds.map((pid) => {
       const points = series.map((bucket, index) => {
         const entry = bucket.byProvider[pid]
         const value = entry ? (isCost ? entry.costUsd : entry.tokens) : 0
@@ -122,7 +135,7 @@ export const UsageSplineChart = React.memo(function UsageSplineChart({
         : [0, Math.floor((series.length - 1) / 2), series.length - 1]
 
     return { niceMax: maxVal, curves: builtCurves, xTickIndices: ticks }
-  }, [series, providerIds, isCost])
+  }, [series, chartProviderIds, isCost])
 
   const formatMetric = (value: number): string =>
     isCost ? formatDashboardCurrency(value, intlLocale) : formatCompactTokens(value)
@@ -133,7 +146,7 @@ export const UsageSplineChart = React.memo(function UsageSplineChart({
       : null
 
   const activeBucketTotal = activeBucket
-    ? providerIds.reduce((sum, pid) => {
+    ? chartProviderIds.reduce((sum, pid) => {
         const entry = activeBucket.byProvider[pid]
         return sum + (entry ? (isCost ? entry.costUsd : entry.tokens) : 0)
       }, 0)
@@ -162,22 +175,6 @@ export const UsageSplineChart = React.memo(function UsageSplineChart({
     setHoveredIndex(nextIdx)
   }
 
-  const handleHitAreaLeave = (event: React.MouseEvent<SVGRectElement>): void => {
-    const next = event.relatedTarget
-    if (next instanceof Node && readoutRef.current?.contains(next)) {
-      return
-    }
-    setHoveredIndex(null)
-  }
-
-  const handleReadoutLeave = (event: React.MouseEvent<HTMLDivElement>): void => {
-    const next = event.relatedTarget
-    if (next instanceof Node && svgRef.current?.contains(next)) {
-      return
-    }
-    setHoveredIndex(null)
-  }
-
   const handleKeyDown = (event: React.KeyboardEvent<SVGSVGElement>): void => {
     if (series.length === 0) {
       return
@@ -197,7 +194,10 @@ export const UsageSplineChart = React.memo(function UsageSplineChart({
     }
   }
 
-  if (dailyCostUnavailable) {
+  if (
+    dailyCostUnavailable ||
+    (dailyCostPartial && providerIds.length > 0 && chartProviderIds.length === 0)
+  ) {
     return (
       <div className="orca-ud-chart-panel">
         <div className="orca-ud-section-title">{chartTitle}</div>
@@ -211,7 +211,7 @@ export const UsageSplineChart = React.memo(function UsageSplineChart({
     )
   }
 
-  if (series.length === 0 || providerIds.length === 0) {
+  if (series.length === 0 || chartProviderIds.length === 0) {
     return (
       <div className="orca-ud-chart-panel">
         <div className="orca-ud-section-title">{chartTitle}</div>
@@ -233,171 +233,180 @@ export const UsageSplineChart = React.memo(function UsageSplineChart({
         ) : null}
       </div>
 
-      {activeBucket ? (
-        <div
-          ref={readoutRef}
-          role="status"
-          data-testid="usage-spline-tooltip"
-          className="orca-ud-chart-readout-strip is-active"
-          onMouseLeave={handleReadoutLeave}
-        >
-          <span className="orca-ud-chart-readout-time">
-            {formatSeriesBucketLabel(activeBucket, granularity, intlLocale)} ·{' '}
-            {formatMetric(activeBucketTotal)}
-          </span>
-          <span className="orca-ud-chart-readout-chips">
-            {providerIds.map((pid) => {
-              const entry = activeBucket.byProvider[pid]
-              const val = entry ? (isCost ? entry.costUsd : entry.tokens) : 0
-              const meta = getUsageDashboardProviderMeta(pid)
+      <div
+        className="orca-ud-chart-interactive"
+        data-testid="usage-spline-interactive"
+        onMouseLeave={() => setHoveredIndex(null)}
+      >
+        {activeBucket ? (
+          <div
+            role="status"
+            data-testid="usage-spline-tooltip"
+            className="orca-ud-chart-readout-strip scrollbar-sleek is-active"
+          >
+            <span className="orca-ud-chart-readout-time">
+              {formatSeriesBucketLabel(activeBucket, granularity, intlLocale, series)} ·{' '}
+              {formatMetric(activeBucketTotal)}
+            </span>
+            <span className="orca-ud-chart-readout-chips">
+              {chartProviderIds.map((pid) => {
+                const entry = activeBucket.byProvider[pid]
+                const val = entry ? (isCost ? entry.costUsd : entry.tokens) : 0
+                const meta = getUsageDashboardProviderMeta(pid)
+                return (
+                  <span key={`tt-${pid}`} className="orca-ud-chart-readout-chip">
+                    <span
+                      className="orca-ud-provider-dot"
+                      style={{ backgroundColor: meta.colorVar }}
+                    />
+                    <span>{meta.displayName}</span>
+                    <strong>{formatMetric(val)}</strong>
+                  </span>
+                )
+              })}
+            </span>
+          </div>
+        ) : (
+          <div
+            className="orca-ud-chart-readout-strip scrollbar-sleek"
+            data-testid="usage-spline-readout-idle"
+          >
+            <span className="orca-ud-chart-readout-hint">
+              {t('usageDashboard.chartHoverHint', 'Hover curve or use arrow keys for details')}
+            </span>
+          </div>
+        )}
+
+        <div className="orca-ud-chart-wrap">
+          <svg
+            ref={svgRef}
+            role="img"
+            tabIndex={0}
+            aria-label={chartTitle}
+            className="orca-ud-chart-svg"
+            viewBox={`0 0 ${VIEWBOX_WIDTH} ${VIEWBOX_HEIGHT}`}
+            preserveAspectRatio="none"
+            onKeyDown={handleKeyDown}
+            onBlur={() => setHoveredIndex(null)}
+          >
+            {GRID_STEPS.map((step) => {
+              const val = (niceMax * step) / 4
+              const y = BASELINE_Y - (step / 4) * PLOT_HEIGHT
               return (
-                <span key={`tt-${pid}`} className="orca-ud-chart-readout-chip">
-                  <span
-                    className="orca-ud-provider-dot"
-                    style={{ backgroundColor: meta.colorVar }}
+                <g key={`grid-${step}`}>
+                  <line
+                    x1={PAD_LEFT}
+                    y1={y.toFixed(1)}
+                    x2={VIEWBOX_WIDTH - PAD_RIGHT}
+                    y2={y.toFixed(1)}
+                    stroke="var(--ud-grid-line)"
+                    strokeWidth={1}
                   />
-                  <span>{meta.displayName}</span>
-                  <strong>{formatMetric(val)}</strong>
-                </span>
+                  <text
+                    x={PAD_LEFT - 8}
+                    y={(y + 3.5).toFixed(1)}
+                    textAnchor="end"
+                    fill="var(--muted-foreground)"
+                    fontSize={10.5}
+                  >
+                    {formatAxisTick(val, isCost)}
+                  </text>
+                </g>
               )
             })}
-          </span>
-        </div>
-      ) : (
-        <div className="orca-ud-chart-readout-strip">
-          <span className="orca-ud-chart-readout-hint">
-            {t('usageDashboard.chartHoverHint', 'Hover curve or use arrow keys for details')}
-          </span>
-        </div>
-      )}
 
-      <div className="orca-ud-chart-wrap">
-        <svg
-          ref={svgRef}
-          role="img"
-          tabIndex={0}
-          aria-label={chartTitle}
-          className="orca-ud-chart-svg"
-          viewBox={`0 0 ${VIEWBOX_WIDTH} ${VIEWBOX_HEIGHT}`}
-          preserveAspectRatio="none"
-          onKeyDown={handleKeyDown}
-          onBlur={() => setHoveredIndex(null)}
-        >
-          {GRID_STEPS.map((step) => {
-            const val = (niceMax * step) / 4
-            const y = BASELINE_Y - (step / 4) * PLOT_HEIGHT
-            return (
-              <g key={`grid-${step}`}>
-                <line
-                  x1={PAD_LEFT}
-                  y1={y.toFixed(1)}
-                  x2={VIEWBOX_WIDTH - PAD_RIGHT}
-                  y2={y.toFixed(1)}
-                  stroke="var(--ud-grid-line)"
-                  strokeWidth={1}
-                />
-                <text
-                  x={PAD_LEFT - 8}
-                  y={(y + 3.5).toFixed(1)}
-                  textAnchor="end"
-                  fill="var(--muted-foreground)"
-                  fontSize={10.5}
-                >
-                  {formatAxisTick(val, isCost)}
-                </text>
-              </g>
-            )
-          })}
-
-          {curves.map((curve) => (
-            <g key={curve.provider} data-provider-series={curve.provider}>
-              {curve.geometry.areaPath ? (
-                <path d={curve.geometry.areaPath} fill={curve.colorVar} fillOpacity={0.11} />
-              ) : null}
-              {curve.points.length === 1 && curve.points[0] ? (
-                <circle
-                  cx={curve.points[0].x.toFixed(1)}
-                  cy={curve.points[0].y.toFixed(1)}
-                  r={3}
-                  fill={curve.colorVar}
-                />
-              ) : (
-                <path
-                  d={curve.geometry.linePath}
-                  fill="none"
-                  stroke={curve.colorVar}
-                  strokeWidth={1.65}
-                  strokeLinejoin="round"
-                  strokeLinecap="round"
-                />
-              )}
-            </g>
-          ))}
-
-          {hoveredIndex !== null ? (
-            <g data-testid="usage-spline-crosshair">
-              <line
-                x1={activeX.toFixed(1)}
-                y1={PAD_TOP}
-                x2={activeX.toFixed(1)}
-                y2={BASELINE_Y}
-                stroke="var(--muted-foreground)"
-                strokeWidth={1}
-                strokeDasharray="3 3"
-              />
-              {curves.map((curve) => {
-                const pt = curve.points[hoveredIndex]
-                if (!pt) {
-                  return null
-                }
-                return (
+            {curves.map((curve) => (
+              <g key={curve.provider} data-provider-series={curve.provider}>
+                {curve.geometry.areaPath ? (
+                  <path d={curve.geometry.areaPath} fill={curve.colorVar} fillOpacity={0.11} />
+                ) : null}
+                {curve.points.length === 1 && curve.points[0] ? (
                   <circle
-                    key={`dot-${curve.provider}`}
-                    cx={pt.x.toFixed(1)}
-                    cy={pt.y.toFixed(1)}
+                    cx={curve.points[0].x.toFixed(1)}
+                    cy={curve.points[0].y.toFixed(1)}
                     r={3}
                     fill={curve.colorVar}
                   />
-                )
-              })}
-            </g>
-          ) : null}
+                ) : (
+                  <path
+                    d={curve.geometry.linePath}
+                    fill="none"
+                    stroke={curve.colorVar}
+                    strokeWidth={1.65}
+                    strokeLinejoin="round"
+                    strokeLinecap="round"
+                  />
+                )}
+              </g>
+            ))}
 
-          {xTickIndices.map((bucketIdx, pos) => {
-            const bucket = series[bucketIdx]
-            if (!bucket) {
-              return null
-            }
-            const x =
-              PAD_LEFT +
-              (series.length <= 1 ? PLOT_WIDTH / 2 : (bucketIdx / (series.length - 1)) * PLOT_WIDTH)
-            const anchor = pos === 0 ? 'start' : pos === xTickIndices.length - 1 ? 'end' : 'middle'
-            return (
-              <text
-                key={`xtick-${bucket.bucketKey}::${bucket.bucketStartMs}`}
-                x={x.toFixed(1)}
-                y={VIEWBOX_HEIGHT - 6}
-                textAnchor={anchor}
-                fill="var(--muted-foreground)"
-                fontSize={10.5}
-              >
-                {formatSeriesBucketLabel(bucket, granularity, intlLocale)}
-              </text>
-            )
-          })}
+            {hoveredIndex !== null ? (
+              <g data-testid="usage-spline-crosshair">
+                <line
+                  x1={activeX.toFixed(1)}
+                  y1={PAD_TOP}
+                  x2={activeX.toFixed(1)}
+                  y2={BASELINE_Y}
+                  stroke="var(--muted-foreground)"
+                  strokeWidth={1}
+                  strokeDasharray="3 3"
+                />
+                {curves.map((curve) => {
+                  const pt = curve.points[hoveredIndex]
+                  if (!pt) {
+                    return null
+                  }
+                  return (
+                    <circle
+                      key={`dot-${curve.provider}`}
+                      cx={pt.x.toFixed(1)}
+                      cy={pt.y.toFixed(1)}
+                      r={3}
+                      fill={curve.colorVar}
+                    />
+                  )
+                })}
+              </g>
+            ) : null}
 
-          <rect
-            data-testid="usage-spline-hit-area"
-            x={PAD_LEFT}
-            y={PAD_TOP}
-            width={PLOT_WIDTH}
-            height={PLOT_HEIGHT}
-            fill="transparent"
-            className="cursor-crosshair"
-            onMouseMove={handlePointerMove}
-            onMouseLeave={handleHitAreaLeave}
-          />
-        </svg>
+            {xTickIndices.map((bucketIdx, pos) => {
+              const bucket = series[bucketIdx]
+              if (!bucket) {
+                return null
+              }
+              const x =
+                PAD_LEFT +
+                (series.length <= 1
+                  ? PLOT_WIDTH / 2
+                  : (bucketIdx / (series.length - 1)) * PLOT_WIDTH)
+              const anchor =
+                pos === 0 ? 'start' : pos === xTickIndices.length - 1 ? 'end' : 'middle'
+              return (
+                <text
+                  key={`xtick-${bucket.bucketKey}::${bucket.bucketStartMs}`}
+                  x={x.toFixed(1)}
+                  y={VIEWBOX_HEIGHT - 6}
+                  textAnchor={anchor}
+                  fill="var(--muted-foreground)"
+                  fontSize={10.5}
+                >
+                  {formatSeriesBucketLabel(bucket, granularity, intlLocale, series)}
+                </text>
+              )
+            })}
+
+            <rect
+              data-testid="usage-spline-hit-area"
+              x={PAD_LEFT}
+              y={PAD_TOP}
+              width={PLOT_WIDTH}
+              height={PLOT_HEIGHT}
+              fill="transparent"
+              className="cursor-crosshair"
+              onMouseMove={handlePointerMove}
+            />
+          </svg>
+        </div>
       </div>
     </div>
   )

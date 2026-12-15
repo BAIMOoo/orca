@@ -8,11 +8,17 @@ import {
   type UsageDashboardQueryRequest,
   type UsageDashboardQueryResponse
 } from './usage-dashboard-contract'
+import { computePartialDailyCostMeta, hasMatchingProviderActivity } from './usage-dashboard-buckets'
 import {
-  isEnvironmentConnected,
+  FULL_DEGRADED_FLAGS,
   isEnvironmentConnecting,
+  isUsageDashboardHostReachable,
   resolveEffectiveEnvFilter,
-  type UsageDashboardEnvironmentDescriptor
+  type UsageDashboardCoverage,
+  type UsageDashboardDegradedFlags,
+  type UsageDashboardEnvironmentDescriptor,
+  type UsageDashboardNotice,
+  type UsageDashboardNoticeKind
 } from './usage-dashboard-environments'
 import type { LegacyUsageSnapshots } from './usage-dashboard-legacy-adapter'
 import {
@@ -27,46 +33,20 @@ import type { UsageDashboardEnvFilter } from './usage-dashboard-store'
 
 export {
   buildUsageDashboardEnvironments,
+  FULL_DEGRADED_FLAGS,
   isEnvironmentConnected,
   isEnvironmentConnecting,
+  isUsageDashboardHostReachable,
+  isUsageDashboardHostReachableState,
   resolveEffectiveEnvFilter,
   resolveEnvironmentConnectionState,
-  type UsageDashboardEnvironmentDescriptor
+  type UsageDashboardCoverage,
+  type UsageDashboardDegradedFlags,
+  type UsageDashboardEnvironmentDescriptor,
+  type UsageDashboardNotice,
+  type UsageDashboardNoticeKind
 } from './usage-dashboard-environments'
 export { mergeUsageDashboardResponses }
-
-export type UsageDashboardNoticeKind =
-  | 'legacy-24h-skipped'
-  | 'legacy-degraded'
-  | 'legacy-disabled'
-  | 'legacy-unavailable'
-  | 'legacy-partial-failed'
-  | 'legacy-antigravity-unavailable'
-  | 'host-connecting'
-  | 'host-unsupported'
-  | 'host-failed'
-  | 'local-backend-unavailable'
-
-export type UsageDashboardNotice = {
-  readonly kind: UsageDashboardNoticeKind
-  readonly hostId: string
-  readonly hostLabel: string
-  readonly detail?: string
-}
-
-export type UsageDashboardCoverage = 'full' | 'partial' | 'unavailable'
-
-export type UsageDashboardDegradedFlags = {
-  readonly dailyCostCoverage: UsageDashboardCoverage
-  readonly cacheSavingsCoverage: UsageDashboardCoverage
-  readonly combinedCacheReadWrite: boolean
-}
-
-export const FULL_DEGRADED_FLAGS: UsageDashboardDegradedFlags = {
-  dailyCostCoverage: 'full',
-  cacheSavingsCoverage: 'full',
-  combinedCacheReadWrite: false
-}
 
 export type UsageDashboardFetchResult = {
   readonly data: UsageDashboardQueryResponse
@@ -83,17 +63,17 @@ export type RemoteUsageCapabilities = {
 
 export type UsageDashboardClientDeps = {
   queryLocalDashboard: (
-    request: UsageDashboardQueryRequest
+    req: UsageDashboardQueryRequest
   ) => Promise<UsageDashboardQueryResponse | null>
-  queryLocalLegacy: (request: UsageDashboardQueryRequest) => Promise<LegacyUsageSnapshots>
+  queryLocalLegacy: (req: UsageDashboardQueryRequest) => Promise<LegacyUsageSnapshots>
   checkRemoteCapabilities: (environmentId: string) => Promise<RemoteUsageCapabilities>
   queryRemoteDashboard: (
     environmentId: string,
-    request: UsageDashboardQueryRequest
+    req: UsageDashboardQueryRequest
   ) => Promise<UsageDashboardQueryResponse>
   queryRemoteLegacy: (
     environmentId: string,
-    request: UsageDashboardQueryRequest
+    req: UsageDashboardQueryRequest
   ) => Promise<LegacyUsageSnapshots>
 }
 
@@ -146,7 +126,9 @@ export const defaultUsageDashboardClientDeps: UsageDashboardClientDeps = {
       { kind: 'environment', environmentId },
       USAGE_DASHBOARD_RPC_METHOD,
       request,
-      { timeoutMs: REMOTE_DASHBOARD_QUERY_TIMEOUT_MS }
+      {
+        timeoutMs: REMOTE_DASHBOARD_QUERY_TIMEOUT_MS
+      }
     ),
   queryRemoteLegacy: (environmentId, request) =>
     fetchLegacyHostSnapshots(
@@ -223,10 +205,10 @@ function summarizeOutcomes(
   request: UsageDashboardQueryRequest
 ): UsageDashboardFetchResult {
   const responses: UsageDashboardQueryResponse[] = []
+  const modernResponses: UsageDashboardQueryResponse[] = []
+  const legacyResponses: UsageDashboardQueryResponse[] = []
   const notices: UsageDashboardNotice[] = [...staticNotices]
   const pendingHostLabels: string[] = []
-  let modernCount = 0
-  let legacyCount = 0
   let combinedCacheReadWrite = false
 
   targets.forEach((env, index) => {
@@ -237,18 +219,27 @@ function summarizeOutcomes(
     }
     if (outcome.response) {
       responses.push(outcome.response)
-    }
-    if (outcome.source === 'modern') {
-      modernCount += 1
-    } else if (outcome.source === 'legacy') {
-      legacyCount += 1
+      if (outcome.source === 'modern') {
+        modernResponses.push(outcome.response)
+      } else if (outcome.source === 'legacy') {
+        legacyResponses.push(outcome.response)
+      }
     }
     combinedCacheReadWrite = combinedCacheReadWrite || outcome.combinedCacheReadWrite
     notices.push(...outcome.notices)
   })
 
+  const filterProvider = request.provider && request.provider !== 'all' ? request.provider : null
   const coverage: UsageDashboardCoverage =
-    legacyCount === 0 ? 'full' : modernCount > 0 ? 'partial' : 'unavailable'
+    legacyResponses.length === 0
+      ? 'full'
+      : modernResponses.length > 0 && hasMatchingProviderActivity(modernResponses, filterProvider)
+        ? 'partial'
+        : 'unavailable'
+  const partialMeta =
+    coverage === 'partial'
+      ? computePartialDailyCostMeta(modernResponses, legacyResponses, filterProvider)
+      : undefined
 
   return {
     data: mergeUsageDashboardResponses(responses, request),
@@ -256,7 +247,8 @@ function summarizeOutcomes(
     degraded: {
       dailyCostCoverage: coverage,
       cacheSavingsCoverage: coverage,
-      combinedCacheReadWrite
+      combinedCacheReadWrite,
+      ...partialMeta
     },
     queriedHostCount: targets.length,
     pendingHostLabels
@@ -286,8 +278,10 @@ export async function queryUsageDashboardAcrossEnvironments(input: {
     }
     if (isEnvironmentConnecting(env)) {
       staticNotices.push({ kind: 'host-connecting', hostId: env.id, hostLabel: env.label })
-    } else if (effectiveEnvFilter !== 'all' || isEnvironmentConnected(env)) {
+    } else if (isUsageDashboardHostReachable(env)) {
       targets.push(env)
+    } else if (effectiveEnvFilter !== 'all') {
+      staticNotices.push({ kind: 'host-offline', hostId: env.id, hostLabel: env.label })
     }
   }
 

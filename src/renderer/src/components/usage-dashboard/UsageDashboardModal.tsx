@@ -124,7 +124,7 @@ export default function UsageDashboardModal({
     environmentsRef.current = environments
   }, [environments])
 
-  const filterKey = `${effectiveEnvFilter}::${providerFilter}::${range}::${scope}`
+  const filterKey = `${effectiveEnvFilter}::${providerFilter}::${range}::${scope}::${environmentsSignature}`
   const isUsageMode = mode !== 'limits'
 
   const [committed, setCommitted] = useState<CommittedUsageSnapshot | null>(null)
@@ -138,6 +138,7 @@ export default function UsageDashboardModal({
 
   useEffect(() => {
     if (!open) {
+      handledUsageRefreshIdRef.current = 0
       setManualUsageRefresh(null)
       setUsageLoading(false)
       setLimitsLoading(false)
@@ -158,6 +159,9 @@ export default function UsageDashboardModal({
 
   useEffect(() => {
     if (!open || !isUsageMode) {
+      if (manualUsageRefresh !== null && manualUsageRefresh.id > handledUsageRefreshIdRef.current) {
+        handledUsageRefreshIdRef.current = manualUsageRefresh.id
+      }
       setUsageLoading(false)
       return
     }
@@ -166,11 +170,11 @@ export default function UsageDashboardModal({
     let cancelled = false
     setUsageLoading(true)
 
-    const shouldForceRefresh =
-      manualUsageRefresh !== null &&
-      manualUsageRefresh.filterKey === filterKey &&
-      manualUsageRefresh.id > handledUsageRefreshIdRef.current
-    const activeManualRefreshId = shouldForceRefresh ? manualUsageRefresh.id : 0
+    let shouldForceRefresh = false
+    if (manualUsageRefresh !== null && manualUsageRefresh.id > handledUsageRefreshIdRef.current) {
+      handledUsageRefreshIdRef.current = manualUsageRefresh.id
+      shouldForceRefresh = manualUsageRefresh.force && manualUsageRefresh.filterKey === filterKey
+    }
 
     const request = {
       range,
@@ -233,12 +237,6 @@ export default function UsageDashboardModal({
       })
       .finally(() => {
         if (!cancelled && requestSeqRef.current === seq) {
-          if (activeManualRefreshId > 0) {
-            handledUsageRefreshIdRef.current = Math.max(
-              handledUsageRefreshIdRef.current,
-              activeManualRefreshId
-            )
-          }
           setUsageLoading(false)
         }
       })
@@ -289,7 +287,7 @@ export default function UsageDashboardModal({
             event.preventDefault()
           }
         }}
-        className="flex max-h-[calc(100dvh-3rem)] flex-col overflow-hidden sm:max-w-[920px]"
+        className="flex max-h-[calc(100dvh-3rem)] flex-col overflow-hidden sm:max-w-[920px] [@media(max-height:440px)]:max-h-[calc(100dvh-1rem)] [@media(max-height:440px)]:max-w-[calc(100vw-1rem)]"
       >
         <DialogTitle className="sr-only">
           {t('usageDashboard.dialogTitle', 'Usage dashboard')}
@@ -301,7 +299,7 @@ export default function UsageDashboardModal({
           )}
         </DialogDescription>
 
-        <div className="orca-ud-root">
+        <div className="orca-ud-root scrollbar-sleek">
           <UsageDashboardHeader
             environments={environments}
             envFilter={effectiveEnvFilter}
@@ -336,7 +334,9 @@ export default function UsageDashboardModal({
                 ) : null}
                 {activeNotices.map((notice) => {
                   const isError =
-                    notice.kind === 'host-failed' || notice.kind === 'legacy-partial-failed'
+                    notice.kind === 'host-failed' ||
+                    notice.kind === 'legacy-partial-failed' ||
+                    notice.kind === 'legacy-refresh-failed'
                   return (
                     <div
                       key={`${notice.kind}::${notice.hostId}`}
@@ -384,6 +384,7 @@ export default function UsageDashboardModal({
                   mode={mode}
                   providerFilter={providerFilter}
                   dailyCostCoverage={activeDegraded.dailyCostCoverage}
+                  legacyOnlyDailyCostProviders={activeDegraded.legacyOnlyDailyCostProviders}
                   onToggleProvider={toggleProviderFilter}
                 />
                 <UsageDashboardSummarySection
@@ -395,6 +396,7 @@ export default function UsageDashboardModal({
                   mode={mode}
                   detailTab={detailTab}
                   dailyCostCoverage={activeDegraded.dailyCostCoverage}
+                  legacyOnlyDailyCostBucketKeys={activeDegraded.legacyOnlyDailyCostBucketKeys}
                   onDetailTabChange={setDetailTab}
                 />
               </>

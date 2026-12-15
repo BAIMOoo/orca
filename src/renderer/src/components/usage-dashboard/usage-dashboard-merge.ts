@@ -8,9 +8,13 @@ import {
   type UsageDashboardSeriesBucket
 } from './usage-dashboard-contract'
 import {
-  alignToUtcHourMs,
+  HOUR_MS,
+  alignToHourPhaseMs,
+  alignToLocalHourMs,
+  buildEmptyHourlyBucketsAnchored,
   buildEmptySeriesBuckets,
   formatLocalHourKey,
+  hasFilteredBucketActivity,
   parseCalendarDayStartMs,
   rangeDayCount
 } from './usage-dashboard-buckets'
@@ -40,20 +44,8 @@ function accumulateBucketProviders(
   return { addedTokens, addedCost }
 }
 
-function hasFilteredBucketData(
-  bucket: UsageDashboardSeriesBucket,
-  filterProvider: UsageDashboardProviderId | null
-): boolean {
-  for (const pid of USAGE_DASHBOARD_PROVIDER_ORDER) {
-    const entry = bucket.byProvider[pid]
-    if (!entry || (filterProvider && pid !== filterProvider)) {
-      continue
-    }
-    if (entry.tokens > 0 || entry.costUsd > 0 || entry.cacheSavingsUsd > 0) {
-      return true
-    }
-  }
-  return false
+function emptyBucket(bucketKey: string, bucketStartMs: number): UsageDashboardSeriesBucket {
+  return { bucketKey, bucketStartMs, byProvider: {}, totalTokens: 0, totalCostUsd: 0 }
 }
 
 function mergeHourlySeries(
@@ -62,37 +54,67 @@ function mergeHourlySeries(
   filterProvider: UsageDashboardProviderId | null
 ): UsageDashboardSeriesBucket[] {
   const bucketMap = new Map<number, UsageDashboardSeriesBucket>()
-  const preserveSingleHostWindow = responses.length === 1 && responses[0].series.length >= 24
-
-  if (!preserveSingleHostWindow) {
-    for (const seed of buildEmptySeriesBuckets('24h', nowMs)) {
-      bucketMap.set(alignToUtcHourMs(seed.bucketStartMs), seed)
+  if (responses.length === 1) {
+    const single = responses[0]
+    if (single.series.length < 24) {
+      const sampleStart = single.series.find((b) => Number.isFinite(b.bucketStartMs))?.bucketStartMs
+      const anchor =
+        sampleStart !== undefined
+          ? alignToHourPhaseMs(nowMs, sampleStart)
+          : alignToLocalHourMs(nowMs)
+      for (const seed of buildEmptyHourlyBucketsAnchored(anchor)) {
+        bucketMap.set(seed.bucketStartMs, seed)
+      }
     }
+    for (const bucket of single.series) {
+      if (!Number.isFinite(bucket.bucketStartMs)) {
+        continue
+      }
+      let target = bucketMap.get(bucket.bucketStartMs)
+      if (!target) {
+        target = emptyBucket(bucket.bucketKey, bucket.bucketStartMs)
+        bucketMap.set(bucket.bucketStartMs, target)
+      } else {
+        target.bucketKey = bucket.bucketKey
+      }
+      accumulateBucketProviders(target, bucket, filterProvider)
+    }
+    return [...bucketMap.values()].sort((a, b) => a.bucketStartMs - b.bucketStartMs)
   }
 
+  const phases = new Set<number>()
   for (const response of responses) {
     for (const bucket of response.series) {
-      const alignedStartMs = alignToUtcHourMs(bucket.bucketStartMs)
-      let target = bucketMap.get(alignedStartMs)
+      if (Number.isFinite(bucket.bucketStartMs)) {
+        phases.add(((bucket.bucketStartMs % HOUR_MS) + HOUR_MS) % HOUR_MS)
+      }
+    }
+  }
+  const commonPhase = phases.size === 1 ? [...phases][0] : null
+  const seedAnchorMs =
+    commonPhase !== null ? alignToHourPhaseMs(nowMs, commonPhase) : alignToLocalHourMs(nowMs)
+  for (const seed of buildEmptyHourlyBucketsAnchored(seedAnchorMs)) {
+    bucketMap.set(seed.bucketStartMs, seed)
+  }
+  for (const response of responses) {
+    for (const bucket of response.series) {
+      if (!Number.isFinite(bucket.bucketStartMs)) {
+        continue
+      }
+      let target = bucketMap.get(bucket.bucketStartMs)
       if (!target) {
-        if (!preserveSingleHostWindow && !hasFilteredBucketData(bucket, filterProvider)) {
+        if (!hasFilteredBucketActivity(bucket, filterProvider)) {
           continue
         }
-        target = {
-          bucketKey: preserveSingleHostWindow
-            ? bucket.bucketKey
-            : formatLocalHourKey(new Date(alignedStartMs)),
-          bucketStartMs: alignedStartMs,
-          byProvider: {},
-          totalTokens: 0,
-          totalCostUsd: 0
-        }
-        bucketMap.set(alignedStartMs, target)
+        target = emptyBucket(
+          formatLocalHourKey(new Date(bucket.bucketStartMs)),
+          bucket.bucketStartMs
+        )
+        bucketMap.set(bucket.bucketStartMs, target)
       }
       accumulateBucketProviders(target, bucket, filterProvider)
     }
   }
-
   return [...bucketMap.values()].sort((a, b) => a.bucketStartMs - b.bucketStartMs)
 }
 
@@ -117,7 +139,7 @@ function mergeDailySeries(
     for (const bucket of response.series) {
       let target = bucketMap.get(bucket.bucketKey)
       if (!target) {
-        if (!preserveSingleHostWindow && !hasFilteredBucketData(bucket, filterProvider)) {
+        if (!preserveSingleHostWindow && !hasFilteredBucketActivity(bucket, filterProvider)) {
           continue
         }
         const parsedStart = parseCalendarDayStartMs(bucket.bucketKey)

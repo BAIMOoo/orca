@@ -19,6 +19,7 @@ export type UsageDashboardDetailsTableProps = {
   readonly mode: Exclude<UsageDashboardMode, 'limits'>
   readonly detailTab: UsageDashboardDetailTab
   readonly dailyCostCoverage?: UsageDashboardCoverage
+  readonly legacyOnlyDailyCostBucketKeys?: readonly string[]
   readonly onDetailTabChange: (tab: UsageDashboardDetailTab) => void
 }
 
@@ -27,12 +28,19 @@ export const UsageDashboardDetailsTable = React.memo(function UsageDashboardDeta
   mode,
   detailTab,
   dailyCostCoverage = 'full',
+  legacyOnlyDailyCostBucketKeys,
   onDetailTabChange
 }: UsageDashboardDetailsTableProps): React.JSX.Element {
   const t = useTranslate()
   const intlLocale = useIntlLocale()
   const isCost = mode === 'cost'
   const dailyCostUnavailable = dailyCostCoverage === 'unavailable'
+  const dailyCostPartial = dailyCostCoverage === 'partial'
+
+  const legacyOnlyBucketKeySet = useMemo(
+    () => (legacyOnlyDailyCostBucketKeys ? new Set(legacyOnlyDailyCostBucketKeys) : null),
+    [legacyOnlyDailyCostBucketKeys]
+  )
 
   const timeColumnLabel =
     data.granularity === 'hour'
@@ -73,7 +81,17 @@ export const UsageDashboardDetailsTable = React.memo(function UsageDashboardDeta
     [reversedSeries, isCost, dailyCostUnavailable]
   )
 
+  const modernDailyCostTotal = useMemo(
+    () => reversedSeries.reduce((sum, bucket) => sum + bucket.totalCostUsd, 0),
+    [reversedSeries]
+  )
+
   const totalMetric = isCost ? data.totals.costUsd : data.totals.totalProcessedTokens
+  const timeShareDenominator = isCost
+    ? dailyCostPartial
+      ? modernDailyCostTotal
+      : data.totals.costUsd
+    : data.totals.totalProcessedTokens
 
   return (
     <section>
@@ -87,6 +105,20 @@ export const UsageDashboardDetailsTable = React.memo(function UsageDashboardDeta
           ariaLabel={t('usageDashboard.detailsTabAria', 'Breakdown view')}
         />
       </div>
+
+      {detailTab === 'time' && (dailyCostPartial || dailyCostUnavailable) ? (
+        <div className="orca-ud-details-note" data-testid="usage-details-coverage-note">
+          {dailyCostPartial
+            ? t(
+                'usageDashboard.detailsDailyCostPartialNote',
+                'Daily cost and cost share reflect modern hosts only (excludes legacy hosts); token counts include all hosts.'
+              )
+            : t(
+                'usageDashboard.detailsDailyCostUnavailableNote',
+                'Daily cost breakdown is unavailable from legacy daemon snapshots; token counts include all hosts.'
+              )}
+        </div>
+      ) : null}
 
       <div className="orca-ud-table-wrap scrollbar-sleek" data-testid="usage-details-table-wrap">
         <table className="orca-ud-table">
@@ -197,20 +229,34 @@ export const UsageDashboardDetailsTable = React.memo(function UsageDashboardDeta
               </tr>
             ) : (
               reversedSeries.map((bucket, index) => {
-                const hideCostMetric = isCost && dailyCostUnavailable
+                const isLegacyOnlyBucket =
+                  dailyCostPartial &&
+                  (legacyOnlyBucketKeySet !== null
+                    ? legacyOnlyBucketKeySet.has(bucket.bucketKey)
+                    : bucket.totalTokens > 0 && bucket.totalCostUsd === 0)
+                const hideCostCell = dailyCostUnavailable || isLegacyOnlyBucket
+                const hideCostMetric = isCost && hideCostCell
                 const metricVal = isCost ? bucket.totalCostUsd : bucket.totalTokens
                 const barPct =
                   !hideCostMetric && metricVal > 0
                     ? Math.max(2, (metricVal / maxBucketMetric) * 100)
                     : 0
                 return (
-                  <tr key={`${bucket.bucketKey}::${bucket.bucketStartMs}`}>
+                  <tr
+                    key={`${bucket.bucketKey}::${bucket.bucketStartMs}`}
+                    data-bucket-key={bucket.bucketKey}
+                  >
                     <td className="orca-ud-rank">{index + 1}</td>
                     <td>
                       <div className="orca-ud-model-cell">
                         <div className="orca-ud-model-name-row">
                           <span>
-                            {formatSeriesBucketLabel(bucket, data.granularity, intlLocale)}
+                            {formatSeriesBucketLabel(
+                              bucket,
+                              data.granularity,
+                              intlLocale,
+                              data.series
+                            )}
                           </span>
                         </div>
                         <div className="orca-ud-model-bar-track">
@@ -227,12 +273,12 @@ export const UsageDashboardDetailsTable = React.memo(function UsageDashboardDeta
                       </div>
                     </td>
                     <td className="orca-ud-num orca-ud-cost-cell">
-                      {dailyCostUnavailable
+                      {hideCostCell
                         ? '—'
                         : formatDashboardCurrency(bucket.totalCostUsd, intlLocale)}
                     </td>
                     <td className="orca-ud-num orca-ud-share-cell">
-                      {hideCostMetric ? '—' : formatSharePercent(metricVal, totalMetric)}
+                      {hideCostMetric ? '—' : formatSharePercent(metricVal, timeShareDenominator)}
                     </td>
                     <td className="orca-ud-num orca-ud-tok-cell">
                       {formatCompactTokens(bucket.totalTokens)}

@@ -6,6 +6,7 @@ import type { RuntimeEnvironmentStatus } from '../../../../shared/remote-runtime
 import type { RuntimeStatus } from '../../../../shared/remote-runtime/session-graph/runtime-session-contracts'
 import {
   buildUsageDashboardEnvironments,
+  isUsageDashboardHostReachable,
   queryUsageDashboardAcrossEnvironments,
   type UsageDashboardClientDeps,
   type UsageDashboardEnvironmentDescriptor
@@ -493,5 +494,152 @@ describe('usage-dashboard-client', () => {
     expect(formatDashboardCurrency(138.4, 'en-US')).toBe('US$138.40')
     expect(formatAxisTick(0.01, true)).toBe('$0.01')
     expect(formatAxisTick(0.02, true)).toBe('$0.02')
+  })
+
+  it('treats workspace-window-closed as reachable and short-circuits disconnected explicit host', async () => {
+    const makeEnv = (id: string, name: string): PublicKnownRuntimeEnvironment => ({
+      id,
+      name,
+      createdAt: 1,
+      updatedAt: 1,
+      pairingRevision: 1,
+      lastUsedAt: null,
+      runtimeId: `rt-${id}`,
+      endpoints: [
+        { id: `ws-${id}`, kind: 'websocket', label: 'WebSocket', endpoint: 'wss://paired.test' }
+      ],
+      preferredEndpointId: `ws-${id}`
+    })
+
+    const windowClosedStatus: RuntimeStatus = {
+      runtimeId: 'rt-env-closed-win',
+      rendererGraphEpoch: 1,
+      graphStatus: 'unavailable',
+      desktopWindowStatus: 'openable',
+      authoritativeWindowId: null,
+      liveTabCount: 0,
+      liveLeafCount: 0
+    }
+    const windowClosedEntry: RuntimeEnvironmentStatus = {
+      checkedAt: 1,
+      status: windowClosedStatus,
+      snapshot: {
+        environmentId: 'env-closed-win',
+        pairingRevision: 1,
+        sequence: 1,
+        checkedAt: 1,
+        status: windowClosedStatus,
+        verification: 'verified',
+        transport: 'ready'
+      }
+    }
+    const disconnectedEntry: RuntimeEnvironmentStatus = {
+      checkedAt: 1,
+      status: null,
+      snapshot: {
+        environmentId: 'env-offline',
+        pairingRevision: 1,
+        sequence: 1,
+        checkedAt: 1,
+        status: null,
+        verification: 'blocked',
+        transport: 'disconnected'
+      }
+    }
+
+    const builtEnvs = buildUsageDashboardEnvironments({
+      isWebClient: false,
+      localLabel: 'Local',
+      runtimeEnvironments: [
+        makeEnv('env-closed-win', 'Closed Window Mac'),
+        makeEnv('env-offline', 'Offline Box')
+      ],
+      remoteLabels: ['Closed Window Mac', 'Offline Box'],
+      runtimeStatuses: new Map<string, RuntimeEnvironmentStatus>([
+        ['env-closed-win', windowClosedEntry],
+        ['env-offline', disconnectedEntry]
+      ])
+    })
+
+    const closedWinDesc = builtEnvs.find((e) => e.id === 'env-closed-win')
+    const offlineDesc = builtEnvs.find((e) => e.id === 'env-offline')
+    expect(closedWinDesc?.connectionState).toBe('workspace-window-closed')
+    expect(closedWinDesc?.online).toBe(true)
+    expect(closedWinDesc ? isUsageDashboardHostReachable(closedWinDesc) : false).toBe(true)
+    expect(offlineDesc?.connectionState).toBe('disconnected')
+    expect(offlineDesc?.online).toBe(false)
+    expect(offlineDesc ? isUsageDashboardHostReachable(offlineDesc) : true).toBe(false)
+
+    const checkRemoteCapabilities = vi.fn(async () => ({
+      supportsDashboard: true,
+      supportsLegacyAnalytics: true
+    }))
+    const queryRemoteDashboard = vi.fn(async () => makeLocalResponse('24h'))
+    const queryRemoteLegacy = vi.fn(async () => ({}))
+    const deps: UsageDashboardClientDeps = {
+      queryLocalDashboard: vi.fn(async () => makeLocalResponse('24h')),
+      queryLocalLegacy: vi.fn(async () => ({})),
+      checkRemoteCapabilities,
+      queryRemoteDashboard,
+      queryRemoteLegacy
+    }
+
+    // N1: 'all' queries local + workspace-window-closed host A, while skipping disconnected host B.
+    const allRes = await queryUsageDashboardAcrossEnvironments({
+      envFilter: 'all',
+      environments: builtEnvs,
+      request: { range: '24h', scope: 'orca', provider: 'all', nowMs: NOW_MS },
+      deps,
+      isWebClient: false
+    })
+    expect(allRes.queriedHostCount).toBe(2)
+    expect(checkRemoteCapabilities).toHaveBeenCalledTimes(1)
+    expect(checkRemoteCapabilities).toHaveBeenCalledWith('env-closed-win')
+    expect(queryRemoteDashboard).toHaveBeenCalledTimes(1)
+    expect(allRes.data.totals.totalProcessedTokens).toBe(192_000_000)
+
+    // B6: Explicitly selecting disconnected host B short-circuits with host-offline and zero RPC calls.
+    checkRemoteCapabilities.mockClear()
+    queryRemoteDashboard.mockClear()
+    const offlineRes = await queryUsageDashboardAcrossEnvironments({
+      envFilter: 'env-offline',
+      environments: builtEnvs,
+      request: { range: '24h', scope: 'orca', provider: 'all', nowMs: NOW_MS },
+      deps,
+      isWebClient: false
+    })
+    expect(offlineRes.queriedHostCount).toBe(0)
+    expect(checkRemoteCapabilities).not.toHaveBeenCalled()
+    expect(queryRemoteDashboard).not.toHaveBeenCalled()
+    expect(queryRemoteLegacy).not.toHaveBeenCalled()
+    expect(offlineRes.notices).toEqual([
+      { kind: 'host-offline', hostId: 'env-offline', hostLabel: 'Offline Box' }
+    ])
+
+    // B3: Legacy refresh({ force: true }) returning lastScanError while preserving historical cache surfaces refresh failure.
+    const staleCodex: CodexUsageSnapshot = {
+      ...LEGACY_CODEX_SNAPSHOT,
+      scanState: {
+        ...LEGACY_CODEX_SNAPSHOT.scanState,
+        lastScanCompletedAt: NOW_MS - 7_200_000,
+        lastScanError: 'EACCES temporary read failure'
+      }
+    }
+    const refreshSpy = vi.fn(async () => staleCodex.scanState)
+    const getSnapshotSpy = vi.fn(async () => staleCodex)
+    vi.stubGlobal('window', {
+      api: { codexUsage: { refresh: refreshSpy, getSnapshot: getSnapshotSpy } }
+    })
+    try {
+      const fetched = await fetchLegacyHostSnapshots(
+        { kind: 'local' },
+        { range: '7d', scope: 'orca', provider: 'codex', forceRefresh: true },
+        5_000
+      )
+      expect(fetched.refreshErrors?.codex).toBe('EACCES temporary read failure')
+      expect(fetched.codex?.summary.totalTokens).toBe(12_500_000)
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
 })

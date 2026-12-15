@@ -1,4 +1,6 @@
 // @vitest-environment happy-dom
+import fs from 'node:fs'
+import path from 'node:path'
 import React from 'react'
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -120,7 +122,92 @@ describe('usage-spline-chart', () => {
     // Re-hover then leave to outside clears readout.
     fireEvent.mouseMove(hitArea, { clientX: 187 })
     expect(screen.getByTestId('usage-spline-tooltip')).toBeTruthy()
-    fireEvent.mouseLeave(hitArea)
+    fireEvent.mouseLeave(screen.getByTestId('usage-spline-interactive'))
     expect(screen.queryByTestId('usage-spline-tooltip')).toBeNull()
+  })
+
+  it('keeps readout active across container gap without layout jump', () => {
+    const series: UsageDashboardSeriesBucket[] = [
+      {
+        bucketKey: '2026-12-14',
+        bucketStartMs: Date.UTC(2026, 11, 14, 0, 0, 0),
+        byProvider: {
+          antigravity: { tokens: 200_000, costUsd: 12.5, cacheSavingsUsd: 0 },
+          codex: { tokens: 100_000, costUsd: 0, cacheSavingsUsd: 0 }
+        },
+        totalTokens: 300_000,
+        totalCostUsd: 12.5
+      },
+      {
+        bucketKey: '2026-12-15',
+        bucketStartMs: Date.UTC(2026, 11, 15, 0, 0, 0),
+        byProvider: {
+          antigravity: { tokens: 400_000, costUsd: 25, cacheSavingsUsd: 0 },
+          codex: { tokens: 50_000, costUsd: 0, cacheSavingsUsd: 0 }
+        },
+        totalTokens: 450_000,
+        totalCostUsd: 25
+      }
+    ]
+
+    render(
+      React.createElement(UsageSplineChart, {
+        series,
+        providerIds: ['antigravity', 'codex'],
+        range: '7d',
+        granularity: 'day',
+        mode: 'cost',
+        dailyCostCoverage: 'partial'
+      })
+    )
+
+    // B4: Partial daily cost mode excludes legacy-only zero-cost Codex curve and readout.
+    expect(document.querySelector('[data-provider-series="antigravity"]')).not.toBeNull()
+    expect(document.querySelector('[data-provider-series="codex"]')).toBeNull()
+
+    const svg = screen.getByRole('img', { name: /Estimated cost per day/i })
+    Object.defineProperty(svg, 'getBoundingClientRect', {
+      value: () => ({
+        left: 0,
+        top: 0,
+        width: 262,
+        height: 196,
+        right: 262,
+        bottom: 196,
+        x: 0,
+        y: 0,
+        toJSON: () => ({})
+      })
+    })
+
+    const interactive = screen.getByTestId('usage-spline-interactive')
+    const hitArea = screen.getByTestId('usage-spline-hit-area')
+    fireEvent.mouseMove(hitArea, { clientX: 250 })
+
+    const tooltip = screen.getByTestId('usage-spline-tooltip')
+    expect(tooltip.textContent).toContain('Antigravity')
+    expect(tooltip.textContent).toContain('US$25.00')
+    expect(tooltip.textContent).not.toContain('Codex')
+
+    // B14: Crossing from hit area into SVG padding/gap and into the readout strip keeps hover active continuously.
+    fireEvent.mouseLeave(hitArea, { relatedTarget: svg })
+    expect(screen.getByTestId('usage-spline-tooltip')).toBeTruthy()
+    fireEvent.mouseLeave(svg, { relatedTarget: interactive })
+    expect(screen.getByTestId('usage-spline-tooltip')).toBeTruthy()
+    fireEvent.mouseLeave(interactive, { relatedTarget: tooltip })
+    expect(screen.getByTestId('usage-spline-tooltip')).toBeTruthy()
+
+    // Leaving the shared outer interactive container clears readout cleanly.
+    fireEvent.mouseLeave(interactive, { relatedTarget: document.body })
+    expect(screen.queryByTestId('usage-spline-tooltip')).toBeNull()
+
+    // B14 & B15 CSS layout invariants: fixed-height single-row readout strip & short-viewport full-modal scroll.
+    const cssText = fs.readFileSync(path.join(__dirname, 'usage-dashboard.css'), 'utf8')
+    expect(cssText).toMatch(
+      /\.orca-ud-chart-readout-strip\s*\{[^}]*flex-wrap:\s*nowrap;[^}]*height:\s*34px;[^}]*overflow-x:\s*auto;/s
+    )
+    expect(cssText).toMatch(
+      /@media\s*\(max-height:\s*440px\)\s*\{[^}]*\.orca-ud-root\s*\{[^}]*overflow-y:\s*auto;[^}]*\}[^}]*\.orca-ud-topbar\s*\{[^}]*flex-shrink:\s*0;[^}]*\}[^}]*\.orca-ud-body\s*\{[^}]*overflow:\s*visible;/s
+    )
   })
 })

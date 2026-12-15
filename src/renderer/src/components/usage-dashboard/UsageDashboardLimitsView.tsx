@@ -13,7 +13,7 @@ import type { ProviderAccountsSnapshot } from '@/runtime/provider-accounts/obser
 import { ProviderIcon } from '@/components/status-bar/usage/provider-usage-panel'
 import { useResetCountdownClock } from '@/components/status-bar/usage/useResetCountdownClock'
 import {
-  isEnvironmentConnected,
+  isUsageDashboardHostReachable,
   resolveEffectiveEnvFilter,
   type UsageDashboardEnvironmentDescriptor
 } from './usage-dashboard-environments'
@@ -100,7 +100,7 @@ export const UsageDashboardLimitsView = React.memo(function UsageDashboardLimits
   const selectedEnvironments = useMemo(
     () =>
       effectiveEnvFilter === 'all'
-        ? environments.filter((env) => isEnvironmentConnected(env))
+        ? environments.filter((env) => isUsageDashboardHostReachable(env))
         : environments.filter((env) => env.id === effectiveEnvFilter),
     [environments, effectiveEnvFilter]
   )
@@ -110,14 +110,17 @@ export const UsageDashboardLimitsView = React.memo(function UsageDashboardLimits
     [selectedEnvironments]
   )
 
-  const remoteEnvironments = useMemo(
-    () => selectedEnvironments.filter((env) => env.kind === 'remote'),
+  const reachableRemoteEnvironments = useMemo(
+    () =>
+      selectedEnvironments.filter(
+        (env) => env.kind === 'remote' && isUsageDashboardHostReachable(env)
+      ),
     [selectedEnvironments]
   )
 
   const remoteEnvIdsKey = useMemo(
-    () => remoteEnvironments.map((env) => env.id).join('\u0000'),
-    [remoteEnvironments]
+    () => reachableRemoteEnvironments.map((env) => env.id).join('\u0000'),
+    [reachableRemoteEnvironments]
   )
 
   // Subscribe to each selected remote's live accounts stream (no implicit forced accounts.list on mount).
@@ -181,7 +184,7 @@ export const UsageDashboardLimitsView = React.memo(function UsageDashboardLimits
     }
 
     const doRemoteRefresh = refreshRemoteLimits ?? defaultRefreshRemoteLimits
-    for (const env of remoteEnvironments) {
+    for (const env of reachableRemoteEnvironments) {
       const startedOn = currentOwnerAccountsStream(env.id)
       setRemoteRefreshes((prev) => ({
         ...prev,
@@ -227,13 +230,13 @@ export const UsageDashboardLimitsView = React.memo(function UsageDashboardLimits
     onConsumeRefreshRequest,
     sourcesOverride,
     selectedHasLocal,
-    remoteEnvironments,
+    reachableRemoteEnvironments,
     refreshRemoteLimits
   ])
 
   const isAnyRefreshing =
     (selectedHasLocal && localRefresh.refreshing) ||
-    remoteEnvironments.some((env) => remoteRefreshes[env.id]?.refreshing === true)
+    reachableRemoteEnvironments.some((env) => remoteRefreshes[env.id]?.refreshing === true)
 
   useEffect(() => {
     onLoadingChange?.(isAnyRefreshing)
@@ -313,9 +316,15 @@ export const UsageDashboardLimitsView = React.memo(function UsageDashboardLimits
             <span>
               {group.loading
                 ? t('usageDashboard.limitsLoading', 'Refreshing limits…')
-                : group.error
-                  ? t('usageDashboard.limitsStaleSnapshot', 'Last known snapshot')
-                  : t('usageDashboard.limitsLiveSnapshot', 'Live rate limit snapshot')}
+                : group.connecting
+                  ? t('usageDashboard.envBadgeConnecting', 'Connecting')
+                  : group.offline
+                    ? group.cards.length > 0
+                      ? t('usageDashboard.limitsStaleSnapshot', 'Last known snapshot')
+                      : t('usageDashboard.envBadgeOffline', 'Offline')
+                    : group.error
+                      ? t('usageDashboard.limitsStaleSnapshot', 'Last known snapshot')
+                      : t('usageDashboard.limitsLiveSnapshot', 'Live rate limit snapshot')}
             </span>
           </div>
 
