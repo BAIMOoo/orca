@@ -25,6 +25,7 @@ import { registerLazyEphemeralVmHandlers } from '../ephemeral-vm/lazy-ephemeral-
 import { registerLazyAiVaultHandlers } from '../ai-vault/lazy-ai-vault-handlers'
 import { folderWorkspacePathsFromList } from '../../ai-vault/discovery/ai-vault-session-sources-registry'
 import { registerLazyNativeChatHandlers } from '../lazy-native-chat-handlers'
+import { registerChatMarginsHandlers } from '../../chat-margins/register-chat-margins-handlers'
 import { registerLazyNativeChatFrameCaptureHandler } from '../../window/capture/lazy-native-chat-frame-capture'
 import { registerNotificationHandlers } from '../notifications/notifications'
 import { setAgentBrowserBridgeRef, registerBrowserHandlers } from '../browser/browser'
@@ -201,6 +202,7 @@ export async function registerCoreHandlers(
       prepareSessionResume: lifecycleOptions.prepareAiVaultSessionResume
     })
     registerLazyNativeChatHandlers()
+    registerChatMarginsHandlers(() => store.getSettings(), runtime, commitMessageAgentEnv)
     registerLazyNativeChatFrameCaptureHandler()
     registerLazyClipboardHandlers((path) => resolveDesktopAuthorizedPath(path, store), {
       localChatAttachmentStore: async () => {
