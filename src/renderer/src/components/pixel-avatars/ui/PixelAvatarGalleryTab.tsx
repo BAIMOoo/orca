@@ -34,6 +34,7 @@ export type PixelAvatarGalleryTabProps = {
   readonly currentBotAvatarSource?: BotPixelAvatarSource | null
   readonly isBotReadOnlyOrOffline: boolean
   readonly isBusy: boolean
+  readonly isInteractionLocked?: boolean
   readonly locale: string | undefined
   readonly labels: PixelAvatarStudioLabels
   readonly errorMessage: string | null
@@ -47,6 +48,7 @@ export function PixelAvatarGalleryTab({
   currentBotAvatarSource,
   isBotReadOnlyOrOffline,
   isBusy,
+  isInteractionLocked = false,
   locale,
   labels,
   errorMessage,
@@ -89,6 +91,7 @@ export function PixelAvatarGalleryTab({
     return counts
   }, [allPresets])
 
+  const isLocked = isBusy || isInteractionLocked
   const selectedEntry =
     filteredPresets.find((entry) => entry.id === selectedId) ?? filteredPresets[0] ?? null
 
@@ -109,11 +112,16 @@ export function PixelAvatarGalleryTab({
             <button
               key={filterKey}
               type="button"
+              disabled={isLocked}
               data-testid={`gallery-category-${filterKey}`}
               aria-pressed={isActive}
-              onClick={() => setCategory(filterKey)}
+              onClick={() => {
+                if (!isLocked) {
+                  setCategory(filterKey)
+                }
+              }}
               className={cn(
-                'inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-full border px-3 text-xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                'inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-full border px-3 text-xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50',
                 isActive
                   ? 'border-foreground bg-foreground text-background'
                   : 'border-border bg-card text-muted-foreground hover:bg-accent hover:text-foreground'
@@ -143,12 +151,17 @@ export function PixelAvatarGalleryTab({
                   <button
                     key={entry.id}
                     type="button"
+                    disabled={isLocked}
                     data-testid={`gallery-card-${entry.id}`}
                     data-active-bot={isCurrent ? 'true' : 'false'}
                     aria-pressed={isSelected}
-                    onClick={() => setSelectedId(entry.id)}
+                    onClick={() => {
+                      if (!isLocked) {
+                        setSelectedId(entry.id)
+                      }
+                    }}
                     className={cn(
-                      'group relative flex cursor-pointer flex-col items-center gap-2 rounded-xl border p-2.5 text-center transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                      'group relative flex cursor-pointer flex-col items-center gap-2 rounded-xl border p-2.5 text-center transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-60',
                       isSelected
                         ? 'border-foreground/60 bg-accent/60 shadow-xs'
                         : 'border-border bg-card hover:border-muted-foreground/40 hover:bg-accent/35'
@@ -233,7 +246,7 @@ export function PixelAvatarGalleryTab({
                   type="button"
                   variant="default"
                   size="sm"
-                  disabled={isBotReadOnlyOrOffline || isBusy}
+                  disabled={isBotReadOnlyOrOffline || isLocked}
                   onClick={() => void onApplyPreset(selectedEntry)}
                   className="w-full"
                 >
@@ -248,7 +261,7 @@ export function PixelAvatarGalleryTab({
                   type="button"
                   variant="outline"
                   size="sm"
-                  disabled={isBusy}
+                  disabled={isLocked}
                   onClick={() => onRemixPreset(selectedEntry)}
                   className="w-full"
                 >

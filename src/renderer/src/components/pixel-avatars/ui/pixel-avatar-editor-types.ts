@@ -23,12 +23,16 @@ export type EditorSavedBaseline = {
   readonly artworkName: string
 }
 
+export type EditorActiveStroke =
+  | { readonly committed: true }
+  | { readonly committed: false; readonly startPixels: PixelMatrix }
+
 export type PixelEditorState = {
   readonly gridSize: PixelGridSize
   readonly pixels: PixelMatrix
   readonly past: readonly EditorSnapshot[]
   readonly future: readonly EditorSnapshot[]
-  readonly strokeStartPixels: PixelMatrix | null
+  readonly activeStroke: EditorActiveStroke | null
   readonly savedBaseline: EditorSavedBaseline
   readonly artworkName: string
   readonly origin: EditorOrigin

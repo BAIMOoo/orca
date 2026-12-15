@@ -390,3 +390,421 @@ it('exports failed draft metadata and pixels in JSON backup even when library is
   expect(exportSpy).toHaveBeenCalledTimes(2)
   expect(exportSpy.mock.calls[1]?.[0]?.extraDraft?.name).toBe('Emergency Luffy Draft')
 })
+
+it('uses wrappable save actions for custom artworks on narrow viewports (B4)', () => {
+  const existing = makeCustomItem('custom-42', 'Star Cat')
+  render(
+    <PixelAvatarStudioDialog
+      open
+      onOpenChange={() => {}}
+      adapter={createAdapter({ customLibrary: [existing] })}
+      initialEditCustomId="custom-42"
+      locale="en"
+    />
+  )
+
+  const saveActions = screen.getByTestId('editor-custom-save-actions')
+  expect(saveActions.className).toContain('flex-wrap')
+  expect(saveActions.className).not.toContain('grid-cols-2')
+
+  const overwriteBtn = screen.getByRole('button', {
+    name: EN_PIXEL_AVATAR_STUDIO_LABELS.actionSaveOverwrite
+  })
+  const saveAsNewBtn = screen.getByRole('button', {
+    name: EN_PIXEL_AVATAR_STUDIO_LABELS.actionSaveAsNew
+  })
+  expect(overwriteBtn.className).toContain('whitespace-normal')
+  expect(saveAsNewBtn.className).toContain('whitespace-normal')
+})
+
+it('closes only the custom color picker on Escape and restores trigger focus without closing Studio (B14)', () => {
+  const onOpenChange = vi.fn()
+  render(
+    <Popover open>
+      <PopoverContent>
+        <PixelAvatarStudioDialog
+          open
+          onOpenChange={onOpenChange}
+          adapter={createAdapter()}
+          initialTab="editor"
+          locale="en"
+        />
+      </PopoverContent>
+    </Popover>
+  )
+
+  // Clean editor: Escape from Hex input closes picker, restores focus to trigger, leaves Studio open
+  const trigger = screen.getByTestId('editor-custom-color-trigger')
+  fireEvent.click(trigger)
+  const hexInput = screen.getByTestId('editor-custom-color-hex-input')
+  hexInput.focus()
+  fireEvent.keyDown(hexInput, { key: 'Escape' })
+
+  expect(screen.queryByTestId('editor-custom-color-panel')).toBeNull()
+  expect(document.activeElement).toBe(trigger)
+  expect(onOpenChange).not.toHaveBeenCalled()
+  expect(screen.queryByTestId('pixel-unsaved-draft-confirm')).toBeNull()
+
+  // Dirty editor: Escape from Hex input still only closes picker without triggering discard confirm
+  fireEvent.pointerDown(screen.getByTestId('pixel-cell-0-0'), { button: 0, buttons: 1 })
+  fireEvent.pointerUp(window)
+  fireEvent.click(trigger)
+  const dirtyHexInput = screen.getByTestId('editor-custom-color-hex-input')
+  dirtyHexInput.focus()
+  fireEvent.keyDown(dirtyHexInput, { key: 'Escape' })
+
+  expect(screen.queryByTestId('editor-custom-color-panel')).toBeNull()
+  expect(document.activeElement).toBe(trigger)
+  expect(screen.queryByTestId('pixel-unsaved-draft-confirm')).toBeNull()
+  expect(onOpenChange).not.toHaveBeenCalled()
+})
+
+it('preserves loaded image crop panel when Keep draft cancels Blank canvas on a dirty editor (B11)', async () => {
+  const origImage = globalThis.Image
+  const origCreateObjectUrl = URL.createObjectURL
+  const origRevokeObjectUrl = URL.revokeObjectURL
+  const origGetContext = Object.getOwnPropertyDescriptor(HTMLCanvasElement.prototype, 'getContext')
+  Object.defineProperty(HTMLCanvasElement.prototype, 'getContext', {
+    value: () => ({
+      clearRect: vi.fn(),
+      fillRect: vi.fn(),
+      drawImage: vi.fn(),
+      putImageData: vi.fn(),
+      getImageData: vi.fn(() => ({
+        data: new Uint8ClampedArray(4 * 4 * 4).fill(200),
+        width: 4,
+        height: 4
+      })),
+      imageSmoothingEnabled: true
+    }),
+    configurable: true
+  })
+
+  class FakeImage {
+    naturalWidth = 4
+    naturalHeight = 4
+    width = 4
+    height = 4
+    onload: (() => void) | null = null
+    onerror: (() => void) | null = null
+    set src(_value: string) {
+      queueMicrotask(() => this.onload?.())
+    }
+  }
+  vi.stubGlobal('Image', FakeImage)
+  URL.createObjectURL = vi.fn(() => 'blob:mock-image')
+  URL.revokeObjectURL = vi.fn()
+
+  try {
+    render(
+      <PixelAvatarStudioDialog
+        open
+        onOpenChange={() => {}}
+        adapter={createAdapter()}
+        initialTab="editor"
+        locale="en"
+      />
+    )
+
+    // Make canvas dirty, open image import, and load a valid small PNG
+    fireEvent.pointerDown(screen.getByTestId('pixel-cell-0-0'), { button: 0, buttons: 1 })
+    fireEvent.pointerUp(window)
+    fireEvent.click(
+      screen.getByRole('button', { name: EN_PIXEL_AVATAR_STUDIO_LABELS.editorImportImage })
+    )
+
+    const pngHeader = new Uint8Array(24)
+    pngHeader.set([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82], 0)
+    new DataView(pngHeader.buffer).setUint32(16, 4, false)
+    new DataView(pngHeader.buffer).setUint32(20, 4, false)
+    const file = new File([pngHeader], 'sample.png', { type: 'image/png' })
+    fireEvent.change(screen.getByTestId('pixel-image-import-input'), { target: { files: [file] } })
+
+    const loadButton = screen.getByRole('button', {
+      name: EN_PIXEL_AVATAR_STUDIO_LABELS.importConfirmToCanvas
+    })
+    await waitFor(() => expect(loadButton).toHaveProperty('disabled', false))
+
+    // Trigger Blank canvas -> choose Keep draft -> crop panel and loaded image stay intact
+    fireEvent.click(
+      screen.getByRole('button', { name: EN_PIXEL_AVATAR_STUDIO_LABELS.editorStartBlank })
+    )
+    expect(screen.getByTestId('pixel-unsaved-draft-confirm')).toBeTruthy()
+    fireEvent.click(screen.getByTestId('pixel-discard-cancel'))
+
+    expect(document.querySelector('[data-slot="pixel-avatar-image-import-panel"]')).toBeTruthy()
+    expect(
+      screen.getByRole('button', { name: EN_PIXEL_AVATAR_STUDIO_LABELS.importConfirmToCanvas })
+    ).toHaveProperty('disabled', false)
+
+    // Confirming Discard and continue closes the image import panel and resets canvas
+    fireEvent.click(
+      screen.getByRole('button', { name: EN_PIXEL_AVATAR_STUDIO_LABELS.editorStartBlank })
+    )
+    fireEvent.click(screen.getByTestId('pixel-discard-confirm'))
+    expect(document.querySelector('[data-slot="pixel-avatar-image-import-panel"]')).toBeNull()
+  } finally {
+    if (origGetContext) {
+      Object.defineProperty(HTMLCanvasElement.prototype, 'getContext', origGetContext)
+    }
+    vi.stubGlobal('Image', origImage)
+    URL.createObjectURL = origCreateObjectUrl
+    URL.revokeObjectURL = origRevokeObjectUrl
+  }
+})
+
+it('re-saves via create or overwrite before applying when library item was deleted or replaced (B12)', async () => {
+  const cat = makeCustomItem('cat', 'Cat')
+  const saveDeletedSpy = vi.fn<PixelAvatarStudioAdapter['onSaveCustomAvatar']>((item) => ({
+    ok: true,
+    value: {
+      id: 'cat-recreated',
+      name: item.name,
+      gridSize: item.gridSize,
+      pixels: item.pixels,
+      updatedAt: 1_765_801_000_000
+    }
+  }))
+  const applyDeletedSpy = vi.fn<PixelAvatarStudioAdapter['onApplyPixelAvatar']>(async () => ({
+    ok: true
+  }))
+
+  const { rerender } = render(
+    <PixelAvatarStudioDialog
+      open
+      onOpenChange={() => {}}
+      adapter={createAdapter({
+        customLibrary: [cat],
+        onSaveCustomAvatar: saveDeletedSpy,
+        onApplyPixelAvatar: applyDeletedSpy
+      })}
+      initialEditCustomId="cat"
+      locale="en"
+    />
+  )
+
+  // Delete Cat from library while editor remains clean, then apply
+  rerender(
+    <PixelAvatarStudioDialog
+      open
+      onOpenChange={() => {}}
+      adapter={createAdapter({
+        customLibrary: [],
+        onSaveCustomAvatar: saveDeletedSpy,
+        onApplyPixelAvatar: applyDeletedSpy
+      })}
+      initialEditCustomId="cat"
+      locale="en"
+    />
+  )
+
+  fireEvent.click(screen.getByTestId('editor-primary-apply-button'))
+  await waitFor(() => expect(applyDeletedSpy).toHaveBeenCalledTimes(1))
+  expect(saveDeletedSpy).toHaveBeenCalledWith(
+    expect.objectContaining({ id: undefined, mode: 'create', name: 'Cat' })
+  )
+  expect(applyDeletedSpy).toHaveBeenCalledWith(
+    expect.objectContaining({ sourceKind: 'custom', sourceId: 'cat-recreated' })
+  )
+
+  // Replace Cat in library with different pixels while editor stays clean -> must overwrite before applying
+  cleanup()
+  const saveReplacedSpy = vi.fn<PixelAvatarStudioAdapter['onSaveCustomAvatar']>((item) => ({
+    ok: true,
+    value: {
+      id: item.id ?? 'cat',
+      name: item.name,
+      gridSize: item.gridSize,
+      pixels: item.pixels,
+      updatedAt: 1_765_802_000_000
+    }
+  }))
+  const applyReplacedSpy = vi.fn<PixelAvatarStudioAdapter['onApplyPixelAvatar']>(async () => ({
+    ok: true
+  }))
+
+  const replaced = render(
+    <PixelAvatarStudioDialog
+      open
+      onOpenChange={() => {}}
+      adapter={createAdapter({
+        customLibrary: [cat],
+        onSaveCustomAvatar: saveReplacedSpy,
+        onApplyPixelAvatar: applyReplacedSpy
+      })}
+      initialEditCustomId="cat"
+      locale="en"
+    />
+  )
+  replaced.rerender(
+    <PixelAvatarStudioDialog
+      open
+      onOpenChange={() => {}}
+      adapter={createAdapter({
+        customLibrary: [{ ...cat, pixels: createBlankMatrix(12, '#ff0000') }],
+        onSaveCustomAvatar: saveReplacedSpy,
+        onApplyPixelAvatar: applyReplacedSpy
+      })}
+      initialEditCustomId="cat"
+      locale="en"
+    />
+  )
+
+  fireEvent.click(screen.getByTestId('editor-primary-apply-button'))
+  await waitFor(() => expect(applyReplacedSpy).toHaveBeenCalledTimes(1))
+  expect(saveReplacedSpy).toHaveBeenCalledWith(
+    expect.objectContaining({ id: 'cat', mode: 'overwrite' })
+  )
+  expect(applyReplacedSpy).toHaveBeenCalledWith(
+    expect.objectContaining({ sourceKind: 'custom', sourceId: 'cat' })
+  )
+  expect(applyReplacedSpy.mock.calls[0]?.[0]?.pixels[0]?.[0]).toBe('#e4f4f2')
+
+  // Save failure on a deleted library item aborts apply completely
+  cleanup()
+  const applyAbortedSpy = vi.fn<PixelAvatarStudioAdapter['onApplyPixelAvatar']>(async () => ({
+    ok: true
+  }))
+  const failDeleted = render(
+    <PixelAvatarStudioDialog
+      open
+      onOpenChange={() => {}}
+      adapter={createAdapter({
+        customLibrary: [cat],
+        onSaveCustomAvatar: vi.fn<PixelAvatarStudioAdapter['onSaveCustomAvatar']>(() => ({
+          ok: false,
+          error: 'quota_exceeded',
+          message: 'Quota exceeded.'
+        })),
+        onApplyPixelAvatar: applyAbortedSpy
+      })}
+      initialEditCustomId="cat"
+      locale="en"
+    />
+  )
+  failDeleted.rerender(
+    <PixelAvatarStudioDialog
+      open
+      onOpenChange={() => {}}
+      adapter={createAdapter({
+        customLibrary: [],
+        onSaveCustomAvatar: vi.fn<PixelAvatarStudioAdapter['onSaveCustomAvatar']>(() => ({
+          ok: false,
+          error: 'quota_exceeded',
+          message: 'Quota exceeded.'
+        })),
+        onApplyPixelAvatar: applyAbortedSpy
+      })}
+      initialEditCustomId="cat"
+      locale="en"
+    />
+  )
+  fireEvent.click(screen.getByTestId('editor-primary-apply-button'))
+  expect(applyAbortedSpy).not.toHaveBeenCalled()
+  expect(screen.getByTestId('pixel-write-failure-banner')).toBeTruthy()
+})
+
+it('assigns a fresh independent recovery ID when exporting a failed overwrite draft (B13)', () => {
+  const existing = makeCustomItem('custom-42', 'Star Cat')
+  const exportSpy = vi.fn<PixelAvatarStudioAdapter['onExportLibraryJson']>()
+  render(
+    <PixelAvatarStudioDialog
+      open
+      onOpenChange={() => {}}
+      adapter={createAdapter({
+        customLibrary: [existing],
+        onExportLibraryJson: exportSpy,
+        onSaveCustomAvatar: vi.fn<PixelAvatarStudioAdapter['onSaveCustomAvatar']>(() => ({
+          ok: false,
+          error: 'quota_exceeded',
+          message: 'Quota exceeded.'
+        }))
+      })}
+      initialEditCustomId="custom-42"
+      locale="en"
+    />
+  )
+
+  fireEvent.click(screen.getByRole('button', { name: '#d44c59' }))
+  fireEvent.pointerDown(screen.getByTestId('pixel-cell-0-0'), { button: 0, buttons: 1 })
+  fireEvent.pointerUp(window)
+  fireEvent.click(
+    screen.getByRole('button', { name: EN_PIXEL_AVATAR_STUDIO_LABELS.actionSaveOverwrite })
+  )
+
+  fireEvent.click(screen.getByTestId('pixel-write-failure-export-json'))
+  fireEvent.click(screen.getByTestId('pixel-write-failure-export-json'))
+
+  const firstDraft = exportSpy.mock.calls[0]?.[0]?.extraDraft
+  const secondDraft = exportSpy.mock.calls[1]?.[0]?.extraDraft
+  expect(firstDraft?.id).toMatch(/^draft-/)
+  expect(firstDraft?.id).not.toBe('custom-42')
+  expect(secondDraft?.id).not.toBe('custom-42')
+  expect(secondDraft?.id).not.toBe(firstDraft?.id)
+  expect(firstDraft?.pixels[0]?.[0]).toBe('#d44c59')
+})
+
+it('locks background workspace, names the pending target, and manages focus during discard confirm (B15)', () => {
+  render(
+    <PixelAvatarStudioDialog
+      open
+      onOpenChange={() => {}}
+      adapter={createAdapter()}
+      initialTab="editor"
+      locale="en"
+    />
+  )
+
+  // Dirty the canvas then switch to Gallery and request Apply on Luffy
+  fireEvent.pointerDown(screen.getByTestId('pixel-cell-0-0'), { button: 0, buttons: 1 })
+  fireEvent.pointerUp(window)
+  activateTab('studio-tab-gallery')
+  fireEvent.click(screen.getByTestId('gallery-card-luffy'))
+
+  const applyButton = screen.getByRole('button', {
+    name: EN_PIXEL_AVATAR_STUDIO_LABELS.actionApplyToBot
+  })
+  applyButton.focus()
+  fireEvent.click(applyButton)
+
+  // Confirmation describes action & target and receives focus
+  expect(screen.getByTestId('pixel-discard-action-target').textContent).toContain(
+    `${EN_PIXEL_AVATAR_STUDIO_LABELS.actionApplyToBot}: Luffy`
+  )
+  const keepDraftButton = screen.getByTestId('pixel-discard-cancel')
+  expect(document.activeElement).toBe(keepDraftButton)
+
+  // Background workspace is locked so selecting Miku cannot change selection behind the confirm bar
+  const mikuCard = screen.getByTestId('gallery-card-miku')
+  expect(mikuCard).toHaveProperty('disabled', true)
+  fireEvent.click(mikuCard)
+  expect(mikuCard.getAttribute('aria-pressed')).toBe('false')
+  expect(screen.getByTestId('gallery-card-luffy').getAttribute('aria-pressed')).toBe('true')
+
+  // Cancelling restores focus to the Apply trigger and unlocks selection
+  fireEvent.click(keepDraftButton)
+  expect(screen.queryByTestId('pixel-unsaved-draft-confirm')).toBeNull()
+  expect(document.activeElement).toBe(applyButton)
+  expect(mikuCard).toHaveProperty('disabled', false)
+
+  // Triggering discard confirm from footer Close moves focus into confirm and Escape restores it
+  const footerClose = screen.getByTestId('studio-footer-close-button')
+  footerClose.focus()
+  fireEvent.click(footerClose)
+  expect(document.activeElement).toBe(screen.getByTestId('pixel-discard-cancel'))
+  fireEvent.keyDown(screen.getByTestId('pixel-discard-cancel'), { key: 'Escape' })
+  expect(screen.queryByTestId('pixel-unsaved-draft-confirm')).toBeNull()
+  expect(document.activeElement).toBe(footerClose)
+
+  // Top-right dialog Close button also stays mounted, disables during confirm, and regains focus on cancel
+  const dialogClose = document.querySelector<HTMLButtonElement>(
+    '[data-slot="dialog-content"] > [data-slot="dialog-close"]'
+  )!
+  dialogClose.focus()
+  fireEvent.click(dialogClose)
+  expect(dialogClose.disabled).toBe(true)
+  expect(document.activeElement).toBe(screen.getByTestId('pixel-discard-cancel'))
+  fireEvent.click(screen.getByTestId('pixel-discard-cancel'))
+  expect(dialogClose.disabled).toBe(false)
+  expect(document.activeElement).toBe(dialogClose)
+})

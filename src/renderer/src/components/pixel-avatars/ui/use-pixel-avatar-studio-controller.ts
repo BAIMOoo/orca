@@ -1,4 +1,4 @@
-import { useMemo, useReducer, useState } from 'react'
+import { useCallback, useMemo, useReducer, useRef, useState } from 'react'
 import { useIntlLocale } from '@/i18n/use-translate'
 import type {
   CustomPixelAvatarItem,
@@ -8,14 +8,16 @@ import type {
   PixelLibraryWriteResult,
   PixelSpriteEntry
 } from './pixel-avatar-studio-contract'
-import { getPresetDisplayName, resolvePixelAvatarStudioLabels } from './pixel-avatar-studio-labels'
+import { resolvePixelAvatarStudioLabels } from './pixel-avatar-studio-labels'
 import { isEditorDraftDirty, pixelEditorReducer } from './pixel-avatar-editor-history'
 import {
   buildDraftBackupItem,
   buildSaveCustomInput,
   createCustomApplyPayload,
+  createEditorLoadActionForDiscard,
   createPresetApplyPayload,
   initStudioEditorState,
+  resolveCustomApplyDecision,
   runAsyncBotMutation,
   type ApplyPixelAvatarPayload,
   type PendingDiscardAction
@@ -66,6 +68,7 @@ export function usePixelAvatarStudioController({
   const [pendingDiscardAction, setPendingDiscardAction] = useState<PendingDiscardAction | null>(
     null
   )
+  const discardReturnFocusRef = useRef<HTMLElement | null>(null)
   const [galleryError, setGalleryError] = useState<string | null>(null)
   const [libraryApplyError, setLibraryApplyError] = useState<string | null>(null)
   const [editorApplyError, setEditorApplyError] = useState<string | null>(null)
@@ -155,86 +158,110 @@ export function usePixelAvatarStudioController({
   }
 
   const executeDiscardAction = async (action: PendingDiscardAction): Promise<void> => {
-    if (action.kind === 'close_dialog') {
-      onOpenChange(false)
-      return
-    }
-    if (action.kind === 'apply_preset') {
-      await runApply(createPresetApplyPayload(action.entry), setGalleryError)
-      return
-    }
-    if (action.kind === 'apply_library_item') {
-      await runApply(createCustomApplyPayload(action.item), setLibraryApplyError)
-      return
-    }
-    if (action.kind === 'reset_default') {
-      await performResetToDefault()
-      return
-    }
-    clearEditorNotices()
-    if (action.kind === 'reset_blank' || action.kind === 'create_blank') {
-      dispatchEditor({ type: 'reset_blank', defaultName: labels.editorDefaultArtworkName })
-    } else if (action.kind === 'remix_preset') {
-      dispatchEditor({
-        type: 'load_preset_remix',
-        preset: action.entry,
-        remixName: `${getPresetDisplayName(action.entry, activeLocale)} ${labels.editorRemixNameSuffix}`
-      })
-    } else {
-      dispatchEditor({ type: 'load_custom_item', item: action.item })
-    }
-    if (action.kind !== 'reset_blank') {
-      setActiveTabState('editor')
+    switch (action.kind) {
+      case 'close_dialog':
+        onOpenChange(false)
+        return
+      case 'apply_preset':
+        await runApply(createPresetApplyPayload(action.entry), setGalleryError)
+        return
+      case 'apply_library_item':
+        await runApply(createCustomApplyPayload(action.item), setLibraryApplyError)
+        return
+      case 'reset_default':
+        await performResetToDefault()
+        return
+      case 'reset_blank':
+      case 'create_blank':
+      case 'remix_preset':
+      case 'edit_custom':
+        clearEditorNotices()
+        dispatchEditor(createEditorLoadActionForDiscard(action, labels, activeLocale))
+        if (action.kind === 'reset_blank' || action.kind === 'remix_preset') {
+          action.onExecuted?.()
+        }
+        if (action.kind !== 'reset_blank') {
+          setActiveTabState('editor')
+        }
     }
   }
 
   const requestGuardedAction = async (action: PendingDiscardAction): Promise<void> => {
-    if (isBusy) {
+    if (isBusy || pendingDiscardAction !== null) {
       return
     }
     if (hasUnsavedDraft) {
+      discardReturnFocusRef.current =
+        document.activeElement instanceof HTMLElement ? document.activeElement : null
       setPendingDiscardAction(action)
       return
     }
     await executeDiscardAction(action)
   }
 
-  const handleSaveAndApply = async (): Promise<void> => {
-    if (isReadOnlyOrOffline || isBusy) {
-      return
-    }
-    const saved = runSaveCustom('create')
+  const consumeDiscardReturnFocus = useCallback((): HTMLElement | null => {
+    const target = discardReturnFocusRef.current
+    discardReturnFocusRef.current = null
+    return target
+  }, [])
+
+  const saveAndApplyWithMode = async (mode: 'create' | 'overwrite'): Promise<void> => {
+    const saved = runSaveCustom(mode)
     if (saved.ok) {
       await runApply(createCustomApplyPayload(saved.value), setEditorApplyError)
     }
   }
 
+  const handleSaveAndApply = async (): Promise<void> => {
+    if (!isReadOnlyOrOffline && !isBusy) {
+      await saveAndApplyWithMode('create')
+    }
+  }
+
   const handleApplyCurrentCustom = async (): Promise<void> => {
-    if (isReadOnlyOrOffline || isBusy || editorState.origin.kind !== 'custom') {
+    if (isReadOnlyOrOffline || isBusy) {
       return
     }
-    if (hasUnsavedDraft) {
-      const saved = runSaveCustom('overwrite')
-      if (saved.ok) {
-        await runApply(createCustomApplyPayload(saved.value), setEditorApplyError)
-      }
+    const decision = resolveCustomApplyDecision(editorState, adapter.customLibrary, hasUnsavedDraft)
+    if (!decision) {
       return
     }
-    await runApply(
-      {
-        gridSize: editorState.savedBaseline.gridSize,
-        pixels: editorState.savedBaseline.pixels,
-        sourceKind: 'custom',
-        sourceId: editorState.origin.customId
-      },
-      setEditorApplyError
-    )
+    if (decision.kind === 'save_then_apply') {
+      await saveAndApplyWithMode(decision.mode)
+      return
+    }
+    await runApply(createCustomApplyPayload(decision.item), setEditorApplyError)
   }
 
   const handleExportFailedDraftJson = (): Promise<void> | void =>
     adapter.onExportLibraryJson({
-      extraDraft: buildDraftBackupItem(editorState, resolveArtworkName())
+      extraDraft: buildDraftBackupItem(
+        editorState,
+        resolveArtworkName(),
+        new Set(adapter.customLibrary.map((item) => item.id))
+      )
     })
+
+  const handleExportLibraryJson = (): Promise<void> | void =>
+    editorWriteError ? handleExportFailedDraftJson() : adapter.onExportLibraryJson()
+
+  const handleDialogOpenChange = (nextOpen: boolean): void => {
+    if (nextOpen) {
+      onOpenChange(true)
+      return
+    }
+    void requestGuardedAction({ kind: 'close_dialog' })
+  }
+
+  const handleConfirmDiscard = (): void => {
+    const action = pendingDiscardAction
+    if (!action || isBusy) {
+      return
+    }
+    discardReturnFocusRef.current = null
+    setPendingDiscardAction(null)
+    void executeDiscardAction(action)
+  }
 
   return {
     activeLocale,
@@ -242,7 +269,7 @@ export function usePixelAvatarStudioController({
     allPresets,
     activeTab,
     setActiveTab: (nextTab: PixelAvatarStudioTab) => {
-      if (!isBusy) {
+      if (!isBusy && pendingDiscardAction === null) {
         setActiveTabState(nextTab)
       }
     },
@@ -267,8 +294,8 @@ export function usePixelAvatarStudioController({
       isReadOnlyOrOffline
         ? Promise.resolve()
         : requestGuardedAction({ kind: 'apply_preset', entry }),
-    handleRemixPreset: (entry: PixelSpriteEntry) =>
-      void requestGuardedAction({ kind: 'remix_preset', entry }),
+    handleRemixPreset: (entry: PixelSpriteEntry, onExecuted?: () => void) =>
+      void requestGuardedAction({ kind: 'remix_preset', entry, onExecuted }),
     handleSaveAndApply,
     handleApplyCurrentCustom,
     handleApplyLibraryItem: (item: CustomPixelAvatarItem) =>
@@ -278,29 +305,17 @@ export function usePixelAvatarStudioController({
     handleEditCustomItem: (item: CustomPixelAvatarItem) =>
       void requestGuardedAction({ kind: 'edit_custom', item }),
     handleCreateBlank: () => void requestGuardedAction({ kind: 'create_blank' }),
-    handleResetBlankInEditor: () => void requestGuardedAction({ kind: 'reset_blank' }),
+    handleResetBlankInEditor: (onExecuted?: () => void) =>
+      void requestGuardedAction({ kind: 'reset_blank', onExecuted }),
     handleResetToDefault: () =>
       !adapter.canResetToDefault || isReadOnlyOrOffline || !adapter.onResetToDefault
         ? Promise.resolve()
         : requestGuardedAction({ kind: 'reset_default' }),
-    handleDialogOpenChange: (nextOpen: boolean) => {
-      if (nextOpen) {
-        onOpenChange(true)
-        return
-      }
-      void requestGuardedAction({ kind: 'close_dialog' })
-    },
+    handleDialogOpenChange,
     handleExportFailedDraftJson,
-    handleExportLibraryJson: () =>
-      editorWriteError ? handleExportFailedDraftJson() : adapter.onExportLibraryJson(),
-    handleConfirmDiscard: () => {
-      const action = pendingDiscardAction
-      if (!action || isBusy) {
-        return
-      }
-      setPendingDiscardAction(null)
-      void executeDiscardAction(action)
-    },
+    handleExportLibraryJson,
+    consumeDiscardReturnFocus,
+    handleConfirmDiscard,
     handleCancelDiscard: () => setPendingDiscardAction(null)
   }
 }

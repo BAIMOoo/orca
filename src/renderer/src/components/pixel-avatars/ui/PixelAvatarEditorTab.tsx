@@ -42,6 +42,7 @@ export type PixelAvatarEditorTabProps = {
   readonly allPresets: readonly PixelSpriteEntry[]
   readonly isBotReadOnlyOrOffline: boolean
   readonly isBusy: boolean
+  readonly isInteractionLocked?: boolean
   readonly locale: string | undefined
   readonly labels: PixelAvatarStudioLabels
   readonly writeError: { readonly error: PixelLibraryWriteError; readonly message: string } | null
@@ -49,8 +50,9 @@ export type PixelAvatarEditorTabProps = {
   readonly statusMessage: string | null
   readonly onResizePixels?: PixelAvatarStudioAdapter['onResizePixels']
   readonly onConvertImageToPixels?: PixelAvatarStudioAdapter['onConvertImageToPixels']
-  readonly onRequestResetBlank?: () => void
-  readonly onRequestRemixPreset?: (entry: PixelSpriteEntry) => void
+  readonly onRequestResetBlank?: (onExecuted?: () => void) => void
+  readonly onRequestRemixPreset?: (entry: PixelSpriteEntry, onExecuted?: () => void) => void
+  readonly onRegisterColorPickerDismiss?: (dismiss: (() => boolean) | null) => void
   readonly onSaveCreateOnly: () => void
   readonly onSaveAndApply: () => Promise<void>
   readonly onSaveOverwrite: () => void
@@ -66,6 +68,7 @@ export function PixelAvatarEditorTab({
   allPresets,
   isBotReadOnlyOrOffline,
   isBusy,
+  isInteractionLocked = false,
   locale,
   labels,
   writeError,
@@ -75,6 +78,7 @@ export function PixelAvatarEditorTab({
   onConvertImageToPixels,
   onRequestResetBlank,
   onRequestRemixPreset,
+  onRegisterColorPickerDismiss,
   onSaveCreateOnly,
   onSaveAndApply,
   onSaveOverwrite,
@@ -86,9 +90,10 @@ export function PixelAvatarEditorTab({
   const editorWorkspaceRef = useRef<HTMLDivElement | null>(null)
   const [showImageImport, setShowImageImport] = useState(false)
   const [presetSelectKey, setPresetSelectKey] = useState(0)
+  const isLocked = isBusy || isInteractionLocked
 
   useEffect(() => {
-    if (showImageImport || isBusy) {
+    if (showImageImport || isLocked) {
       return undefined
     }
     const handleKeyDown = (event: KeyboardEvent): void => {
@@ -143,29 +148,29 @@ export function PixelAvatarEditorTab({
     }
     window.addEventListener('keydown', handleKeyDown)
     return () => window.removeEventListener('keydown', handleKeyDown)
-  }, [dispatch, isBusy, showImageImport])
+  }, [dispatch, isLocked, showImageImport])
 
   const handleSwitchGrid = (targetSize: PixelGridSize): void => {
-    if (isBusy) {
+    if (isLocked) {
       return
     }
     dispatch({ type: 'resize_grid', targetSize, resizer: onResizePixels })
   }
 
   const handleStartBlank = (): void => {
-    if (isBusy) {
+    if (isLocked) {
+      return
+    }
+    if (onRequestResetBlank) {
+      onRequestResetBlank(() => setShowImageImport(false))
       return
     }
     setShowImageImport(false)
-    if (onRequestResetBlank) {
-      onRequestResetBlank()
-      return
-    }
     dispatch({ type: 'reset_blank', defaultName: labels.editorDefaultArtworkName })
   }
 
   const handleSelectRemixPreset = (presetId: string): void => {
-    if (isBusy) {
+    if (isLocked) {
       return
     }
     const preset = allPresets.find((entry) => entry.id === presetId)
@@ -173,11 +178,11 @@ export function PixelAvatarEditorTab({
       return
     }
     setPresetSelectKey((prev) => prev + 1)
-    setShowImageImport(false)
     if (onRequestRemixPreset) {
-      onRequestRemixPreset(preset)
+      onRequestRemixPreset(preset, () => setShowImageImport(false))
       return
     }
+    setShowImageImport(false)
     const presetName = getPresetDisplayName(preset, locale)
     dispatch({
       type: 'load_preset_remix',
@@ -201,7 +206,7 @@ export function PixelAvatarEditorTab({
               <button
                 key={sizeOption}
                 type="button"
-                disabled={isBusy}
+                disabled={isLocked}
                 data-testid={`editor-grid-${sizeOption}`}
                 aria-pressed={active}
                 onClick={() => handleSwitchGrid(sizeOption)}
@@ -223,7 +228,7 @@ export function PixelAvatarEditorTab({
             type="button"
             variant="outline"
             size="toolbar"
-            disabled={isBusy}
+            disabled={isLocked}
             onClick={handleStartBlank}
           >
             <FilePlus2 className="size-3.5" />
@@ -231,7 +236,11 @@ export function PixelAvatarEditorTab({
           </Button>
 
           {allPresets.length > 0 ? (
-            <Select key={presetSelectKey} disabled={isBusy} onValueChange={handleSelectRemixPreset}>
+            <Select
+              key={presetSelectKey}
+              disabled={isLocked}
+              onValueChange={handleSelectRemixPreset}
+            >
               <SelectTrigger
                 size="xs"
                 aria-label={labels.editorLoadPresetHint}
@@ -253,7 +262,7 @@ export function PixelAvatarEditorTab({
             type="button"
             variant={showImageImport ? 'secondary' : 'outline'}
             size="toolbar"
-            disabled={isBusy}
+            disabled={isLocked}
             onClick={() => setShowImageImport((prev) => !prev)}
           >
             <ImageUp className="size-3.5" />
@@ -272,7 +281,7 @@ export function PixelAvatarEditorTab({
             <PixelAvatarImageImportPanel
               gridSize={state.gridSize}
               labels={labels}
-              disabled={isBusy}
+              disabled={isLocked}
               onConvertImageToPixels={onConvertImageToPixels}
               onConfirmPixels={(importedPixels) => {
                 dispatch({ type: 'apply_imported_pixels', pixels: importedPixels })
@@ -289,7 +298,7 @@ export function PixelAvatarEditorTab({
                   tool={state.tool}
                   mirrorHorizontal={state.mirrorHorizontal}
                   showGrid={state.showGrid}
-                  disabled={isBusy}
+                  disabled={isLocked}
                   labels={labels}
                   onPaint={(payload) => dispatch({ type: 'paint', ...payload })}
                   onEndStroke={() => dispatch({ type: 'end_stroke' })}
@@ -305,7 +314,7 @@ export function PixelAvatarEditorTab({
                 showGrid={state.showGrid}
                 canUndo={state.past.length > 0}
                 canRedo={state.future.length > 0}
-                disabled={isBusy}
+                disabled={isLocked}
                 labels={labels}
                 onSelectTool={(tool) => dispatch({ type: 'set_tool', tool })}
                 onSelectColor={(hex) => dispatch({ type: 'set_color', hex })}
@@ -315,6 +324,7 @@ export function PixelAvatarEditorTab({
                 onRedo={() => dispatch({ type: 'redo' })}
                 onClear={() => dispatch({ type: 'clear' })}
                 onFillPastelBg={() => dispatch({ type: 'fill_pastel_bg' })}
+                onRegisterColorPickerDismiss={onRegisterColorPickerDismiss}
               />
             </>
           )}
@@ -327,6 +337,7 @@ export function PixelAvatarEditorTab({
           isDirty={isDirty}
           isBotReadOnlyOrOffline={isBotReadOnlyOrOffline}
           isBusy={isBusy}
+          isInteractionLocked={isInteractionLocked}
           labels={labels}
           writeError={writeError}
           applyError={applyError}

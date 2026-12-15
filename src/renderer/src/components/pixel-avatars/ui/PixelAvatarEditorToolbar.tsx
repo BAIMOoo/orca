@@ -35,6 +35,7 @@ export type PixelAvatarEditorToolbarProps = {
   readonly onRedo: () => void
   readonly onClear: () => void
   readonly onFillPastelBg: () => void
+  readonly onRegisterColorPickerDismiss?: (dismiss: (() => boolean) | null) => void
 }
 
 function ToolIconButton({
@@ -91,7 +92,8 @@ export function PixelAvatarEditorToolbar({
   onUndo,
   onRedo,
   onClear,
-  onFillPastelBg
+  onFillPastelBg,
+  onRegisterColorPickerDismiss
 }: PixelAvatarEditorToolbarProps): React.JSX.Element {
   return (
     <div className="flex min-w-0 flex-col gap-3">
@@ -198,6 +200,7 @@ export function PixelAvatarEditorToolbar({
           value={activeColor}
           disabled={disabled}
           labels={labels}
+          onRegisterEscapeDismiss={onRegisterColorPickerDismiss}
           onChange={(nextHex) => {
             onSelectColor(nextHex)
             if (tool === 'eraser') {

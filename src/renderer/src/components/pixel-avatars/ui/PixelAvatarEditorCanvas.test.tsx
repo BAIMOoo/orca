@@ -93,11 +93,38 @@ it('supports drag brush stroke, right-click erase, flood fill, eyedropper, and g
 
   render(<EditorHarness onResizePixels={resizeSpy} />)
 
-  // Pick a distinct swatch color and drag paint from (1,1) to (3,1)
+  const canvas = screen.getByRole('grid', { name: EN_PIXEL_AVATAR_STUDIO_LABELS.editorCanvasAria })
+  Object.defineProperty(canvas, 'getBoundingClientRect', {
+    value: () => ({
+      left: 0,
+      top: 0,
+      width: 240,
+      height: 240,
+      right: 240,
+      bottom: 240,
+      x: 0,
+      y: 0,
+      toJSON: () => ({})
+    }),
+    configurable: true
+  })
+
+  // Pick a distinct swatch color and drag paint from (1,1) to (3,1) via board pointermove
   fireEvent.click(screen.getByRole('button', { name: '#d44c59' }))
-  fireEvent.pointerDown(screen.getByTestId('pixel-cell-1-1'), { button: 0, buttons: 1 })
-  fireEvent.pointerEnter(screen.getByTestId('pixel-cell-3-1'))
-  fireEvent.pointerUp(window)
+  fireEvent.pointerDown(screen.getByTestId('pixel-cell-1-1'), {
+    button: 0,
+    buttons: 1,
+    pointerId: 1,
+    clientX: 30,
+    clientY: 30
+  })
+  fireEvent.pointerMove(canvas, {
+    buttons: 1,
+    pointerId: 1,
+    clientX: 70,
+    clientY: 30
+  })
+  fireEvent.pointerUp(window, { pointerId: 1 })
 
   expect(screen.getByTestId('pixel-cell-1-1').getAttribute('data-color')).toBe('#d44c59')
   expect(screen.getByTestId('pixel-cell-2-1').getAttribute('data-color')).toBe('#d44c59')
@@ -267,4 +294,155 @@ it('draws continuous touch/pen strokes via board pointermove hit-testing and poi
   expect(screen.getByTestId('pixel-cell-1-2').getAttribute('data-color')).toBe('#d44c59')
   expect(screen.getByTestId('pixel-cell-2-2').getAttribute('data-color')).toBe('#eef3fb')
   expect(screen.getByTestId('pixel-cell-4-2').getAttribute('data-color')).toBe('#eef3fb')
+})
+
+it('restores dual-tone keyboard cell cursor on Tab re-entry after two canvas clicks (B3)', () => {
+  render(<EditorHarness />)
+
+  const canvas = screen.getByRole('grid', { name: EN_PIXEL_AVATAR_STUDIO_LABELS.editorCanvasAria })
+  const outsideButton = screen.getByTestId('outside-close-button')
+
+  // First click focuses the board via pointer (suppresses keyboard cell ring)
+  fireEvent.pointerDown(screen.getByTestId('pixel-cell-0-0'), { button: 0, buttons: 1 })
+  fireEvent.pointerUp(window)
+  expect(document.activeElement).toBe(canvas)
+  expect(screen.queryByTestId('pixel-cell-focus-ring')).toBeNull()
+
+  // Second click while already focused must not leak pointerFocusRef into the next keyboard focus
+  fireEvent.pointerDown(screen.getByTestId('pixel-cell-2-3'), { button: 0, buttons: 1 })
+  fireEvent.pointerUp(window)
+  expect(screen.queryByTestId('pixel-cell-focus-ring')).toBeNull()
+
+  // Tab away and Tab back to canvas -> dual-tone focus ring appears immediately on (2,3)
+  fireEvent.blur(canvas)
+  outsideButton.focus()
+  canvas.focus()
+  fireEvent.focus(canvas)
+
+  expect(screen.getByTestId('pixel-cell-focus-ring')).toBeTruthy()
+  expect(screen.getByTestId('pixel-cell-2-3').getAttribute('data-keyboard-focused')).toBe('true')
+})
+
+it('ignores second pointers and terminates an active drag stroke on mid-drag Ctrl+Z (B16)', () => {
+  render(<EditorHarness />)
+
+  const canvas = screen.getByRole('grid', { name: EN_PIXEL_AVATAR_STUDIO_LABELS.editorCanvasAria })
+  Object.defineProperty(canvas, 'getBoundingClientRect', {
+    value: () => ({
+      left: 0,
+      top: 0,
+      width: 240,
+      height: 240,
+      right: 240,
+      bottom: 240,
+      x: 0,
+      y: 0,
+      toJSON: () => ({})
+    }),
+    configurable: true
+  })
+
+  // Stroke 1: paint (0,0)
+  fireEvent.click(screen.getByRole('button', { name: '#d44c59' }))
+  fireEvent.pointerDown(screen.getByTestId('pixel-cell-0-0'), {
+    button: 0,
+    buttons: 1,
+    pointerId: 1,
+    pointerType: 'pen',
+    clientX: 10,
+    clientY: 10
+  })
+  fireEvent.pointerUp(canvas, { pointerId: 1, pointerType: 'pen' })
+  expect(screen.getByTestId('pixel-cell-0-0').getAttribute('data-color')).toBe('#d44c59')
+
+  // Stroke 2: pen starts at (1,2), second finger attempts enter/down/move on (5,2)
+  fireEvent.pointerDown(screen.getByTestId('pixel-cell-1-2'), {
+    button: 0,
+    buttons: 1,
+    pointerId: 1,
+    pointerType: 'pen',
+    clientX: 30,
+    clientY: 50
+  })
+  fireEvent.pointerEnter(screen.getByTestId('pixel-cell-5-2'), {
+    pointerId: 2,
+    pointerType: 'touch'
+  })
+  fireEvent.pointerDown(screen.getByTestId('pixel-cell-5-2'), {
+    button: 0,
+    buttons: 1,
+    pointerId: 2,
+    pointerType: 'touch',
+    clientX: 110,
+    clientY: 50
+  })
+  fireEvent.pointerMove(canvas, {
+    buttons: 1,
+    pointerId: 2,
+    pointerType: 'touch',
+    clientX: 110,
+    clientY: 50
+  })
+  expect(screen.getByTestId('pixel-cell-3-2').getAttribute('data-color')).toBe('#eef3fb')
+  expect(screen.getByTestId('pixel-cell-5-2').getAttribute('data-color')).toBe('#eef3fb')
+
+  // Press Ctrl+Z mid-drag before releasing pen, then move pen and release
+  fireEvent.keyDown(canvas, { key: 'z', ctrlKey: true })
+  fireEvent.pointerMove(canvas, {
+    buttons: 1,
+    pointerId: 1,
+    pointerType: 'pen',
+    clientX: 90,
+    clientY: 50
+  })
+  fireEvent.pointerUp(canvas, { pointerId: 1, pointerType: 'pen' })
+
+  // Stroke 2 was reverted and trailing move painted nothing; Stroke 1 stays intact and redo works
+  expect(screen.getByTestId('pixel-cell-0-0').getAttribute('data-color')).toBe('#d44c59')
+  expect(screen.getByTestId('pixel-cell-1-2').getAttribute('data-color')).toBe('#eef3fb')
+  expect(screen.getByTestId('pixel-cell-4-2').getAttribute('data-color')).toBe('#eef3fb')
+  expect(screen.getByTestId('editor-action-redo')).toHaveProperty('disabled', false)
+
+  // Next undo reverts only Stroke 1
+  fireEvent.click(screen.getByTestId('editor-action-undo'))
+  expect(screen.getByTestId('pixel-cell-0-0').getAttribute('data-color')).toBe('#eef3fb')
+})
+
+it('does not overwrite a newly clicked swatch when focusing/blurring Hex after slider edits (B17)', () => {
+  render(<EditorHarness />)
+
+  fireEvent.click(screen.getByTestId('editor-custom-color-trigger'))
+  const panel = screen.getByTestId('editor-custom-color-panel')
+  const sliders = panel.querySelectorAll<HTMLElement>('[role="slider"]')
+  expect(sliders.length).toBeGreaterThan(0)
+
+  // Adjust color via the interactive slider keyboard control
+  sliders[0]!.focus()
+  fireEvent.keyDown(sliders[0]!, { key: 'ArrowRight' })
+
+  // Select palette swatch #d44c59 -> Hex input immediately reflects #d44c59
+  fireEvent.click(screen.getByRole('button', { name: '#d44c59' }))
+  const hexInput = screen.getByTestId('editor-custom-color-hex-input')
+  expect(hexInput).toHaveProperty('value', '#d44c59')
+
+  // Focus and blur Hex without typing must not revert color back to old slider value
+  fireEvent.focus(hexInput)
+  fireEvent.blur(hexInput)
+  fireEvent.pointerDown(screen.getByTestId('pixel-cell-0-0'), { button: 0, buttons: 1 })
+  fireEvent.pointerUp(window)
+  expect(screen.getByTestId('pixel-cell-0-0').getAttribute('data-color')).toBe('#d44c59')
+
+  // Typing an invalid hex shows alert and reverts on blur without overwriting #d44c59
+  fireEvent.focus(hexInput)
+  fireEvent.change(hexInput, { target: { value: '#abc' } })
+  fireEvent.blur(hexInput)
+  expect(hexInput).toHaveProperty('value', '#d44c59')
+
+  // Typing a valid 6-digit hex without '#' commits #12ab34
+  fireEvent.focus(hexInput)
+  fireEvent.change(hexInput, { target: { value: '12ab34' } })
+  fireEvent.blur(hexInput)
+  fireEvent.pointerDown(screen.getByTestId('pixel-cell-1-0'), { button: 0, buttons: 1 })
+  fireEvent.pointerUp(window)
+  expect(screen.getByTestId('pixel-cell-1-0').getAttribute('data-color')).toBe('#12ab34')
 })

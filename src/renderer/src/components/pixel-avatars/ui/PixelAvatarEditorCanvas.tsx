@@ -83,6 +83,7 @@ export function PixelAvatarEditorCanvas({
     ) {
       return
     }
+    pointerFocusRef.current = false
     if (current.pointerId !== null) {
       tryReleasePointerCapture(boardRef.current, current.pointerId)
     }
@@ -99,6 +100,7 @@ export function PixelAvatarEditorCanvas({
       ) {
         return
       }
+      pointerFocusRef.current = false
       strokeRef.current = { active: false, pointerId: null, erase: false, lastX: -1, lastY: -1 }
       onEndStroke?.()
     }
@@ -130,16 +132,18 @@ export function PixelAvatarEditorCanvas({
   }
 
   const startStrokeAt = (event: React.PointerEvent<HTMLDivElement>, x: number, y: number): void => {
-    if (disabled) {
+    if (disabled || strokeRef.current.active) {
       return
     }
     event.preventDefault()
-    pointerFocusRef.current = true
     setKeyboardCursorVisible(false)
     setPickedNotice(null)
     setFocusCell({ x, y })
     setHoverCell({ x, y })
-    boardRef.current?.focus({ preventScroll: true })
+    if (boardRef.current && document.activeElement !== boardRef.current) {
+      pointerFocusRef.current = true
+      boardRef.current.focus({ preventScroll: true })
+    }
 
     const isEraseButton =
       event.button === 2 || event.buttons === 2 || event.button === 5 || event.buttons === 32
@@ -274,7 +278,17 @@ export function PixelAvatarEditorCanvas({
         onPointerUp={(event) => finishStroke(event.pointerId)}
         onPointerCancel={(event) => finishStroke(event.pointerId)}
         onLostPointerCapture={(event) => finishStroke(event.pointerId)}
-        onPointerLeave={() => setHoverCell(null)}
+        onPointerLeave={(event) => {
+          const current = strokeRef.current
+          if (
+            current.active &&
+            current.pointerId !== null &&
+            event.pointerId !== current.pointerId
+          ) {
+            return
+          }
+          setHoverCell(null)
+        }}
         onFocus={() => {
           setBoardFocused(true)
           if (!pointerFocusRef.current) {
@@ -283,6 +297,7 @@ export function PixelAvatarEditorCanvas({
           pointerFocusRef.current = false
         }}
         onBlur={() => {
+          pointerFocusRef.current = false
           setBoardFocused(false)
           setKeyboardCursorVisible(false)
           setPickedNotice(null)
@@ -330,12 +345,6 @@ export function PixelAvatarEditorCanvas({
                   data-color={color ?? ''}
                   data-keyboard-focused={isKeyboardFocused ? 'true' : undefined}
                   onPointerDown={(event) => startStrokeAt(event, cell.x, cell.y)}
-                  onPointerEnter={() => {
-                    if (!disabled) {
-                      setHoverCell({ x: cell.x, y: cell.y })
-                      continueStrokeTo(cell.x, cell.y)
-                    }
-                  }}
                   className={cn(
                     'relative size-full',
                     color === null

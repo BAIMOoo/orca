@@ -55,6 +55,7 @@ export type PixelAvatarLibraryTabProps = {
   readonly currentBotAvatarSource?: BotPixelAvatarSource | null
   readonly isBotReadOnlyOrOffline: boolean
   readonly isBusy: boolean
+  readonly isInteractionLocked?: boolean
   readonly hasFailedDraft?: boolean
   readonly locale: string | undefined
   readonly labels: PixelAvatarStudioLabels
@@ -74,6 +75,7 @@ export function PixelAvatarLibraryTab({
   currentBotAvatarSource,
   isBotReadOnlyOrOffline,
   isBusy,
+  isInteractionLocked = false,
   hasFailedDraft = false,
   locale,
   labels,
@@ -94,6 +96,7 @@ export function PixelAvatarLibraryTab({
   const [feedbackSuccess, setFeedbackSuccess] = useState<string | null>(null)
   const [isImporting, setIsImporting] = useState(false)
 
+  const isLocked = isBusy || isInteractionLocked
   const activeCustomId =
     currentBotAvatarSource?.kind === 'custom' ? currentBotAvatarSource.sourceId : null
 
@@ -175,7 +178,7 @@ export function PixelAvatarLibraryTab({
             type="button"
             variant="outline"
             size="toolbar"
-            disabled={isBusy}
+            disabled={isLocked}
             onClick={onCreateBlank}
           >
             <FilePlus2 className="size-3.5" />
@@ -185,7 +188,7 @@ export function PixelAvatarLibraryTab({
             type="button"
             variant="outline"
             size="toolbar"
-            disabled={isImporting || isBusy}
+            disabled={isImporting || isLocked}
             onClick={() => importInputRef.current?.click()}
           >
             {isImporting ? (
@@ -199,7 +202,7 @@ export function PixelAvatarLibraryTab({
             type="button"
             variant="outline"
             size="toolbar"
-            disabled={isBusy || (items.length === 0 && !hasFailedDraft)}
+            disabled={isLocked || (items.length === 0 && !hasFailedDraft)}
             onClick={() => void onExportLibraryJson()}
           >
             <Download className="size-3.5" />
@@ -251,7 +254,7 @@ export function PixelAvatarLibraryTab({
                 type="button"
                 variant="default"
                 size="sm"
-                disabled={isBusy}
+                disabled={isLocked}
                 onClick={onCreateBlank}
               >
                 <FilePlus2 className="size-4" />
@@ -261,7 +264,7 @@ export function PixelAvatarLibraryTab({
                 type="button"
                 variant="outline"
                 size="sm"
-                disabled={isImporting || isBusy}
+                disabled={isImporting || isLocked}
                 onClick={() => importInputRef.current?.click()}
               >
                 <Upload className="size-4" />
@@ -294,6 +297,7 @@ export function PixelAvatarLibraryTab({
                           <Input
                             density="compact"
                             maxLength={48}
+                            disabled={isLocked}
                             aria-label={labels.libraryRenameAria}
                             value={renameDraft}
                             onChange={(event) => setRenameDraft(event.target.value)}
@@ -351,7 +355,7 @@ export function PixelAvatarLibraryTab({
                       type="button"
                       variant="default"
                       size="xs"
-                      disabled={isBotReadOnlyOrOffline || isBusy}
+                      disabled={isBotReadOnlyOrOffline || isLocked}
                       onClick={() => void onApplyCustomItem(item)}
                     >
                       {labels.libraryActionApply}
@@ -360,7 +364,7 @@ export function PixelAvatarLibraryTab({
                       type="button"
                       variant="outline"
                       size="xs"
-                      disabled={isBusy}
+                      disabled={isLocked}
                       onClick={() => onEditCustomItem(item)}
                     >
                       {labels.libraryActionEdit}
@@ -369,7 +373,7 @@ export function PixelAvatarLibraryTab({
                       type="button"
                       variant="ghost"
                       size="icon-xs"
-                      disabled={isBusy}
+                      disabled={isLocked}
                       aria-label={labels.libraryActionRename}
                       onClick={() => startRename(item)}
                     >
@@ -379,7 +383,7 @@ export function PixelAvatarLibraryTab({
                       type="button"
                       variant="ghost"
                       size="icon-xs"
-                      disabled={isBusy}
+                      disabled={isLocked}
                       aria-label={labels.libraryActionExportPng}
                       onClick={() =>
                         void onExportSinglePng({
@@ -395,7 +399,7 @@ export function PixelAvatarLibraryTab({
                       type="button"
                       variant="ghost-muted-destructive"
                       size="icon-xs"
-                      disabled={isBusy}
+                      disabled={isLocked}
                       aria-label={labels.libraryActionDelete}
                       className="ml-auto"
                       onClick={() => handleDelete(item.id)}

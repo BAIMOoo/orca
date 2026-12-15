@@ -125,3 +125,54 @@ it('tracks unsaved dirty status across edits, undo, and saved custom baseline (B
   })
   expect(isEditorDraftDirty(state)).toBe(false)
 })
+
+it('terminates an active stroke on undo/redo so trailing moves cannot corrupt history (B16)', () => {
+  let state = createInitialEditorState({ defaultName: 'Draft' })
+  state = pixelEditorReducer(state, { type: 'set_color', hex: '#2b3040' })
+
+  // Stroke 1: paint (0,0) and finish
+  state = pixelEditorReducer(state, { type: 'paint', x: 0, y: 0, pushHistory: true })
+  state = pixelEditorReducer(state, { type: 'end_stroke' })
+  expect(state.past).toHaveLength(1)
+
+  // Stroke 2 starts at (1,1), then undo fires before pointerup
+  state = pixelEditorReducer(state, { type: 'paint', x: 1, y: 1, pushHistory: true })
+  expect(state.past).toHaveLength(2)
+  state = pixelEditorReducer(state, { type: 'undo' })
+  expect(state.pixels[1]?.[1]).toBe('#eef3fb')
+  expect(state.past).toHaveLength(1)
+  expect(state.future).toHaveLength(1)
+
+  // Trailing drag move after mid-stroke undo must be ignored completely
+  const afterTrailingMove = pixelEditorReducer(state, {
+    type: 'paint',
+    x: 3,
+    y: 1,
+    fromX: 1,
+    fromY: 1,
+    pushHistory: false
+  })
+  expect(afterTrailingMove).toBe(state)
+  expect(afterTrailingMove.pixels[1]?.[2]).toBe('#eef3fb')
+  expect(afterTrailingMove.pixels[1]?.[3]).toBe('#eef3fb')
+  expect(afterTrailingMove.future).toHaveLength(1)
+
+  // Redo mid-stroke also terminates an uncommitted stroke and ignores trailing moves
+  let redoState = pixelEditorReducer(afterTrailingMove, {
+    type: 'paint',
+    x: 0,
+    y: 0,
+    pushHistory: true
+  })
+  redoState = pixelEditorReducer(redoState, { type: 'redo' })
+  expect(redoState.pixels[1]?.[1]).toBe('#2b3040')
+  const afterRedoMove = pixelEditorReducer(redoState, {
+    type: 'paint',
+    x: 4,
+    y: 1,
+    fromX: 0,
+    fromY: 0,
+    pushHistory: false
+  })
+  expect(afterRedoMove).toBe(redoState)
+})

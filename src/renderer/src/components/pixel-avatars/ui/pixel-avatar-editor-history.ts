@@ -18,6 +18,7 @@ import {
 } from './pixel-matrix-operations'
 import {
   MAX_EDITOR_HISTORY,
+  type EditorActiveStroke,
   type EditorOrigin,
   type EditorSnapshot,
   type PixelEditorAction,
@@ -39,13 +40,14 @@ function commitCanvasChange(
   nextPixels: PixelMatrix,
   nextGridSize: PixelGridSize = state.gridSize,
   recordHistory = true,
-  snapshotPixels: PixelMatrix = state.pixels
+  snapshotPixels: PixelMatrix = state.pixels,
+  activeStroke: EditorActiveStroke | null = null
 ): PixelEditorState {
   return {
     ...state,
     gridSize: nextGridSize,
     pixels: nextPixels,
-    strokeStartPixels: null,
+    activeStroke,
     past: recordHistory
       ? pushSnapshot(state.past, { gridSize: state.gridSize, pixels: snapshotPixels })
       : state.past,
@@ -66,7 +68,7 @@ function withLoadedArtwork(
     pixels,
     past: [],
     future: [],
-    strokeStartPixels: null,
+    activeStroke: null,
     savedBaseline: { gridSize, pixels, artworkName },
     artworkName,
     origin
@@ -132,6 +134,10 @@ export function pixelEditorReducer(
 ): PixelEditorState {
   switch (action.type) {
     case 'paint': {
+      // Ignore stray pointermove continuations after undo/redo/end_stroke terminated the stroke.
+      if (!action.pushHistory && state.activeStroke === null) {
+        return state
+      }
       const color = action.erase || state.tool === 'eraser' ? null : state.activeColor
       const updated =
         action.fromX !== undefined && action.fromY !== undefined
@@ -147,18 +153,30 @@ export function pixelEditorReducer(
           : paintPointOnMatrix(state.pixels, action.x, action.y, color, state.mirrorHorizontal)
       if (action.pushHistory) {
         return updated === state.pixels
-          ? { ...state, strokeStartPixels: state.pixels }
-          : commitCanvasChange(state, updated, state.gridSize, true)
+          ? { ...state, activeStroke: { committed: false, startPixels: state.pixels } }
+          : commitCanvasChange(state, updated, state.gridSize, true, state.pixels, {
+              committed: true
+            })
       }
       if (updated === state.pixels) {
         return state
       }
-      return state.strokeStartPixels !== null
-        ? commitCanvasChange(state, updated, state.gridSize, true, state.strokeStartPixels)
-        : commitCanvasChange(state, updated, state.gridSize, false)
+      if (state.activeStroke && !state.activeStroke.committed) {
+        return commitCanvasChange(
+          state,
+          updated,
+          state.gridSize,
+          true,
+          state.activeStroke.startPixels,
+          { committed: true }
+        )
+      }
+      return commitCanvasChange(state, updated, state.gridSize, false, state.pixels, {
+        committed: true
+      })
     }
     case 'end_stroke':
-      return state.strokeStartPixels === null ? state : { ...state, strokeStartPixels: null }
+      return state.activeStroke === null ? state : { ...state, activeStroke: null }
     case 'fill': {
       const updated = floodFillMatrix(
         state.pixels,
@@ -170,9 +188,9 @@ export function pixelEditorReducer(
       return updated === state.pixels ? state : commitCanvasChange(state, updated)
     }
     case 'pick_color':
-      return { ...state, activeColor: action.hex, tool: 'brush', strokeStartPixels: null }
+      return { ...state, activeColor: action.hex, tool: 'brush', activeStroke: null }
     case 'set_tool':
-      return { ...state, tool: action.tool, strokeStartPixels: null }
+      return { ...state, tool: action.tool, activeStroke: null }
     case 'set_color':
       return { ...state, activeColor: action.hex }
     case 'toggle_mirror':
@@ -182,13 +200,13 @@ export function pixelEditorReducer(
     case 'undo': {
       const previous = state.past.at(-1)
       if (!previous) {
-        return state
+        return state.activeStroke === null ? state : { ...state, activeStroke: null }
       }
       return {
         ...state,
         gridSize: previous.gridSize,
         pixels: previous.pixels,
-        strokeStartPixels: null,
+        activeStroke: null,
         past: state.past.slice(0, -1),
         future: [{ gridSize: state.gridSize, pixels: state.pixels }, ...state.future].slice(
           0,
@@ -199,13 +217,13 @@ export function pixelEditorReducer(
     case 'redo': {
       const next = state.future[0]
       if (!next) {
-        return state
+        return state.activeStroke === null ? state : { ...state, activeStroke: null }
       }
       return {
         ...state,
         gridSize: next.gridSize,
         pixels: next.pixels,
-        strokeStartPixels: null,
+        activeStroke: null,
         past: pushSnapshot(state.past, { gridSize: state.gridSize, pixels: state.pixels }),
         future: state.future.slice(1)
       }
@@ -263,7 +281,7 @@ export function pixelEditorReducer(
       return {
         ...state,
         artworkName: action.item.name,
-        strokeStartPixels: null,
+        activeStroke: null,
         savedBaseline: {
           gridSize: action.item.gridSize,
           pixels: savedPixels,

@@ -19,6 +19,7 @@ export type PixelAvatarEditorInspectorProps = {
   readonly isDirty: boolean
   readonly isBotReadOnlyOrOffline: boolean
   readonly isBusy: boolean
+  readonly isInteractionLocked?: boolean
   readonly labels: PixelAvatarStudioLabels
   readonly writeError: { readonly error: PixelLibraryWriteError; readonly message: string } | null
   readonly applyError: string | null
@@ -40,6 +41,7 @@ export function PixelAvatarEditorInspector({
   isDirty,
   isBotReadOnlyOrOffline,
   isBusy,
+  isInteractionLocked = false,
   labels,
   writeError,
   applyError,
@@ -61,6 +63,7 @@ export function PixelAvatarEditorInspector({
         ? labels.editorOriginRemixTag
         : labels.editorOriginBlankTag
 
+  const isLocked = isBusy || isInteractionLocked
   const customPrimaryLabel = isBusy
     ? labels.actionApplying
     : isDirty
@@ -87,7 +90,7 @@ export function PixelAvatarEditorInspector({
           id={artworkNameInputId}
           density="compact"
           maxLength={48}
-          disabled={isBusy}
+          disabled={isLocked}
           value={artworkName}
           placeholder={labels.editorArtworkNameHint}
           onChange={(event) => onChangeName(event.target.value)}
@@ -111,7 +114,7 @@ export function PixelAvatarEditorInspector({
               type="button"
               variant="outline"
               size="xs"
-              disabled={isBusy}
+              disabled={isLocked}
               onClick={() => void onExportPng()}
             >
               <Download className="size-3" />
@@ -122,7 +125,7 @@ export function PixelAvatarEditorInspector({
               variant="outline"
               size="xs"
               data-testid="pixel-write-failure-export-json"
-              disabled={isBusy}
+              disabled={isLocked}
               onClick={() => void onExportFailedDraftJson()}
             >
               <Download className="size-3" />
@@ -170,21 +173,21 @@ export function PixelAvatarEditorInspector({
               variant="default"
               size="sm"
               data-testid="editor-primary-apply-button"
-              disabled={isBotReadOnlyOrOffline || isBusy}
+              disabled={isBotReadOnlyOrOffline || isLocked}
               onClick={() => void onApplyCustom()}
               className="w-full"
             >
               {isBusy ? <Loader2 className="size-4 animate-spin" /> : <Check className="size-4" />}
               {customPrimaryLabel}
             </Button>
-            <div className="grid grid-cols-2 gap-2">
+            <div data-testid="editor-custom-save-actions" className="flex flex-wrap gap-2">
               <Button
                 type="button"
                 variant="secondary"
                 size="sm"
-                disabled={isBusy}
+                disabled={isLocked}
                 onClick={onSaveOverwrite}
-                className="w-full"
+                className="h-auto min-h-8 max-w-full grow text-center whitespace-normal"
               >
                 <Save className="size-3.5" />
                 {labels.actionSaveOverwrite}
@@ -193,9 +196,9 @@ export function PixelAvatarEditorInspector({
                 type="button"
                 variant="outline"
                 size="sm"
-                disabled={isBusy}
+                disabled={isLocked}
                 onClick={onSaveAsNew}
-                className="w-full"
+                className="h-auto min-h-8 max-w-full grow text-center whitespace-normal"
               >
                 <CopyPlus className="size-3.5" />
                 {labels.actionSaveAsNew}
@@ -209,7 +212,7 @@ export function PixelAvatarEditorInspector({
               variant="default"
               size="sm"
               data-testid="editor-primary-apply-button"
-              disabled={isBotReadOnlyOrOffline || isBusy}
+              disabled={isBotReadOnlyOrOffline || isLocked}
               onClick={() => void onSaveAndApply()}
               className="w-full"
             >
@@ -220,7 +223,7 @@ export function PixelAvatarEditorInspector({
               type="button"
               variant="secondary"
               size="sm"
-              disabled={isBusy}
+              disabled={isLocked}
               onClick={onSaveCreateOnly}
               className="w-full"
             >
@@ -234,7 +237,7 @@ export function PixelAvatarEditorInspector({
           type="button"
           variant="outline"
           size="sm"
-          disabled={isBusy}
+          disabled={isLocked}
           onClick={() => void onExportPng()}
           className="w-full"
         >

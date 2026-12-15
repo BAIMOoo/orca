@@ -1,4 +1,4 @@
-import { useId, useRef, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import { AlertCircle, ChevronDown, ChevronUp } from 'lucide-react'
 import { HexColorPicker } from 'react-colorful'
 import { Button } from '@/components/ui/button'
@@ -14,6 +14,7 @@ export type PixelAvatarCustomColorPickerProps = {
   readonly disabled?: boolean
   readonly labels: PixelAvatarStudioLabels
   readonly onChange: (hex: string) => void
+  readonly onRegisterEscapeDismiss?: (dismiss: (() => boolean) | null) => void
 }
 
 /** Inline custom color panel inside the dialog so Popover->Dialog nesting never hides it behind z-[65]. */
@@ -21,7 +22,8 @@ export function PixelAvatarCustomColorPicker({
   value,
   disabled = false,
   labels,
-  onChange
+  onChange,
+  onRegisterEscapeDismiss
 }: PixelAvatarCustomColorPickerProps): React.JSX.Element {
   const panelId = useId()
   const hexInputId = useId()
@@ -29,20 +31,40 @@ export function PixelAvatarCustomColorPicker({
   const [isOpen, setIsOpen] = useState(false)
   const currentColor = normalizePixelHex(value) ?? '#2b3040'
 
-  const [draftState, setDraftState] = useState(() => ({
-    syncedColor: currentColor,
-    draft: currentColor,
-    isEditing: false
-  }))
+  const [prevColor, setPrevColor] = useState(currentColor)
+  const [hexDraft, setHexDraft] = useState<string | null>(null)
+  if (prevColor !== currentColor) {
+    setPrevColor(currentColor)
+    if (hexDraft !== null) {
+      setHexDraft(null)
+    }
+  }
 
-  const draft =
-    draftState.isEditing || draftState.syncedColor === currentColor
-      ? draftState.draft
-      : currentColor
+  const isHexDirty = hexDraft !== null
+  const draft = hexDraft ?? currentColor
   const parsedDraft = normalizePixelHex(draft)
   const swatchColor = parsedDraft ?? currentColor
-  const hasInvalidDraft = draft.trim().length > 0 && !parsedDraft
+  const hasInvalidDraft = isHexDirty && draft.trim().length > 0 && !parsedDraft
   const expanded = isOpen && !disabled
+
+  const closePanelAndRestoreFocus = (): void => {
+    setIsOpen(false)
+    setHexDraft(null)
+    triggerRef.current?.focus()
+  }
+
+  useEffect(() => {
+    if (!expanded || !onRegisterEscapeDismiss) {
+      return undefined
+    }
+    onRegisterEscapeDismiss(() => {
+      setIsOpen(false)
+      setHexDraft(null)
+      triggerRef.current?.focus()
+      return true
+    })
+    return () => onRegisterEscapeDismiss(null)
+  }, [expanded, onRegisterEscapeDismiss])
 
   const handleToggle = (): void => {
     if (disabled) {
@@ -51,7 +73,7 @@ export function PixelAvatarCustomColorPicker({
     const nextOpen = !isOpen
     setIsOpen(nextOpen)
     if (!nextOpen) {
-      setDraftState({ syncedColor: currentColor, draft: currentColor, isEditing: false })
+      setHexDraft(null)
     }
   }
 
@@ -60,16 +82,18 @@ export function PixelAvatarCustomColorPicker({
     if (!normalized) {
       return
     }
-    setDraftState({ syncedColor: currentColor, draft: normalized, isEditing: true })
+    setHexDraft(null)
     onChange(normalized)
   }
 
   const handleDraftChange = (nextDraft: string): void => {
     const normalized = normalizePixelHex(nextDraft)
-    setDraftState({ syncedColor: currentColor, draft: nextDraft, isEditing: true })
     if (normalized && FULL_HEX_PATTERN.test(nextDraft.trim())) {
+      setHexDraft(normalized === currentColor ? null : nextDraft)
       onChange(normalized)
+      return
     }
+    setHexDraft(nextDraft)
   }
 
   return (
@@ -108,10 +132,9 @@ export function PixelAvatarCustomColorPicker({
           data-testid="editor-custom-color-panel"
           onKeyDown={(event) => {
             if (event.key === 'Escape') {
+              event.preventDefault()
               event.stopPropagation()
-              setIsOpen(false)
-              setDraftState({ syncedColor: currentColor, draft: currentColor, isEditing: false })
-              triggerRef.current?.focus()
+              closePanelAndRestoreFocus()
             }
           }}
           className="space-y-2.5 rounded-lg border border-border bg-background p-3"
@@ -134,14 +157,14 @@ export function PixelAvatarCustomColorPicker({
             density="compact"
             value={draft}
             disabled={disabled}
-            onFocus={() => setDraftState({ syncedColor: currentColor, draft, isEditing: true })}
             onChange={(event) => handleDraftChange(event.target.value)}
             onBlur={() => {
-              if (parsedDraft) {
-                setDraftState({ syncedColor: currentColor, draft: parsedDraft, isEditing: false })
+              if (!isHexDirty) {
+                return
+              }
+              setHexDraft(null)
+              if (parsedDraft && parsedDraft !== currentColor) {
                 onChange(parsedDraft)
-              } else {
-                setDraftState({ syncedColor: currentColor, draft: currentColor, isEditing: false })
               }
             }}
             placeholder={currentColor}

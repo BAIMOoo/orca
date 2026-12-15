@@ -1,4 +1,4 @@
-import { useId } from 'react'
+import { useCallback, useEffect, useId, useRef } from 'react'
 import {
   AlertCircle,
   Check,
@@ -20,10 +20,12 @@ import {
 } from '@/components/ui/dialog'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { TooltipProvider } from '@/components/ui/tooltip'
+import { cn } from '@/lib/class-names'
 import type {
   PixelAvatarStudioDialogProps,
   PixelAvatarStudioTab
 } from './pixel-avatar-studio-contract'
+import { formatPendingDiscardActionSummary } from './pixel-avatar-draft-guard'
 import { PixelAvatarEditorTab } from './PixelAvatarEditorTab'
 import { PixelAvatarGalleryTab } from './PixelAvatarGalleryTab'
 import { PixelAvatarLibraryTab } from './PixelAvatarLibraryTab'
@@ -37,20 +39,72 @@ function PixelAvatarStudioDialogSession(props: PixelAvatarStudioDialogProps): Re
   const { adapter, botName } = props
   const discardTitleId = useId()
   const discardBodyId = useId()
+  const workspaceRef = useRef<HTMLDivElement | null>(null)
+  const cancelDiscardButtonRef = useRef<HTMLButtonElement | null>(null)
+  const closeColorPickerRef = useRef<(() => boolean) | null>(null)
+  const handleRegisterColorPickerDismiss = useCallback((dismiss: (() => boolean) | null) => {
+    closeColorPickerRef.current = dismiss
+  }, [])
   const controller = usePixelAvatarStudioController(props)
-  const { labels, isBusy, isResetting, isReadOnlyOrOffline, pendingDiscardAction } = controller
+  const {
+    labels,
+    isBusy,
+    isResetting,
+    isReadOnlyOrOffline,
+    pendingDiscardAction,
+    consumeDiscardReturnFocus
+  } = controller
+  const isDiscardConfirmOpen = pendingDiscardAction !== null
+  const isWorkspaceLocked = isBusy || isDiscardConfirmOpen
+  const pendingActionSummary = pendingDiscardAction
+    ? formatPendingDiscardActionSummary(pendingDiscardAction, labels, controller.activeLocale)
+    : null
   const resetDisabled =
-    !adapter.canResetToDefault || isReadOnlyOrOffline || !adapter.onResetToDefault || isBusy
+    !adapter.canResetToDefault ||
+    isReadOnlyOrOffline ||
+    !adapter.onResetToDefault ||
+    isWorkspaceLocked
+
+  useEffect(() => {
+    const dialogClose = workspaceRef.current?.parentElement?.querySelector<HTMLButtonElement>(
+      ':scope > [data-slot="dialog-close"]'
+    )
+    if (dialogClose) {
+      dialogClose.disabled = isDiscardConfirmOpen
+    }
+    if (isDiscardConfirmOpen) {
+      cancelDiscardButtonRef.current?.focus()
+      return
+    }
+    const target = consumeDiscardReturnFocus()
+    if (target && target.isConnected) {
+      target.focus()
+    }
+  }, [consumeDiscardReturnFocus, isDiscardConfirmOpen])
 
   return (
     <Dialog open onOpenChange={controller.handleDialogOpenChange}>
       <DialogContent
         showCloseButton
         busy={isBusy}
+        onPointerDownOutside={(event) => {
+          if (pendingDiscardAction) {
+            event.preventDefault()
+          }
+        }}
+        onInteractOutside={(event) => {
+          if (pendingDiscardAction) {
+            event.preventDefault()
+          }
+        }}
         onEscapeKeyDown={(event) => {
           if (pendingDiscardAction) {
             event.preventDefault()
             controller.handleCancelDiscard()
+            return
+          }
+          if (closeColorPickerRef.current?.()) {
+            event.preventDefault()
           }
         }}
         className="flex max-h-[calc(100dvh-2.5rem)] w-full flex-col overflow-hidden sm:max-w-[940px]"
@@ -80,15 +134,23 @@ function PixelAvatarStudioDialogSession(props: PixelAvatarStudioDialogProps): Re
                       ? labels.failedDraftDiscardHeading
                       : labels.unsavedDraftHeading}
                   </p>
-                  <p id={discardBodyId} className="text-2xs text-foreground">
-                    {controller.editorWriteError
-                      ? labels.failedDraftDiscardBody
-                      : labels.unsavedDraftBody}
-                  </p>
+                  <div id={discardBodyId} className="space-y-0.5 text-2xs text-foreground">
+                    <p>
+                      {controller.editorWriteError
+                        ? labels.failedDraftDiscardBody
+                        : labels.unsavedDraftBody}
+                    </p>
+                    {pendingActionSummary ? (
+                      <p data-testid="pixel-discard-action-target" className="font-medium">
+                        {pendingActionSummary}
+                      </p>
+                    ) : null}
+                  </div>
                 </div>
               </div>
               <div className="flex flex-wrap items-center gap-2">
                 <Button
+                  ref={cancelDiscardButtonRef}
                   type="button"
                   variant="ghost"
                   size="sm"
@@ -111,13 +173,19 @@ function PixelAvatarStudioDialogSession(props: PixelAvatarStudioDialogProps): Re
           ) : null}
 
           <Tabs
+            ref={workspaceRef}
             value={controller.activeTab}
+            inert={isDiscardConfirmOpen || undefined}
+            aria-hidden={isDiscardConfirmOpen || undefined}
             onValueChange={(nextValue) => {
-              if (!isBusy && isStudioTab(nextValue)) {
+              if (!isWorkspaceLocked && isStudioTab(nextValue)) {
                 controller.setActiveTab(nextValue)
               }
             }}
-            className="flex min-h-0 flex-1 flex-col overflow-hidden"
+            className={cn(
+              'flex min-h-0 flex-1 flex-col overflow-hidden',
+              isDiscardConfirmOpen && 'pointer-events-none select-none'
+            )}
           >
             <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
               <TabsList
@@ -126,7 +194,7 @@ function PixelAvatarStudioDialogSession(props: PixelAvatarStudioDialogProps): Re
               >
                 <TabsTrigger
                   value="gallery"
-                  disabled={isBusy}
+                  disabled={isWorkspaceLocked}
                   data-testid="studio-tab-gallery"
                   className="h-8 flex-none"
                 >
@@ -135,7 +203,7 @@ function PixelAvatarStudioDialogSession(props: PixelAvatarStudioDialogProps): Re
                 </TabsTrigger>
                 <TabsTrigger
                   value="editor"
-                  disabled={isBusy}
+                  disabled={isWorkspaceLocked}
                   data-testid="studio-tab-editor"
                   className="h-8 flex-none"
                 >
@@ -144,7 +212,7 @@ function PixelAvatarStudioDialogSession(props: PixelAvatarStudioDialogProps): Re
                 </TabsTrigger>
                 <TabsTrigger
                   value="library"
-                  disabled={isBusy}
+                  disabled={isWorkspaceLocked}
                   data-testid="studio-tab-library"
                   className="h-8 flex-none"
                 >
@@ -159,7 +227,7 @@ function PixelAvatarStudioDialogSession(props: PixelAvatarStudioDialogProps): Re
                   type="button"
                   variant="outline"
                   size="toolbar"
-                  disabled={isBusy}
+                  disabled={isWorkspaceLocked}
                   onClick={() => {
                     if (controller.currentCustomAvatar) {
                       controller.handleEditCustomItem(controller.currentCustomAvatar)
@@ -182,6 +250,7 @@ function PixelAvatarStudioDialogSession(props: PixelAvatarStudioDialogProps): Re
                 currentBotAvatarSource={adapter.currentBotAvatarSource}
                 isBotReadOnlyOrOffline={isReadOnlyOrOffline}
                 isBusy={isBusy}
+                isInteractionLocked={isDiscardConfirmOpen}
                 locale={controller.activeLocale}
                 labels={labels}
                 errorMessage={controller.galleryError}
@@ -200,6 +269,7 @@ function PixelAvatarStudioDialogSession(props: PixelAvatarStudioDialogProps): Re
                 allPresets={controller.allPresets}
                 isBotReadOnlyOrOffline={isReadOnlyOrOffline}
                 isBusy={isBusy}
+                isInteractionLocked={isDiscardConfirmOpen}
                 locale={controller.activeLocale}
                 labels={labels}
                 writeError={controller.editorWriteError}
@@ -209,6 +279,7 @@ function PixelAvatarStudioDialogSession(props: PixelAvatarStudioDialogProps): Re
                 onConvertImageToPixels={adapter.onConvertImageToPixels}
                 onRequestResetBlank={controller.handleResetBlankInEditor}
                 onRequestRemixPreset={controller.handleRemixPreset}
+                onRegisterColorPickerDismiss={handleRegisterColorPickerDismiss}
                 onSaveCreateOnly={() => void controller.runSaveCustom('create')}
                 onSaveAndApply={controller.handleSaveAndApply}
                 onSaveOverwrite={() => void controller.runSaveCustom('overwrite')}
@@ -234,6 +305,7 @@ function PixelAvatarStudioDialogSession(props: PixelAvatarStudioDialogProps): Re
                 currentBotAvatarSource={adapter.currentBotAvatarSource}
                 isBotReadOnlyOrOffline={isReadOnlyOrOffline}
                 isBusy={isBusy}
+                isInteractionLocked={isDiscardConfirmOpen}
                 hasFailedDraft={controller.editorWriteError !== null}
                 locale={controller.activeLocale}
                 labels={labels}
@@ -250,7 +322,14 @@ function PixelAvatarStudioDialogSession(props: PixelAvatarStudioDialogProps): Re
             </TabsContent>
           </Tabs>
 
-          <div className="border-t border-border pt-3">
+          <div
+            inert={isDiscardConfirmOpen || undefined}
+            aria-hidden={isDiscardConfirmOpen || undefined}
+            className={cn(
+              'border-t border-border pt-3',
+              isDiscardConfirmOpen && 'pointer-events-none opacity-60 select-none'
+            )}
+          >
             <DialogFooter className="sm:items-center sm:justify-between">
               <div className="flex flex-wrap items-center gap-2">
                 <Button
@@ -294,7 +373,8 @@ function PixelAvatarStudioDialogSession(props: PixelAvatarStudioDialogProps): Re
                 type="button"
                 variant="ghost"
                 size="sm"
-                disabled={isBusy}
+                data-testid="studio-footer-close-button"
+                disabled={isWorkspaceLocked}
                 onClick={() => controller.handleDialogOpenChange(false)}
               >
                 {labels.actionClose}
