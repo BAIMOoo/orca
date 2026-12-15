@@ -419,9 +419,6 @@ describe('MinimalSidebar v3.3 6-state UI wiring', () => {
     const settledCheckSvg = settledDot?.querySelector('svg.orca-ms-settled-check')
     expect(settledCheckSvg).toBeTruthy()
     expect(settledCheckSvg?.getAttribute('aria-hidden')).toBe('true')
-    expect(settledCheckSvg?.querySelector('path')?.getAttribute('d')).toBe(
-      'M2.2 6.3 4.8 8.9 9.8 3.3'
-    )
     expect(settledRow.querySelector('button[data-minimal-restore]')).toBeTruthy()
     expect(settledRow.querySelector('button[data-minimal-mark-read]')).toBeNull()
     expect(settledRow.querySelector('button[data-minimal-settle]')).toBeNull()

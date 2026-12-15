@@ -199,20 +199,7 @@ export const MinimalSidebarRowItem = React.memo(function MinimalSidebarRowItem({
         className={dotClass}
         data-minimal-settled-symbol={isSettled ? 'check' : undefined}
       >
-        {isSettled ? (
-          <svg
-            className="orca-ms-settled-check"
-            viewBox="0 0 12 12"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="1.9"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            aria-hidden="true"
-          >
-            <path d="M2.2 6.3 4.8 8.9 9.8 3.3" />
-          </svg>
-        ) : null}
+        {isSettled ? <Check className="orca-ms-settled-check" aria-hidden="true" /> : null}
       </span>
       <span className="sr-only">{statusAccessibleLabel}: </span>
       {row.isFusedBot && row.botId ? (
