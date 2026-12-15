@@ -1,7 +1,11 @@
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react'
+import {
+  isChatTitleRegenerateInFlight,
+  requestChatTitleRegeneration,
+  subscribeChatTitleRegenerateInFlight
+} from '@/components/minimal-sidebar/minimal-sidebar-regenerate-title'
 import type { StructuredChatTabNamingFailure } from '@/runtime/native-chat/naming/structured-conversation-name'
 import { structuredAgentSessionTargetForHost } from '@/runtime/native-chat/session-ownership/structured-agent-session-owner'
-import { regenerateStructuredAgentSessionName } from '@/runtime/native-chat/naming/structured-agent-session-name-regeneration'
 import { useStructuredAgentSessionHostCapabilityState } from '@/runtime/native-chat/host-capabilities/structured-agent-session-host-capability'
 import { getStructuredAgentSessionStatusFeed } from '@/runtime/native-chat/status/structured-agent-session-status-feed'
 import { STRUCTURED_AGENT_SESSION_REGENERATE_NAME_RUNTIME_CAPABILITY } from '../../../../../shared/agent-session/capabilities/structured-agent-session-surface-capabilities'
@@ -46,18 +50,29 @@ export function useNativeChatNamingFailure(
   )
   useEffect(() => feed?.activate(), [feed])
   const subscribe = useCallback(
-    (listener: () => void) =>
-      feed && sessionId ? feed.subscribeSession(sessionId, listener) : noSubscription(),
-    [feed, sessionId]
+    (listener: () => void) => {
+      if (!target || !sessionId) {
+        return noSubscription()
+      }
+      const offFeed = feed ? feed.subscribeSession(sessionId, listener) : noSubscription()
+      const offInFlight = subscribeChatTitleRegenerateInFlight(listener)
+      return () => (offFeed(), offInFlight())
+    },
+    [feed, target, sessionId]
   )
   const regenerating = useSyncExternalStore(
     subscribe,
-    () => (sessionId ? (feed?.getNamingActive(sessionId) ?? null) : null),
-    () => null
+    () =>
+      Boolean(
+        sessionId &&
+        (feed?.getNamingActive(sessionId) === true ||
+          isChatTitleRegenerateInFlight(target, sessionId))
+      ),
+    () => false
   )
   const regenerate = useCallback(() => {
     if (target && sessionId && support === 'supported') {
-      void regenerateStructuredAgentSessionName(target, sessionId)
+      void requestChatTitleRegeneration(target, sessionId)
     }
   }, [target, support, sessionId])
   // A new diagnostic must reload output even when its message is unchanged.
@@ -79,7 +94,7 @@ export function useNativeChatNamingFailure(
     message: nativeChatNamingErrorText(failure.error),
     executionHostId,
     canRegenerate: support === 'supported',
-    regenerating: regenerating === true,
+    regenerating,
     regenerate,
     dialogOpen,
     setDialogOpen,

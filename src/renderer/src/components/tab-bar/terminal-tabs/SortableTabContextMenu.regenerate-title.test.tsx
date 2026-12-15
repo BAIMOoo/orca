@@ -109,6 +109,8 @@ vi.mock('@/runtime/native-chat/status/structured-agent-session-status-feed', asy
   }
 })
 
+import { NativeChatNamingErrorBlock } from '../session-actions/NativeChatNamingFailure'
+import { useNativeChatNamingFailure } from '../session-actions/use-native-chat-naming-failure'
 import { SortableTabContextMenu } from './SortableTabContextMenu'
 
 const NOOP = (): void => {}
@@ -170,6 +172,13 @@ function deferred<T>() {
   return { promise, resolve }
 }
 
+async function unmountMenu(view: { unmount: () => void }): Promise<void> {
+  view.unmount()
+  await act(async () => {
+    await new Promise((r) => setTimeout(r, 0))
+  })
+}
+
 function renderTabMenu(props: Partial<React.ComponentProps<typeof SortableTabContextMenu>> = {}) {
   const result = render(
     <ContextMenu>
@@ -205,6 +214,7 @@ function renderTabMenu(props: Partial<React.ComponentProps<typeof SortableTabCon
 describe('SortableTabContextMenu regenerate title entry', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    mocks.callRuntimeRpc.mockReset()
     mocks.allowAutoClose.current = undefined
     mocks.bots = []
     mocks.feeds.clear()
@@ -215,8 +225,11 @@ describe('SortableTabContextMenu regenerate title entry', () => {
     useAppStore.setState(useAppStore.getInitialState())
   })
 
-  afterEach(() => {
+  afterEach(async () => {
     cleanup()
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 0))
+    })
     setLocalRuntimeCapabilitiesForTests(null)
     useAppStore.setState(useAppStore.getInitialState())
   })
@@ -246,15 +259,12 @@ describe('SortableTabContextMenu regenerate title entry', () => {
       { sessionId: 'sess-chat-1' }
     )
     expect(mocks.toastInfo).toHaveBeenCalledWith('Title regeneration requested')
-    normalView.unmount()
+    await unmountMenu(normalView)
     // Settle in-flight request via host feed transition before reusing the same session.
     localFeed().activeIds.add('sess-chat-1')
     localFeed().emit()
     localFeed().activeIds.delete('sess-chat-1')
     localFeed().emit()
-    await act(async () => {
-      await new Promise((r) => setTimeout(r, 0))
-    })
 
     // With active naming failure on the same tab: still strictly ONE Regenerate title item (never two).
     const failureControls: NativeChatNamingFailureControls = {
@@ -280,7 +290,7 @@ describe('SortableTabContextMenu regenerate title entry', () => {
       await Promise.resolve()
     })
     expect(mocks.toastInfo).toHaveBeenLastCalledWith("Couldn't request title regeneration")
-    failureView.unmount()
+    await unmountMenu(failureView)
 
     // Active naming renders disabled Regenerating title… item.
     const busyView = renderTabMenu({
@@ -289,7 +299,7 @@ describe('SortableTabContextMenu regenerate title entry', () => {
     })
     const busyItem = await screen.findByRole('menuitem', { name: 'Regenerating title…' })
     expect(busyItem.getAttribute('aria-disabled')).toBe('true')
-    busyView.unmount()
+    await unmountMenu(busyView)
   })
 
   it('hides Regenerate title for terminal tabs, Bot Home (own & teammate), Worker tabs, user-locked chats, and unsupported hosts', async () => {
@@ -297,7 +307,7 @@ describe('SortableTabContextMenu regenerate title entry', () => {
     const termView = renderTabMenu({ nativeChat: undefined })
     expect(await screen.findByRole('menuitem', { name: 'Change Title' })).toBeTruthy()
     expect(screen.queryByRole('menuitem', { name: 'Regenerate title' })).toBeNull()
-    termView.unmount()
+    await unmountMenu(termView)
 
     // 2. Own Bot Home tab (isBotHome=true / closable=false).
     const homeView = renderTabMenu({
@@ -306,7 +316,7 @@ describe('SortableTabContextMenu regenerate title entry', () => {
       closable: false
     })
     expect(screen.queryByRole('menuitem', { name: 'Regenerate title' })).toBeNull()
-    homeView.unmount()
+    await unmountMenu(homeView)
 
     // 3. Teammate Home tab viewed in owner's bot folder workspace.
     const bot = makeTestBot({
@@ -334,7 +344,7 @@ describe('SortableTabContextMenu regenerate title entry', () => {
       nativeChat: { sessionId: 'home-teammate', agent: 'codex' }
     })
     expect(screen.queryByRole('menuitem', { name: 'Regenerate title' })).toBeNull()
-    tmHomeView.unmount()
+    await unmountMenu(tmHomeView)
 
     // 4. Non-Home Bot Topic tab in the same bot workspace IS eligible.
     const topicView = renderTabMenu({
@@ -343,7 +353,7 @@ describe('SortableTabContextMenu regenerate title entry', () => {
       nativeChat: { sessionId: 'bot-topic-1', agent: 'codex' }
     })
     expect(await screen.findAllByRole('menuitem', { name: 'Regenerate title' })).toHaveLength(1)
-    topicView.unmount()
+    await unmountMenu(topicView)
 
     // 5. Worker tab (orchestration context AND kept-open worker).
     useAppStore.setState({
@@ -355,14 +365,14 @@ describe('SortableTabContextMenu regenerate title entry', () => {
       nativeChat: { sessionId: 'worker-tab-1', agent: 'codex' }
     })
     expect(screen.queryByRole('menuitem', { name: 'Regenerate title' })).toBeNull()
-    workerView.unmount()
+    await unmountMenu(workerView)
 
     mocks.allowAutoClose.current = NOOP
     const keptWorkerView = renderTabMenu({
       nativeChat: { sessionId: 'kept-worker-1', agent: 'codex' }
     })
     expect(screen.queryByRole('menuitem', { name: 'Regenerate title' })).toBeNull()
-    keptWorkerView.unmount()
+    await unmountMenu(keptWorkerView)
     mocks.allowAutoClose.current = undefined
 
     // 6. User-locked chat (conversationNameSource === 'user') and legacy customTitle.
@@ -375,14 +385,14 @@ describe('SortableTabContextMenu regenerate title entry', () => {
       nativeChat: { sessionId: 'locked-tab-1', agent: 'codex' }
     })
     expect(screen.queryByRole('menuitem', { name: 'Regenerate title' })).toBeNull()
-    lockedView.unmount()
+    await unmountMenu(lockedView)
 
     const customTitleView = renderTabMenu({
       tab: { id: 'tab-ct', worktreeId: 'repo::feat', color: null, customTitle: 'Hand renamed' },
       nativeChat: { sessionId: 'custom-tab-1', agent: 'codex' }
     })
     expect(screen.queryByRole('menuitem', { name: 'Regenerate title' })).toBeNull()
-    customTitleView.unmount()
+    await unmountMenu(customTitleView)
 
     // 7. Unsupported host capability hides menu item.
     setLocalRuntimeCapabilitiesForTests([])
@@ -390,7 +400,7 @@ describe('SortableTabContextMenu regenerate title entry', () => {
       nativeChat: { sessionId: 'normal-tab-2', agent: 'codex' }
     })
     expect(screen.queryByRole('menuitem', { name: 'Regenerate title' })).toBeNull()
-    noCapView.unmount()
+    await unmountMenu(noCapView)
   })
 
   it('guards tab menu against pending/kept worker check, unready feed, in-flight repeat clicks, and agent-only shared bot topics', async () => {
@@ -423,7 +433,7 @@ describe('SortableTabContextMenu regenerate title entry', () => {
       await Promise.resolve()
     })
     expect(screen.queryByRole('menuitem', { name: 'Regenerate title' })).toBeNull()
-    keptView.unmount()
+    await unmountMenu(keptView)
 
     const clearView = renderTabMenu({
       nativeChat: { sessionId: 'tab-clear-1', agent: 'codex' }
@@ -441,7 +451,7 @@ describe('SortableTabContextMenu regenerate title entry', () => {
       fireEvent.click(clearItem)
       await Promise.resolve()
     })
-    clearView.unmount()
+    await unmountMenu(clearView)
 
     const reopenedView = renderTabMenu({
       nativeChat: { sessionId: 'tab-clear-1', agent: 'codex' }
@@ -455,7 +465,7 @@ describe('SortableTabContextMenu regenerate title entry', () => {
     expect(
       mocks.callRuntimeRpc.mock.calls.filter(([, m]) => m === 'agentSession.regenerateName')
     ).toHaveLength(1)
-    reopenedView.unmount()
+    await unmountMenu(reopenedView)
     localFeed().activeIds.add('tab-clear-1')
     localFeed().emit()
     localFeed().activeIds.delete('tab-clear-1')
@@ -471,7 +481,7 @@ describe('SortableTabContextMenu regenerate title entry', () => {
     })
     expect(await screen.findByRole('menuitem', { name: 'Change Title' })).toBeTruthy()
     expect(screen.queryByRole('menuitem', { name: 'Regenerate title' })).toBeNull()
-    unreadyView.unmount()
+    await unmountMenu(unreadyView)
     localFeed().ready = true
 
     // B3: Agent-only shared bot Topic tab hides entry when host lacks Workspace Access capability.
@@ -510,10 +520,7 @@ describe('SortableTabContextMenu regenerate title entry', () => {
       await Promise.resolve()
     })
     expect(screen.queryByRole('menuitem', { name: 'Regenerate title' })).toBeNull()
-    agentOnlyTabView.unmount()
-    await act(async () => {
-      await new Promise((r) => setTimeout(r, 0))
-    })
+    await unmountMenu(agentOnlyTabView)
 
     // Workspace-tier shared bot Topic tab reveals entry when host advertises Workspace Access capability.
     const shareWsStatus = makeRuntimeStatus('rt-tab-share-ws', [
@@ -548,6 +555,100 @@ describe('SortableTabContextMenu regenerate title entry', () => {
       nativeChat: { sessionId: 'share-ws-topic-1', agent: 'codex' }
     })
     expect(await screen.findAllByRole('menuitem', { name: 'Regenerate title' })).toHaveLength(1)
-    wsSharedTabView.unmount()
+    await unmountMenu(wsSharedTabView)
+  })
+
+  it('synchronizes pending lock bidirectionally between SortableTabContextMenu and real useNativeChatNamingFailure card', async () => {
+    const tab = makeStructuredChatTab({
+      id: 'tab-shared-lock',
+      worktreeId: 'repo::feat',
+      entityId: 'sess-shared-lock',
+      executionHostId: 'local'
+    })
+    useAppStore.setState({ unifiedTabsByWorktree: { 'repo::feat': [tab] } })
+    const failure = {
+      sessionId: 'sess-shared-lock',
+      executionHostId: 'local' as const,
+      error: { message: 'Naming failed', failedAt: 500 }
+    }
+    function TabWithFailureCard(): React.JSX.Element {
+      const naming = useNativeChatNamingFailure(failure)
+      return (
+        <>
+          {naming ? <NativeChatNamingErrorBlock naming={naming} /> : null}
+          <ContextMenu>
+            <ContextMenuTrigger asChild>
+              <button type="button">Tab With Failure</button>
+            </ContextMenuTrigger>
+            <SortableTabContextMenu
+              open
+              tab={{ id: 'tab-shared-lock', worktreeId: 'repo::feat', color: null }}
+              unifiedTabId="tab-shared-lock"
+              groupId="group-1"
+              isActive
+              tabCount={2}
+              hasTabsToRight={false}
+              hasTabsToLeft={false}
+              isPinned={false}
+              onActivate={NOOP}
+              onClose={NOOP}
+              onCloseOthers={NOOP}
+              onCloseToRight={NOOP}
+              onCloseToLeft={NOOP}
+              onRenameOpen={NOOP}
+              onSetTabColor={NOOP}
+              onTogglePin={NOOP}
+              nativeChat={{ sessionId: 'sess-shared-lock', agent: 'codex' }}
+              naming={naming}
+            />
+          </ContextMenu>
+        </>
+      )
+    }
+
+    // 1. Right-click menu triggers pending -> failure card button disables immediately and blocks duplicate RPC.
+    const menuRpc = deferred<{ accepted: boolean }>()
+    mocks.callRuntimeRpc.mockImplementationOnce(() => menuRpc.promise)
+    const view = render(<TabWithFailureCard />)
+    fireEvent.contextMenu(screen.getByText('Tab With Failure'))
+    const regenMenuItem = await screen.findByRole('menuitem', { name: 'Regenerate title' })
+    const cardBtn = screen.getByRole('button', { name: 'Regenerate name' })
+    expect(cardBtn.hasAttribute('disabled')).toBe(false)
+    act(() => {
+      fireEvent.click(regenMenuItem)
+    })
+    expect(mocks.callRuntimeRpc).toHaveBeenCalledTimes(1)
+    const busyCardBtn = screen.getByRole('button', { name: 'Regenerating…' })
+    expect(busyCardBtn.hasAttribute('disabled')).toBe(true)
+    fireEvent.click(busyCardBtn)
+    expect(mocks.callRuntimeRpc).toHaveBeenCalledTimes(1)
+    await act(async () => {
+      menuRpc.resolve({ accepted: false })
+      await Promise.resolve()
+    })
+
+    // 2. Failure card button triggers pending -> context menu item disables immediately without extra toast.
+    mocks.toastInfo.mockClear()
+    const cardRpc = deferred<{ accepted: boolean }>()
+    mocks.callRuntimeRpc.mockImplementationOnce(() => cardRpc.promise)
+    const readyCardBtn = screen.getByRole('button', { name: 'Regenerate name' })
+    expect(readyCardBtn.hasAttribute('disabled')).toBe(false)
+    act(() => {
+      fireEvent.click(readyCardBtn)
+    })
+    expect(screen.getByRole('button', { name: 'Regenerating…' }).hasAttribute('disabled')).toBe(
+      true
+    )
+    fireEvent.contextMenu(screen.getByText('Tab With Failure'))
+    const disabledMenuItem = await screen.findByRole('menuitem', { name: 'Regenerating title…' })
+    expect(disabledMenuItem.getAttribute('aria-disabled')).toBe('true')
+    fireEvent.click(disabledMenuItem)
+    expect(mocks.callRuntimeRpc).toHaveBeenCalledTimes(2)
+    expect(mocks.toastInfo).not.toHaveBeenCalled()
+    await act(async () => {
+      cardRpc.resolve({ accepted: false })
+      await Promise.resolve()
+    })
+    await unmountMenu(view)
   })
 })

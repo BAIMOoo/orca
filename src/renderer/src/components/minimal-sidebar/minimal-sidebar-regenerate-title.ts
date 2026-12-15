@@ -110,14 +110,18 @@ function beginInFlight(target: Target, id: string) {
       clear()
     }
   })
-  // Release pending state if host accepts a chat that exits silently without naming (empty/image-only).
-  timer = setTimeout(clear, IN_FLIGHT_MS)
   notify()
   return (accepted: boolean) => {
+    if (rpcDone || inFlight.get(key) !== clear) {
+      return
+    }
     rpcDone = true
     if (!accepted || observed || changed()) {
       clear()
+      return
     }
+    // Start silent-exit fallback only after acceptance so slow paired RPCs stay locked until settled.
+    timer = setTimeout(clear, IN_FLIGHT_MS)
   }
 }
 export function minimalSidebarRowToRegenerateSource(row: MinimalSidebarRow): Source | null {
@@ -170,13 +174,29 @@ export const isStructuredSessionBlockedFromRegenerate = (t: Target, id: string, 
   feedStateOf(getStructuredAgentSessionStatusFeed(t), id) !== IDLE ||
   inFlight.has(keyOf(t, id)) ||
   (shared && !hasShareWsSync(t))
-export async function regenerateChatTitle(target: Target, id: string, t: Translate) {
+export const isChatTitleRegenerateInFlight = (t: Target | null, id: string | null | undefined) =>
+  Boolean(t && id && inFlight.has(keyOf(t, id)))
+export const subscribeChatTitleRegenerateInFlight = (l: () => void) => {
+  listeners.add(l)
+  return () => void listeners.delete(l)
+}
+export async function requestChatTitleRegeneration(target: Target, id: string) {
+  if (getStructuredAgentSessionStatusFeed(target).getNamingActive(id) === true) {
+    return null
+  }
   const finish = beginInFlight(target, id)
   if (!finish) {
-    return false
+    return null
   }
   const ok = await regenerateStructuredAgentSessionName(target, id).catch(() => false)
   finish(ok)
+  return ok
+}
+export async function regenerateChatTitle(target: Target, id: string, t: Translate) {
+  const ok = await requestChatTitleRegeneration(target, id)
+  if (ok === null) {
+    return false
+  }
   toast.info(
     ok
       ? t('minimalSidebar.regenerateTitleRequested', 'Title regeneration requested')
@@ -204,9 +224,14 @@ export function useStructuredChatRegenerateTitle(src: Source | null, opts?: Opts
   useEffect(() => (sessionId ? feed?.activate() : undefined), [feed, sessionId])
   const sub = useCallback(
     (l: () => void) => {
-      const off = feed && sessionId ? feed.subscribeSession(sessionId, l) : NOOP
-      listeners.add(l)
-      return () => (off(), void listeners.delete(l))
+      if (!feed || !sessionId) {
+        return NOOP
+      }
+      const [offFeed, offInFlight] = [
+        feed.subscribeSession(sessionId, l),
+        subscribeChatTitleRegenerateInFlight(l)
+      ]
+      return () => (offFeed(), offInFlight())
     },
     [feed, sessionId]
   )

@@ -38,13 +38,40 @@ type FakeFeed = {
 
 const mocks = vi.hoisted(() => {
   const bots: Bot[] = []
+  const feeds = new Map<string, FakeFeed>()
+  const getFeed = (key: string): FakeFeed => {
+    let feed = feeds.get(key)
+    if (!feed) {
+      const names = new Map<string, AgentSessionConversationName>()
+      const activeIds = new Set<string>()
+      const listeners = new Set<() => void>()
+      const created: FakeFeed = {
+        ready: true,
+        names,
+        activeIds,
+        listeners,
+        getNamingSnapshot: () => names,
+        getNamingActive: (id: string) => (created.ready ? activeIds.has(id) : null),
+        activate: () => () => {},
+        subscribeSession: (_id: string, listener: () => void) => {
+          listeners.add(listener)
+          return () => listeners.delete(listener)
+        },
+        emit: () => listeners.forEach((listener) => listener())
+      }
+      feed = created
+      feeds.set(key, feed)
+    }
+    return feed
+  }
   return {
     toastInfo: vi.fn(),
     toastError: vi.fn(),
     toastSuccess: vi.fn(),
     callRuntimeRpc: vi.fn(),
     bots,
-    feeds: new Map<string, FakeFeed>()
+    feeds,
+    getFeed
   }
 })
 
@@ -76,50 +103,39 @@ vi.mock('@/runtime/native-chat/status/structured-agent-session-status-feed', asy
   const actual = await orig<Record<string, unknown>>()
   return {
     ...actual,
-    getStructuredAgentSessionStatusFeed: (target: { kind: string; environmentId?: string }) => {
-      const key = target.kind === 'local' ? 'local' : `environment:${target.environmentId}`
-      let feed = mocks.feeds.get(key)
-      if (!feed) {
-        const names = new Map<string, AgentSessionConversationName>()
-        const activeIds = new Set<string>()
-        const listeners = new Set<() => void>()
-        const created: FakeFeed = {
-          ready: true,
-          names,
-          activeIds,
-          listeners,
-          getNamingSnapshot: () => names,
-          getNamingActive: (sessionId: string) => (created.ready ? activeIds.has(sessionId) : null),
-          activate: () => () => {},
-          subscribeSession: (_sessionId: string, listener: () => void) => {
-            listeners.add(listener)
-            return () => listeners.delete(listener)
-          },
-          emit: () => {
-            for (const listener of listeners) {
-              listener()
-            }
-          }
-        }
-        feed = created
-        mocks.feeds.set(key, feed)
-      }
-      return feed
-    }
+    getStructuredAgentSessionStatusFeed: (target: { kind: string; environmentId?: string }) =>
+      mocks.getFeed(target.kind === 'local' ? 'local' : `environment:${target.environmentId}`)
   }
 })
 
+import { useNativeChatNamingFailure } from '@/components/tab-bar/session-actions/use-native-chat-naming-failure'
 import { MinimalSidebarBotChatContextMenu } from './MinimalSidebarBotMenus'
 import { MinimalSidebarSessionContextMenu } from './MinimalSidebarContextMenus'
 import {
   minimalSidebarRowToRegenerateSource,
   regenerateChatTitle,
-  resolveRegenerateTitleTarget
+  resolveRegenerateTitleTarget,
+  useStructuredChatRegenerateTitle
 } from './minimal-sidebar-regenerate-title'
 import type { MinimalSidebarRow } from './minimal-sidebar-types'
 import { useMinimalSidebarSessionActions } from './use-minimal-sidebar-session-actions'
 
 const NOOP = (): void => {}
+const BASE_ROW = {
+  hostLabel: 'Local',
+  summary: '',
+  status: 'idle' as const,
+  unread: false,
+  lastActivityAt: 1_000,
+  selected: false
+}
+const BASE_HANDLERS = {
+  onRenameSession: NOOP,
+  onSettleRow: NOOP,
+  onRestoreRow: NOOP,
+  onCopyText: NOOP,
+  onDeleteSession: NOOP
+}
 
 function makeSessionRow(
   overrides: Partial<MinimalSidebarRow> = {},
@@ -129,21 +145,16 @@ function makeSessionRow(
   const sessionId =
     targetOverrides.sessionId === undefined ? 'sess-wt-1' : targetOverrides.sessionId
   return {
+    ...BASE_ROW,
     id: `session:${hostId}\u0000${sessionId ?? 'pty'}`,
     kind: 'session',
     botKey: null,
     botName: null,
     hostId,
-    hostLabel: 'Local',
     title: 'Initial prompt seed',
-    summary: '',
-    status: 'idle',
-    unread: false,
-    lastActivityAt: 1_000,
     repoName: 'Orca',
     branch: 'feat',
     path: '/work/orca',
-    selected: false,
     sessionId,
     target: {
       kind: 'session',
@@ -180,6 +191,7 @@ function makeBotTopicRow(
     ...chatOverrides
   }
   return {
+    ...BASE_ROW,
     id: `chat:${bot.hostId}:${bot.id}:${chat.chatId}`,
     kind: 'chat',
     origin: chat.origin,
@@ -189,99 +201,30 @@ function makeBotTopicRow(
     botId: bot.id,
     botName: bot.name,
     hostId: bot.hostId,
-    hostLabel: 'Local',
     title: chat.title,
-    summary: '',
-    status: 'idle',
-    unread: false,
-    lastActivityAt: 1_000,
     repoName: '',
     branch: '',
     path: '/bots/nova',
-    selected: false,
     target: { kind: 'chat', bot, chat },
     ...rowOverrides
   }
 }
 
-function feedFor(key: string): FakeFeed {
-  let feed = mocks.feeds.get(key)
-  if (!feed) {
-    const names = new Map<string, AgentSessionConversationName>()
-    const activeIds = new Set<string>()
-    const listeners = new Set<() => void>()
-    const created: FakeFeed = {
-      ready: true,
-      names,
-      activeIds,
-      listeners,
-      getNamingSnapshot: () => names,
-      getNamingActive: (id: string) => (created.ready ? activeIds.has(id) : null),
-      activate: () => () => {},
-      subscribeSession: (_id: string, listener: () => void) => {
-        listeners.add(listener)
-        return () => listeners.delete(listener)
-      },
-      emit: () => {
-        for (const listener of listeners) {
-          listener()
-        }
-      }
-    }
-    feed = created
-    mocks.feeds.set(key, feed)
-  }
-  return feed
-}
-
-function localFeed(): FakeFeed {
-  return feedFor('local')
-}
-
-function makeRuntimeStatus(
-  runtimeId: string,
-  capabilities: readonly RuntimeCapability[]
-): RuntimeStatus {
-  return {
-    runtimeId,
-    rendererGraphEpoch: 1,
-    graphStatus: 'ready',
-    authoritativeWindowId: 1,
-    liveTabCount: 0,
-    liveLeafCount: 0,
-    capabilities: [...capabilities]
-  }
-}
-
-function makeSessionHandlers(
-  onRegenerateSessionTitle?: (row: MinimalSidebarRow) => void | Promise<unknown>
-) {
-  return {
-    onRenameSession: NOOP,
-    ...(onRegenerateSessionTitle ? { onRegenerateSessionTitle } : {}),
-    onSettleRow: NOOP,
-    onRestoreRow: NOOP,
-    onTogglePinSession: NOOP,
-    onCopyText: NOOP,
-    onCloseSessionTab: NOOP,
-    onDeleteSession: NOOP,
-    onDeleteSessionBranch: NOOP
-  }
-}
-
-function makeBotHandlers(
-  onRegenerateSessionTitle?: (row: MinimalSidebarRow) => void | Promise<unknown>
-) {
-  return {
-    onRenameSession: NOOP,
-    ...(onRegenerateSessionTitle ? { onRegenerateSessionTitle } : {}),
-    onSettleRow: NOOP,
-    onRestoreRow: NOOP,
-    onCopyText: NOOP,
-    onDeleteSession: NOOP,
-    onMarkHomeChatRead: NOOP
-  }
-}
+const feedFor = (key: string): FakeFeed => mocks.getFeed(key)
+const localFeed = (): FakeFeed => feedFor('local')
+type RegenFn = (row: MinimalSidebarRow) => void | Promise<unknown>
+const makeSessionHandlers = (onRegenerateSessionTitle?: RegenFn) => ({
+  ...BASE_HANDLERS,
+  ...(onRegenerateSessionTitle ? { onRegenerateSessionTitle } : {}),
+  onTogglePinSession: NOOP,
+  onCloseSessionTab: NOOP,
+  onDeleteSessionBranch: NOOP
+})
+const makeBotHandlers = (onRegenerateSessionTitle?: RegenFn) => ({
+  ...BASE_HANDLERS,
+  ...(onRegenerateSessionTitle ? { onRegenerateSessionTitle } : {}),
+  onMarkHomeChatRead: NOOP
+})
 
 function openSessionMenu(row: MinimalSidebarRow, label: string, handlers = makeSessionHandlers()) {
   const view = render(
@@ -304,7 +247,15 @@ function openBotMenu(row: MinimalSidebarRow, label: string, handlers = makeBotHa
 }
 
 function setupRemoteHost(envId: string, capabilities: readonly RuntimeCapability[], online = true) {
-  const status = makeRuntimeStatus(`rt-${envId}`, capabilities)
+  const status: RuntimeStatus = {
+    runtimeId: `rt-${envId}`,
+    rendererGraphEpoch: 1,
+    graphStatus: 'ready',
+    authoritativeWindowId: 1,
+    liveTabCount: 0,
+    liveLeafCount: 0,
+    capabilities: [...capabilities]
+  }
   markRuntimeEnvironmentCompatible(envId, status)
   useAppStore
     .getState()
@@ -314,13 +265,74 @@ function setupRemoteHost(envId: string, capabilities: readonly RuntimeCapability
 
 function deferred<T>() {
   let resolve!: (value: T) => void
-  let reject!: (error: unknown) => void
-  const promise = new Promise<T>((res, rej) => {
+  const promise = new Promise<T>((res) => {
     resolve = res
-    reject = rej
   })
-  return { promise, resolve, reject }
+  return { promise, resolve }
 }
+
+const flush = () => act(async () => void (await Promise.resolve()))
+const advance = (ms: number) =>
+  act(async () => {
+    vi.advanceTimersByTime(ms)
+    await Promise.resolve()
+  })
+const resolveDeferred = async <T,>(d: { resolve: (v: T) => void }, v: T) => {
+  await act(async () => {
+    d.resolve(v)
+    await Promise.resolve()
+  })
+}
+const mountLockPair = (sessionId: string, executionHostId: ExecutionHostId) => {
+  const fail = { sessionId, executionHostId, error: { message: 'failed', failedAt: 100 } }
+  const fallbackOwner = executionHostId === 'local' ? undefined : executionHostId
+  return renderHook(() => ({
+    menu: useStructuredChatRegenerateTitle({ worktreeId: 'repo::feat', sessionId, fallbackOwner }),
+    failure: useNativeChatNamingFailure(fail)
+  }))
+}
+const lockPair = (r: {
+  current: { menu: { disabled: boolean }; failure: { regenerating: boolean } | null }
+}) => [r.current.menu.disabled, r.current.failure?.regenerating]
+const resolveRow = (row: MinimalSidebarRow, bots: readonly Bot[] = []) =>
+  resolveRegenerateTitleTarget(
+    minimalSidebarRowToRegenerateSource(row),
+    useAppStore.getState(),
+    bots
+  )
+const renderActions = () =>
+  renderHook(() =>
+    useMinimalSidebarSessionActions({
+      onMarkSessionDeleted: NOOP,
+      promptRename: async () => null
+    })
+  ).result
+const makeClosedRow = (sessionId: string, isStructuredChat: boolean): MinimalSidebarRow => ({
+  ...makeSessionRow(),
+  id: `closed:${sessionId}`,
+  kind: 'closed_session',
+  sessionId,
+  target: {
+    kind: 'closed_session',
+    sessionId,
+    workspaceId: 'repo::feat',
+    hostId: 'local',
+    isStructuredChat
+  }
+})
+const makeSharedBot = (envId: string, id: string) =>
+  stampBotHostEntries(toRuntimeExecutionHostId(envId), [
+    makeTestBot({
+      id,
+      chatSessionId: `${envId}-home`,
+      shareViewer: {
+        accountId: 'acct-tm',
+        ownerName: 'Sam',
+        ownerHomeSessionId: `${envId}-owner-home`,
+        teammates: []
+      }
+    })
+  ])[0]!
 
 async function unmountMenu(view: { unmount: () => void }): Promise<void> {
   view.unmount()
@@ -357,12 +369,7 @@ describe('minimal-sidebar regenerate title eligibility and menu integration', ()
     useAppStore.setState({ unifiedTabsByWorktree: { 'repo::feat': [wtTab] } })
 
     const sessionRow = makeSessionRow()
-    const { result: actions } = renderHook(() =>
-      useMinimalSidebarSessionActions({
-        onMarkSessionDeleted: NOOP,
-        promptRename: async () => null
-      })
-    )
+    const actions = renderActions()
     const sessionHandlers = makeSessionHandlers(actions.current.handleRegenerateSessionTitle)
 
     mocks.callRuntimeRpc.mockResolvedValueOnce({ accepted: true })
@@ -429,33 +436,14 @@ describe('minimal-sidebar regenerate title eligibility and menu integration', ()
       {},
       { worktreeId: 'folder:fw-notes', tabId: 'tab-folder-1', sessionId: 'sess-folder-1' }
     )
-    const closedStructuredRow: MinimalSidebarRow = {
-      ...sessionRow,
-      id: 'closed:sess-closed-1',
-      kind: 'closed_session',
+    expect(resolveRow(folderRow)).toMatchObject({
+      sessionId: 'sess-folder-1',
+      target: { kind: 'local' }
+    })
+    expect(resolveRow(makeClosedRow('sess-closed-1', true))).toMatchObject({
       sessionId: 'sess-closed-1',
-      target: {
-        kind: 'closed_session',
-        sessionId: 'sess-closed-1',
-        workspaceId: 'repo::feat',
-        hostId: 'local',
-        isStructuredChat: true
-      }
-    }
-    expect(
-      resolveRegenerateTitleTarget(
-        minimalSidebarRowToRegenerateSource(folderRow),
-        useAppStore.getState(),
-        []
-      )
-    ).toMatchObject({ sessionId: 'sess-folder-1', target: { kind: 'local' } })
-    expect(
-      resolveRegenerateTitleTarget(
-        minimalSidebarRowToRegenerateSource(closedStructuredRow),
-        useAppStore.getState(),
-        []
-      )
-    ).toMatchObject({ sessionId: 'sess-closed-1', target: { kind: 'local' } })
+      target: { kind: 'local' }
+    })
 
     // Rejected RPC never throws an uncaught error and keeps existing title messaging.
     mocks.callRuntimeRpc.mockRejectedValueOnce(new Error('host busy'))
@@ -515,39 +503,20 @@ describe('minimal-sidebar regenerate title eligibility and menu integration', ()
       }
     })
     const workerRow = makeSessionRow({}, { sessionId: 'worker-sess-1', paneKey: workerPaneKey })
-    expect(
-      resolveRegenerateTitleTarget(
-        minimalSidebarRowToRegenerateSource(workerRow),
-        useAppStore.getState(),
-        [bot]
-      )
-    ).toBeNull()
+    expect(resolveRow(workerRow, [bot])).toBeNull()
 
     // 3. Plain terminal / PTY session (open & closed).
-    const ptyRow = makeSessionRow({}, { isStructuredChat: false, sessionId: 'pty-1' })
-    const closedPtyRow: MinimalSidebarRow = {
-      ...ptyRow,
-      kind: 'closed_session',
-      target: {
-        kind: 'closed_session',
-        sessionId: 'pty-closed-1',
-        workspaceId: 'repo::feat',
-        hostId: 'local',
-        isStructuredChat: false
-      }
-    }
-    expect(minimalSidebarRowToRegenerateSource(ptyRow)).toBeNull()
-    expect(minimalSidebarRowToRegenerateSource(closedPtyRow)).toBeNull()
+    expect(
+      minimalSidebarRowToRegenerateSource(
+        makeSessionRow({}, { isStructuredChat: false, sessionId: 'pty-1' })
+      )
+    ).toBeNull()
+    expect(minimalSidebarRowToRegenerateSource(makeClosedRow('pty-closed-1', false))).toBeNull()
 
     // 4. SSH host session has no structured runtime target.
-    const sshRow = makeSessionRow(
-      { hostId: 'ssh:prod' },
-      { hostId: 'ssh:prod', sessionId: 'ssh-s1' }
-    )
     expect(
-      resolveRegenerateTitleTarget(
-        minimalSidebarRowToRegenerateSource(sshRow),
-        useAppStore.getState(),
+      resolveRow(
+        makeSessionRow({ hostId: 'ssh:prod' }, { hostId: 'ssh:prod', sessionId: 'ssh-s1' }),
         [bot]
       )
     ).toBeNull()
@@ -561,13 +530,8 @@ describe('minimal-sidebar regenerate title eligibility and menu integration', ()
       executionHostId: 'local'
     })
     useAppStore.setState({ unifiedTabsByWorktree: { 'repo::feat': [customTab] } })
-    const customRow = makeSessionRow({}, { tabId: 'tab-custom', sessionId: 'sess-custom-1' })
     expect(
-      resolveRegenerateTitleTarget(
-        minimalSidebarRowToRegenerateSource(customRow),
-        useAppStore.getState(),
-        [bot]
-      )
+      resolveRow(makeSessionRow({}, { tabId: 'tab-custom', sessionId: 'sess-custom-1' }), [bot])
     ).toBeNull()
 
     // 6. conversationNameSource === 'user' hides menu item in UI and blocks handler.
@@ -607,12 +571,7 @@ describe('minimal-sidebar regenerate title eligibility and menu integration', ()
   })
 
   it('CTO-Scenario unready-feed-inflight-kept-worker-and-agent-share-guarded: hides while feed unready, while worker auto-close check is pending or kept, for agent-only shared topics, and disables immediately after click to prevent duplicate RPC', async () => {
-    const { result: actions } = renderHook(() =>
-      useMinimalSidebarSessionActions({
-        onMarkSessionDeleted: NOOP,
-        promptRename: async () => null
-      })
-    )
+    const actions = renderActions()
     const sessionHandlers = makeSessionHandlers(actions.current.handleRegenerateSessionTitle)
     const botHandlers = makeBotHandlers(actions.current.handleRegenerateSessionTitle)
 
@@ -632,25 +591,20 @@ describe('minimal-sidebar regenerate title eligibility and menu integration', ()
           : Promise.resolve({ accepted: false })
     )
 
+    const regenItem = () => screen.queryByRole('menuitem', { name: 'Regenerate title' })
     const keptRow = makeSessionRow({}, { tabId: 'tab-kept', sessionId: 'sess-kept-worker' })
     const keptView = openSessionMenu(keptRow, 'Open Kept Worker', sessionHandlers)
     expect(await screen.findByRole('menuitem', { name: 'Rename…' })).toBeTruthy()
-    expect(screen.queryByRole('menuitem', { name: 'Regenerate title' })).toBeNull()
-    await act(async () => {
-      keptDeferred.resolve({ autoClose: { kept: true } })
-      await Promise.resolve()
-    })
-    expect(screen.queryByRole('menuitem', { name: 'Regenerate title' })).toBeNull()
+    expect(regenItem()).toBeNull()
+    await resolveDeferred(keptDeferred, { autoClose: { kept: true } })
+    expect(regenItem()).toBeNull()
     await unmountMenu(keptView)
 
     const normalRow = makeSessionRow({}, { tabId: 'tab-clear', sessionId: 'sess-clear-1' })
     const clearView = openSessionMenu(normalRow, 'Open Clear Chat', sessionHandlers)
     expect(await screen.findByRole('menuitem', { name: 'Rename…' })).toBeTruthy()
-    expect(screen.queryByRole('menuitem', { name: 'Regenerate title' })).toBeNull()
-    await act(async () => {
-      clearDeferred.resolve({ autoClose: null })
-      await Promise.resolve()
-    })
+    expect(regenItem()).toBeNull()
+    await resolveDeferred(clearDeferred, { autoClose: null })
     expect(await screen.findByRole('menuitem', { name: 'Regenerate title' })).toBeTruthy()
     await unmountMenu(clearView)
 
@@ -663,16 +617,13 @@ describe('minimal-sidebar regenerate title eligibility and menu integration', ()
     const unreadyRow = makeSessionRow({}, { tabId: 'tab-unready', sessionId: 'sess-unready-1' })
     const unreadyView = openSessionMenu(unreadyRow, 'Open Unready Feed', sessionHandlers)
     expect(await screen.findByRole('menuitem', { name: 'Rename…' })).toBeTruthy()
-    expect(screen.queryByRole('menuitem', { name: 'Regenerate title' })).toBeNull()
-    await act(async () => {
+    expect(regenItem()).toBeNull()
+    await act(async () =>
       expect(await actions.current.handleRegenerateSessionTitle(unreadyRow)).toBe(false)
-    })
+    )
     expect(mocks.callRuntimeRpc).not.toHaveBeenCalled()
-    await act(async () => {
-      localFeed().ready = true
-      localFeed().emit()
-      await Promise.resolve()
-    })
+    act(() => ((localFeed().ready = true), localFeed().emit()))
+    await flush()
     expect(await screen.findByRole('menuitem', { name: 'Regenerate title' })).toBeTruthy()
     await unmountMenu(unreadyView)
 
@@ -681,8 +632,8 @@ describe('minimal-sidebar regenerate title eligibility and menu integration', ()
     const lateLockRow = makeSessionRow({}, { tabId: 'tab-latelock', sessionId: 'sess-latelock-1' })
     const lateLockView = openSessionMenu(lateLockRow, 'Open Late Lock', sessionHandlers)
     expect(await screen.findByRole('menuitem', { name: 'Rename…' })).toBeTruthy()
-    expect(screen.queryByRole('menuitem', { name: 'Regenerate title' })).toBeNull()
-    await act(async () => {
+    expect(regenItem()).toBeNull()
+    act(() => {
       localFeed().names.set('sess-latelock-1', {
         sessionId: 'sess-latelock-1',
         conversationName: 'Manual Title',
@@ -690,103 +641,68 @@ describe('minimal-sidebar regenerate title eligibility and menu integration', ()
       })
       localFeed().ready = true
       localFeed().emit()
-      await Promise.resolve()
     })
-    expect(screen.queryByRole('menuitem', { name: 'Regenerate title' })).toBeNull()
+    await flush()
+    expect(regenItem()).toBeNull()
     await unmountMenu(lateLockView)
 
-    // B2-b: First click enters pending/disabled immediately across reopens, blocks duplicate RPCs, and clears via feed or bounded timeout.
+    // B2-b: First click enters pending/disabled immediately across reopens, blocks duplicate RPCs, and clears via feed.
     const regenDeferred = deferred<{ accepted: boolean }>()
     mocks.callRuntimeRpc.mockImplementationOnce(() => regenDeferred.promise)
     const inflightRow = makeSessionRow({}, { tabId: 'tab-inflight', sessionId: 'sess-inflight-1' })
     const inflightView = openSessionMenu(inflightRow, 'Open Inflight', sessionHandlers)
     const firstItem = await screen.findByRole('menuitem', { name: 'Regenerate title' })
-    act(() => {
-      fireEvent.click(firstItem)
-    })
-    await act(async () => {
+    act(() => fireEvent.click(firstItem))
+    await act(async () =>
       expect(await actions.current.handleRegenerateSessionTitle(inflightRow)).toBe(false)
-    })
+    )
     expect(mocks.callRuntimeRpc).toHaveBeenCalledTimes(1)
     await unmountMenu(inflightView)
 
-    await act(async () => {
-      regenDeferred.resolve({ accepted: true })
-      await Promise.resolve()
-    })
+    await resolveDeferred(regenDeferred, { accepted: true })
     const reopenView = openSessionMenu(inflightRow, 'Reopen Pending', sessionHandlers)
-    const disabledReopen = await screen.findByRole('menuitem', { name: 'Regenerate title' })
-    expect(disabledReopen.getAttribute('aria-disabled')).toBe('true')
-    await act(async () => {
+    expect(
+      (await screen.findByRole('menuitem', { name: 'Regenerate title' })).getAttribute(
+        'aria-disabled'
+      )
+    ).toBe('true')
+    await act(async () =>
       expect(await actions.current.handleRegenerateSessionTitle(inflightRow)).toBe(false)
-    })
+    )
     expect(mocks.callRuntimeRpc).toHaveBeenCalledTimes(1)
-    await act(async () => {
-      localFeed().activeIds.add('sess-inflight-1')
-      localFeed().emit()
-      await Promise.resolve()
-    })
-    const hostActiveItem = await screen.findByRole('menuitem', { name: 'Regenerating title…' })
-    expect(hostActiveItem.getAttribute('aria-disabled')).toBe('true')
-    await act(async () => {
+    act(() => (localFeed().activeIds.add('sess-inflight-1'), localFeed().emit()))
+    await flush()
+    expect(
+      (await screen.findByRole('menuitem', { name: 'Regenerating title…' })).getAttribute(
+        'aria-disabled'
+      )
+    ).toBe('true')
+    act(() => {
       localFeed().activeIds.delete('sess-inflight-1')
       localFeed().names.set('sess-inflight-1', {
         sessionId: 'sess-inflight-1',
         conversationName: 'Generated title'
       })
       localFeed().emit()
-      await Promise.resolve()
     })
-    const reenabledItem = await screen.findByRole('menuitem', { name: 'Regenerate title' })
-    expect(reenabledItem.getAttribute('aria-disabled')).not.toBe('true')
+    await flush()
+    expect(
+      (await screen.findByRole('menuitem', { name: 'Regenerate title' })).getAttribute(
+        'aria-disabled'
+      )
+    ).not.toBe('true')
     await unmountMenu(reopenView)
-
-    // Silent-exit safety timeout (empty/image-only chat): accepted=true without feed update clears after bounded timeout.
-    vi.useFakeTimers()
-    try {
-      mocks.callRuntimeRpc.mockResolvedValueOnce({ accepted: true })
-      const silentRow = makeSessionRow({}, { tabId: 'tab-silent', sessionId: 'sess-silent-1' })
-      await act(async () => {
-        expect(await actions.current.handleRegenerateSessionTitle(silentRow)).toBe(true)
-      })
-      expect(await actions.current.handleRegenerateSessionTitle(silentRow)).toBe(false)
-      await act(async () => {
-        vi.advanceTimersByTime(10_000)
-        await Promise.resolve()
-      })
-      mocks.callRuntimeRpc.mockResolvedValueOnce({ accepted: false })
-      await act(async () => {
-        expect(await actions.current.handleRegenerateSessionTitle(silentRow)).toBe(false)
-      })
-      expect(mocks.callRuntimeRpc).toHaveBeenCalledTimes(3)
-    } finally {
-      vi.useRealTimers()
-    }
 
     // B3: Agent-only shared bot Topic (no Workspace Access) hides entry and blocks invocation;
     // workspace-tier shared bot Topic shows entry for non-Home topic.
     setupRemoteHost('share-only', [STRUCTURED_AGENT_SESSION_REGENERATE_NAME_RUNTIME_CAPABILITY])
-    const agentOnlyBot = stampBotHostEntries(toRuntimeExecutionHostId('share-only'), [
-      makeTestBot({
-        id: 'bot-shared-only',
-        chatSessionId: 'share-only-home',
-        shareViewer: {
-          accountId: 'acct-tm',
-          ownerName: 'Sam',
-          ownerHomeSessionId: 'share-only-owner-home',
-          teammates: []
-        }
-      })
-    ])[0]!
-    const agentOnlyTopicRow = makeBotTopicRow(agentOnlyBot, {
+    const agentOnlyTopicRow = makeBotTopicRow(makeSharedBot('share-only', 'bot-shared-only'), {
       chatId: 'share-only-topic-1',
       origin: 'side'
     })
     const agentOnlyView = openBotMenu(agentOnlyTopicRow, 'Open Agent-Only Share', botHandlers)
     expect(await screen.findByRole('menuitem', { name: 'Rename…' })).toBeTruthy()
-    await act(async () => {
-      await Promise.resolve()
-    })
+    await flush()
     expect(screen.queryByRole('menuitem', { name: 'Regenerate title' })).toBeNull()
     const rpcCountBeforeAgentOnly = mocks.callRuntimeRpc.mock.calls.length
     await act(async () => {
@@ -799,19 +715,7 @@ describe('minimal-sidebar regenerate title eligibility and menu integration', ()
       STRUCTURED_AGENT_SESSION_REGENERATE_NAME_RUNTIME_CAPABILITY,
       BOTS_SHARE_WORKSPACES_CAPABILITY
     ])
-    const wsSharedBot = stampBotHostEntries(toRuntimeExecutionHostId('share-ws'), [
-      makeTestBot({
-        id: 'bot-shared-ws',
-        chatSessionId: 'share-ws-home',
-        shareViewer: {
-          accountId: 'acct-tm',
-          ownerName: 'Sam',
-          ownerHomeSessionId: 'share-ws-owner-home',
-          teammates: []
-        }
-      })
-    ])[0]!
-    const wsSharedTopicRow = makeBotTopicRow(wsSharedBot, {
+    const wsSharedTopicRow = makeBotTopicRow(makeSharedBot('share-ws', 'bot-shared-ws'), {
       chatId: 'share-ws-topic-1',
       origin: 'side'
     })
@@ -825,12 +729,7 @@ describe('minimal-sidebar regenerate title eligibility and menu integration', ()
       STRUCTURED_AGENT_SESSION_REGENERATE_NAME_RUNTIME_CAPABILITY,
       ORCHESTRATION_WORKER_KEEP_OPEN_RUNTIME_CAPABILITY
     ])
-    const { result: actions } = renderHook(() =>
-      useMinimalSidebarSessionActions({
-        onMarkSessionDeleted: NOOP,
-        promptRename: async () => null
-      })
-    )
+    const actions = renderActions()
     const sessionHandlers = makeSessionHandlers(actions.current.handleRegenerateSessionTitle)
     mocks.callRuntimeRpc.mockImplementation((_target, method: string) =>
       method === 'orchestration.workerAutoClose'
@@ -867,5 +766,121 @@ describe('minimal-sidebar regenerate title eligibility and menu integration', ()
       await regenerateChatTitle({ kind: 'local' }, 'sess-truth-3', (_k, fallback) => fallback)
     ).toBe(false)
     expect(mocks.toastInfo).toHaveBeenLastCalledWith("Couldn't request title regeneration")
+  })
+
+  it('CTO-Scenario unsettled-rpc-stays-disabled-past-8s-and-failure-card-shares-pending-lock: slow paired RPC stays locked past 12s and syncs lock bidirectionally with useNativeChatNamingFailure without extra toast', async () => {
+    vi.useFakeTimers()
+    try {
+      setupRemoteHost('slow-paired', [STRUCTURED_AGENT_SESSION_REGENERATE_NAME_RUNTIME_CAPABILITY])
+      const hostId = toRuntimeExecutionHostId('slow-paired')
+      const feed = feedFor('environment:slow-paired')
+      const { result, unmount } = mountLockPair('sess-slow-1', hostId)
+      await flush()
+      expect(result.current.menu.visible).toBe(true)
+      expect(lockPair(result)).toEqual([false, false])
+
+      // Right-click triggers slow RPC: immediately locks both entries, stays locked at 12s while unsettled,
+      // and starts the 8s silent-exit timer only after accepted=true.
+      const slowRpc = deferred<{ accepted: boolean }>()
+      mocks.callRuntimeRpc.mockImplementationOnce(() => slowRpc.promise)
+      act(() => void result.current.menu.regenerate())
+      expect(lockPair(result)).toEqual([true, true])
+      act(() => {
+        result.current.failure?.regenerate()
+        void result.current.menu.regenerate()
+      })
+      expect(mocks.callRuntimeRpc).toHaveBeenCalledTimes(1)
+      await advance(12_000)
+      expect(lockPair(result)).toEqual([true, true])
+      act(() => {
+        result.current.failure?.regenerate()
+        void result.current.menu.regenerate()
+      })
+      expect(mocks.callRuntimeRpc).toHaveBeenCalledTimes(1)
+      await resolveDeferred(slowRpc, { accepted: true })
+      expect(lockPair(result)).toEqual([true, true])
+      await advance(7_999)
+      expect(lockPair(result)).toEqual([true, true])
+      await advance(1)
+      expect(lockPair(result)).toEqual([false, false])
+
+      // Reverse direction: failure card regenerate locks menu immediately without toast and blocks repeat RPC.
+      mocks.toastInfo.mockClear()
+      mocks.callRuntimeRpc.mockClear()
+      const cardRpc = deferred<{ accepted: boolean }>()
+      mocks.callRuntimeRpc.mockImplementationOnce(() => cardRpc.promise)
+      act(() => result.current.failure?.regenerate())
+      expect(lockPair(result)).toEqual([true, true])
+      await act(async () => expect(await result.current.menu.regenerate()).toBe(false))
+      expect(mocks.callRuntimeRpc).toHaveBeenCalledTimes(1)
+      expect(mocks.toastInfo).not.toHaveBeenCalled()
+      await advance(12_000)
+      expect(lockPair(result)).toEqual([true, true])
+      await resolveDeferred(cardRpc, { accepted: true })
+      act(() => {
+        feed.activeIds.add('sess-slow-1')
+        feed.emit()
+        feed.activeIds.delete('sess-slow-1')
+        feed.emit()
+      })
+      expect(lockPair(result)).toEqual([false, false])
+      expect(mocks.toastInfo).not.toHaveBeenCalled()
+      unmount()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('CTO-Scenario post-accept-silent-exit-clears-after-8s-and-false-clears-immediately: clears at 8s post-accept, clears immediately on false/error without timers, and guards new requests from old timers', async () => {
+    vi.useFakeTimers()
+    try {
+      const { result, unmount } = mountLockPair('sess-counter-1', 'local')
+      await flush()
+
+      // accepted=true with silent idle host clears at exact 8000ms.
+      mocks.callRuntimeRpc.mockResolvedValueOnce({ accepted: true })
+      await act(async () => void (await result.current.menu.regenerate()))
+      expect(lockPair(result)).toEqual([true, true])
+      await advance(7_999)
+      expect(result.current.menu.disabled).toBe(true)
+      await advance(1)
+      expect([...lockPair(result), vi.getTimerCount()]).toEqual([false, false, 0])
+
+      // accepted=false and rejected RPC clear immediately with zero leftover timers.
+      mocks.callRuntimeRpc.mockResolvedValueOnce({ accepted: false })
+      await act(async () => expect(await result.current.menu.regenerate()).toBe(false))
+      expect([...lockPair(result), vi.getTimerCount()]).toEqual([false, false, 0])
+
+      mocks.callRuntimeRpc.mockRejectedValueOnce(new Error('rpc aborted'))
+      act(() => result.current.failure?.regenerate())
+      await flush()
+      await flush()
+      expect([...lockPair(result), vi.getTimerCount()]).toEqual([false, false, 0])
+
+      // Feed update cancels request #1's timer so request #2 stays locked past request #1's original 8s window.
+      mocks.callRuntimeRpc.mockResolvedValueOnce({ accepted: true })
+      await act(async () => void (await result.current.menu.regenerate()))
+      expect(vi.getTimerCount()).toBe(1)
+      await advance(2_000)
+      act(() => {
+        localFeed().names.set('sess-counter-1', {
+          sessionId: 'sess-counter-1',
+          conversationName: 'Generated Title'
+        })
+        localFeed().emit()
+      })
+      expect([result.current.menu.disabled, vi.getTimerCount()]).toEqual([false, 0])
+
+      const secondRpc = deferred<{ accepted: boolean }>()
+      mocks.callRuntimeRpc.mockImplementationOnce(() => secondRpc.promise)
+      act(() => void result.current.menu.regenerate())
+      await advance(10_000)
+      expect(lockPair(result)).toEqual([true, true])
+      await resolveDeferred(secondRpc, { accepted: false })
+      expect([result.current.menu.disabled, vi.getTimerCount()]).toEqual([false, 0])
+      unmount()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })
