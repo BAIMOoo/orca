@@ -22,6 +22,7 @@ export type UsageDashboardHeroSectionProps = {
   readonly providerFilter: UsageDashboardProviderFilter
   readonly dailyCostCoverage?: UsageDashboardCoverage
   readonly legacyOnlyDailyCostProviders?: readonly UsageDashboardProviderId[]
+  readonly legacyOnlyCostBucketKeys?: ReadonlySet<string>
   readonly onToggleProvider: (provider: UsageDashboardProviderId) => void
 }
 
@@ -31,6 +32,7 @@ export const UsageDashboardHeroSection = React.memo(function UsageDashboardHeroS
   providerFilter,
   dailyCostCoverage = 'full',
   legacyOnlyDailyCostProviders,
+  legacyOnlyCostBucketKeys,
   onToggleProvider
 }: UsageDashboardHeroSectionProps): React.JSX.Element {
   const t = useTranslate()
@@ -133,6 +135,7 @@ export const UsageDashboardHeroSection = React.memo(function UsageDashboardHeroS
         mode={mode}
         dailyCostCoverage={dailyCostCoverage}
         excludedDailyCostProviders={legacyOnlyDailyCostProviders}
+        legacyOnlyCostBucketKeys={legacyOnlyCostBucketKeys}
       />
     </section>
   )

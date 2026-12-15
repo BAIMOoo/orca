@@ -268,6 +268,10 @@ export default function UsageDashboardModal({
   const activeNotices = hasMatchingSnapshot ? committed.notices : []
   const activePendingHosts = hasMatchingSnapshot ? committed.pendingHostLabels : []
   const activeDegraded = hasMatchingSnapshot ? committed.degraded : FULL_DEGRADED_FLAGS
+  const legacyOnlyCostBucketKeys = useMemo(
+    () => new Set(activeDegraded.legacyOnlyDailyCostBucketKeys),
+    [activeDegraded.legacyOnlyDailyCostBucketKeys]
+  )
   const headerIsLoading = mode === 'limits' ? limitsLoading : usageLoading
 
   return (
@@ -385,6 +389,7 @@ export default function UsageDashboardModal({
                   providerFilter={providerFilter}
                   dailyCostCoverage={activeDegraded.dailyCostCoverage}
                   legacyOnlyDailyCostProviders={activeDegraded.legacyOnlyDailyCostProviders}
+                  legacyOnlyCostBucketKeys={legacyOnlyCostBucketKeys}
                   onToggleProvider={toggleProviderFilter}
                 />
                 <UsageDashboardSummarySection

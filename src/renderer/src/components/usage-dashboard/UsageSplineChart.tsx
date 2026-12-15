@@ -15,10 +15,10 @@ import {
   getUsageDashboardProviderMeta
 } from './usage-dashboard-format'
 import {
-  buildMonotoneCubicSpline,
-  computeNiceAxisMax,
+  buildSplineChartLayout,
   resolveChartProviderIds,
-  resolveHoveredBucketIndex
+  resolveHoveredBucketIndex,
+  resolveNearestBucketIndexByX
 } from './usage-spline-math'
 
 const VIEWBOX_WIDTH = 480
@@ -40,6 +40,7 @@ export type UsageSplineChartProps = {
   readonly mode: Exclude<UsageDashboardMode, 'limits'>
   readonly dailyCostCoverage?: UsageDashboardCoverage
   readonly excludedDailyCostProviders?: readonly UsageDashboardProviderId[]
+  readonly legacyOnlyCostBucketKeys?: ReadonlySet<string>
 }
 
 export const UsageSplineChart = React.memo(function UsageSplineChart({
@@ -49,7 +50,8 @@ export const UsageSplineChart = React.memo(function UsageSplineChart({
   granularity,
   mode,
   dailyCostCoverage = 'full',
-  excludedDailyCostProviders
+  excludedDailyCostProviders,
+  legacyOnlyCostBucketKeys
 }: UsageSplineChartProps): React.JSX.Element {
   const t = useTranslate()
   const intlLocale = useIntlLocale()
@@ -99,79 +101,70 @@ export const UsageSplineChart = React.memo(function UsageSplineChart({
         ? t('usageDashboard.chartTitleDailyCost', 'Estimated cost per day')
         : t('usageDashboard.chartTitleDailyTokens', 'Tokens processed per day')
 
-  const { niceMax, curves, xTickIndices } = useMemo(() => {
-    let rawMax = 0
-    for (const bucket of series) {
-      for (const pid of chartProviderIds) {
-        const entry = bucket.byProvider[pid]
-        const value = entry ? (isCost ? entry.costUsd : entry.tokens) : 0
-        if (value > rawMax) {
-          rawMax = value
-        }
-      }
-    }
-    const maxVal = computeNiceAxisMax(rawMax)
-    const xAt = (index: number): number =>
-      PAD_LEFT + (series.length <= 1 ? PLOT_WIDTH / 2 : (index / (series.length - 1)) * PLOT_WIDTH)
-    const yAt = (value: number): number => BASELINE_Y - (Math.max(0, value) / maxVal) * PLOT_HEIGHT
-
-    const builtCurves = chartProviderIds.map((pid) => {
-      const points = series.map((bucket, index) => {
-        const entry = bucket.byProvider[pid]
-        const value = entry ? (isCost ? entry.costUsd : entry.tokens) : 0
-        return { x: xAt(index), y: yAt(value) }
-      })
-      return {
-        provider: pid,
-        colorVar: getUsageDashboardProviderMeta(pid).colorVar,
-        points,
-        geometry: buildMonotoneCubicSpline(points, BASELINE_Y)
-      }
+  const { niceMax, curves, xTickIndices, bucketXs, isMixedPhaseHourly } = useMemo(() => {
+    const layout = buildSplineChartLayout({
+      series,
+      providerIds: chartProviderIds,
+      granularity,
+      isCost,
+      padLeft: PAD_LEFT,
+      plotWidth: PLOT_WIDTH,
+      plotHeight: PLOT_HEIGHT,
+      baselineY: BASELINE_Y,
+      legacyOnlyCostBucketKeys
     })
-
-    const ticks =
-      series.length <= 3
-        ? series.map((_, idx) => idx)
-        : [0, Math.floor((series.length - 1) / 2), series.length - 1]
-
-    return { niceMax: maxVal, curves: builtCurves, xTickIndices: ticks }
-  }, [series, chartProviderIds, isCost])
+    return {
+      ...layout,
+      curves: layout.curves.map((curve) => ({
+        ...curve,
+        colorVar: getUsageDashboardProviderMeta(curve.provider).colorVar
+      }))
+    }
+  }, [series, chartProviderIds, granularity, isCost, legacyOnlyCostBucketKeys])
 
   const formatMetric = (value: number): string =>
     isCost ? formatDashboardCurrency(value, intlLocale) : formatCompactTokens(value)
 
-  const activeBucket =
-    hoveredIndex !== null && hoveredIndex >= 0 && hoveredIndex < series.length
-      ? series[hoveredIndex]
-      : null
+  const activeBucket = hoveredIndex !== null ? (series[hoveredIndex] ?? null) : null
+  const activeIsCostGap = Boolean(
+    isCost && activeBucket && legacyOnlyCostBucketKeys?.has(activeBucket.bucketKey)
+  )
+  const activeProviderIds =
+    hoveredIndex !== null && !activeIsCostGap
+      ? curves.filter((c) => c.points[hoveredIndex] !== null).map((c) => c.provider)
+      : []
 
   const activeBucketTotal = activeBucket
-    ? chartProviderIds.reduce((sum, pid) => {
+    ? activeProviderIds.reduce((sum, pid) => {
         const entry = activeBucket.byProvider[pid]
         return sum + (entry ? (isCost ? entry.costUsd : entry.tokens) : 0)
       }, 0)
     : 0
 
-  const activeX =
-    hoveredIndex !== null && series.length > 0
-      ? PAD_LEFT +
-        (series.length <= 1 ? PLOT_WIDTH / 2 : (hoveredIndex / (series.length - 1)) * PLOT_WIDTH)
-      : 0
+  const activeX = hoveredIndex !== null ? (bucketXs[hoveredIndex] ?? 0) : 0
 
   const handlePointerMove = (event: React.MouseEvent<SVGRectElement>): void => {
     const rect = svgRef.current?.getBoundingClientRect()
     if (!rect || series.length === 0) {
       return
     }
-    const nextIdx = resolveHoveredBucketIndex({
-      clientX: event.clientX,
-      svgLeft: rect.left,
-      svgWidth: rect.width,
-      viewBoxWidth: VIEWBOX_WIDTH,
-      padLeft: PAD_LEFT,
-      plotWidth: PLOT_WIDTH,
-      bucketCount: series.length
-    })
+    const nextIdx = isMixedPhaseHourly
+      ? resolveNearestBucketIndexByX({
+          clientX: event.clientX,
+          svgLeft: rect.left,
+          svgWidth: rect.width,
+          viewBoxWidth: VIEWBOX_WIDTH,
+          bucketXs
+        })
+      : resolveHoveredBucketIndex({
+          clientX: event.clientX,
+          svgLeft: rect.left,
+          svgWidth: rect.width,
+          viewBoxWidth: VIEWBOX_WIDTH,
+          padLeft: PAD_LEFT,
+          plotWidth: PLOT_WIDTH,
+          bucketCount: series.length
+        })
     setHoveredIndex(nextIdx)
   }
 
@@ -246,25 +239,31 @@ export const UsageSplineChart = React.memo(function UsageSplineChart({
           >
             <span className="orca-ud-chart-readout-time">
               {formatSeriesBucketLabel(activeBucket, granularity, intlLocale, series)} ·{' '}
-              {formatMetric(activeBucketTotal)}
+              {activeIsCostGap ? '—' : formatMetric(activeBucketTotal)}
             </span>
-            <span className="orca-ud-chart-readout-chips">
-              {chartProviderIds.map((pid) => {
-                const entry = activeBucket.byProvider[pid]
-                const val = entry ? (isCost ? entry.costUsd : entry.tokens) : 0
-                const meta = getUsageDashboardProviderMeta(pid)
-                return (
-                  <span key={`tt-${pid}`} className="orca-ud-chart-readout-chip">
-                    <span
-                      className="orca-ud-provider-dot"
-                      style={{ backgroundColor: meta.colorVar }}
-                    />
-                    <span>{meta.displayName}</span>
-                    <strong>{formatMetric(val)}</strong>
-                  </span>
-                )
-              })}
-            </span>
+            {activeIsCostGap ? (
+              <span className="orca-ud-chart-readout-hint">
+                {t('usageDashboard.unavailableOnLegacy', 'Unavailable on legacy')}
+              </span>
+            ) : (
+              <span className="orca-ud-chart-readout-chips">
+                {activeProviderIds.map((pid) => {
+                  const entry = activeBucket.byProvider[pid]
+                  const val = entry ? (isCost ? entry.costUsd : entry.tokens) : 0
+                  const meta = getUsageDashboardProviderMeta(pid)
+                  return (
+                    <span key={`tt-${pid}`} className="orca-ud-chart-readout-chip">
+                      <span
+                        className="orca-ud-provider-dot"
+                        style={{ backgroundColor: meta.colorVar }}
+                      />
+                      <span>{meta.displayName}</span>
+                      <strong>{formatMetric(val)}</strong>
+                    </span>
+                  )
+                })}
+              </span>
+            )}
           </div>
         ) : (
           <div
@@ -317,26 +316,28 @@ export const UsageSplineChart = React.memo(function UsageSplineChart({
 
             {curves.map((curve) => (
               <g key={curve.provider} data-provider-series={curve.provider}>
-                {curve.geometry.areaPath ? (
-                  <path d={curve.geometry.areaPath} fill={curve.colorVar} fillOpacity={0.11} />
+                {curve.areaPath ? (
+                  <path d={curve.areaPath} fill={curve.colorVar} fillOpacity={0.11} />
                 ) : null}
-                {curve.points.length === 1 && curve.points[0] ? (
-                  <circle
-                    cx={curve.points[0].x.toFixed(1)}
-                    cy={curve.points[0].y.toFixed(1)}
-                    r={3}
-                    fill={curve.colorVar}
-                  />
-                ) : (
+                {curve.linePath ? (
                   <path
-                    d={curve.geometry.linePath}
+                    d={curve.linePath}
                     fill="none"
                     stroke={curve.colorVar}
                     strokeWidth={1.65}
                     strokeLinejoin="round"
                     strokeLinecap="round"
                   />
-                )}
+                ) : null}
+                {curve.isolatedPoints.map((pt) => (
+                  <circle
+                    key={pt.x}
+                    cx={pt.x.toFixed(1)}
+                    cy={pt.y.toFixed(1)}
+                    r={3}
+                    fill={curve.colorVar}
+                  />
+                ))}
               </g>
             ))}
 
@@ -374,11 +375,7 @@ export const UsageSplineChart = React.memo(function UsageSplineChart({
               if (!bucket) {
                 return null
               }
-              const x =
-                PAD_LEFT +
-                (series.length <= 1
-                  ? PLOT_WIDTH / 2
-                  : (bucketIdx / (series.length - 1)) * PLOT_WIDTH)
+              const x = bucketXs[bucketIdx] ?? PAD_LEFT
               const anchor =
                 pos === 0 ? 'start' : pos === xTickIndices.length - 1 ? 'end' : 'middle'
               return (

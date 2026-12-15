@@ -713,9 +713,20 @@ describe('UsageDashboardModal', () => {
     await waitFor(() => {
       expect(screen.getByTestId('usage-hero-total').textContent).toBe('US$42.00')
     })
-    // Chart renders modern Antigravity only, NOT a fake $0 Codex curve.
+    // Chart renders modern Antigravity only, NOT a fake $0 Codex curve, and omits legacy-only day 12/14.
     expect(document.querySelector('[data-provider-series="antigravity"]')).not.toBeNull()
     expect(document.querySelector('[data-provider-series="codex"]')).toBeNull()
+    const costChartSvg = screen.getByRole('img', { name: /Estimated cost per day/i })
+    // ArrowLeft from idle selects last bucket (12/15=$30), second ArrowLeft selects legacy-only 12/14.
+    fireEvent.keyDown(costChartSvg, { key: 'ArrowLeft' })
+    expect(screen.getByTestId('usage-spline-tooltip').textContent).toContain('US$30.00')
+    fireEvent.keyDown(costChartSvg, { key: 'ArrowLeft' })
+    const modalGapTooltip = screen.getByTestId('usage-spline-tooltip')
+    expect(modalGapTooltip.textContent).toContain('12/14')
+    expect(modalGapTooltip.textContent).toContain('—')
+    expect(modalGapTooltip.textContent).toContain('Unavailable on legacy')
+    expect(modalGapTooltip.textContent).not.toContain('US$0.00')
+    expect(screen.getByTestId('usage-spline-crosshair').querySelectorAll('circle')).toHaveLength(0)
 
     // Details Time tab: legacy-only day 2026-12-14 shows '—' (not US$0.00), modern day 2026-12-15 shows 100.0% of modern daily cost.
     fireEvent.click(screen.getByRole('radio', { name: 'Day' }))

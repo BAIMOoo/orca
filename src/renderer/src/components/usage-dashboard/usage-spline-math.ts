@@ -195,3 +195,135 @@ export function resolveHoveredBucketIndex(input: {
   const frac = Math.max(0, Math.min(1, (relX - input.padLeft) / input.plotWidth))
   return Math.round(frac * (input.bucketCount - 1))
 }
+
+const HOUR_MS = 3_600_000
+const hourPhaseMs = (ms: number): number => ((ms % HOUR_MS) + HOUR_MS) % HOUR_MS
+
+export type SplineChartCurveLayout = {
+  readonly provider: UsageDashboardProviderId
+  readonly points: readonly (SplinePoint | null)[]
+  readonly linePath: string
+  readonly areaPath: string
+  readonly isolatedPoints: readonly SplinePoint[]
+}
+
+export type SplineChartLayout = {
+  readonly niceMax: number
+  readonly curves: readonly SplineChartCurveLayout[]
+  readonly xTickIndices: readonly number[]
+  readonly bucketXs: readonly number[]
+  readonly isMixedPhaseHourly: boolean
+}
+
+/** Computes gap-aware spline curves and phase-aligned hourly geometry for UsageSplineChart. */
+export function buildSplineChartLayout(input: {
+  readonly series: readonly UsageDashboardSeriesBucket[]
+  readonly providerIds: readonly UsageDashboardProviderId[]
+  readonly granularity: 'hour' | 'day'
+  readonly isCost: boolean
+  readonly padLeft: number
+  readonly plotWidth: number
+  readonly plotHeight: number
+  readonly baselineY: number
+  readonly legacyOnlyCostBucketKeys?: ReadonlySet<string>
+}): SplineChartLayout {
+  const { series, providerIds, granularity, isCost, padLeft, plotWidth, plotHeight, baselineY } =
+    input
+  const gapKeys = isCost ? input.legacyOnlyCostBucketKeys : undefined
+  const hourStarts =
+    granularity === 'hour' ? series.map((b) => b.bucketStartMs).filter(Number.isFinite) : []
+  const isMixedPhaseHourly = new Set(hourStarts.map(hourPhaseMs)).size >= 2
+  const minStartMs = isMixedPhaseHourly ? hourStarts.reduce((a, b) => Math.min(a, b), Infinity) : 0
+  const spanMs = isMixedPhaseHourly
+    ? Math.max(0, hourStarts.reduce((a, b) => Math.max(a, b), -Infinity) - minStartMs)
+    : 0
+
+  const bucketXs = series.map((bucket, index) =>
+    spanMs > 0 && Number.isFinite(bucket.bucketStartMs)
+      ? padLeft + ((bucket.bucketStartMs - minStartMs) / spanMs) * plotWidth
+      : padLeft + (series.length <= 1 ? plotWidth / 2 : (index / (series.length - 1)) * plotWidth)
+  )
+
+  const providerPhases = new Map<UsageDashboardProviderId, Set<number>>()
+  let rawMax = 0
+  for (const bucket of series) {
+    const gap = Boolean(gapKeys?.has(bucket.bucketKey))
+    for (const pid of providerIds) {
+      const entry = Object.hasOwn(bucket.byProvider, pid) ? bucket.byProvider[pid] : undefined
+      if (!entry) {
+        continue
+      }
+      if (isMixedPhaseHourly && Number.isFinite(bucket.bucketStartMs)) {
+        const phases = providerPhases.get(pid) ?? new Set<number>()
+        providerPhases.set(pid, phases.add(hourPhaseMs(bucket.bucketStartMs)))
+      }
+      if (!gap) {
+        rawMax = Math.max(rawMax, isCost ? entry.costUsd : entry.tokens)
+      }
+    }
+  }
+
+  const niceMax = computeNiceAxisMax(rawMax)
+  const yAt = (value: number): number => baselineY - (Math.max(0, value) / niceMax) * plotHeight
+  const curves: SplineChartCurveLayout[] = providerIds.map((pid) => {
+    const ownPhases = providerPhases.get(pid)
+    const runs: SplinePoint[][] = []
+    let currentRun: SplinePoint[] = []
+    const points = series.map((bucket, index) => {
+      if (gapKeys?.has(bucket.bucketKey)) {
+        if (currentRun.length > 0) {
+          runs.push(currentRun)
+          currentRun = []
+        }
+        return null
+      }
+      if (
+        ownPhases &&
+        Number.isFinite(bucket.bucketStartMs) &&
+        !ownPhases.has(hourPhaseMs(bucket.bucketStartMs))
+      ) {
+        return null
+      }
+      const entry = bucket.byProvider[pid]
+      const pt = { x: bucketXs[index], y: yAt(entry ? (isCost ? entry.costUsd : entry.tokens) : 0) }
+      currentRun.push(pt)
+      return pt
+    })
+    if (currentRun.length > 0) {
+      runs.push(currentRun)
+    }
+    const multi = runs
+      .filter((r) => r.length > 1)
+      .map((r) => buildMonotoneCubicSpline(r, baselineY))
+    return {
+      provider: pid,
+      points,
+      linePath: multi.map((g) => g.linePath).join(' '),
+      areaPath: multi.map((g) => g.areaPath).join(' '),
+      isolatedPoints: runs.filter((r) => r.length === 1).map((r) => r[0])
+    }
+  })
+
+  const xTickIndices =
+    series.length <= 3
+      ? series.map((_, idx) => idx)
+      : [0, Math.floor((series.length - 1) / 2), series.length - 1]
+  return { niceMax, curves, xTickIndices, bucketXs, isMixedPhaseHourly }
+}
+
+export function resolveNearestBucketIndexByX(input: {
+  readonly clientX: number
+  readonly svgLeft: number
+  readonly svgWidth: number
+  readonly viewBoxWidth: number
+  readonly bucketXs: readonly number[]
+}): number {
+  if (input.bucketXs.length <= 1 || input.svgWidth <= 0) {
+    return 0
+  }
+  const relX = ((input.clientX - input.svgLeft) / input.svgWidth) * input.viewBoxWidth
+  return input.bucketXs.reduce(
+    (best, x, i) => (Math.abs(x - relX) < Math.abs(input.bucketXs[best] - relX) ? i : best),
+    0
+  )
+}
