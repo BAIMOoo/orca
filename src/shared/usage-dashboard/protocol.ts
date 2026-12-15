@@ -1,17 +1,14 @@
 import { z } from 'zod'
 import { lazyZodSchema } from '../schema/lazy-zod-schema'
+import { USAGE_DASHBOARD_PROVIDERS } from './constants'
+
+export {
+  USAGE_DASHBOARD_QUERY_CHANNEL,
+  USAGE_DASHBOARD_QUERY_METHOD,
+  USAGE_DASHBOARD_PROVIDERS
+} from './constants'
 
 export const USAGE_DASHBOARD_RUNTIME_CAPABILITY = 'usage.dashboard.v1' as const
-export const USAGE_DASHBOARD_QUERY_METHOD = 'usageDashboard.query' as const
-export const USAGE_DASHBOARD_QUERY_CHANNEL = 'usage-dashboard:query' as const
-
-export const USAGE_DASHBOARD_PROVIDERS = [
-  'antigravity',
-  'codex',
-  'claude',
-  'opencode',
-  'muse'
-] as const
 
 export const UsageDashboardQueryParams = lazyZodSchema(() =>
   z.strictObject({

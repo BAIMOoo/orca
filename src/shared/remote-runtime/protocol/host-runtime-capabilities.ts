@@ -14,7 +14,7 @@ import {
 import { SSH_TARGET_MANAGEMENT_RUNTIME_CAPABILITY } from '../ssh/ssh-target-management'
 import { ENVIRONMENT_DOCTOR_RUNTIME_CAPABILITY } from '../../workspace-setup/environment-doctor/environment-doctor-runtime'
 import { RUNTIME_BINARY_CHANNELS_CAPABILITY } from './runtime-binary-channel'
-import { USAGE_DASHBOARD_RUNTIME_CAPABILITY } from '../../usage-dashboard/protocol'
+import { USAGE_DASHBOARD_RUNTIME_CAPABILITY } from '../../usage-dashboard/capability'
 
 export { USAGE_DASHBOARD_RUNTIME_CAPABILITY }
 

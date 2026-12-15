@@ -7,7 +7,7 @@ import { MuseUsageStore } from '../muse-usage/store'
 import type { UsageStoreHost } from '../usage/usage-store-host'
 import { stopUsageScanWorker } from '../usage/scan-worker/usage-scan-worker-spawn'
 import type { UsageProviderKey } from '../../shared/backend/backend-service-contract'
-import { USAGE_DASHBOARD_QUERY_METHOD } from '../../shared/usage-dashboard/protocol'
+import { USAGE_DASHBOARD_QUERY_METHOD } from '../../shared/usage-dashboard/constants'
 import type { UsageDashboardService } from '../usage-dashboard/usage-dashboard-service'
 
 const rangeSchema = lazyZodSchema(() =>
