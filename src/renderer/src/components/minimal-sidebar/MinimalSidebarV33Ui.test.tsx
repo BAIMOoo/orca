@@ -292,11 +292,11 @@ describe('MinimalSidebar v3.3 6-state UI wiring', () => {
     const workingTab = () => screen.getByRole('tab', { name: /^Working,/ })
     const footerGreenCount = () => container.querySelector('.orca-ms-stat.is-green')?.textContent
 
-    // 1. Both Sessions and Bots tabs display unified green unread count (2); Working shows 1 blue.
+    // 1. Sessions shows total scoped green unread (2) while Bots reflects pure Bot green unread (1); Working shows 1 blue.
     expect(sessionsTab().getAttribute('aria-label')).toBe('Sessions, 2 unread')
     expect(sessionsTab().querySelector('.orca-ms-view-cnt.is-green')?.textContent).toBe('2')
-    expect(botsTab().getAttribute('aria-label')).toBe('Bots, 2 unread')
-    expect(botsTab().querySelector('.orca-ms-view-cnt.is-green')?.textContent).toBe('2')
+    expect(botsTab().getAttribute('aria-label')).toBe('Bots, 1 unread')
+    expect(botsTab().querySelector('.orca-ms-view-cnt.is-green')?.textContent).toBe('1')
     expect(workingTab().querySelector('.orca-ms-view-cnt.is-blue')?.textContent).toBe('1')
     expect(footerGreenCount()).toBe('2')
 
@@ -313,8 +313,9 @@ describe('MinimalSidebar v3.3 6-state UI wiring', () => {
       rowElementByTitle(container, 'Done Session').querySelector('.orca-ms-dot.is-done-unread')
     ).toBeTruthy()
     expect(sessionsTab().querySelector('.orca-ms-view-cnt.is-green')?.textContent).toBe('2')
+    expect(botsTab().querySelector('.orca-ms-view-cnt.is-green')?.textContent).toBe('1')
 
-    // 3. Clicking trailing [data-minimal-mark-read] marks gray in-place without navigating and decrements by 1.
+    // 3. Clicking trailing [data-minimal-mark-read] on personal project decrements Sessions without changing Bots.
     onOpenTarget.mockClear()
     const markReadBtn = rowElementByTitle(
       container,
@@ -344,11 +345,12 @@ describe('MinimalSidebar v3.3 6-state UI wiring', () => {
     fireEvent.click(homeRow.querySelector<HTMLButtonElement>('.orca-ms-row-main')!)
     expect(container.querySelector('[data-bot-home-row] .orca-ms-dot.is-done-unread')).toBeTruthy()
 
-    // Marking the final green row read causes Sessions & Bots badges to vanish (no 0, no workingCount, no botCount fallback).
+    // Marking the final green row read causes Sessions & Bots badges to vanish and Bots aria-label never falls back to botCount.
     fireEvent.click(homeRow.querySelector<HTMLButtonElement>('button[data-minimal-mark-read]')!)
     expect(container.querySelector('[data-bot-home-row] .orca-ms-dot.is-idle')).toBeTruthy()
     expect(sessionsTab().querySelector('.orca-ms-view-cnt')).toBeNull()
     expect(botsTab().querySelector('.orca-ms-view-cnt')).toBeNull()
+    expect(botsTab().getAttribute('aria-label')).toBe('Bots, 0 active')
     expect(workingTab().querySelector('.orca-ms-view-cnt.is-blue')?.textContent).toBe('1')
     expect(footerGreenCount()).toBe('0')
 
@@ -361,6 +363,7 @@ describe('MinimalSidebar v3.3 6-state UI wiring', () => {
     expect(container.querySelector('[data-bot-home-row] .orca-ms-dot.is-done-unread')).toBeTruthy()
     expect(sessionsTab().querySelector('.orca-ms-view-cnt.is-green')?.textContent).toBe('1')
     expect(botsTab().querySelector('.orca-ms-view-cnt.is-green')?.textContent).toBe('1')
+    expect(botsTab().getAttribute('aria-label')).toBe('Bots, 1 unread')
 
     fireEvent.click(sessionsTab())
     fireEvent.contextMenu(rowElementByTitle(container, 'Done Session'))
@@ -371,6 +374,7 @@ describe('MinimalSidebar v3.3 6-state UI wiring', () => {
       rowElementByTitle(container, 'Done Session').querySelector('.orca-ms-dot.is-done-unread')
     ).toBeTruthy()
     expect(sessionsTab().querySelector('.orca-ms-view-cnt.is-green')?.textContent).toBe('2')
+    expect(botsTab().querySelector('.orca-ms-view-cnt.is-green')?.textContent).toBe('1')
 
     // Mark Done Session read again, then settle it while gray via trailing [data-minimal-settle].
     fireEvent.click(
@@ -519,6 +523,69 @@ describe('MinimalSidebar v3.3 6-state UI wiring', () => {
     )
     expect(document.querySelector('.orca-ms-peek .orca-ms-peek-source')?.textContent).toBe(
       'Home chat replied, 2 worker(s) running'
+    )
+    fireEvent.mouseLeave(homeRow)
+
+    // Needs-you and failed Home workers must report approval/failure copy instead of "replied/running".
+    act(() => {
+      cacheRef.current?.setChats(
+        ctoKey,
+        [
+          makeChat({
+            chatId: 'home-cto-2',
+            origin: 'home',
+            title: 'Home Chat',
+            live: 'idle',
+            running: [
+              {
+                key: 'w-need',
+                title: 'Approval Worker',
+                dispatchId: 'd-need',
+                agent: 'codex',
+                state: 'needs-you',
+                startedAt: FIXED_NOW - 800
+              }
+            ],
+            runningTotal: 1
+          })
+        ],
+        true
+      )
+    })
+    fireEvent.mouseEnter(container.querySelector<HTMLElement>('[data-bot-home-row] .orca-ms-row')!)
+    expect(document.querySelector('.orca-ms-peek .orca-ms-peek-source')?.textContent).toBe(
+      '1 worker(s) awaiting your approval'
+    )
+    fireEvent.mouseLeave(container.querySelector<HTMLElement>('[data-bot-home-row] .orca-ms-row')!)
+
+    act(() => {
+      cacheRef.current?.setChats(
+        ctoKey,
+        [
+          makeChat({
+            chatId: 'home-cto-2',
+            origin: 'home',
+            title: 'Home Chat',
+            live: 'idle',
+            running: [
+              {
+                key: 'w-fail',
+                title: 'Failed Worker',
+                dispatchId: 'd-fail',
+                agent: 'codex',
+                state: 'failed',
+                startedAt: FIXED_NOW - 700
+              }
+            ],
+            runningTotal: 1
+          })
+        ],
+        true
+      )
+    })
+    fireEvent.mouseEnter(container.querySelector<HTMLElement>('[data-bot-home-row] .orca-ms-row')!)
+    expect(document.querySelector('.orca-ms-peek .orca-ms-peek-source')?.textContent).toBe(
+      '1 worker(s) failed'
     )
 
     // Hover Bot parent row -> peek shows Bot overview with no .orca-ms-peek-source leak.

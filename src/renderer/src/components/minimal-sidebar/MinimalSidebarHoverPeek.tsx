@@ -12,7 +12,8 @@ import { clampPeekTop } from './use-minimal-sidebar-peek'
 import type {
   MinimalSidebarBotGroup,
   MinimalSidebarRow,
-  MinimalSidebarRowActivitySource
+  MinimalSidebarRowActivitySource,
+  MinimalSidebarStatus
 } from './minimal-sidebar-types'
 
 export type MinimalSidebarPeekState = {
@@ -95,15 +96,32 @@ export type MinimalSidebarActivitySource = MinimalSidebarRowActivitySource
 
 export function formatMinimalSidebarActivitySourceLabel(
   source: MinimalSidebarRowActivitySource,
-  t: Translate
+  t: Translate,
+  rowStatus?: MinimalSidebarStatus
 ): string {
   switch (source.kind) {
-    case 'home_workers':
+    case 'home_workers': {
+      const workerStatus =
+        source.workerStatus ??
+        (rowStatus === 'needs_you' || rowStatus === 'failed' ? rowStatus : 'working')
+      if (workerStatus === 'needs_you') {
+        return t(
+          'minimalSidebar.activitySourceHomeWorkersNeedsYou',
+          '{{count}} worker(s) awaiting your approval',
+          { count: source.count }
+        )
+      }
+      if (workerStatus === 'failed') {
+        return t('minimalSidebar.activitySourceHomeWorkersFailed', '{{count}} worker(s) failed', {
+          count: source.count
+        })
+      }
       return t(
         'minimalSidebar.activitySourceHomeWorkers',
         'Home chat replied, {{count}} worker(s) running',
         { count: source.count }
       )
+    }
     case 'closed_topic_handover':
       return t('minimalSidebar.activitySourceClosedTopicHandover', 'Handed over from closed topic')
     case 'handed_over_agent':
@@ -129,19 +147,16 @@ function peekStatusCopy(
   return minimalSidebarConversationStatusLabel(row, t)
 }
 
-function botOverviewStatusCount(group: MinimalSidebarBotGroup): number {
-  switch (group.dotStatus) {
-    case 'needs_you':
-      return group.counts.needsYou
-    case 'failed':
-      return group.counts.failed
-    case 'working':
-      return group.counts.working
-    case 'done_unread':
-      return group.counts.doneUnread
-    case 'idle':
-      return 0
-  }
+function botOverviewStatusCount({ dotStatus, counts }: MinimalSidebarBotGroup): number {
+  return dotStatus === 'needs_you'
+    ? counts.needsYou
+    : dotStatus === 'failed'
+      ? counts.failed
+      : dotStatus === 'working'
+        ? counts.working
+        : dotStatus === 'done_unread'
+          ? counts.doneUnread
+          : 0
 }
 
 function formatBotOverviewSource(title: string, detail: string): string {
@@ -296,11 +311,7 @@ export function MinimalSidebarHoverPeek({
     const firstItem = cardRef.current.querySelector<HTMLButtonElement>(
       '.orca-ms-peek-item:not(:disabled)'
     )
-    if (firstItem) {
-      firstItem.focus()
-    } else {
-      cardRef.current.focus()
-    }
+    ;(firstItem ?? cardRef.current).focus()
   }, [pinnedRowId])
 
   if (!peek || typeof document === 'undefined') {
@@ -313,7 +324,7 @@ export function MinimalSidebarHoverPeek({
   const detailText = row.question || row.summary
   const activitySourceLabel =
     row.activitySource && displayKind !== 'bot_overview' && displayKind !== 'bot_background'
-      ? formatMinimalSidebarActivitySourceLabel(row.activitySource, t)
+      ? formatMinimalSidebarActivitySourceLabel(row.activitySource, t, row.status)
       : ''
   const attributedItems = row.attributedItems ?? []
   const targetBot =

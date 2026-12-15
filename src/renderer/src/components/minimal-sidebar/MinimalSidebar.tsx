@@ -243,10 +243,10 @@ export default function MinimalSidebar({
 
       <MinimalSidebarHeader
         view={activeView}
-        doneUnreadCount={ctrl.doneUnreadCount}
+        sessionDoneUnreadCount={ctrl.scopedSessionCounts.doneUnread}
         sessionUrgentCount={ctrl.scopedSessionCounts.urgent}
         sessionWorkingCount={ctrl.scopedSessionCounts.working}
-        botCount={ctrl.botsInDeviceScope.length}
+        botDoneUnreadCount={ctrl.scopedBotCounts.doneUnread}
         botUrgentCount={ctrl.scopedBotCounts.urgent}
         botWorkingCount={ctrl.scopedBotCounts.working}
         workingCount={ctrl.workingView.totalCount}

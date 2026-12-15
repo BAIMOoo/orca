@@ -514,6 +514,38 @@ describe('MinimalSidebar v3.3 HoverPeek display classification', () => {
       formatMinimalSidebarActivitySourceLabel({ kind: 'home_workers', count: 2 }, translate)
     ).toBe('Home chat replied, 2 worker(s) running')
     expect(
+      formatMinimalSidebarActivitySourceLabel(
+        { kind: 'home_workers', count: 2, workerStatus: 'working' },
+        translate
+      )
+    ).toBe('Home chat replied, 2 worker(s) running')
+    expect(
+      formatMinimalSidebarActivitySourceLabel(
+        { kind: 'home_workers', count: 1, workerStatus: 'needs_you' },
+        translate
+      )
+    ).toBe('1 worker(s) awaiting your approval')
+    expect(
+      formatMinimalSidebarActivitySourceLabel(
+        { kind: 'home_workers', count: 3, workerStatus: 'failed' },
+        translate
+      )
+    ).toBe('3 worker(s) failed')
+    expect(
+      formatMinimalSidebarActivitySourceLabel(
+        { kind: 'home_workers', count: 1 },
+        translate,
+        'needs_you'
+      )
+    ).toBe('1 worker(s) awaiting your approval')
+    expect(
+      formatMinimalSidebarActivitySourceLabel(
+        { kind: 'home_workers', count: 2 },
+        translate,
+        'failed'
+      )
+    ).toBe('2 worker(s) failed')
+    expect(
       formatMinimalSidebarActivitySourceLabel({ kind: 'closed_topic_handover' }, translate)
     ).toBe('Handed over from closed topic')
     expect(formatMinimalSidebarActivitySourceLabel({ kind: 'handed_over_agent' }, translate)).toBe(
@@ -536,13 +568,49 @@ describe('MinimalSidebar v3.3 HoverPeek display classification', () => {
         title: 'Home Chat',
         status: 'working'
       }),
-      activitySource: { kind: 'home_workers', count: 2 }
+      activitySource: { kind: 'home_workers', count: 2, workerStatus: 'working' }
     }
     const peekView = render(
       <MinimalSidebarHoverPeek peek={{ row: homeWithWorkers, top: 20, left: 260 }} />
     )
     expect(document.querySelector('.orca-ms-peek .orca-ms-peek-source')?.textContent).toBe(
       'Home chat replied, 2 worker(s) running'
+    )
+
+    const homeWithWaitingWorker: MinimalSidebarRow = {
+      ...homeWithWorkers,
+      status: 'needs_you',
+      activitySource: { kind: 'home_workers', count: 1, workerStatus: 'needs_you' }
+    }
+    peekView.rerender(
+      <MinimalSidebarHoverPeek peek={{ row: homeWithWaitingWorker, top: 20, left: 260 }} />
+    )
+    expect(document.querySelector('.orca-ms-peek .orca-ms-peek-source')?.textContent).toBe(
+      '1 worker(s) awaiting your approval'
+    )
+
+    const homeWithFailedWorker: MinimalSidebarRow = {
+      ...homeWithWorkers,
+      status: 'failed',
+      activitySource: { kind: 'home_workers', count: 2, workerStatus: 'failed' }
+    }
+    peekView.rerender(
+      <MinimalSidebarHoverPeek peek={{ row: homeWithFailedWorker, top: 20, left: 260 }} />
+    )
+    expect(document.querySelector('.orca-ms-peek .orca-ms-peek-source')?.textContent).toBe(
+      '2 worker(s) failed'
+    )
+
+    const legacyNeedsYouWorker: MinimalSidebarRow = {
+      ...homeWithWorkers,
+      status: 'needs_you',
+      activitySource: { kind: 'home_workers', count: 1 }
+    }
+    peekView.rerender(
+      <MinimalSidebarHoverPeek peek={{ row: legacyNeedsYouWorker, top: 20, left: 260 }} />
+    )
+    expect(document.querySelector('.orca-ms-peek .orca-ms-peek-source')?.textContent).toBe(
+      '1 worker(s) awaiting your approval'
     )
 
     const handedOverHome: MinimalSidebarRow = {
@@ -665,6 +733,7 @@ describe('MinimalSidebar v3.3 CSS tokens, contrast, and i18n parity', () => {
     expect(Object.keys(en).sort()).toEqual(Object.keys(zh).sort())
     expect(en.statusDoneViewed).toBeUndefined()
     expect(en.statusHomeUnread).toBeUndefined()
+    expect(en.viewTabBotsCountAria).toBeUndefined()
 
     const expectedPairs: Record<string, readonly [string, string]> = {
       kindBotOverview: ['Bot overview', 'Bot 总览'],
@@ -677,6 +746,14 @@ describe('MinimalSidebar v3.3 CSS tokens, contrast, and i18n parity', () => {
       activitySourceHomeWorkers: [
         'Home chat replied, {{count}} worker(s) running',
         '主对话已回复，{{count}} 个 Worker 运行中'
+      ],
+      activitySourceHomeWorkersNeedsYou: [
+        '{{count}} worker(s) awaiting your approval',
+        '{{count}} 个 Worker 等待你的审批'
+      ],
+      activitySourceHomeWorkersFailed: [
+        '{{count}} worker(s) failed',
+        '{{count}} 个 Worker 执行失败'
       ],
       activitySourceClosedTopicHandover: ['Handed over from closed topic', '已关闭专题转交'],
       activitySourceHandedOverAgent: [
