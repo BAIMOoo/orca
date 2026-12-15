@@ -9,6 +9,7 @@ import {
   Pause,
   Pencil,
   Play,
+  RefreshCw,
   RotateCcw,
   Settings,
   Trash2,
@@ -34,6 +35,10 @@ import {
 } from '@/runtime/hosts/shared-bot-hosts/shared-bot-host-catalog'
 import type { Bot } from '../../../../shared/bot-types'
 import { botChatOffersDelete } from '../../../../shared/bots/bot-chat-tree'
+import {
+  minimalSidebarRowToRegenerateSource,
+  useStructuredChatRegenerateTitle
+} from './minimal-sidebar-regenerate-title'
 import { resolveMinimalSidebarCopyIds } from './minimal-sidebar-tab-reference'
 import type { MinimalSidebarBotGroup, MinimalSidebarRow } from './minimal-sidebar-types'
 import { openBotSettingsForEntity } from './use-minimal-sidebar-bot-actions'
@@ -52,6 +57,7 @@ export type MinimalSidebarBotMenuHandlers = {
 
 export type MinimalSidebarBotChatMenuHandlers = {
   readonly onRenameSession: (row: MinimalSidebarRow) => void
+  readonly onRegenerateSessionTitle?: (row: MinimalSidebarRow) => void | Promise<unknown>
   readonly onMarkRowRead: (row: MinimalSidebarRow) => void
   readonly onMarkRowUnread: (row: MinimalSidebarRow) => void
   readonly onSettleRow: (row: MinimalSidebarRow) => void
@@ -194,6 +200,9 @@ function BotChatMenuBody({
   const botEntity =
     row.target.kind === 'chat' || row.target.kind === 'bot_home' ? row.target.bot : null
   const { tabReference, sessionId } = resolveMinimalSidebarCopyIds(row, getAppStoreState())
+  const regenerateTitle = useStructuredChatRegenerateTitle(
+    isLiveHome ? null : minimalSidebarRowToRegenerateSource(row)
+  )
   const copyItems =
     tabReference || sessionId ? (
       <>
@@ -243,6 +252,21 @@ function BotChatMenuBody({
         <Pencil className="size-3.5" />
         {t('minimalSidebar.rename', 'Rename…')}
       </ContextMenuItem>
+      {regenerateTitle.visible ? (
+        <ContextMenuItem
+          disabled={regenerateTitle.disabled}
+          onSelect={() =>
+            void (handlers.onRegenerateSessionTitle
+              ? handlers.onRegenerateSessionTitle(row)
+              : regenerateTitle.regenerate())
+          }
+        >
+          <RefreshCw className="size-3.5" />
+          {regenerateTitle.regenerating
+            ? t('minimalSidebar.regeneratingTitle', 'Regenerating title…')
+            : t('minimalSidebar.regenerateTitle', 'Regenerate title')}
+        </ContextMenuItem>
+      ) : null}
       {canMarkRead ? (
         <ContextMenuItem onSelect={() => handlers.onMarkRowRead(row)}>
           <Check className="size-3.5" />

@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from 'react'
 import { useAppStore } from '@/store/index'
 import type { AppState } from '@/store/types'
 import { isAgentSubjectUnread } from '@/attention/agent-attention-acknowledgement'
@@ -14,6 +14,12 @@ import type { ExecutionHostId } from '../../../../shared/execution-host/executio
 import type { LineageChildRef } from '../../../../shared/sidebar-list/row-types'
 import { composeWorktreeHostIdentity } from '../../../../shared/worktree/host-qualified-identity'
 import { agentCompletionEvidence } from './minimal-sidebar-read-ledger'
+import {
+  clearHostSubs,
+  readNamingHostsKey,
+  syncHostSubscriptions,
+  type HostSubscriptionMap
+} from './minimal-sidebar-naming-subscriptions'
 import { mapAgentEntryToMinimalStatus } from './minimal-sidebar-model'
 import type { MinimalSidebarWorkspaceTabSnapshot } from './minimal-sidebar-rows'
 
@@ -22,24 +28,21 @@ export {
   useMinimalSidebarClosedTabTracker
 } from './use-minimal-sidebar-closed-sessions'
 
-const EMPTY_TABS_MAP: ReadonlyMap<string, readonly MinimalSidebarWorkspaceTabSnapshot[]> = new Map()
+type TabSnapshots = readonly MinimalSidebarWorkspaceTabSnapshot[]
+const EMPTY_TABS_MAP: ReadonlyMap<string, TabSnapshots> = new Map()
 const EMPTY_RECORD: Record<string, never> = {}
 const subscribeToNothing = (): (() => void) => () => {}
-const getEmptyTabsMap = (): ReadonlyMap<string, readonly MinimalSidebarWorkspaceTabSnapshot[]> =>
-  EMPTY_TABS_MAP
+const getEmptyTabsMap = (): ReadonlyMap<string, TabSnapshots> => EMPTY_TABS_MAP
 // Non-hook helpers so React Compiler does not treat Zustand store methods as bare hook references.
 const getAppStoreState = (): AppState => useAppStore.getState()
 const subscribeAppStore = (listener: () => void): (() => void) => useAppStore.subscribe(listener)
 
 function tabsSnapshotsEqual(
-  left: readonly MinimalSidebarWorkspaceTabSnapshot[] | undefined,
-  right: readonly MinimalSidebarWorkspaceTabSnapshot[] | undefined
+  left: TabSnapshots | undefined,
+  right: TabSnapshots | undefined
 ): boolean {
-  if (left === right) {
-    return true
-  }
   if (!left || !right || left.length !== right.length) {
-    return false
+    return left === right
   }
   for (let i = 0; i < left.length; i += 1) {
     const a = left[i]!
@@ -136,9 +139,7 @@ export function readWorkspaceOpenSessions(
       const isUnread =
         Boolean(state.unreadTerminalTabs?.[tab.id]) || isMinimalSidebarPaneUnread(state, paneKey)
       const status = mapAgentEntryToMinimalStatus(entry, isUnread, now)
-      const resolvedName = readStructuredChatTabName(tab, state)
-      const title =
-        tab.customLabel?.trim() || resolvedName?.trim() || tab.label.trim() || untitledChatLabel
+      const title = readStructuredChatTabName(tab, state).trim() || untitledChatLabel
       const agentRow = agentRowsByTabId.get(tab.entityId)?.[0] ?? agentRowsByTabId.get(tab.id)?.[0]
       const agent = entry?.agentType ?? agentRow?.entry?.agentType
       result.push({
@@ -232,10 +233,7 @@ export function readWorkspaceOpenSessions(
   return result
 }
 
-function createWorkspaceSessionsSelector(
-  refs: readonly LineageChildRef[],
-  untitledChatLabel: string
-) {
+function createWorkspaceSessionsSelector(refs: readonly LineageChildRef[], untitled: string) {
   let previous: ReadonlyMap<string, readonly MinimalSidebarWorkspaceTabSnapshot[]> = EMPTY_TABS_MAP
   return (state: AppState): ReadonlyMap<string, readonly MinimalSidebarWorkspaceTabSnapshot[]> => {
     const now = Date.now()
@@ -244,7 +242,7 @@ function createWorkspaceSessionsSelector(
     for (const ref of refs) {
       const key = composeWorktreeHostIdentity(ref.hostId, ref.id)
       liveKeys.add(key)
-      const current = readWorkspaceOpenSessions(state, ref.id, ref.hostId, untitledChatLabel, now)
+      const current = readWorkspaceOpenSessions(state, ref.id, ref.hostId, untitled, now)
       const prev = previous.get(key)
       const hasCurrent = current.length > 0
       if (!tabsSnapshotsEqual(prev, hasCurrent ? current : undefined)) {
@@ -278,13 +276,25 @@ export function useMinimalSidebarWorkspaceSessions(
     () => (active ? createWorkspaceSessionsSelector(refs, untitledChatLabel) : null),
     [active, refs, untitledChatLabel]
   )
-  const getSnapshot = useCallback(
-    () => (select ? select(getAppStoreState()) : EMPTY_TABS_MAP),
-    [select]
+  const getSnapshot = useCallback(() => select?.(getAppStoreState()) ?? EMPTY_TABS_MAP, [select])
+  const getNamingHostsKey = useCallback(() => readNamingHostsKey(getAppStoreState(), refs), [refs])
+  const storeSubscribe = active ? subscribeAppStore : subscribeToNothing
+  const namingHostsKey = useSyncExternalStore(storeSubscribe, getNamingHostsKey, () => '')
+  const hostSubs = useMemo<HostSubscriptionMap>(() => new Map(), [])
+  const liveListener = useRef<(() => void) | null>(null)
+  useEffect(() => (active ? clearHostSubs(hostSubs) : undefined), [active, hostSubs])
+  // Naming pushes arrive outside AppStore; wake on a visible chat's host feed change.
+  const subscribe = useCallback(
+    (listener: () => void) => {
+      liveListener.current = listener
+      syncHostSubscriptions(hostSubs, namingHostsKey, () => liveListener.current?.())
+      const unsubscribeAppStore = subscribeAppStore(listener)
+      return () => {
+        liveListener.current = null
+        unsubscribeAppStore()
+      }
+    },
+    [hostSubs, namingHostsKey]
   )
-  return useSyncExternalStore(
-    active ? subscribeAppStore : subscribeToNothing,
-    getSnapshot,
-    getEmptyTabsMap
-  )
+  return useSyncExternalStore(active ? subscribe : subscribeToNothing, getSnapshot, getEmptyTabsMap)
 }

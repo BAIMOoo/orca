@@ -10,6 +10,7 @@ import {
   Pin,
   PinOff,
   Plus,
+  RefreshCw,
   RotateCcw,
   Trash2,
   X
@@ -30,6 +31,10 @@ import { useTranslate } from '@/i18n/use-translate'
 import { useAppStore } from '@/store/index'
 import { parseWorkspaceKey } from '../../../../shared/workspace/identity/workspace-scope'
 import type { Worktree } from '../../../../shared/worktree/types'
+import {
+  minimalSidebarRowToRegenerateSource,
+  useStructuredChatRegenerateTitle
+} from './minimal-sidebar-regenerate-title'
 import { resolveMinimalSidebarCopyIds } from './minimal-sidebar-tab-reference'
 import type { MinimalSidebarProject, MinimalSidebarRow } from './minimal-sidebar-types'
 
@@ -49,6 +54,7 @@ export type MinimalSidebarProjectMenuHandlers = {
 
 export type MinimalSidebarSessionMenuHandlers = {
   readonly onRenameSession: (row: MinimalSidebarRow) => void
+  readonly onRegenerateSessionTitle?: (row: MinimalSidebarRow) => void | Promise<unknown>
   readonly onMarkRowRead: (row: MinimalSidebarRow) => void
   readonly onMarkRowUnread: (row: MinimalSidebarRow) => void
   readonly onSettleRow: (row: MinimalSidebarRow) => void
@@ -185,6 +191,7 @@ function SessionMenuBody({
       ? row.target.worktree
       : null
   const { tabReference, sessionId } = resolveMinimalSidebarCopyIds(row, getAppStoreState())
+  const regenerateTitle = useStructuredChatRegenerateTitle(minimalSidebarRowToRegenerateSource(row))
 
   return (
     <>
@@ -192,6 +199,22 @@ function SessionMenuBody({
         <ContextMenuItem onSelect={() => handlers.onRenameSession(row)}>
           <Pencil className="size-3.5" />
           {t('minimalSidebar.rename', 'Rename…')}
+        </ContextMenuItem>
+      ) : null}
+
+      {regenerateTitle.visible ? (
+        <ContextMenuItem
+          disabled={regenerateTitle.disabled}
+          onSelect={() =>
+            void (handlers.onRegenerateSessionTitle
+              ? handlers.onRegenerateSessionTitle(row)
+              : regenerateTitle.regenerate())
+          }
+        >
+          <RefreshCw className="size-3.5" />
+          {regenerateTitle.regenerating
+            ? t('minimalSidebar.regeneratingTitle', 'Regenerating title…')
+            : t('minimalSidebar.regenerateTitle', 'Regenerate title')}
         </ContextMenuItem>
       ) : null}
 
