@@ -482,4 +482,41 @@ describe('chat-margins-lineage', () => {
       expect(ids).not.toContain('worker:bot-deep-grandchild')
     }
   })
+
+  it('forwards AbortSignal with abortableLocal and propagates abort without degrading (B17)', async () => {
+    const controller = new AbortController()
+    const abortErr = Object.assign(new Error('Runtime request aborted'), { name: 'AbortError' })
+    const callRpc = vi.fn<SessionLineageRpcCaller>().mockImplementation(async () => {
+      controller.abort()
+      throw abortErr
+    })
+    const target = { kind: 'local' as const }
+
+    await expect(
+      fetchSessionLineageWithFallback({
+        target,
+        sessionId: 'sess-abort',
+        worktreeId: 'wt-1',
+        currentTitle: null,
+        currentIsWorking: false,
+        namingSnapshot: new Map(),
+        workers: [],
+        copy,
+        signal: controller.signal,
+        callRpc
+      })
+    ).rejects.toThrow('Runtime request aborted')
+
+    expect(callRpc).toHaveBeenCalledWith(
+      target,
+      SESSION_LINEAGE_RPC_METHOD,
+      { sessionId: 'sess-abort' },
+      {
+        suppressFeatureInteraction: true,
+        background: true,
+        signal: controller.signal,
+        abortableLocal: true
+      }
+    )
+  })
 })

@@ -26,6 +26,24 @@ export {
   type QueuedNoteWrite
 }
 
+const persistedClearedAtByStorageKey = new Map<string, number>()
+const persistedDeletedIdsByStorageKey = new Map<string, Set<string>>()
+
+export function readPersistedMemoClearedAt(storageKey: string): number | null {
+  return persistedClearedAtByStorageKey.get(storageKey) ?? null
+}
+
+export function rememberMemoClearedAt(storageKey: string, clearedAt: number): number {
+  const next = Math.max(persistedClearedAtByStorageKey.get(storageKey) ?? 0, clearedAt)
+  persistedClearedAtByStorageKey.set(storageKey, next)
+  return next
+}
+
+export function resetMemoRuntimeCacheForTest(): void {
+  persistedClearedAtByStorageKey.clear()
+  persistedDeletedIdsByStorageKey.clear()
+}
+
 export type MemoRuntimeState = {
   segmentKey: string
   storageKey: string
@@ -125,7 +143,7 @@ export function resetRuntimeForSegment(
   rt.storageKey = storageKey
   rt.clearedAt = clearedAt
   rt.localAddedNotes.clear()
-  rt.localDeletedIds.clear()
+  rt.localDeletedIds = new Set(persistedDeletedIdsByStorageKey.get(storageKey))
   rt.lastCommitUpdatedAt = 0
   rt.dirtyDuringInFlight = false
   rt.reconcileCount = 0
@@ -135,15 +153,18 @@ export function recordCommittedNoteOp(rt: MemoRuntimeState, op: PendingMemoNoteO
   if (!op) {
     return
   }
+  const persistedDeleted = persistedDeletedIdsByStorageKey.get(rt.storageKey)
   switch (op.kind) {
     case 'add':
       rt.localAddedNotes.set(op.note.id, op.note)
       rt.localDeletedIds.delete(op.note.id)
+      persistedDeleted?.delete(op.note.id)
       break
     case 'carry':
       for (const note of op.notes) {
         rt.localAddedNotes.set(note.id, note)
         rt.localDeletedIds.delete(note.id)
+        persistedDeleted?.delete(note.id)
       }
       break
     case 'update': {
@@ -157,10 +178,14 @@ export function recordCommittedNoteOp(rt: MemoRuntimeState, op: PendingMemoNoteO
       }
       break
     }
-    case 'delete':
+    case 'delete': {
       rt.localAddedNotes.delete(op.noteId)
       rt.localDeletedIds.add(op.noteId)
+      const nextDeleted = persistedDeleted ?? new Set<string>()
+      nextDeleted.add(op.noteId)
+      persistedDeletedIdsByStorageKey.set(rt.storageKey, nextDeleted)
       break
+    }
   }
 }
 
@@ -209,14 +234,16 @@ export function applyIncomingMemoUpdate(
 
   const pendingOps = collectPendingMemoOps(rt)
   if (
-    stalePreClearBrief &&
     incomingMemo !== null &&
     rt.lastCommitUpdatedAt > 0 &&
     incomingMemo.updatedAt < rt.lastCommitUpdatedAt
   ) {
     return {
       brief: rt.brief,
-      notes: applyPendingNoteOps(rt.confirmedNotes, pendingOps),
+      notes:
+        pendingOps.length > 0
+          ? applyPendingNoteOps(rt.confirmedNotes, pendingOps)
+          : rt.confirmedNotes,
       needsReconcileDrain: false,
       shouldRefreshPreClear: false
     }
@@ -234,32 +261,6 @@ export function applyIncomingMemoUpdate(
       brief: incomingBrief,
       notes: applyPendingNoteOps(rt.confirmedNotes, pendingOps),
       needsReconcileDrain: false,
-      shouldRefreshPreClear
-    }
-  }
-
-  if (
-    incomingMemo !== null &&
-    rt.lastCommitUpdatedAt > 0 &&
-    incomingMemo.updatedAt < rt.lastCommitUpdatedAt
-  ) {
-    const mergedConfirmed = mergeNoteListsById(
-      rt.confirmedNotes,
-      incomingNotes.filter((note) => !rt.localDeletedIds.has(note.id))
-    )
-    const discoveredConcurrent = !sameNoteList(rt.confirmedNotes, mergedConfirmed)
-    rt.confirmedNotes = mergedConfirmed
-    const keepNewerBrief =
-      incomingBrief && (!rt.brief || incomingBrief.generatedAt >= rt.brief.generatedAt)
-        ? incomingBrief
-        : rt.brief
-    rt.brief = keepNewerBrief
-    const needsReconcileDrain =
-      discoveredConcurrent && enqueueReconcileIfAllowed(rt, mergedConfirmed)
-    return {
-      brief: keepNewerBrief,
-      notes: mergedConfirmed,
-      needsReconcileDrain,
       shouldRefreshPreClear
     }
   }
@@ -300,7 +301,7 @@ export function applyIncomingMemoUpdate(
   }
   rt.confirmedNotes = sanitizedIncoming
   rt.brief = incomingBrief
-  if (incomingMemo) {
+  if (incomingMemo && !stalePreClearBrief) {
     rt.lastCommitUpdatedAt = Math.max(rt.lastCommitUpdatedAt, incomingMemo.updatedAt)
   }
   return {

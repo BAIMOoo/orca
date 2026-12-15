@@ -6,12 +6,14 @@ import { useRef } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type {
   ChatMarginBriefModelOption,
+  ChatMarginGenerateBriefResult,
   ChatMarginMemoRecord,
   ChatMarginSaveMemoResult,
   ChatMarginsBridgeApi,
   ChatMarginsMemoUpdatedEvent
 } from './chat-margins-contracts'
 import { resetFallbackChatMarginsStoreForTest } from './chat-margins-bridge'
+import { resetMemoRuntimeCacheForTest } from './chat-margins-memo-state'
 import { computeChatMarginLayout } from './chat-margins-geometry'
 import { getChatMarginsCopy } from './chat-margins-i18n'
 import {
@@ -178,6 +180,7 @@ describe('chat-margins-memo R2 regressions', () => {
     window.localStorage.clear()
     resetChatMarginsPrefsForTest()
     resetFallbackChatMarginsStoreForTest()
+    resetMemoRuntimeCacheForTest()
     Reflect.deleteProperty(window, 'api')
   })
 
@@ -594,5 +597,219 @@ describe('chat-margins-memo R2 regressions', () => {
     expect(screen.queryByText('短句 A')).toBeNull()
     expect(screen.getByText('短句 B 已编辑')).toBeDefined()
     expect(serverMemo.notes.map((n) => n.text)).toEqual(['短句 B 已编辑'])
+  })
+
+  it('keeps clearedAt boundary across tab unmount/remount and cold clearedInSession hydration so late pre-clear broadcasts never hide pre-clear strip (B8)', async () => {
+    const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(10_000)
+    try {
+      const preClearRecord: ChatMarginMemoRecord = {
+        schemaVersion: 1,
+        storageKey: 'local:b8-remount',
+        executionHostId: 'local',
+        sessionId: 'b8-remount',
+        brief: {
+          text: '清空前旧简介',
+          generatedAt: 5_000,
+          agentId: 'antigravity',
+          model: 'flash',
+          sourceMessageCount: 5
+        },
+        notes: [{ id: 'old-n1', text: '清空前旧短句', createdAt: 5_000, updatedAt: 5_000 }],
+        updatedAt: 5_000
+      }
+      let cleared = false
+      const staleGenerateDeferred = createDeferred<ChatMarginGenerateBriefResult>()
+      const { emitMemoUpdated } = installMockBridge({
+        getMemo: vi.fn(async () =>
+          cleared
+            ? {
+                memo: {
+                  ...preClearRecord,
+                  brief: null,
+                  notes: [],
+                  updatedAt: 10_000
+                },
+                preClearMemo: preClearRecord,
+                clearedInSession: true
+              }
+            : { memo: preClearRecord, preClearMemo: null, clearedInSession: false }
+        ),
+        generateBrief: vi.fn(() => staleGenerateDeferred.promise)
+      })
+
+      const first = render(<MemoHarness sessionId="b8-remount" clearCount={0} />)
+      await screen.findByText('清空前旧简介')
+
+      // Start an AI brief before /clear and perform in-place /clear while mounted.
+      fireEvent.click(first.container.querySelector('[data-memo-ai-brief-btn="true"]')!)
+      cleared = true
+      first.rerender(<MemoHarness sessionId="b8-remount" clearCount={1} />)
+      await waitFor(() => {
+        expect(first.container.querySelector('[data-memo-preclear-strip="true"]')).not.toBeNull()
+      })
+
+      // Switch tab away (unmount) and back (remount) while the pre-clear brief is still pending.
+      first.unmount()
+      const remounted = render(<MemoHarness sessionId="b8-remount" clearCount={1} />)
+      await waitFor(() => {
+        expect(
+          remounted.container.querySelector('[data-memo-preclear-strip="true"]')
+        ).not.toBeNull()
+      })
+
+      // Late broadcast from pre-clear request (generatedAt 9_500 < clearedAt 10_000) MUST be dropped.
+      act(() => {
+        emitMemoUpdated({
+          storageKey: 'local:b8-remount',
+          memo: {
+            ...preClearRecord,
+            brief: {
+              text: 'Late prep for old context',
+              generatedAt: 9_500,
+              agentId: 'antigravity',
+              model: 'flash',
+              sourceMessageCount: 5
+            },
+            notes: [],
+            updatedAt: 10_200
+          }
+        })
+      })
+      await act(async () => {
+        staleGenerateDeferred.resolve({
+          ok: true,
+          brief: {
+            text: 'Late prep for old context',
+            generatedAt: 9_500,
+            agentId: 'antigravity',
+            model: 'flash',
+            sourceMessageCount: 5
+          },
+          memo: preClearRecord
+        })
+        await staleGenerateDeferred.promise
+      })
+      expect(screen.queryByText('Late prep for old context')).toBeNull()
+      expect(remounted.container.querySelector('[data-memo-brief-prose="true"]')?.textContent).toBe(
+        copy.memoBriefEmpty
+      )
+      expect(remounted.container.querySelector('[data-memo-preclear-strip="true"]')).not.toBeNull()
+
+      // Opposite path: post-clear brief (generatedAt 10_500 >= 10_000) is accepted normally.
+      act(() => {
+        emitMemoUpdated({
+          storageKey: 'local:b8-remount',
+          memo: {
+            ...preClearRecord,
+            brief: {
+              text: '重挂载后新段简介',
+              generatedAt: 10_500,
+              agentId: 'antigravity',
+              model: 'flash',
+              sourceMessageCount: 2
+            },
+            notes: [],
+            updatedAt: 10_500
+          }
+        })
+      })
+      await screen.findByText('重挂载后新段简介')
+
+      // Cold mount with clearedInSession=true establishes floor from preClearMemo.brief.generatedAt + 1.
+      remounted.unmount()
+      resetMemoRuntimeCacheForTest()
+      const cold = render(<MemoHarness sessionId="b8-remount" clearCount={1} />)
+      await waitFor(() => {
+        expect(cold.container.querySelector('[data-memo-preclear-strip="true"]')).not.toBeNull()
+      })
+      act(() => {
+        emitMemoUpdated({
+          storageKey: 'local:b8-remount',
+          memo: {
+            ...preClearRecord,
+            brief: preClearRecord.brief,
+            notes: [],
+            updatedAt: 10_300
+          }
+        })
+      })
+      expect(screen.queryByText('清空前旧简介')).toBeNull()
+      expect(cold.container.querySelector('[data-memo-preclear-strip="true"]')).not.toBeNull()
+    } finally {
+      nowSpy.mockRestore()
+    }
+  })
+
+  it('ignores stale out-of-order broadcasts after tab unmount/remount without resurrecting deleted notes or calling saveMemo (B2)', async () => {
+    const noteA = { id: 'n-a', text: '短句 A', createdAt: 100, updatedAt: 100 }
+    const noteB = { id: 'n-b', text: '短句 B', createdAt: 101, updatedAt: 101 }
+    const noteC = { id: 'n-c', text: '远端新增短句 C', createdAt: 400, updatedAt: 400 }
+    let serverMemo: ChatMarginMemoRecord = {
+      schemaVersion: 1,
+      storageKey: 'local:b2-remount',
+      executionHostId: 'local',
+      sessionId: 'b2-remount',
+      brief: null,
+      notes: [noteA, noteB],
+      updatedAt: 100
+    }
+    let clock = 300
+    const { bridge, emitMemoUpdated } = installMockBridge({
+      getMemo: vi.fn(async () => ({ memo: serverMemo, preClearMemo: null })),
+      saveMemo: vi.fn(async (req) => {
+        clock += 1
+        serverMemo = { ...serverMemo, notes: req.notes ?? [], updatedAt: clock }
+        return { memo: serverMemo }
+      })
+    })
+
+    const first = render(<MemoHarness sessionId="b2-remount" />)
+    await screen.findByText('短句 A')
+    await screen.findByText('短句 B')
+
+    fireEvent.click(screen.getAllByRole('button', { name: '删除这条备忘' })[0]!)
+    fireEvent.click(screen.getByText('短句 B'))
+    const editor = first.container.querySelector<HTMLTextAreaElement>(
+      'textarea.orca-cm-plain-editor'
+    )!
+    fireEvent.change(editor, { target: { value: '短句 B 已编辑' } })
+    fireEvent.keyDown(editor, { key: 'Enter' })
+
+    await waitFor(() => {
+      expect(serverMemo.updatedAt).toBe(302)
+      expect(serverMemo.notes.map((n) => n.text)).toEqual(['短句 B 已编辑'])
+    })
+
+    // Unmount and remount (also clearing runtime cache to verify updatedAt < lastCommitUpdatedAt alone holds).
+    first.unmount()
+    resetMemoRuntimeCacheForTest()
+    const savesBeforeRemount = vi.mocked(bridge.saveMemo).mock.calls.length
+
+    render(<MemoHarness sessionId="b2-remount" />)
+    await screen.findByText('短句 B 已编辑')
+
+    // Deliver stale broadcast [A, B] with updatedAt=150 < hydrated 302.
+    act(() => {
+      emitMemoUpdated({
+        storageKey: 'local:b2-remount',
+        memo: { ...serverMemo, notes: [noteA, noteB], updatedAt: 150 }
+      })
+    })
+    expect(screen.queryByText('短句 A')).toBeNull()
+    expect(screen.getByText('短句 B 已编辑')).toBeDefined()
+    expect(vi.mocked(bridge.saveMemo).mock.calls.length).toBe(savesBeforeRemount)
+    expect(serverMemo.notes.map((n) => n.text)).toEqual(['短句 B 已编辑'])
+
+    // Opposite path: newer broadcast (updatedAt=400 > 302) applies cleanly.
+    const editedB = serverMemo.notes[0]!
+    act(() => {
+      emitMemoUpdated({
+        storageKey: 'local:b2-remount',
+        memo: { ...serverMemo, notes: [editedB, noteC], updatedAt: 400 }
+      })
+    })
+    await screen.findByText('远端新增短句 C')
+    expect(screen.queryByText('短句 A')).toBeNull()
+    expect(vi.mocked(bridge.saveMemo).mock.calls.length).toBe(savesBeforeRemount)
   })
 })

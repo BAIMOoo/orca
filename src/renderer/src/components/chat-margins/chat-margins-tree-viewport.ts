@@ -9,6 +9,7 @@ export type SessionTreeViewportPan = {
 
 const DEFAULT_ROOT_Y = 46
 export const TREE_VIEWPORT_MIN_SCALE = 0.35
+const TREE_VIEWPORT_PRIORITY_MIN_SCALE = 0.02
 
 export function formatShortTreeLabel(label: string, maxUnits = 12): string {
   const normalized = label.replace(/\s+/g, ' ').trim()
@@ -161,11 +162,19 @@ export function computeCenteredTreePan(
   let priMaxX = Number.NEGATIVE_INFINITY
   let priMinY = Number.POSITIVE_INFINITY
   let priMaxY = Number.NEGATIVE_INFINITY
+  let nodeMinX = Number.POSITIVE_INFINITY
+  let nodeMaxX = Number.NEGATIVE_INFINITY
+  let nodeMinY = Number.POSITIVE_INFINITY
+  let nodeMaxY = Number.NEGATIVE_INFINITY
   for (const item of focusNodes) {
     priMinX = Math.min(priMinX, item.x - 22)
     priMaxX = Math.max(priMaxX, item.x + (item.labelPlacement === 'right' ? 68 : 28))
     priMinY = Math.min(priMinY, item.y - 20)
     priMaxY = Math.max(priMaxY, item.y + (item.labelPlacement === 'below' ? 30 : 18))
+    nodeMinX = Math.min(nodeMinX, item.x)
+    nodeMaxX = Math.max(nodeMaxX, item.x)
+    nodeMinY = Math.min(nodeMinY, item.y)
+    nodeMaxY = Math.max(nodeMaxY, item.y)
   }
 
   const wholeFitScale = Math.min(usableW / Math.max(1, allWidth), usableH / Math.max(1, allHeight))
@@ -173,10 +182,19 @@ export function computeCenteredTreePan(
     usableW / Math.max(1, priMaxX - priMinX),
     usableH / Math.max(1, priMaxY - priMinY)
   )
+  const nodeFitScale = Math.min(
+    usableW / Math.max(1, nodeMaxX - nodeMinX),
+    usableH / Math.max(1, nodeMaxY - nodeMinY)
+  )
   const fitWhole = wholeFitScale >= minScale
   const rawScale = fitWhole ? wholeFitScale : priFitScale
-  const clampedScale = Math.max(minScale, Math.min(maxScale, rawScale))
-  const chosenScale = Math.max(minScale, Math.floor(clampedScale * 100) / 100)
+  const floorScale =
+    fitWhole || nodeFitScale >= minScale
+      ? minScale
+      : Math.min(minScale, maxScale, TREE_VIEWPORT_PRIORITY_MIN_SCALE)
+  const clampedScale = Math.max(floorScale, Math.min(maxScale, rawScale))
+  const precision = clampedScale >= 0.1 ? 100 : 1000
+  const chosenScale = Math.max(floorScale, Math.floor(clampedScale * precision) / precision)
 
   const focusMinX = fitWhole ? allMinX : priMinX
   const focusMaxX = fitWhole ? allMaxX : priMaxX

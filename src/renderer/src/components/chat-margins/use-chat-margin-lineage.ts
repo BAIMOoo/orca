@@ -153,6 +153,7 @@ export function useChatMarginLineage(args: {
     let cancelled = false
     let inFlight = false
     let pendingSignal = false
+    let activeController: AbortController | null = null
 
     const runFetch = (): void => {
       if (cancelled || inFlight) {
@@ -160,14 +161,21 @@ export function useChatMarginLineage(args: {
       }
       inFlight = true
       pendingSignal = false
+      const controller = new AbortController()
+      activeController = controller
       void callRuntimeRpc<SessionLineageResult>(
         target,
         SESSION_LINEAGE_RPC_METHOD,
         { sessionId },
-        { suppressFeatureInteraction: true, background: true }
+        {
+          suppressFeatureInteraction: true,
+          background: true,
+          signal: controller.signal,
+          abortableLocal: true
+        }
       )
         .then((result) => {
-          if (cancelled) {
+          if (cancelled || controller.signal.aborted) {
             return
           }
           if (result && Array.isArray(result.nodes) && result.nodes.length > 0) {
@@ -177,7 +185,7 @@ export function useChatMarginLineage(args: {
           }
         })
         .catch((error: unknown) => {
-          if (cancelled) {
+          if (cancelled || controller.signal.aborted) {
             return
           }
           if (isLineageMethodNotFoundError(error)) {
@@ -193,6 +201,9 @@ export function useChatMarginLineage(args: {
           )
         })
         .finally(() => {
+          if (activeController === controller) {
+            activeController = null
+          }
           inFlight = false
           if (!cancelled && pendingSignal) {
             pendingSignal = false
@@ -220,6 +231,8 @@ export function useChatMarginLineage(args: {
 
     return () => {
       cancelled = true
+      activeController?.abort()
+      activeController = null
       fetchControlRef.current = null
     }
   }, [hostKey, hostUnsupported, isVisible, sessionId, target])

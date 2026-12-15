@@ -242,6 +242,163 @@ describe('chat-margins-tree R2 regressions', () => {
     expect(deepLeafY).toBeLessThanOrEqual(660)
   })
 
+  it('dynamically scales below 0.35 so 16/19 siblings and 18-node airy chains keep root and active node inside 200x700 band on initial and center (B12)', () => {
+    const geometry = computeChatMarginLayout({
+      containerWidth: 1160,
+      containerHeight: 700,
+      contentMaxWidthCss: '46rem'
+    })
+    expect(geometry.leftZoneWidth).toBe(200)
+    const rootY = Math.max(46, geometry.topInsetPx + 10)
+
+    for (const siblingCount of [16, 19]) {
+      const nodes: ChatMarginTreeModel['nodes'] = [
+        {
+          id: 'root',
+          parentId: null,
+          kind: 'root',
+          sessionId: 's-root',
+          dispatchId: null,
+          botItemId: null,
+          workspaceId: 'wt-1',
+          environmentId: null,
+          label: 'Root session',
+          meta: 'root',
+          status: 'idle',
+          createdAt: 1,
+          isCurrent: false
+        },
+        ...Array.from({ length: siblingCount }, (_, index) => ({
+          id: `sib-${index}`,
+          parentId: 'root',
+          kind: 'worker' as const,
+          sessionId: `s-sib-${index}`,
+          dispatchId: `d-sib-${index}`,
+          botItemId: null,
+          workspaceId: 'wt-1',
+          environmentId: null,
+          label: `Worker task ${index + 1}`,
+          meta: 'working',
+          status: 'working' as const,
+          createdAt: index + 2,
+          isCurrent: index === siblingCount - 1
+        }))
+      ]
+      const currentNodeId = `sib-${siblingCount - 1}`
+      const layout = computeSessionTreeLayout({
+        nodes,
+        rootId: 'root',
+        currentNodeId,
+        spanPreset: 'normal',
+        collapsedIds: new Set(),
+        viewportWidth: geometry.leftZoneWidth,
+        rootY
+      })
+      const pan = computeCenteredTreePan(layout, geometry.leftZoneWidth, 700, {
+        minScale: 0.35,
+        maxScale: 1,
+        targetRootY: rootY
+      })
+      expect(pan.scale).toBeLessThan(0.35)
+      expect(pan.scale).toBeGreaterThanOrEqual(0.02)
+
+      const rootPos = layout.nodes.find((item) => item.node.id === 'root')!
+      const activePos = layout.nodes.find((item) => item.node.id === currentNodeId)!
+      for (const pos of [rootPos, activePos]) {
+        const sx = pos.x * pan.scale + pan.x
+        const sy = pos.y * pan.scale + pan.y
+        expect(sx, `${siblingCount} siblings ${pos.node.id} x`).toBeGreaterThanOrEqual(0)
+        expect(sx, `${siblingCount} siblings ${pos.node.id} x`).toBeLessThanOrEqual(200)
+        expect(sy, `${siblingCount} siblings ${pos.node.id} y`).toBeGreaterThanOrEqual(0)
+        expect(sy, `${siblingCount} siblings ${pos.node.id} y`).toBeLessThanOrEqual(700)
+      }
+
+      if (siblingCount === 16) {
+        const tree: ChatMarginTreeModel = {
+          rootId: 'root',
+          currentNodeId,
+          clearedFromSessionId: null,
+          truncated: false,
+          nodes
+        }
+        const { container, unmount } = render(
+          <SessionTreePanel
+            tree={tree}
+            geometry={geometry}
+            tabAnchorX={120}
+            spanPreset="normal"
+            panelCollapsed={false}
+            copy={copy}
+            onChangeSpanPreset={() => undefined}
+            onChangePanelCollapsed={() => undefined}
+            onSelectNode={() => undefined}
+          />
+        )
+        const panGroup = container.querySelector<SVGGElement>('[data-tree-pan-group="true"]')!
+        const expectedTransform = `translate(${pan.x},${pan.y}) scale(${pan.scale})`
+        expect(panGroup.getAttribute('transform')).toBe(expectedTransform)
+        fireEvent.focus(container.querySelector<SVGGElement>('[data-tree-node-id="sib-0"]')!)
+        expect(panGroup.getAttribute('transform')).not.toBe(expectedTransform)
+        fireEvent.click(container.querySelector('[data-tree-center-btn="true"]')!)
+        expect(panGroup.getAttribute('transform')).toBe(expectedTransform)
+        unmount()
+      }
+    }
+
+    // 18-node airy chain (e.g. legacy Fork fallback) fits both root and deepest active node inside [0,200]x[0,700].
+    const chain18: ChatMarginTreeModel['nodes'] = Array.from({ length: 18 }, (_, depth) => ({
+      id: depth === 0 ? 'root' : `d-${depth}`,
+      parentId: depth === 0 ? null : depth === 1 ? 'root' : `d-${depth - 1}`,
+      kind: depth === 0 ? ('root' as const) : ('fork' as const),
+      sessionId: `s-${depth}`,
+      dispatchId: null,
+      botItemId: null,
+      workspaceId: 'wt-1',
+      environmentId: null,
+      label: `Fork branch ${depth}`,
+      meta: '',
+      status: depth === 17 ? ('working' as const) : ('done' as const),
+      createdAt: depth + 1,
+      isCurrent: depth === 17
+    }))
+    const chainLayout = computeSessionTreeLayout({
+      nodes: chain18,
+      rootId: 'root',
+      currentNodeId: 'd-17',
+      spanPreset: 'airy',
+      collapsedIds: new Set(),
+      viewportWidth: 200,
+      rootY
+    })
+    const chainPan = computeCenteredTreePan(chainLayout, 200, 700, {
+      minScale: 0.35,
+      maxScale: 1,
+      targetRootY: rootY
+    })
+    expect(chainPan.scale).toBeLessThan(0.35)
+    for (const id of ['root', 'd-17']) {
+      const pos = chainLayout.nodes.find((item) => item.node.id === id)!
+      const sx = pos.x * chainPan.scale + chainPan.x
+      const sy = pos.y * chainPan.scale + chainPan.y
+      expect(sx).toBeGreaterThanOrEqual(0)
+      expect(sx).toBeLessThanOrEqual(200)
+      expect(sy).toBeGreaterThanOrEqual(0)
+      expect(sy).toBeLessThanOrEqual(700)
+    }
+
+    // Opposite path: small 3-node tree stays at scale 1.
+    const smallLayout = computeSessionTreeLayout({
+      nodes: chain18.slice(0, 3),
+      rootId: 'root',
+      currentNodeId: 'd-2',
+      spanPreset: 'normal',
+      collapsedIds: new Set(),
+      viewportWidth: 200,
+      rootY
+    })
+    expect(computeCenteredTreePan(smallLayout, 200, 700).scale).toBe(1)
+  })
+
   it('folds non-current branch on 300ms-spaced double-click without unmounting and responds at 0ms for leaf and active nodes (B13)', () => {
     vi.useFakeTimers()
     try {

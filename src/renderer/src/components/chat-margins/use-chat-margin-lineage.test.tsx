@@ -258,6 +258,93 @@ describe('use-chat-margin-lineage live grandchild refresh (B17)', () => {
     expect(readStatus('w2Status')).toBe('done')
   })
 
+  it('passes AbortSignal with abortableLocal and aborts prior in-flight transport on A->B->A session switch and unmount (B17)', async () => {
+    const calls: {
+      sessionId: string
+      signal?: AbortSignal
+      abortableLocal?: boolean
+      settled: boolean
+      resolve: (value: SessionLineageResult) => void
+    }[] = []
+
+    callRuntimeRpcMock.mockImplementation(
+      (
+        _target: unknown,
+        _method: string,
+        params: { sessionId: string },
+        options?: { signal?: AbortSignal; abortableLocal?: boolean }
+      ) =>
+        new Promise<SessionLineageResult>((resolve, reject) => {
+          const entry = {
+            sessionId: params.sessionId,
+            signal: options?.signal,
+            abortableLocal: options?.abortableLocal,
+            settled: false,
+            resolve: (value: SessionLineageResult) => {
+              entry.settled = true
+              resolve(value)
+            }
+          }
+          options?.signal?.addEventListener(
+            'abort',
+            () => {
+              entry.settled = true
+              reject(Object.assign(new Error('Runtime request aborted'), { name: 'AbortError' }))
+            },
+            { once: true }
+          )
+          calls.push(entry)
+        })
+    )
+
+    const { rerender, unmount } = render(<LineageProbe sessionId="sess-a" />)
+    expect(calls).toHaveLength(1)
+    expect(calls[0]?.signal).toBeInstanceOf(AbortSignal)
+    expect(calls[0]?.abortableLocal).toBe(true)
+    expect(calls[0]?.signal?.aborted).toBe(false)
+
+    // Initial A reply keeps polling active; 4s tick starts slow A #2.
+    await act(async () => {
+      calls[0]!.resolve(makeLineage('working', 'working'))
+      await Promise.resolve()
+    })
+    await act(async () => {
+      vi.advanceTimersByTime(CHAT_MARGIN_LINEAGE_POLL_INTERVAL_MS)
+      await Promise.resolve()
+    })
+    expect(calls).toHaveLength(2)
+    expect(calls[1]?.sessionId).toBe('sess-a')
+    expect(calls[1]?.signal?.aborted).toBe(false)
+
+    // Poll tick while A #2 is slow skips without aborting A #2.
+    await act(async () => {
+      vi.advanceTimersByTime(CHAT_MARGIN_LINEAGE_POLL_INTERVAL_MS)
+      await Promise.resolve()
+    })
+    expect(calls).toHaveLength(2)
+    expect(calls[1]?.signal?.aborted).toBe(false)
+
+    // Switch A -> B: old A #2 MUST be aborted immediately; only B #3 is live.
+    rerender(<LineageProbe sessionId="sess-b" />)
+    expect(calls[1]?.signal?.aborted).toBe(true)
+    expect(calls).toHaveLength(3)
+    expect(calls[2]?.sessionId).toBe('sess-b')
+    expect(calls[2]?.signal?.aborted).toBe(false)
+
+    // Switch B -> A: B #3 MUST be aborted immediately; new A #4 starts without overlapping live A RPCs.
+    rerender(<LineageProbe sessionId="sess-a" />)
+    expect(calls[2]?.signal?.aborted).toBe(true)
+    expect(calls).toHaveLength(4)
+    expect(calls[3]?.sessionId).toBe('sess-a')
+    expect(calls[3]?.signal?.aborted).toBe(false)
+    expect(calls.filter((call) => !call.settled && call.signal?.aborted === false)).toHaveLength(1)
+
+    // Unmount aborts active A #4 immediately.
+    unmount()
+    expect(calls[3]?.signal?.aborted).toBe(true)
+    expect(calls.filter((call) => !call.settled)).toHaveLength(0)
+  })
+
   it('opens fallback automation run and handed-over pane nodes via preserved metadata (B14)', () => {
     openBotAutomationMock.mockReset()
     revealWorkerPaneMock.mockReset()

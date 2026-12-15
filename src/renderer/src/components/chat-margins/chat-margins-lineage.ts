@@ -119,7 +119,12 @@ export type SessionLineageRpcCaller = (
   target: RuntimeClientTarget,
   method: string,
   params?: unknown,
-  options?: { suppressFeatureInteraction?: boolean; background?: boolean }
+  options?: {
+    suppressFeatureInteraction?: boolean
+    background?: boolean
+    signal?: AbortSignal
+    abortableLocal?: boolean
+  }
 ) => Promise<SessionLineageResult>
 
 export function collectDegradedExtraSessionIds(args: {
@@ -169,6 +174,7 @@ export async function fetchSessionLineageWithFallback(args: {
   workersBySession?: ReadonlyMap<string, readonly OrchestrationSessionWorker[]>
   botChats?: readonly BotChatTreeChat[]
   copy: ChatMarginsCopy
+  signal?: AbortSignal
   callRpc?: SessionLineageRpcCaller
 }): Promise<{ result: ChatMarginTreeModel; degraded: boolean }> {
   const {
@@ -194,12 +200,19 @@ export async function fetchSessionLineageWithFallback(args: {
         target,
         SESSION_LINEAGE_RPC_METHOD,
         { sessionId },
-        { suppressFeatureInteraction: true, background: true }
+        {
+          suppressFeatureInteraction: true,
+          background: true,
+          ...(args.signal ? { signal: args.signal, abortableLocal: true } : {})
+        }
       )
       if (result && Array.isArray(result.nodes) && result.nodes.length > 0) {
         return { result, degraded: false }
       }
     } catch (error) {
+      if (args.signal?.aborted) {
+        throw error
+      }
       if (isLineageMethodNotFoundError(error)) {
         unsupportedLineageHosts.add(hostKey)
       }

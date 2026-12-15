@@ -12,7 +12,9 @@ import {
   collectPendingMemoOps,
   createMemoSlice,
   enqueueReconcileIfAllowed,
+  readPersistedMemoClearedAt,
   recordCommittedNoteOp,
+  rememberMemoClearedAt,
   resetRuntimeForSegment,
   type MemoRuntimeState,
   type MemoSessionSlice
@@ -139,7 +141,11 @@ export function runMemoSegmentHydration({
       : null
 
   if (segmentChanged || rt.hydration === 'error' || rt.lastReloadNonce !== reloadNonce) {
-    const nextClearedAt = sameSessionClear ? Date.now() : segmentChanged ? null : rt.clearedAt
+    const nextClearedAt = sameSessionClear
+      ? rememberMemoClearedAt(storageKey, Math.max(Date.now(), (rt.brief?.generatedAt ?? 0) + 1))
+      : segmentChanged
+        ? readPersistedMemoClearedAt(storageKey)
+        : (rt.clearedAt ?? readPersistedMemoClearedAt(storageKey))
     resetRuntimeForSegment(rt, storageKey, segmentKey, reloadNonce, nextClearedAt)
     if (!hasNativeChatMarginsGetMemo()) {
       const local = sameSessionClear
@@ -186,6 +192,16 @@ export function runMemoSegmentHydration({
       }
       rt.hydration = 'ready'
       rt.preClearMemo = result.preClearMemo ?? rt.preClearMemo ?? prevSnapshot
+      if (result.clearedInSession) {
+        const prevClearedAt = Math.max(
+          rt.clearedAt ?? 0,
+          readPersistedMemoClearedAt(storageKey) ?? 0
+        )
+        rt.clearedAt = rememberMemoClearedAt(
+          storageKey,
+          Math.max(prevClearedAt, (result.preClearMemo?.brief?.generatedAt ?? 0) + 1)
+        )
+      }
       rt.lastCommitUpdatedAt = Math.max(rt.lastCommitUpdatedAt, result.memo?.updatedAt ?? 0)
       if (rt.inFlight === null && rt.queue.length === 0) {
         rt.confirmedNotes = result.memo?.notes ?? []
