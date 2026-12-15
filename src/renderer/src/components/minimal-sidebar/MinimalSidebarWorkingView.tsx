@@ -25,6 +25,7 @@ import {
   MinimalSidebarSessionContextMenu,
   type MinimalSidebarSessionMenuHandlers
 } from './MinimalSidebarContextMenus'
+import { tagMinimalSidebarPeekRow } from './MinimalSidebarHoverPeek'
 import { MinimalSidebarPixelAvatar } from './MinimalSidebarPixelAvatar'
 import {
   HighlightedText,
@@ -112,30 +113,32 @@ function buildBackgroundPeekRow(
 ): MinimalSidebarRow {
   const { bot, source } = entry
   const item = source.kind === 'unassigned_item' ? source.item : undefined
-  return {
-    id: entry.id,
-    kind: 'bot_home',
-    isHomeChat: true,
-    origin: 'home',
-    contextLabel: sourceLabel,
-    botKey: bot.botKey,
-    botId: bot.bot.id,
-    botName: bot.name,
-    ...(item ? { attributedItems: [item] } : {}),
-    hostId: bot.hostId,
-    hostLabel: bot.hostLabel,
-    title,
-    summary: detail || sourceLabel,
-    ...(item?.question ? { question: item.question } : {}),
-    status: entry.status,
-    unread: entry.status !== 'working',
-    lastActivityAt: entry.lastActivityAt,
-    repoName: '',
-    branch: '',
-    path: bot.homePath ?? '',
-    selected: false,
-    target: { kind: 'bot_home', bot: bot.bot }
-  }
+  return tagMinimalSidebarPeekRow(
+    {
+      id: entry.id,
+      kind: 'bot_home',
+      isHomeChat: false,
+      contextLabel: sourceLabel,
+      botKey: bot.botKey,
+      botId: bot.bot.id,
+      botName: bot.name,
+      ...(item ? { attributedItems: [item] } : {}),
+      hostId: bot.hostId,
+      hostLabel: bot.hostLabel,
+      title,
+      summary: detail || sourceLabel,
+      ...(item?.question ? { question: item.question } : {}),
+      status: entry.status,
+      unread: entry.status !== 'working',
+      lastActivityAt: entry.lastActivityAt,
+      repoName: '',
+      branch: '',
+      path: bot.homePath ?? '',
+      selected: false,
+      target: { kind: 'bot_home', bot: bot.bot }
+    },
+    'bot_background'
+  )
 }
 
 type WorkingEntryRowProps = {
@@ -192,7 +195,10 @@ function WorkingEntryRow({
         : undefined
   const avatarBotId = convRow ? (isBotRow ? convRow.botId : null) : bgEntry!.bot.bot.id
   const avatarHostId = botEntity?.hostId ?? (convRow ? convRow.hostId : bgEntry!.bot.hostId)
-  const peekRow = convRow ?? buildBackgroundPeekRow(bgEntry!, title, detail, sourceLabel)
+  const triggerHover = (element: HTMLElement): void => {
+    const peekRow = convRow ?? buildBackgroundPeekRow(bgEntry!, title, detail, sourceLabel)
+    onHoverStart(peekRow, element)
+  }
 
   const button = (
     <button
@@ -206,9 +212,9 @@ function WorkingEntryRow({
       data-working-entry-kind={entry.kind}
       data-working-bg-source={bgEntry ? bgEntry.source.kind : undefined}
       onClick={() => (convRow ? onSelectRow(convRow) : onSelectBackground(bgEntry!))}
-      onMouseEnter={(event) => onHoverStart(peekRow, event.currentTarget)}
+      onMouseEnter={(event) => triggerHover(event.currentTarget)}
       onMouseLeave={onHoverEnd}
-      onFocus={(event) => onHoverStart(peekRow, event.currentTarget)}
+      onFocus={(event) => triggerHover(event.currentTarget)}
       onBlur={onHoverEnd}
     >
       <span className="orca-ms-working-row-top">

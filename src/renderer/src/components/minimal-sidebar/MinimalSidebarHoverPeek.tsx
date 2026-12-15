@@ -9,7 +9,7 @@ import {
   statusDotClassName
 } from './MinimalSidebarRow'
 import { clampPeekTop } from './use-minimal-sidebar-peek'
-import type { MinimalSidebarRow } from './minimal-sidebar-types'
+import type { MinimalSidebarBotGroup, MinimalSidebarRow } from './minimal-sidebar-types'
 
 export type MinimalSidebarPeekState = {
   readonly row: MinimalSidebarRow
@@ -20,20 +20,243 @@ export type MinimalSidebarPeekState = {
 
 const MAX_PEEK_ATTRIBUTED_ITEMS = 6
 
-function kindCopy(row: MinimalSidebarRow, t: Translate): string {
+export const BOT_OVERVIEW_PEEK_ID_PREFIX = 'bot-group:'
+export const WORKING_BACKGROUND_PEEK_ID_PREFIX = 'working-background:'
+
+export type MinimalSidebarPeekDisplayKind =
+  | 'bot_overview'
+  | 'bot_background'
+  | 'home_chat'
+  | 'automation'
+  | 'topic_chat'
+  | 'closed_session'
+  | 'session'
+
+// Keeps preview display identity decoupled from navigation target.kind without mutating shared row types.
+const peekDisplayKindByRow = new WeakMap<object, MinimalSidebarPeekDisplayKind>()
+
+export function tagMinimalSidebarPeekRow(
+  row: MinimalSidebarRow,
+  displayKind: MinimalSidebarPeekDisplayKind
+): MinimalSidebarRow {
+  peekDisplayKindByRow.set(row, displayKind)
+  return row
+}
+
+export function resolveMinimalSidebarPeekDisplayKind(
+  row: Pick<MinimalSidebarRow, 'id' | 'kind' | 'isHomeChat' | 'origin'>
+): MinimalSidebarPeekDisplayKind {
+  const tagged = peekDisplayKindByRow.get(row)
+  if (tagged) {
+    return tagged
+  }
+  if (row.id.startsWith(BOT_OVERVIEW_PEEK_ID_PREFIX)) {
+    return 'bot_overview'
+  }
+  if (row.id.startsWith(WORKING_BACKGROUND_PEEK_ID_PREFIX)) {
+    return 'bot_background'
+  }
   if (row.kind === 'bot_home' || row.isHomeChat || row.origin === 'home') {
-    return t('minimalSidebar.kindHomeChat', 'Home chat')
+    return 'home_chat'
   }
   if (row.kind === 'chat') {
-    if (row.origin === 'automation') {
-      return t('minimalSidebar.kindAutomation', 'Automation')
-    }
-    return t('minimalSidebar.kindTopicChat', 'Topic chat')
+    return row.origin === 'automation' ? 'automation' : 'topic_chat'
   }
   if (row.kind === 'closed_session') {
-    return t('minimalSidebar.kindClosedSession', 'Closed session')
+    return 'closed_session'
   }
-  return t('minimalSidebar.kindSession', 'Session')
+  return 'session'
+}
+
+function kindCopy(displayKind: MinimalSidebarPeekDisplayKind, t: Translate): string {
+  switch (displayKind) {
+    case 'bot_overview':
+      return t('minimalSidebar.kindBotOverview', 'Bot overview')
+    case 'bot_background':
+      return t('minimalSidebar.kindBotBackground', 'Bot background')
+    case 'home_chat':
+      return t('minimalSidebar.kindHomeChat', 'Home chat')
+    case 'automation':
+      return t('minimalSidebar.kindAutomation', 'Automation')
+    case 'topic_chat':
+      return t('minimalSidebar.kindTopicChat', 'Topic chat')
+    case 'closed_session':
+      return t('minimalSidebar.kindClosedSession', 'Closed session')
+    case 'session':
+      return t('minimalSidebar.kindSession', 'Session')
+  }
+}
+
+export type MinimalSidebarActivitySource =
+  | { readonly kind: 'home_workers'; readonly count: number }
+  | { readonly kind: 'closed_topic_handover' }
+  | { readonly kind: 'handed_over_agent' }
+  | { readonly kind: 'items_active' }
+  | { readonly kind: 'paired_ask' }
+
+export function formatMinimalSidebarActivitySourceLabel(
+  source: MinimalSidebarActivitySource,
+  t: Translate
+): string {
+  switch (source.kind) {
+    case 'home_workers':
+      return t(
+        'minimalSidebar.activitySourceHomeWorkers',
+        'Home chat replied, {{count}} worker(s) running',
+        { count: source.count }
+      )
+    case 'closed_topic_handover':
+      return t('minimalSidebar.activitySourceClosedTopicHandover', 'Handed over from closed topic')
+    case 'handed_over_agent':
+      return t(
+        'minimalSidebar.activitySourceHandedOverAgent',
+        'Background agent in handed-over workspace'
+      )
+    case 'items_active':
+      return t('minimalSidebar.activitySourceItemsActive', 'Active items')
+    case 'paired_ask':
+      return t('minimalSidebar.activitySourcePairedAsk', 'Awaiting paired server approval')
+  }
+}
+
+function peekStatusCopy(
+  row: MinimalSidebarRow,
+  displayKind: MinimalSidebarPeekDisplayKind,
+  t: Translate
+): string {
+  if (displayKind === 'bot_overview' || displayKind === 'bot_background') {
+    return minimalSidebarStatusAccessibleLabel(row, t)
+  }
+  return minimalSidebarConversationStatusLabel(row, t)
+}
+
+function botOverviewStatusCount(group: MinimalSidebarBotGroup): number {
+  switch (group.dotStatus) {
+    case 'needs_you':
+      return group.counts.needsYou
+    case 'failed':
+      return group.counts.failed
+    case 'working':
+      return group.counts.working
+    case 'done_unread':
+      return group.counts.doneUnread
+    case 'idle':
+      return 0
+  }
+}
+
+function formatBotOverviewSource(title: string, detail: string): string {
+  const cleanTitle = title.trim()
+  const cleanDetail = detail.trim()
+  if (cleanTitle && cleanDetail && cleanDetail !== cleanTitle) {
+    return `${cleanTitle} · ${cleanDetail}`
+  }
+  return cleanTitle || cleanDetail
+}
+
+function pickBotOverviewSummary(group: MinimalSidebarBotGroup, t: Translate): string {
+  const { bot, rows, unassignedItems = [], dotStatus } = group
+  if (Boolean(bot.paused ?? bot.bot.paused) || dotStatus === 'idle') {
+    const mostRecent = [...rows].sort((a, b) => b.lastActivityAt - a.lastActivityAt)[0]
+    return mostRecent?.question || mostRecent?.summary || mostRecent?.title || ''
+  }
+
+  const preferQuestion = dotStatus === 'needs_you'
+  const byRelevance = <T extends { readonly lastActivityAt: number; readonly question?: string }>(
+    a: T,
+    b: T
+  ): number =>
+    (preferQuestion ? Number(Boolean(b.question)) - Number(Boolean(a.question)) : 0) ||
+    b.lastActivityAt - a.lastActivityAt
+  const leadRow = rows.filter((row) => row.status === dotStatus).sort(byRelevance)[0]
+  const leadItem = unassignedItems.filter((item) => item.status === dotStatus).sort(byRelevance)[0]
+  const pickItem =
+    Boolean(leadItem) &&
+    (!leadRow ||
+      (preferQuestion && Boolean(leadItem?.question) !== Boolean(leadRow.question)
+        ? Boolean(leadItem?.question)
+        : (leadItem?.lastActivityAt ?? 0) > leadRow.lastActivityAt))
+
+  let sourceSummary = ''
+  if (pickItem && leadItem) {
+    sourceSummary = formatBotOverviewSource(
+      `#${leadItem.number} ${leadItem.title}`,
+      leadItem.question || leadItem.summary
+    )
+  } else if (leadRow) {
+    sourceSummary = formatBotOverviewSource(leadRow.title, leadRow.question || leadRow.summary)
+  } else if (dotStatus === 'needs_you') {
+    sourceSummary = t('minimalSidebar.workingBackgroundNeedsYouTitle', 'Background task needs you')
+  } else if (dotStatus === 'failed') {
+    sourceSummary =
+      (bot.fallbackFailedWorkers?.length ?? 0) > 0
+        ? t('minimalSidebar.workingBackgroundFailedWorkerTitle', 'Background worker failed')
+        : t('minimalSidebar.workingBackgroundFailedTitle', 'Background task failed')
+  } else if (dotStatus === 'working') {
+    sourceSummary = t('minimalSidebar.workingBackgroundWorkingTitle', 'Background activity running')
+  } else {
+    sourceSummary = t('minimalSidebar.kindBotBackground', 'Bot background')
+  }
+
+  const topCount = botOverviewStatusCount(group)
+  const statusLabel = minimalSidebarStatusAccessibleLabel({ status: dotStatus }, t)
+  const countPrefix =
+    topCount > 0
+      ? t('minimalSidebar.botOverviewCount', '{{count}} {{status}}', {
+          count: topCount,
+          status: statusLabel
+        })
+      : ''
+  return [countPrefix, sourceSummary].filter(Boolean).join(' · ')
+}
+
+export function buildBotOverviewPeekRow(
+  group: MinimalSidebarBotGroup,
+  t: Translate
+): MinimalSidebarRow {
+  const { bot, rows, unassignedItems = [], dotStatus, lastActivityAt } = group
+  const isPaused = Boolean(bot.paused ?? bot.bot.paused)
+  const latest = pickBotOverviewSummary(group, t)
+  const note = isPaused
+    ? t('minimalSidebar.botPaused', 'Paused')
+    : bot.offline
+      ? t('minimalSidebar.botOffline', 'Offline')
+      : ''
+  const attributedItemCount =
+    rows.reduce((sum, row) => sum + (row.attributedItems?.length ?? 0), 0) + unassignedItems.length
+  const countsParts = [
+    t('minimalSidebar.botChatCount', '{{amount}} chats', { amount: rows.length })
+  ]
+  if (attributedItemCount > 0) {
+    countsParts.push(
+      t('minimalSidebar.botItemCount', '{{amount}} items', { amount: attributedItemCount })
+    )
+  }
+  return tagMinimalSidebarPeekRow(
+    {
+      id: `${BOT_OVERVIEW_PEEK_ID_PREFIX}${bot.botKey}`,
+      kind: 'bot_home',
+      isHomeChat: false,
+      contextLabel: countsParts.join(' · '),
+      botKey: bot.botKey,
+      botId: bot.bot.id,
+      botName: bot.name,
+      ...(unassignedItems.length > 0 ? { attributedItems: unassignedItems } : {}),
+      hostId: bot.hostId,
+      hostLabel: bot.hostLabel,
+      title: bot.name,
+      summary: [note, latest].filter(Boolean).join(' · '),
+      status: dotStatus,
+      unread: group.counts.urgent > 0,
+      lastActivityAt,
+      repoName: '',
+      branch: '',
+      path: bot.homePath ?? rows[0]?.path ?? '',
+      selected: bot.active,
+      target: { kind: 'bot_home', bot: bot.bot }
+    },
+    'bot_overview'
+  )
 }
 
 export function MinimalSidebarHoverPeek({
@@ -85,6 +308,7 @@ export function MinimalSidebarHoverPeek({
     return null
   }
   const { row, top, left, pinned } = peek
+  const displayKind = resolveMinimalSidebarPeekDisplayKind(row)
   const ownerLabel =
     row.botName ?? row.projectName ?? t('minimalSidebar.standaloneOwner', 'Project session')
   const detailText = row.question || row.summary
@@ -102,6 +326,7 @@ export function MinimalSidebarHoverPeek({
       aria-label={pinned ? row.title : undefined}
       tabIndex={pinned ? -1 : undefined}
       className="orca-ms-peek"
+      data-peek-kind={displayKind}
       style={{ top, left }}
       onMouseEnter={onMouseEnter}
       onMouseLeave={onMouseLeave}
@@ -110,9 +335,9 @@ export function MinimalSidebarHoverPeek({
     >
       <div className="orca-ms-peek-top">
         <span>
-          {ownerLabel} · {kindCopy(row, t)}
+          {ownerLabel} · {kindCopy(displayKind, t)}
         </span>
-        <span>{minimalSidebarConversationStatusLabel(row, t)}</span>
+        <span>{peekStatusCopy(row, displayKind, t)}</span>
       </div>
       <div className="orca-ms-peek-title">{row.title}</div>
       {detailText ? <div className="orca-ms-peek-summary">{detailText}</div> : null}

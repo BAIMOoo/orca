@@ -33962,6 +33962,11 @@
     }
   },
   "minimalSidebar": {
+    "activitySourceClosedTopicHandover": "Handed over from closed topic",
+    "activitySourceHandedOverAgent": "Background agent in handed-over workspace",
+    "activitySourceHomeWorkers": "Home chat replied, {{count}} worker(s) running",
+    "activitySourceItemsActive": "Active items",
+    "activitySourcePairedAsk": "Awaiting paired server approval",
     "attributedItemsCount": "{{count}} linked items",
     "attributedItemsMore": "+{{count}} more items",
     "botChatCount": "{{amount}} chats",
@@ -33969,6 +33974,7 @@
     "botItemCount": "{{amount}} items",
     "botNewTopicChat": "New topic chat",
     "botOffline": "Offline",
+    "botOverviewCount": "{{count}} {{status}}",
     "botPaused": "Paused",
     "botSettings": "Bot settings…",
     "botStatusDone": "Done",
@@ -34050,6 +34056,8 @@
     "hideDevice": "Hide from bar",
     "homeChat": "Home chat",
     "kindAutomation": "Automation",
+    "kindBotBackground": "Bot background",
+    "kindBotOverview": "Bot overview",
     "kindClosedSession": "Closed session",
     "kindHomeChat": "Home chat",
     "kindSession": "Session",

@@ -31695,6 +31695,11 @@
     }
   },
   "minimalSidebar": {
+    "activitySourceClosedTopicHandover": "已关闭专题转交",
+    "activitySourceHandedOverAgent": "移交工作区后台运行中",
+    "activitySourceHomeWorkers": "主对话已回复，{{count}} 个 Worker 运行中",
+    "activitySourceItemsActive": "事项进行中",
+    "activitySourcePairedAsk": "等待配对服务器确认",
     "attributedItemsCount": "{{count}} 个关联任务",
     "attributedItemsMore": "还有 {{count}} 个任务",
     "botChatCount": "{{amount}} 个对话",
@@ -31702,6 +31707,7 @@
     "botItemCount": "{{amount}} 个任务",
     "botNewTopicChat": "新建专题对话",
     "botOffline": "离线",
+    "botOverviewCount": "{{count}} 项{{status}}",
     "botPaused": "已暂停",
     "botSettings": "Bot 详细设置…",
     "botStatusDone": "待收尾",
@@ -31783,6 +31789,8 @@
     "hideDevice": "仅隐藏",
     "homeChat": "主对话",
     "kindAutomation": "定时任务",
+    "kindBotBackground": "Bot 后台",
+    "kindBotOverview": "Bot 总览",
     "kindClosedSession": "已关闭会话",
     "kindHomeChat": "主对话",
     "kindSession": "会话",

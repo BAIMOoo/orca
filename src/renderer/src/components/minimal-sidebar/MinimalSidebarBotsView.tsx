@@ -19,6 +19,7 @@ import {
   MinimalSidebarDragItem,
   MinimalSidebarSortGroup
 } from './MinimalSidebarDrag'
+import { buildBotOverviewPeekRow } from './MinimalSidebarHoverPeek'
 import { MinimalSidebarPixelAvatar } from './MinimalSidebarPixelAvatar'
 import {
   HighlightedText,
@@ -57,53 +58,6 @@ function botStatusTag(
     return { label: t('minimalSidebar.botStatusDone', 'Done'), toneClass: 'is-green' }
   }
   return null
-}
-
-function buildBotPeekRow(group: MinimalSidebarBotGroup, t: Translate): MinimalSidebarRow {
-  const { bot, rows, unassignedItems = [], dotStatus, lastActivityAt } = group
-  const lead = rows[0]
-  const isPaused = Boolean(bot.paused ?? bot.bot.paused)
-  const unassignedQuestion = unassignedItems.find((item) => item.status === 'needs_you')?.question
-  const latest = unassignedQuestion || lead?.question || lead?.summary || lead?.title || ''
-  const note = isPaused
-    ? t('minimalSidebar.botPaused', 'Paused')
-    : bot.offline
-      ? t('minimalSidebar.botOffline', 'Offline')
-      : ''
-  const attributedItemCount =
-    rows.reduce((sum, row) => sum + (row.attributedItems?.length ?? 0), 0) + unassignedItems.length
-  const countsParts = [
-    t('minimalSidebar.botChatCount', '{{amount}} chats', { amount: rows.length })
-  ]
-  if (attributedItemCount > 0) {
-    countsParts.push(
-      t('minimalSidebar.botItemCount', '{{amount}} items', { amount: attributedItemCount })
-    )
-  }
-  return {
-    id: `bot-group:${bot.botKey}`,
-    kind: 'bot_home',
-    isHomeChat: true,
-    origin: 'home',
-    contextLabel: countsParts.join(' · '),
-    botKey: bot.botKey,
-    botId: bot.bot.id,
-    botName: bot.name,
-    ...(unassignedItems.length > 0 ? { attributedItems: unassignedItems } : {}),
-    hostId: bot.hostId,
-    hostLabel: bot.hostLabel,
-    title: bot.name,
-    summary: [note, latest].filter(Boolean).join(' · '),
-    ...(unassignedQuestion ? { question: unassignedQuestion } : {}),
-    status: dotStatus,
-    unread: group.counts.urgent > 0,
-    lastActivityAt,
-    repoName: '',
-    branch: '',
-    path: bot.homePath ?? lead?.path ?? '',
-    selected: bot.active,
-    target: { kind: 'bot_home', bot: bot.bot }
-  }
 }
 
 type MinimalSidebarBotGroupListProps = {
@@ -174,7 +128,7 @@ export const MinimalSidebarBotGroupList = React.memo(function MinimalSidebarBotG
       ? t('minimalSidebar.collapseBot', 'Collapse {{name}}', { name: bot.name })
       : t('minimalSidebar.expandBot', 'Expand {{name}}', { name: bot.name })
     const triggerHover = (element: HTMLElement): void => {
-      onHoverStart(buildBotPeekRow(group, t), element)
+      onHoverStart(buildBotOverviewPeekRow(group, t), element)
     }
     const hasConversations = Boolean(homeRow) || topicRows.length > 0
 
