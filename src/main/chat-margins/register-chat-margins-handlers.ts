@@ -92,20 +92,11 @@ export function registerChatMarginsHandlers(
     const address = validation.addressOf(input)
     if (address.executionHostId !== 'local') {
       const host = parseRoutableExecutionHostId(address.executionHostId)
-      const clearState = memos.getClearState(address)
-      const remoteCheck =
-        host?.kind === 'runtime'
-          ? await remoteHistory.readRemoteChatClearBoundary(
-              runtimeDirectory,
-              host.environmentId,
-              input.sessionId,
-              undefined,
-              { maxPages: clearState.hasBrief ? 6 : 1 }
-            )
-          : null
-      return memos.get(input, {
-        clearAt: remoteCheck?.ok ? (remoteCheck.boundary?.clearAt ?? null) : null,
-        clearBoundaryId: remoteCheck?.ok ? (remoteCheck.boundary?.boundaryId ?? null) : null
+      return remoteHistory.resolveRemoteMemoGet({
+        directory: runtimeDirectory,
+        environmentId: host?.kind === 'runtime' ? host.environmentId : null,
+        input,
+        memos
       })
     }
     const predecessor =
@@ -135,23 +126,12 @@ export function registerChatMarginsHandlers(
       }
     }
     const host = parseRoutableExecutionHostId(address.executionHostId)
-    const remoteCheck =
-      host?.kind === 'runtime'
-        ? await remoteHistory.readRemoteChatClearBoundary(
-            runtimeDirectory,
-            host.environmentId,
-            input.sessionId,
-            undefined,
-            { maxPages: 1, timeoutMs: 2_500 }
-          )
-        : null
-    const boundary = remoteCheck?.ok ? remoteCheck.boundary : null
-    return {
-      memo: memos.save(
-        input,
-        boundary ? { clearAt: boundary.clearAt, clearBoundaryId: boundary.boundaryId } : null
-      )
-    }
+    return remoteHistory.resolveRemoteMemoSave({
+      directory: runtimeDirectory,
+      environmentId: host?.kind === 'runtime' ? host.environmentId : null,
+      input,
+      memos
+    })
   })
   ipcMain.handle('chatMargins:deleteMemo', async (event, raw: unknown) => {
     const { validation, memos, briefs } = await ready(event)

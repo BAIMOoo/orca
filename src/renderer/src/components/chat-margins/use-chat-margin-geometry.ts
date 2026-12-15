@@ -5,6 +5,7 @@ import {
   escapeCssAttributeValue,
   measureActiveTabAnchorX,
   type ChatMarginGeometry,
+  type ChatMarginHeaderSpan,
   type ChatMarginMeasuredColumnBounds
 } from './chat-margins-geometry'
 
@@ -18,7 +19,7 @@ function findTranscriptColumnElement(rootElement: HTMLElement): HTMLElement | nu
   return candidate instanceof HTMLElement ? candidate : null
 }
 
-function readMeasuredGeometry(rootElement: HTMLElement): ChatMarginGeometry {
+export function readMeasuredChatMarginGeometry(rootElement: HTMLElement): ChatMarginGeometry {
   const rootRect = rootElement.getBoundingClientRect()
   const computed = getComputedStyle(rootElement)
   const contentMaxWidthCss = computed.getPropertyValue('--chat-content-max-width')
@@ -26,6 +27,8 @@ function readMeasuredGeometry(rootElement: HTMLElement): ChatMarginGeometry {
   const headerEl = rootElement.querySelector<HTMLElement>('.pane-title-bar')
   const headerActionsEl = headerEl?.querySelector<HTMLElement>('.pane-title-actions') ?? null
   const headerTopicBadgeEl = headerEl?.querySelector<HTMLElement>('[data-bot-topic-badge]') ?? null
+  const headerHomeBannerEl =
+    headerEl?.querySelector<HTMLElement>('[data-bot-home-banner], .bot-home-banner') ?? null
   const findBarEl = rootElement.querySelector<HTMLElement>(
     '[data-native-chat-find-bar], [role="search"]'
   )
@@ -41,18 +44,35 @@ function readMeasuredGeometry(rootElement: HTMLElement): ChatMarginGeometry {
       }
     }
   }
-  let headerLeftInsetPx = 0
+  let headerLeftOccupiedEndPx = 0
   if (headerTopicBadgeEl && rootRect.width > 0) {
     const badgeRect = headerTopicBadgeEl.getBoundingClientRect()
-    if (badgeRect.width > 0) {
-      headerLeftInsetPx = Math.max(0, badgeRect.right - rootRect.left) + 8
+    if (badgeRect.width > 0 && badgeRect.height > 0) {
+      headerLeftOccupiedEndPx = Math.max(
+        0,
+        Math.min(rootRect.width, badgeRect.right - rootRect.left)
+      )
     }
   }
-  let headerRightInsetPx = 0
+  let headerCenterBannerBounds: ChatMarginHeaderSpan | null = null
+  if (headerHomeBannerEl && rootRect.width > 0) {
+    const bannerRect = headerHomeBannerEl.getBoundingClientRect()
+    if (bannerRect.width > 0 && bannerRect.height > 0) {
+      const left = Math.max(0, bannerRect.left - rootRect.left)
+      const right = Math.min(rootRect.width, bannerRect.right - rootRect.left)
+      if (right > left) {
+        headerCenterBannerBounds = { left, right }
+      }
+    }
+  }
+  let headerRightOccupiedStartPx: number | undefined
   if (headerActionsEl && rootRect.width > 0) {
     const actionsRect = headerActionsEl.getBoundingClientRect()
-    if (actionsRect.width > 0) {
-      headerRightInsetPx = Math.max(0, rootRect.right - actionsRect.left) + 8
+    if (actionsRect.width > 0 && actionsRect.height > 0) {
+      headerRightOccupiedStartPx = Math.max(
+        0,
+        Math.min(rootRect.width, actionsRect.left - rootRect.left)
+      )
     }
   }
   return computeChatMarginLayout({
@@ -62,8 +82,9 @@ function readMeasuredGeometry(rootElement: HTMLElement): ChatMarginGeometry {
     rootFontSizePx: Number.isFinite(rootFontSizePx) ? rootFontSizePx : 16,
     measuredColumnBounds,
     headerHeightPx: headerEl ? headerEl.getBoundingClientRect().height : 0,
-    headerLeftInsetPx,
-    headerRightInsetPx,
+    headerLeftOccupiedEndPx,
+    headerCenterBannerBounds,
+    headerRightOccupiedStartPx,
     findBarHeightPx: findBarEl ? findBarEl.getBoundingClientRect().height : 0,
     hasMessageRail: railEl !== null || rootRect.width >= 512
   })
@@ -84,9 +105,13 @@ function sameGeometry(a: ChatMarginGeometry, b: ChatMarginGeometry): boolean {
     a.memoDockedTopPx === b.memoDockedTopPx &&
     a.memoMaxDockedHeightPx === b.memoMaxDockedHeightPx &&
     a.leftPillPlacement === b.leftPillPlacement &&
+    a.leftPillCompact === b.leftPillCompact &&
+    a.leftPillWidthPx === b.leftPillWidthPx &&
     a.leftPillLeftPx === b.leftPillLeftPx &&
     a.leftPillTopPx === b.leftPillTopPx &&
     a.rightPillPlacement === b.rightPillPlacement &&
+    a.rightPillCompact === b.rightPillCompact &&
+    a.rightPillWidthPx === b.rightPillWidthPx &&
     a.rightPillRightPx === b.rightPillRightPx &&
     a.rightPillTopPx === b.rightPillTopPx
   )
@@ -123,7 +148,7 @@ export function useChatMarginGeometry(args: {
       if (!rootElement.isConnected) {
         return
       }
-      const next = readMeasuredGeometry(rootElement)
+      const next = readMeasuredChatMarginGeometry(rootElement)
       setGeometry((prev) => (sameGeometry(prev, next) ? prev : next))
       const anchor = measureActiveTabAnchorX(rootElement, groupId, tabId, -1)
       setTabAnchorX((prev) => {
@@ -153,6 +178,16 @@ export function useChatMarginGeometry(args: {
     const headerEl = rootElement.querySelector<HTMLElement>('.pane-title-bar')
     if (headerEl) {
       resizeObserver?.observe(headerEl)
+      for (const childSelector of [
+        '[data-bot-topic-badge]',
+        '[data-bot-home-banner], .bot-home-banner',
+        '.pane-title-actions'
+      ]) {
+        const headerChild = headerEl.querySelector<HTMLElement>(childSelector)
+        if (headerChild) {
+          resizeObserver?.observe(headerChild)
+        }
+      }
     }
 
     if (stripElement) {
@@ -184,6 +219,15 @@ export function useChatMarginGeometry(args: {
       attributeFilter: ['data-tab-id', 'class', 'style']
     })
 
+    const headerMutationObserver =
+      headerEl && typeof MutationObserver !== 'undefined' ? new MutationObserver(schedule) : null
+    headerMutationObserver?.observe(headerEl!, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ['class', 'style']
+    })
+
     window.addEventListener('resize', schedule)
     return () => {
       if (frameId !== null && typeof cancelAnimationFrame !== 'undefined') {
@@ -192,6 +236,7 @@ export function useChatMarginGeometry(args: {
       resizeObserver?.disconnect()
       rootMutationObserver?.disconnect()
       stripMutationObserver?.disconnect()
+      headerMutationObserver?.disconnect()
       scrollerElement?.removeEventListener('scroll', schedule)
       stripElement?.removeEventListener('scroll', schedule, { capture: true })
       window.removeEventListener('resize', schedule)

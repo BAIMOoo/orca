@@ -87,6 +87,8 @@ export const memoRow = lazyZodSchema(() =>
     clearAt: timestamp.nullable(),
     clearBoundaryId: z.string().max(1024).nullable().optional(),
     briefBoundaryId: z.string().max(1024).nullable().optional(),
+    briefAnchorSequence: z.number().int().nonnegative().nullable().optional(),
+    briefAnchorEpoch: z.string().max(1024).nullable().optional(),
     preClearMemo: record.nullable()
   })
 )

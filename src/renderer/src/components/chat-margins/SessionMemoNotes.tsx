@@ -3,6 +3,18 @@ import { isImeOwnedKeyboardEvent } from '@/lib/text-input/ime/ime-composition-ke
 import type { ChatMarginManualNote } from './chat-margins-contracts'
 import type { ChatMarginsCopy } from './chat-margins-i18n'
 
+type ActiveEditSession = {
+  noteId: string
+  draft: string
+  revision: number
+  inFlightRevision: number | null
+  inFlightText: string | null
+  queuedCommitRevision: number | null
+  lastSubmittedRevision: number | null
+  lastSubmittedText: string | null
+  cancelled: boolean
+}
+
 /** Option A plain-text bulleted manual notes: zero checkboxes, inline click-to-edit, Enter to add. */
 export function SessionMemoNotes({
   notes,
@@ -22,41 +34,139 @@ export function SessionMemoNotes({
   const [editingId, setEditingId] = useState<string | null>(null)
   const [editingDraft, setEditingDraft] = useState('')
   const [newNoteDraft, setNewNoteDraft] = useState('')
-  const committingEditIdRef = useRef<string | null>(null)
+  const editSessionRef = useRef<ActiveEditSession | null>(null)
 
   const startEditing = (note: ChatMarginManualNote): void => {
     if (disabled) {
       return
     }
+    editSessionRef.current = {
+      noteId: note.id,
+      draft: note.text,
+      revision: 0,
+      inFlightRevision: null,
+      inFlightText: null,
+      queuedCommitRevision: null,
+      lastSubmittedRevision: null,
+      lastSubmittedText: null,
+      cancelled: false
+    }
     setEditingId(note.id)
     setEditingDraft(note.text)
   }
 
-  const commitEditing = (noteId: string): void => {
-    if (disabled || committingEditIdRef.current === noteId) {
-      return
-    }
-    const trimmed = editingDraft.trim()
+  const submitRevision = (session: ActiveEditSession): void => {
+    const trimmed = session.draft.trim()
     if (!trimmed) {
-      setEditingId(null)
+      if (editSessionRef.current === session) {
+        editSessionRef.current = null
+        setEditingId((current) => (current === session.noteId ? null : current))
+      }
       return
     }
-    committingEditIdRef.current = noteId
-    void Promise.resolve(onUpdateNote(noteId, trimmed))
+    const committedRevision = session.revision
+    const committedText = trimmed
+    session.inFlightRevision = committedRevision
+    session.inFlightText = committedText
+    session.queuedCommitRevision = null
+    session.lastSubmittedRevision = committedRevision
+    session.lastSubmittedText = committedText
+
+    let pending: Promise<boolean | void>
+    try {
+      pending = Promise.resolve(onUpdateNote(session.noteId, committedText))
+    } catch {
+      pending = Promise.resolve(false)
+    }
+
+    void pending
+      .catch(() => false)
       .then((ok) => {
+        if (session.inFlightRevision === committedRevision) {
+          session.inFlightRevision = null
+          session.inFlightText = null
+        }
+        if (editSessionRef.current !== session || session.cancelled) {
+          return
+        }
+        const latestTrimmed = session.draft.trim()
+        const hasQueuedNewer =
+          session.queuedCommitRevision !== null &&
+          (session.revision > committedRevision || latestTrimmed !== committedText)
+        if (hasQueuedNewer) {
+          if (latestTrimmed) {
+            submitRevision(session)
+          } else {
+            session.queuedCommitRevision = null
+          }
+          return
+        }
         if (ok !== false) {
-          setEditingId((current) => (current === noteId ? null : current))
+          // Close only when no newer local revision was typed while this save was in flight.
+          if (session.revision === committedRevision) {
+            editSessionRef.current = null
+            setEditingId((current) => (current === session.noteId ? null : current))
+          }
         } else {
-          // Keep the inline draft open when persistence rejects so edits are not lost.
-          setEditingId(noteId)
-          setEditingDraft(trimmed)
+          if (session.lastSubmittedRevision === committedRevision) {
+            session.lastSubmittedRevision = null
+            session.lastSubmittedText = null
+          }
+          // Keep the inline draft open when persistence rejects without clobbering newer typing.
+          setEditingId(session.noteId)
+          if (session.revision === committedRevision) {
+            setEditingDraft(committedText)
+          }
         }
       })
-      .finally(() => {
-        if (committingEditIdRef.current === noteId) {
-          committingEditIdRef.current = null
-        }
-      })
+  }
+
+  const commitEditing = (noteId: string): void => {
+    if (disabled) {
+      return
+    }
+    const session = editSessionRef.current
+    if (!session || session.noteId !== noteId || session.cancelled) {
+      return
+    }
+    const trimmed = session.draft.trim()
+    if (!trimmed) {
+      if (session.inFlightRevision === null) {
+        editSessionRef.current = null
+        setEditingId(null)
+      }
+      return
+    }
+    if (session.inFlightRevision !== null) {
+      if (session.revision === session.inFlightRevision) {
+        return
+      }
+      if (trimmed === session.inFlightText) {
+        session.revision = session.inFlightRevision
+        session.queuedCommitRevision = null
+        return
+      }
+      // Queue newer edits made during an in-flight save so Enter/blur never drops them.
+      session.queuedCommitRevision = session.revision
+      return
+    }
+    if (
+      session.lastSubmittedRevision === session.revision &&
+      session.lastSubmittedText === trimmed
+    ) {
+      return
+    }
+    submitRevision(session)
+  }
+
+  const cancelEditing = (noteId: string): void => {
+    const session = editSessionRef.current
+    if (session && session.noteId === noteId) {
+      session.cancelled = true
+      session.queuedCommitRevision = null
+      editSessionRef.current = null
+    }
+    setEditingId(null)
   }
 
   const handleAddSubmit = (event: FormEvent<HTMLFormElement>): void => {
@@ -98,7 +208,15 @@ export function SessionMemoNotes({
                   rows={Math.max(1, Math.min(4, Math.ceil(editingDraft.length / 18)))}
                   value={editingDraft}
                   autoFocus
-                  onChange={(event) => setEditingDraft(event.target.value)}
+                  onChange={(event) => {
+                    const nextValue = event.target.value
+                    setEditingDraft(nextValue)
+                    const session = editSessionRef.current
+                    if (session && session.noteId === note.id) {
+                      session.draft = nextValue
+                      session.revision += 1
+                    }
+                  }}
                   onBlur={() => commitEditing(note.id)}
                   onKeyDown={(event) => {
                     if (isImeOwnedKeyboardEvent(event)) {
@@ -109,7 +227,7 @@ export function SessionMemoNotes({
                       commitEditing(note.id)
                     } else if (event.key === 'Escape') {
                       event.preventDefault()
-                      setEditingId(null)
+                      cancelEditing(note.id)
                     }
                   }}
                 />
@@ -137,6 +255,9 @@ export function SessionMemoNotes({
                 disabled={disabled}
                 onClick={() => {
                   if (!disabled) {
+                    if (editSessionRef.current?.noteId === note.id) {
+                      cancelEditing(note.id)
+                    }
                     void onDeleteNote(note.id)
                   }
                 }}

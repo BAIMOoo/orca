@@ -297,3 +297,113 @@ it('rejects writing an in-flight local brief when /clear lands mid-generation wi
     clearedInSession: true
   })
 })
+
+it('fails closed on empty sidecar row when /clear lands mid-generation and final remote recheck times out (B1-a)', async () => {
+  const directory = mkdtempSync(join(tmpdir(), 'orca-brief-b1a-empty-'))
+  dirs.push(directory)
+  const broadcasts: ChatMarginMemoUpdated[] = []
+  const memos = new ChatMarginsMemoStore(join(directory, 'chat-margins.sqlite'), (event) => {
+    broadcasts.push(event)
+  })
+  stores.push(memos)
+
+  const sessionId = 'paired-empty-clear-timeout'
+  const address = { executionHostId: 'runtime:paired-host', sessionId }
+  const journal = createRemoteJournal(sessionId)
+  journal.addMessage('user', '排查首次空旁库会话的问题。', 100)
+  journal.addMessage('assistant', '定位到了根因。', 200)
+
+  let failHistoryWithTimeout = false
+  const baseImpl = vi.mocked(callRuntimeEnvironment).getMockImplementation()!
+  vi.mocked(callRuntimeEnvironment).mockImplementation(async (...args) => {
+    if (failHistoryWithTimeout) {
+      throw Object.assign(new Error('Request timed out'), { name: 'TimeoutError' })
+    }
+    return baseImpl(...args)
+  })
+
+  vi.mocked(listBriefModels).mockResolvedValue(briefModels(['codex'], {}))
+  vi.mocked(prepareBackgroundTextTaskAgentEnv).mockResolvedValue({ ok: true, env: {} })
+  vi.mocked(runGenerationRequest).mockImplementation(async () => {
+    // Mid-generation /clear happens, renderer hydrates empty sidecar row with clearBoundary, then final check times out.
+    journal.addClear('clear-empty-1', 500)
+    const hydrated = memos.get(address, {
+      clearAt: 500,
+      clearBoundaryId: 'saved:3:clear-empty-1'
+    })
+    expect(hydrated.clearedInSession).toBe(true)
+    expect(memos.getClearState(address)).toMatchObject({
+      clearAt: 500,
+      clearBoundaryId: 'saved:3:clear-empty-1'
+    })
+    failHistoryWithTimeout = true
+    return {
+      success: true,
+      rawOutput: '旧任务结论。',
+      canceled: false
+    } as never
+  })
+
+  const service = new ChatMarginsBriefService({
+    cwd: join(directory, 'work'),
+    runtimeDirectory: directory,
+    settings: () => ({}) as GlobalSettings,
+    memos
+  })
+
+  const cancelledRes = await service.generate(address)
+  expect(cancelledRes).toMatchObject({ ok: false, errorCode: 'CANCELLED' })
+  expect(broadcasts).toHaveLength(0)
+  expect(memos.get(address).memo?.brief).toBeNull()
+
+  // Even without a prior memos.get observing /clear, final remote recheck timeout MUST fail-closed and preserve manual notes.
+  const notesAddress = { executionHostId: 'runtime:paired-host', sessionId: 'paired-timeout-only' }
+  const manualNotes: ChatMarginManualNote[] = [
+    { id: 'keep-1', text: '超时拒写时保留的手写短句', createdAt: 100, updatedAt: 100 }
+  ]
+  memos.save({ ...notesAddress, notes: manualNotes })
+  broadcasts.length = 0
+
+  const journal2 = createRemoteJournal(notesAddress.sessionId)
+  journal2.addMessage('user', '远端超时复核反例。', 100)
+  journal2.addMessage('assistant', '准备返回摘要。', 200)
+  failHistoryWithTimeout = false
+  const baseImpl2 = vi.mocked(callRuntimeEnvironment).getMockImplementation()!
+  vi.mocked(callRuntimeEnvironment).mockImplementation(async (...args) => {
+    if (failHistoryWithTimeout) {
+      throw Object.assign(new Error('Request timed out'), { name: 'TimeoutError' })
+    }
+    return baseImpl2(...args)
+  })
+  vi.mocked(runGenerationRequest).mockImplementation(async () => {
+    failHistoryWithTimeout = true
+    return {
+      success: true,
+      rawOutput: '未经末次复核不得落盘的旧摘要。',
+      canceled: false
+    } as never
+  })
+
+  const timeoutRes = await service.generate(notesAddress)
+  expect(timeoutRes).toMatchObject({ ok: false, errorCode: 'TIMEOUT' })
+  expect(broadcasts).toHaveLength(0)
+  expect(memos.get(notesAddress).memo).toMatchObject({
+    brief: null,
+    notes: manualNotes
+  })
+
+  // Opposite path: once remote recheck succeeds, brief saves with briefAnchorSequence & briefAnchorEpoch recorded.
+  failHistoryWithTimeout = false
+  vi.mocked(runGenerationRequest).mockResolvedValue({
+    success: true,
+    rawOutput: '核验完整后的新简介。',
+    canceled: false
+  } as never)
+  const okRes = await service.generate(notesAddress)
+  expect(okRes.ok).toBe(true)
+  expect(memos.getClearState(notesAddress)).toMatchObject({
+    hasBrief: true,
+    briefAnchorSequence: 2,
+    briefAnchorEpoch: 'saved'
+  })
+})

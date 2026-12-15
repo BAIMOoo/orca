@@ -309,13 +309,16 @@ export function SessionTreePanel({
           type="button"
           data-session-tree-trigger="true"
           data-pill-placement={geometry.leftPillPlacement}
+          data-pill-compact={geometry.leftPillCompact ? 'true' : 'false'}
           data-native-chat-typing-redirect-ignore="true"
           className={cn(
             'orca-cm-edge-pill',
-            geometry.leftPillPlacement === 'header' && 'is-header'
+            geometry.leftPillPlacement === 'header' && 'is-header',
+            geometry.leftPillCompact && 'is-compact'
           )}
           style={{ left: geometry.leftPillLeftPx, top: geometry.leftPillTopPx }}
           aria-label={copy.treeRegionLabel}
+          title={geometry.leftPillCompact ? copy.treeRegionLabel : undefined}
           onClick={() => {
             if (geometry.canDockLeft) {
               onChangePanelCollapsed(false)
@@ -324,8 +327,24 @@ export function SessionTreePanel({
             }
           }}
         >
-          <span className="orca-cm-edge-dot" aria-hidden="true" />
-          <span>{copy.treeBadgeLabel}</span>
+          {geometry.leftPillCompact ? (
+            <svg width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true">
+              <circle cx="3" cy="2.5" r="1.4" fill="currentColor" />
+              <circle cx="9" cy="6" r="1.4" fill="currentColor" />
+              <circle cx="3" cy="9.5" r="1.4" fill="currentColor" />
+              <path
+                d="M3 4v4.1M3 6h4.6"
+                stroke="currentColor"
+                strokeWidth="1.2"
+                strokeLinecap="round"
+              />
+            </svg>
+          ) : (
+            <>
+              <span className="orca-cm-edge-dot" aria-hidden="true" />
+              <span>{copy.treeBadgeLabel}</span>
+            </>
+          )}
         </button>
       )}
 

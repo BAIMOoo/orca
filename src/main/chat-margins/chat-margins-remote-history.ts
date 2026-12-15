@@ -10,9 +10,11 @@ import {
   type ChatClearBoundary
 } from './chat-margins-local-journal'
 
+export { resolveRemoteMemoGet, resolveRemoteMemoSave } from './chat-margins-remote-memo'
+
 const RECENT_PAGE_LIMIT = 90
 const RECENT_PAGE_COUNT = 3
-const DEFAULT_REMOTE_CLEAR_SCAN_PAGES = 6
+export const DEFAULT_REMOTE_CLEAR_SCAN_PAGES = 20
 
 const cursorSchema = lazyZodSchema(() =>
   z.object({ epoch: z.string(), sequence: z.number().int().nonnegative() })
@@ -51,16 +53,27 @@ export type RemoteClearBoundaryCheck =
       boundary: ChatClearBoundary | null
       epoch: string
       tailSequence: number
+      verifiedComplete: boolean
     }
-  | { ok: false; reset?: boolean }
+  | { ok: false; reset?: boolean; timedOut?: boolean }
 
-function findLatestClearInPage(
-  epoch: string,
-  items: readonly HistoryRow[]
-): {
-  row: HistoryRow
-  boundary: ChatClearBoundary
-} | null {
+type RemoteHistoryPageFetch =
+  | { ok: true; data: z.infer<typeof historyResult> }
+  | { ok: false; timedOut: boolean }
+
+function isTimeoutFailure(error: unknown): boolean {
+  if (!error || typeof error !== 'object') {
+    return typeof error === 'string' && /timeout|timed out/i.test(error)
+  }
+  const { name, code, message } = error as { name?: unknown; code?: unknown; message?: unknown }
+  return (
+    name === 'TimeoutError' ||
+    code === 'ETIMEDOUT' ||
+    /timeout|timed out/i.test(`${String(code ?? '')} ${String(message ?? '')}`)
+  )
+}
+
+function findLatestClearInPage(epoch: string, items: readonly HistoryRow[]) {
   const row = items.findLast(
     (item) =>
       item.body.kind === 'status' && isAgentSessionProviderContextBoundary(item.body.contextClear)
@@ -84,7 +97,7 @@ async function fetchRemoteHistoryPage(
   input: Omit<AgentSessionHistoryRequest, 'sessionId'>,
   timeoutMs: number,
   signal?: AbortSignal
-) {
+): Promise<RemoteHistoryPageFetch> {
   signal?.throwIfAborted()
   const response = await callRuntimeEnvironment(
     directory,
@@ -96,8 +109,11 @@ async function fetchRemoteHistoryPage(
     undefined,
     { signal, background: true }
   )
-  const result = response.ok ? historyResult.safeParse(response.result) : null
-  return result?.success ? result.data : null
+  if (!response.ok) {
+    return { ok: false, timedOut: isTimeoutFailure(response.error) }
+  }
+  const result = historyResult.safeParse(response.result)
+  return result.success ? { ok: true, data: result.data } : { ok: false, timedOut: false }
 }
 
 export async function readRemoteChatClearBoundary(
@@ -115,7 +131,7 @@ export async function readRemoteChatClearBoundary(
   const maxPages = Math.max(1, options?.maxPages ?? DEFAULT_REMOTE_CLEAR_SCAN_PAGES)
   const timeoutMs = options?.timeoutMs ?? 5_000
   try {
-    const tail = await fetchRemoteHistoryPage(
+    const tailFetch = await fetchRemoteHistoryPage(
       directory,
       environmentId,
       sessionId,
@@ -123,42 +139,55 @@ export async function readRemoteChatClearBoundary(
       timeoutMs,
       signal
     )
-    if (!tail) {
-      return { ok: false }
+    if (!tailFetch.ok) {
+      return { ok: false, timedOut: tailFetch.timedOut }
     }
+    const tail = tailFetch.data
     if (!tail.ok) {
       return { ok: false, reset: true }
     }
     let page = tail.page
+    const epoch = tail.page.epoch
     const tailSequence = page.items.at(-1)?.sequence ?? 0
+    const complete = (boundary: ChatClearBoundary | null): RemoteClearBoundaryCheck => ({
+      ok: true,
+      boundary,
+      epoch,
+      tailSequence,
+      verifiedComplete: true
+    })
+    const incomplete = (): RemoteClearBoundaryCheck => ({
+      ok: true,
+      boundary: null,
+      epoch,
+      tailSequence,
+      verifiedComplete: false
+    })
 
     for (let index = 0; index < maxPages; index++) {
       const found = findLatestClearInPage(page.epoch, page.items)
       if (found) {
-        return {
-          ok: true,
-          boundary: found.boundary,
-          epoch: tail.page.epoch,
-          tailSequence
-        }
+        return complete(found.boundary)
       }
+      const oldestItem = page.items[0]
+      const anchorEpochMatches =
+        options?.expectedEpoch === undefined || options.expectedEpoch === epoch
       if (
         options?.afterSequence !== undefined &&
-        options.expectedEpoch === tail.page.epoch &&
-        (page.items[0]?.sequence ?? 0) <= options.afterSequence
+        anchorEpochMatches &&
+        oldestItem !== undefined &&
+        oldestItem.sequence <= options.afterSequence
       ) {
-        return {
-          ok: true,
-          boundary: null,
-          epoch: tail.page.epoch,
-          tailSequence
-        }
+        return complete(null)
       }
-      if (!page.hasOlder || index + 1 >= maxPages) {
-        break
+      if (!page.hasOlder) {
+        return complete(null)
+      }
+      if (index + 1 >= maxPages) {
+        return incomplete()
       }
       const cursor = page.window.nextCursor
-      const earlier = await fetchRemoteHistoryPage(
+      const earlierFetch = await fetchRemoteHistoryPage(
         directory,
         environmentId,
         sessionId,
@@ -166,24 +195,28 @@ export async function readRemoteChatClearBoundary(
         timeoutMs,
         signal
       )
-      if (
-        !earlier?.ok ||
-        earlier.page.epoch !== tail.page.epoch ||
-        earlier.page.window.nextCursor.sequence >= cursor.sequence
-      ) {
-        break
+      if (!earlierFetch.ok) {
+        return incomplete()
       }
-      page = earlier.page
+      if (!earlierFetch.data.ok) {
+        return { ok: false, reset: true }
+      }
+      const earlierPage = earlierFetch.data.page
+      if (
+        earlierPage.epoch !== epoch ||
+        earlierPage.window.nextCursor.sequence >= cursor.sequence
+      ) {
+        return incomplete()
+      }
+      page = earlierPage
     }
 
+    return incomplete()
+  } catch (error) {
     return {
-      ok: true,
-      boundary: null,
-      epoch: tail.page.epoch,
-      tailSequence
+      ok: false,
+      timedOut: isTimeoutFailure(error) || isTimeoutFailure(signal?.reason)
     }
-  } catch {
-    return { ok: false }
   }
 }
 
@@ -194,7 +227,7 @@ export async function readRemoteBriefTranscriptState(
   signal: AbortSignal
 ): Promise<RemoteBriefTranscriptState | null> {
   try {
-    const tail = await fetchRemoteHistoryPage(
+    const tailFetch = await fetchRemoteHistoryPage(
       directory,
       environmentId,
       sessionId,
@@ -202,9 +235,10 @@ export async function readRemoteBriefTranscriptState(
       5_000,
       signal
     )
-    if (!tail?.ok) {
+    if (!tailFetch.ok || !tailFetch.data.ok) {
       return null
     }
+    const tail = tailFetch.data
     let page = tail.page
     const tailSequence = page.items.at(-1)?.sequence ?? 0
     const rows = new Map<string, HistoryRow>()
@@ -232,7 +266,7 @@ export async function readRemoteBriefTranscriptState(
 
       // Same-session clears leave the epoch unchanged, so the opening search must scan each page.
       const cursor = page.window.nextCursor
-      const earlier = await fetchRemoteHistoryPage(
+      const earlierFetch = await fetchRemoteHistoryPage(
         directory,
         environmentId,
         sessionId,
@@ -245,13 +279,14 @@ export async function readRemoteBriefTranscriptState(
         signal
       )
       if (
-        !earlier?.ok ||
-        earlier.page.epoch !== tail.page.epoch ||
-        earlier.page.window.nextCursor.sequence >= cursor.sequence
+        !earlierFetch.ok ||
+        !earlierFetch.data.ok ||
+        earlierFetch.data.page.epoch !== tail.page.epoch ||
+        earlierFetch.data.page.window.nextCursor.sequence >= cursor.sequence
       ) {
         break
       }
-      page = earlier.page
+      page = earlierFetch.data.page
     }
 
     if (opening && !rows.has(opening.itemId)) {

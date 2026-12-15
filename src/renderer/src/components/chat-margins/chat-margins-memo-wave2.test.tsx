@@ -1,10 +1,11 @@
 // @vitest-environment happy-dom
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { useRef } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type {
   ChatMarginBriefModelOption,
   ChatMarginMemoRecord,
+  ChatMarginSaveMemoResult,
   ChatMarginsBridgeApi
 } from './chat-margins-contracts'
 import { resetFallbackChatMarginsStoreForTest } from './chat-margins-bridge'
@@ -358,5 +359,125 @@ describe('chat-margins-memo Wave 2 regressions (B1/B2/B3)', () => {
     expect(pillFull).not.toBeNull()
     expect(pillFull.dataset.pillPlacement).toBe('header')
     expect(pillFull.style.top).toBe('6px')
+  })
+
+  it('queues a second Enter edit submitted while the first slow save is in flight and preserves Enter+blur dedup and failed draft recovery (Wave2 R2 B6)', async () => {
+    const createDeferred = <T,>() => {
+      let resolve!: (value: T) => void
+      let reject!: (reason?: unknown) => void
+      const promise = new Promise<T>((res, rej) => {
+        resolve = res
+        reject = rej
+      })
+      return { promise, resolve, reject }
+    }
+
+    const storageKey = 'runtime:paired-host:b6-slow-edit'
+    let serverMemo: ChatMarginMemoRecord = {
+      schemaVersion: 1,
+      storageKey,
+      executionHostId: 'runtime:paired-host',
+      sessionId: 'b6-slow-edit',
+      brief: null,
+      notes: [{ id: 'n-deploy', text: '周五部署', createdAt: 100, updatedAt: 100 }],
+      updatedAt: 100
+    }
+    const pendingSaves: {
+      notes: ChatMarginMemoRecord['notes']
+      deferred: ReturnType<typeof createDeferred<ChatMarginSaveMemoResult>>
+    }[] = []
+    let clock = 200
+
+    const { bridge } = installMockBridge({
+      getMemo: vi.fn(async () => ({ memo: serverMemo, preClearMemo: null })),
+      saveMemo: vi.fn((req) => {
+        const deferred = createDeferred<ChatMarginSaveMemoResult>()
+        pendingSaves.push({ notes: req.notes ?? [], deferred })
+        return deferred.promise
+      })
+    })
+
+    const { container } = render(
+      <MemoHarness executionHostId="runtime:paired-host" sessionId="b6-slow-edit" />
+    )
+    const noteSpan = await screen.findByText('周五部署')
+
+    // 1. Edit "周五部署" -> "周六部署" and press Enter (slow IPC in flight).
+    fireEvent.click(noteSpan)
+    const editor = container.querySelector<HTMLTextAreaElement>('textarea.orca-cm-plain-editor')!
+    fireEvent.change(editor, { target: { value: '周六部署' } })
+    fireEvent.keyDown(editor, { key: 'Enter' })
+    expect(pendingSaves).toHaveLength(1)
+    expect(pendingSaves[0]!.notes.map((n) => n.text)).toEqual(['周六部署'])
+
+    // 2. Before save #1 resolves, edit further to "周六上午部署" and press Enter again.
+    fireEvent.change(editor, { target: { value: '周六上午部署' } })
+    fireEvent.keyDown(editor, { key: 'Enter' })
+
+    // Release save #1: editor MUST NOT close and MUST automatically persist the newer "周六上午部署" revision.
+    const save1 = pendingSaves.shift()!
+    clock += 10
+    serverMemo = { ...serverMemo, notes: save1.notes, updatedAt: clock }
+    await act(async () => {
+      save1.deferred.resolve({ memo: serverMemo })
+      await save1.deferred.promise
+    })
+
+    await waitFor(() => {
+      expect(pendingSaves).toHaveLength(1)
+    })
+    expect(pendingSaves[0]!.notes.map((n) => n.text)).toEqual(['周六上午部署'])
+    expect(
+      container.querySelector<HTMLTextAreaElement>('textarea.orca-cm-plain-editor')?.value
+    ).toBe('周六上午部署')
+
+    // Release save #2: editor closes cleanly and final persisted/rendered note is "周六上午部署".
+    const save2 = pendingSaves.shift()!
+    clock += 10
+    serverMemo = { ...serverMemo, notes: save2.notes, updatedAt: clock }
+    await act(async () => {
+      save2.deferred.resolve({ memo: serverMemo })
+      await save2.deferred.promise
+    })
+    await waitFor(() => {
+      expect(container.querySelector('textarea.orca-cm-plain-editor')).toBeNull()
+    })
+    expect(screen.getByText('周六上午部署')).toBeDefined()
+    expect(serverMemo.notes.map((n) => n.text)).toEqual(['周六上午部署'])
+
+    // 3. Opposite path: Enter immediately followed by blur on the same text deduplicates to 1 saveMemo call.
+    vi.mocked(bridge.saveMemo).mockClear()
+    fireEvent.click(screen.getByText('周六上午部署'))
+    const editor2 = container.querySelector<HTMLTextAreaElement>('textarea.orca-cm-plain-editor')!
+    fireEvent.change(editor2, { target: { value: '周六上午十点部署' } })
+    fireEvent.keyDown(editor2, { key: 'Enter' })
+    fireEvent.blur(editor2)
+    expect(bridge.saveMemo).toHaveBeenCalledTimes(1)
+    expect(pendingSaves).toHaveLength(1)
+
+    // 4. Failed persistence retains the open draft and allows immediate Enter retry without losing text.
+    const failedSave = pendingSaves.shift()!
+    await act(async () => {
+      failedSave.deferred.reject(new Error('SQLITE_BUSY'))
+      await failedSave.deferred.promise.catch(() => undefined)
+    })
+    const stillOpen = container.querySelector<HTMLTextAreaElement>('textarea.orca-cm-plain-editor')!
+    expect(stillOpen).not.toBeNull()
+    expect(stillOpen.value).toBe('周六上午十点部署')
+
+    fireEvent.keyDown(stillOpen, { key: 'Enter' })
+    expect(pendingSaves).toHaveLength(1)
+    const retrySave = pendingSaves.shift()!
+    clock += 10
+    serverMemo = { ...serverMemo, notes: retrySave.notes, updatedAt: clock }
+    await act(async () => {
+      retrySave.deferred.resolve({ memo: serverMemo })
+      await retrySave.deferred.promise
+    })
+    await waitFor(() => {
+      expect(container.querySelector('textarea.orca-cm-plain-editor')).toBeNull()
+    })
+    expect(screen.getByText('周六上午十点部署')).toBeDefined()
+    expect(serverMemo.notes.map((n) => n.text)).toEqual(['周六上午十点部署'])
   })
 })

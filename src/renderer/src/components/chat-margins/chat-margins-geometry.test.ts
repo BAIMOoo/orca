@@ -1,8 +1,12 @@
 // @vitest-environment happy-dom
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, describe, expect, it } from 'vitest'
 import {
+  CHAT_MARGIN_COMPACT_PILL_WIDTH_PX,
+  CHAT_MARGIN_HEADER_CLEARANCE_PX,
   CHAT_MARGIN_HEADER_PILL_HEIGHT_PX,
   CHAT_MARGIN_LEFT_PILL_WIDTH_PX,
   CHAT_MARGIN_MIN_SIDE_WIDTH_PX,
@@ -14,6 +18,10 @@ import {
   parseChatContentMaxWidthPx,
   resolveFloatingMemoBox
 } from './chat-margins-geometry'
+import { getChatMarginsCopy } from './chat-margins-i18n'
+import { SessionMemoPanel } from './SessionMemoPanel'
+import { SessionTreePanel } from './SessionTreePanel'
+import { readMeasuredChatMarginGeometry } from './use-chat-margin-geometry'
 
 describe('chat-margins-geometry', () => {
   afterEach(() => {
@@ -364,5 +372,307 @@ describe('chat-margins-geometry', () => {
     expect(wide.leftPillPlacement).toBe('margin')
     expect(wide.rightPillPlacement).toBe('margin')
     expect(wide.leftPillLeftPx + CHAT_MARGIN_LEFT_PILL_WIDTH_PX).toBeLessThan(wide.leftMarginPx)
+  })
+
+  it('keeps zero overlap with Topic badge, centered Home banner, right icons, and transcript at 290px split, 600px, 850px, 900px, and full widths (Wave2 R2 B3)', () => {
+    type Rect = { left: number; right: number; top: number; bottom: number }
+    const intersects = (a: Rect, b: Rect): boolean =>
+      a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top
+
+    const pillRects = (
+      containerWidth: number,
+      geo: ReturnType<typeof computeChatMarginLayout>
+    ): { left: Rect; right: Rect } => ({
+      left: {
+        left: geo.leftPillLeftPx,
+        right: geo.leftPillLeftPx + geo.leftPillWidthPx,
+        top: geo.leftPillTopPx,
+        bottom: geo.leftPillTopPx + CHAT_MARGIN_HEADER_PILL_HEIGHT_PX
+      },
+      right: {
+        left: containerWidth - geo.rightPillRightPx - geo.rightPillWidthPx,
+        right: containerWidth - geo.rightPillRightPx,
+        top: geo.rightPillTopPx,
+        bottom: geo.rightPillTopPx + CHAT_MARGIN_HEADER_PILL_HEIGHT_PX
+      }
+    })
+
+    const cases: {
+      name: string
+      width: number
+      height: number
+      contentMaxWidthCss: string
+      topicBadgeEndPx: number
+      homeBanner: { left: number; right: number } | null
+      rightActionsStartPx: number
+      expectCompact: boolean
+    }[] = [
+      {
+        name: '290px real horizontal split (Topic badge x=0..78 + 4 right icons)',
+        width: 290,
+        height: 760,
+        contentMaxWidthCss: '46rem',
+        topicBadgeEndPx: 78,
+        homeBanner: null,
+        rightActionsStartPx: 194,
+        expectCompact: true
+      },
+      {
+        name: '290px real horizontal split (Topic badge x=0..78 + 2 right icons)',
+        width: 290,
+        height: 760,
+        contentMaxWidthCss: '46rem',
+        topicBadgeEndPx: 78,
+        homeBanner: null,
+        rightActionsStartPx: 237,
+        expectCompact: true
+      },
+      {
+        name: '290px real horizontal split (Home centered banner width > 264, 130px wide)',
+        width: 290,
+        height: 760,
+        contentMaxWidthCss: '46rem',
+        topicBadgeEndPx: 0,
+        homeBanner: { left: 80, right: 210 },
+        rightActionsStartPx: 194,
+        expectCompact: true
+      },
+      {
+        name: '290px real horizontal split (Home centered banner 100px wide + 2 right icons)',
+        width: 290,
+        height: 760,
+        contentMaxWidthCss: '46rem',
+        topicBadgeEndPx: 0,
+        homeBanner: { left: 95, right: 195 },
+        rightActionsStartPx: 237,
+        expectCompact: true
+      },
+      {
+        name: '600px single pane with Topic badge',
+        width: 600,
+        height: 760,
+        contentMaxWidthCss: '46rem',
+        topicBadgeEndPx: 78,
+        homeBanner: null,
+        rightActionsStartPx: 504,
+        expectCompact: false
+      },
+      {
+        name: '600px single pane with Home centered banner',
+        width: 600,
+        height: 760,
+        contentMaxWidthCss: '46rem',
+        topicBadgeEndPx: 0,
+        homeBanner: { left: 220, right: 380 },
+        rightActionsStartPx: 504,
+        expectCompact: false
+      },
+      {
+        name: '850px pane with Topic badge',
+        width: 850,
+        height: 760,
+        contentMaxWidthCss: '46rem',
+        topicBadgeEndPx: 78,
+        homeBanner: null,
+        rightActionsStartPx: 754,
+        expectCompact: false
+      },
+      {
+        name: '900px pane with Home centered banner',
+        width: 900,
+        height: 760,
+        contentMaxWidthCss: '46rem',
+        topicBadgeEndPx: 0,
+        homeBanner: { left: 370, right: 530 },
+        rightActionsStartPx: 804,
+        expectCompact: false
+      },
+      {
+        name: '1440px full width with Topic badge',
+        width: 1440,
+        height: 900,
+        contentMaxWidthCss: 'none',
+        topicBadgeEndPx: 78,
+        homeBanner: null,
+        rightActionsStartPx: 1344,
+        expectCompact: false
+      }
+    ]
+
+    for (const c of cases) {
+      const geo = computeChatMarginLayout({
+        containerWidth: c.width,
+        containerHeight: c.height,
+        contentMaxWidthCss: c.contentMaxWidthCss,
+        headerHeightPx: 36,
+        headerLeftOccupiedEndPx: c.topicBadgeEndPx,
+        headerCenterBannerBounds: c.homeBanner,
+        headerRightOccupiedStartPx: c.rightActionsStartPx,
+        hasMessageRail: c.width >= 512
+      })
+      expect(geo.leftPillPlacement, c.name).toBe('header')
+      expect(geo.rightPillPlacement, c.name).toBe('header')
+      expect(geo.leftPillCompact, c.name).toBe(c.expectCompact)
+      expect(geo.rightPillCompact, c.name).toBe(c.expectCompact)
+      if (c.expectCompact) {
+        expect(geo.leftPillWidthPx, c.name).toBe(CHAT_MARGIN_COMPACT_PILL_WIDTH_PX)
+        expect(geo.rightPillWidthPx, c.name).toBe(CHAT_MARGIN_COMPACT_PILL_WIDTH_PX)
+      }
+
+      const { left, right } = pillRects(c.width, geo)
+      const transcriptRect: Rect = {
+        left: geo.leftMarginPx,
+        right: c.width - geo.rightMarginPx,
+        top: 36,
+        bottom: c.height
+      }
+      const rightIconsRect: Rect = {
+        left: c.rightActionsStartPx,
+        right: c.width,
+        top: 0,
+        bottom: 24
+      }
+      expect(left.left, `${c.name} left >= leftOccupied + 4`).toBeGreaterThanOrEqual(
+        c.topicBadgeEndPx + CHAT_MARGIN_HEADER_CLEARANCE_PX
+      )
+      expect(right.right, `${c.name} right <= rightOccupied - 4`).toBeLessThanOrEqual(
+        c.rightActionsStartPx - CHAT_MARGIN_HEADER_CLEARANCE_PX
+      )
+      expect(intersects(left, right), `${c.name} left vs right`).toBe(false)
+      expect(intersects(left, transcriptRect), `${c.name} left vs transcript`).toBe(false)
+      expect(intersects(right, transcriptRect), `${c.name} right vs transcript`).toBe(false)
+      expect(intersects(left, rightIconsRect), `${c.name} left vs right icons`).toBe(false)
+      expect(intersects(right, rightIconsRect), `${c.name} right vs right icons`).toBe(false)
+      if (c.topicBadgeEndPx > 0) {
+        const badgeRect: Rect = { left: 0, right: c.topicBadgeEndPx, top: 6, bottom: 30 }
+        expect(intersects(left, badgeRect), `${c.name} left vs Topic badge`).toBe(false)
+        expect(intersects(right, badgeRect), `${c.name} right vs Topic badge`).toBe(false)
+      }
+      if (c.homeBanner) {
+        const bannerRect: Rect = {
+          left: c.homeBanner.left,
+          right: c.homeBanner.right,
+          top: 8,
+          bottom: 40
+        }
+        expect(intersects(left, bannerRect), `${c.name} left vs Home banner`).toBe(false)
+        expect(intersects(right, bannerRect), `${c.name} right vs Home banner`).toBe(false)
+      }
+    }
+
+    // Verify real DOM measurement reads Topic badge, Home banner, and right actions simultaneously.
+    const makeRect = (left: number, top: number, width: number, height: number): DOMRect => ({
+      x: left,
+      y: top,
+      left,
+      top,
+      width,
+      height,
+      right: left + width,
+      bottom: top + height,
+      toJSON: () => ({ left, top, width, height })
+    })
+    const root = document.createElement('div')
+    root.style.setProperty('--chat-content-max-width', '46rem')
+    const header = document.createElement('div')
+    header.className = 'pane-title-bar'
+    const homeBannerEl = document.createElement('button')
+    homeBannerEl.setAttribute('data-bot-home-banner', '')
+    const actionsEl = document.createElement('div')
+    actionsEl.className = 'pane-title-actions'
+    header.append(homeBannerEl, actionsEl)
+    root.append(header)
+    document.body.append(root)
+
+    root.getBoundingClientRect = () => makeRect(10, 40, 290, 760)
+    header.getBoundingClientRect = () => makeRect(10, 40, 290, 36)
+    homeBannerEl.getBoundingClientRect = () => makeRect(90, 48, 130, 32)
+    actionsEl.getBoundingClientRect = () => makeRect(247, 44, 53, 24)
+
+    const measuredHome = readMeasuredChatMarginGeometry(root)
+    expect(measuredHome.leftPillPlacement).toBe('header')
+    expect(measuredHome.rightPillPlacement).toBe('header')
+    expect(measuredHome.leftPillCompact).toBe(true)
+    expect(measuredHome.rightPillCompact).toBe(true)
+    expect(measuredHome.leftPillLeftPx + measuredHome.leftPillWidthPx).toBeLessThanOrEqual(80 - 4)
+    expect(290 - measuredHome.rightPillRightPx).toBeLessThanOrEqual(80 - 4)
+
+    // Verify SSR markup of SessionTreePanel and SessionMemoPanel in compact 290px split state.
+    const copy = getChatMarginsCopy('zh')
+    const treeHtml = renderToStaticMarkup(
+      createElement(SessionTreePanel, {
+        tree: {
+          rootId: 'r1',
+          currentNodeId: 'r1',
+          clearedFromSessionId: null,
+          truncated: false,
+          nodes: [
+            {
+              id: 'r1',
+              parentId: null,
+              kind: 'root',
+              sessionId: 's1',
+              dispatchId: null,
+              botItemId: null,
+              workspaceId: null,
+              environmentId: null,
+              label: '当前对话',
+              meta: '',
+              status: 'idle',
+              createdAt: null,
+              isCurrent: true
+            }
+          ]
+        },
+        geometry: measuredHome,
+        tabAnchorX: null,
+        spanPreset: 'normal',
+        panelCollapsed: false,
+        copy,
+        onChangeSpanPreset: () => undefined,
+        onChangePanelCollapsed: () => undefined,
+        onSelectNode: () => undefined
+      })
+    )
+    const memoHtml = renderToStaticMarkup(
+      createElement(SessionMemoPanel, {
+        rootRef: { current: null },
+        sessionKey: 'local:s1',
+        geometry: measuredHome,
+        isVisible: true,
+        collapsed: false,
+        lifted: false,
+        floatingPosition: null,
+        preferredModelId: null,
+        brief: null,
+        notes: [],
+        preClearMemo: null,
+        preClearCarried: false,
+        generating: false,
+        errorMessage: null,
+        models: [],
+        copy,
+        onLoadModels: () => undefined,
+        onSelectModelId: () => undefined,
+        onChangeCollapsed: () => undefined,
+        onCommitFloatingPosition: () => undefined,
+        onResetDock: () => undefined,
+        onTriggerBrief: () => undefined,
+        onAddNote: () => true,
+        onUpdateNote: () => true,
+        onDeleteNote: () => true,
+        onCarryOverPreClear: () => true
+      })
+    )
+    expect(treeHtml).toContain('data-pill-compact="true"')
+    expect(treeHtml).toContain('is-compact')
+    expect(treeHtml).toContain(
+      `left:${measuredHome.leftPillLeftPx}px;top:${measuredHome.leftPillTopPx}px`
+    )
+    expect(memoHtml).toContain('data-pill-compact="true"')
+    expect(memoHtml).toContain('is-compact')
+    expect(memoHtml).toContain(
+      `right:${measuredHome.rightPillRightPx}px;top:${measuredHome.rightPillTopPx}px`
+    )
   })
 })

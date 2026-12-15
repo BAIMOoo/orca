@@ -14,37 +14,41 @@ type StoredMemo = {
   clearAt: number | null
   clearBoundaryId?: string | null
   briefBoundaryId?: string | null
+  briefAnchorSequence?: number | null
+  briefAnchorEpoch?: string | null
   preClearMemo: ChatMarginMemoRecord | null
 }
 
 export type MemoClearBoundaryInput = {
   clearAt?: number | null
   clearBoundaryId?: string | null
+  briefAnchorSequence?: number | null
+  briefAnchorEpoch?: string | null
 }
 
 export type MemoStoredClearState = {
   clearAt: number | null
   clearBoundaryId: string | null
   hasBrief: boolean
+  briefAnchorSequence: number | null
+  briefAnchorEpoch: string | null
   preClearBriefAt: number | null
 }
 
-function normalizeClearInput(input?: number | null | MemoClearBoundaryInput): {
-  clearAt: number | null
-  clearBoundaryId: string | null
-} {
-  if (typeof input === 'number' || input == null) {
-    return { clearAt: input ?? null, clearBoundaryId: null }
-  }
+function normalizeClearInput(input?: number | null | MemoClearBoundaryInput) {
+  const obj = typeof input === 'number' || input == null ? { clearAt: input ?? null } : input
   return {
-    clearAt: input.clearAt ?? null,
-    clearBoundaryId: input.clearBoundaryId ?? null
+    clearAt: obj.clearAt ?? null,
+    clearBoundaryId: obj.clearBoundaryId ?? null,
+    briefAnchorSequence: obj.briefAnchorSequence ?? null,
+    briefAnchorEpoch: obj.briefAnchorEpoch ?? null
   }
 }
 
 export class ChatMarginsMemoStore {
   private readonly cache: KeyedJsonRowCache
   private rows: Map<string, string> | undefined
+  private readonly unverifiedBriefKeys = new Set<string>()
 
   constructor(
     path: string,
@@ -63,40 +67,68 @@ export class ChatMarginsMemoStore {
       clearAt: row?.clearAt ?? null,
       clearBoundaryId: row?.clearBoundaryId ?? null,
       hasBrief: row?.memo.brief != null,
+      briefAnchorSequence: row?.briefAnchorSequence ?? null,
+      briefAnchorEpoch: row?.briefAnchorEpoch ?? null,
       preClearBriefAt: row?.preClearMemo?.brief?.generatedAt ?? null
     }
   }
 
   get(
     input: ChatMarginGetMemoRequest,
-    context: MemoClearBoundaryInput & { predecessor?: string | null } = {}
+    context: MemoClearBoundaryInput & { predecessor?: string | null; briefVerified?: boolean } = {}
   ): ChatMarginGetMemoResult {
     const address = addressOf(input)
     const saved = this.read(address.storageKey)
-    const entry = this.current(
-      saved,
-      context.clearAt,
-      context.clearBoundaryId,
-      address.executionHostId !== 'local'
-    )
+    const hasContextClear = context.clearAt != null || context.clearBoundaryId != null
+    const entry = saved
+      ? this.current(
+          saved,
+          context.clearAt,
+          context.clearBoundaryId,
+          address.executionHostId !== 'local'
+        )
+      : hasContextClear
+        ? {
+            memo: {
+              ...address,
+              schemaVersion: 1 as const,
+              brief: null,
+              notes: [],
+              updatedAt: Date.now()
+            },
+            clearAt: context.clearAt ?? null,
+            clearBoundaryId: context.clearBoundaryId ?? null,
+            briefBoundaryId: null,
+            briefAnchorSequence: null,
+            briefAnchorEpoch: null,
+            preClearMemo: null
+          }
+        : null
     if (entry && entry !== saved) {
-      this.write(address.storageKey, entry)
+      this.write(address.storageKey, entry, saved !== null)
     }
     const predecessor = input.clearedFromSessionId ?? context.predecessor
     const previous =
       predecessor && predecessor !== address.sessionId
         ? this.read(addressOf({ ...address, sessionId: predecessor }).storageKey)
         : null
-    const memo = entry?.memo ?? null
+    const rawMemo = entry?.memo ?? null
+    const hideUnverifiedBrief = context.briefVerified === false && rawMemo?.brief != null
+    if (hideUnverifiedBrief) {
+      this.unverifiedBriefKeys.add(address.storageKey)
+    } else if (context.briefVerified !== false) {
+      this.unverifiedBriefKeys.delete(address.storageKey)
+    }
+    const memo = hideUnverifiedBrief && rawMemo ? { ...rawMemo, brief: null } : rawMemo
     const clearAt = entry?.clearAt ?? context.clearAt ?? null
     const clearBoundaryId = entry?.clearBoundaryId ?? context.clearBoundaryId ?? null
-    const hasClear = clearAt !== null || clearBoundaryId !== null
-    const clearedInSession = hasClear
-      ? !memo?.brief ||
-        (clearBoundaryId !== null
-          ? entry?.briefBoundaryId !== clearBoundaryId
-          : clearAt !== null && memo.brief.generatedAt < clearAt)
-      : undefined
+    const clearedInSession =
+      !hideUnverifiedBrief && (clearAt !== null || clearBoundaryId !== null)
+        ? !memo?.brief ||
+          (clearBoundaryId !== null
+            ? entry?.briefBoundaryId !== clearBoundaryId
+            : clearAt !== null && memo.brief.generatedAt < clearAt)
+        : undefined
     return {
       memo,
       preClearMemo: entry?.preClearMemo ?? previous?.memo ?? null,
@@ -110,7 +142,8 @@ export class ChatMarginsMemoStore {
   ): ChatMarginMemoRecord {
     const patch = saveMemoRequest.parse(input)
     const address = addressOf(patch)
-    const { clearAt, clearBoundaryId } = normalizeClearInput(clear)
+    const { clearAt, clearBoundaryId, briefAnchorSequence, briefAnchorEpoch } =
+      normalizeClearInput(clear)
     const previous = this.current(
       this.read(address.storageKey),
       clearAt,
@@ -119,32 +152,48 @@ export class ChatMarginsMemoStore {
     )
     const effectiveClearAt = previous?.clearAt ?? clearAt ?? null
     const effectiveBoundaryId = previous?.clearBoundaryId ?? clearBoundaryId ?? null
-    const nextBrief = patch.brief !== undefined ? patch.brief : (previous?.memo.brief ?? null)
-    const nextBriefBoundaryId =
-      patch.brief !== undefined
-        ? patch.brief === null
-          ? null
-          : effectiveBoundaryId
-        : (previous?.briefBoundaryId ?? null)
+    const hasBriefPatch = patch.brief !== undefined
+    if (hasBriefPatch) {
+      this.unverifiedBriefKeys.delete(address.storageKey)
+    }
+    const briefMeta = hasBriefPatch
+      ? patch.brief === null
+        ? { briefBoundaryId: null, briefAnchorSequence: null, briefAnchorEpoch: null }
+        : { briefBoundaryId: effectiveBoundaryId, briefAnchorSequence, briefAnchorEpoch }
+      : {
+          briefBoundaryId: previous?.briefBoundaryId ?? null,
+          briefAnchorSequence: previous?.briefAnchorSequence ?? null,
+          briefAnchorEpoch: previous?.briefAnchorEpoch ?? null
+        }
     const memo: ChatMarginMemoRecord = {
       ...address,
       schemaVersion: 1,
-      brief: nextBrief,
+      brief: hasBriefPatch ? patch.brief! : (previous?.memo.brief ?? null),
       notes: patch.notes ?? previous?.memo.notes ?? [],
       updatedAt: Date.now()
     }
-    this.write(address.storageKey, {
-      memo,
-      clearAt: effectiveClearAt,
-      clearBoundaryId: effectiveBoundaryId,
-      briefBoundaryId: nextBriefBoundaryId,
-      preClearMemo: previous?.preClearMemo ?? null
-    })
-    return memo
+    const maskBrief =
+      !hasBriefPatch && this.unverifiedBriefKeys.has(address.storageKey) && memo.brief !== null
+    const publicMemo = maskBrief ? { ...memo, brief: null } : memo
+    this.write(
+      address.storageKey,
+      {
+        memo,
+        clearAt: effectiveClearAt,
+        clearBoundaryId: effectiveBoundaryId,
+        ...briefMeta,
+        preClearMemo: previous?.preClearMemo ?? null
+      },
+      true,
+      publicMemo
+    )
+    return publicMemo
   }
 
   delete(input: ChatMarginDeleteMemoRequest): void {
-    this.write(addressOf(input).storageKey, null)
+    const storageKey = addressOf(input).storageKey
+    this.unverifiedBriefKeys.delete(storageKey)
+    this.write(storageKey, null)
   }
 
   private current(
@@ -160,29 +209,19 @@ export class ChatMarginsMemoStore {
     }
     const rowBoundaryId = row.clearBoundaryId ?? null
     if (nextBoundaryId !== null) {
-      if (rowBoundaryId === nextBoundaryId) {
-        return row
-      }
       if (
-        rowBoundaryId !== null &&
-        nextClearAt !== null &&
-        row.clearAt !== null &&
-        nextClearAt < row.clearAt
+        rowBoundaryId === nextBoundaryId ||
+        (nextClearAt !== null && row.clearAt !== null && nextClearAt < row.clearAt)
       ) {
         return row
       }
-      if (rowBoundaryId === null && row.clearAt !== null) {
-        if (nextClearAt !== null && nextClearAt < row.clearAt) {
-          return row
-        }
-        if (nextClearAt === row.clearAt) {
-          const briefIsPostClear =
-            row.memo.brief !== null && row.memo.brief.generatedAt >= row.clearAt
-          return {
-            ...row,
-            clearBoundaryId: nextBoundaryId,
-            briefBoundaryId: briefIsPostClear ? nextBoundaryId : (row.briefBoundaryId ?? null)
-          }
+      if (rowBoundaryId === null && row.clearAt !== null && nextClearAt === row.clearAt) {
+        const briefIsPostClear =
+          row.memo.brief !== null && row.memo.brief.generatedAt >= row.clearAt
+        return {
+          ...row,
+          clearBoundaryId: nextBoundaryId,
+          briefBoundaryId: briefIsPostClear ? nextBoundaryId : (row.briefBoundaryId ?? null)
         }
       }
     } else if (nextClearAt === null || (row.clearAt !== null && nextClearAt <= row.clearAt)) {
@@ -208,6 +247,8 @@ export class ChatMarginsMemoStore {
       clearAt: nextClearAt ?? row.clearAt,
       clearBoundaryId: nextBoundaryId ?? rowBoundaryId,
       briefBoundaryId: brief ? null : (row.briefBoundaryId ?? null),
+      briefAnchorSequence: brief ? null : (row.briefAnchorSequence ?? null),
+      briefAnchorEpoch: brief ? null : (row.briefAnchorEpoch ?? null),
       preClearMemo: hasSnapshot ? { ...memo, brief, notes: oldNotes } : row.preClearMemo,
       memo: brief ? { ...memo, brief: null, updatedAt: Date.now() } : memo
     }
@@ -241,23 +282,28 @@ export class ChatMarginsMemoStore {
     return this.rows
   }
 
-  private write(key: string, entry: StoredMemo | null): void {
+  private write(
+    key: string,
+    entry: StoredMemo | null,
+    notify = true,
+    broadcastMemo: ChatMarginMemoRecord | null = entry?.memo ?? null
+  ): void {
     const rows = this.load()
     const json = entry ? JSON.stringify(entry) : null
-    this.cache.patch(new Map([[key, json]]), () => {
-      const next = new Map(rows)
+    const apply = (map: Map<string, string>) => {
       if (json === null) {
-        next.delete(key)
+        map.delete(key)
       } else {
-        next.set(key, json)
+        map.set(key, json)
       }
-      return [...next].map(([key, json]) => ({ key, json }))
-    })
-    if (json === null) {
-      rows.delete(key)
-    } else {
-      rows.set(key, json)
+      return map
     }
-    this.updated({ storageKey: key, memo: entry?.memo ?? null })
+    this.cache.patch(new Map([[key, json]]), () =>
+      [...apply(new Map(rows))].map(([rowKey, rowJson]) => ({ key: rowKey, json: rowJson }))
+    )
+    apply(rows)
+    if (notify) {
+      this.updated({ storageKey: key, memo: broadcastMemo })
+    }
   }
 }

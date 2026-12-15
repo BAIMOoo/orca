@@ -328,3 +328,100 @@ it('persists paired remote /clear segment boundaries across remount, restart, an
     clearedInSession: true
   })
 })
+
+it('persists observed clearBoundary on an empty sidecar row and hides unverified remote briefs while keeping notes intact (B1-a/B1-b)', () => {
+  const { directory, store } = openSidecar()
+  const emptyRemote = { executionHostId: 'runtime:paired-host', sessionId: 'empty-clear-row' }
+
+  // Empty row observes /clear -> persists clearBoundary immediately so getClearState never stays null.
+  expect(store.getClearState(emptyRemote)).toEqual({
+    clearAt: null,
+    clearBoundaryId: null,
+    hasBrief: false,
+    briefAnchorSequence: null,
+    briefAnchorEpoch: null,
+    preClearBriefAt: null
+  })
+  const observed = store.get(emptyRemote, {
+    clearAt: 1_234,
+    clearBoundaryId: 'saved:3:clear-empty'
+  })
+  expect(observed).toMatchObject({
+    memo: { brief: null, notes: [] },
+    preClearMemo: null,
+    clearedInSession: true
+  })
+  expect(store.getClearState(emptyRemote)).toMatchObject({
+    clearAt: 1_234,
+    clearBoundaryId: 'saved:3:clear-empty',
+    hasBrief: false
+  })
+  store.close()
+  const reopenedEmpty = openSidecar(directory).store
+  expect(reopenedEmpty.getClearState(emptyRemote)).toMatchObject({
+    clearAt: 1_234,
+    clearBoundaryId: 'saved:3:clear-empty',
+    hasBrief: false
+  })
+
+  // Unverified remote get hides stored brief without erasing it or blocking manual notes.
+  const remoteWithBrief = { executionHostId: 'runtime:paired-host', sessionId: 'unverified-brief' }
+  const broadcasts: { storageKey: string; briefText: string | null }[] = []
+  const trackedStore = new ChatMarginsMemoStore(
+    join(directory, 'tracked-chat-margins.sqlite'),
+    (event) => {
+      broadcasts.push({
+        storageKey: event.storageKey,
+        briefText: event.memo?.brief?.text ?? null
+      })
+    }
+  )
+  stores.push(trackedStore)
+  trackedStore.save(
+    { ...remoteWithBrief, brief, notes },
+    { briefAnchorSequence: 10, briefAnchorEpoch: 'saved' }
+  )
+  expect(trackedStore.getClearState(remoteWithBrief)).toMatchObject({
+    hasBrief: true,
+    briefAnchorSequence: 10,
+    briefAnchorEpoch: 'saved'
+  })
+  broadcasts.length = 0
+
+  const unverified = trackedStore.get(remoteWithBrief, { briefVerified: false })
+  expect(unverified.memo?.brief).toBeNull()
+  expect(unverified.memo?.notes).toEqual(notes)
+  expect(unverified.clearedInSession).toBeUndefined()
+
+  // Editing manual notes while remote verification is incomplete must NOT leak the hidden brief.
+  const editedNotes: ChatMarginManualNote[] = [
+    ...notes,
+    { id: 'note-c', text: '离线编辑的短句', createdAt: 30, updatedAt: 30 }
+  ]
+  const savedNotes = trackedStore.save({ ...remoteWithBrief, notes: editedNotes }, null)
+  expect(savedNotes.brief).toBeNull()
+  expect(savedNotes.notes).toEqual(editedNotes)
+  expect(broadcasts).toEqual([
+    { storageKey: 'runtime:paired-host:unverified-brief', briefText: null }
+  ])
+
+  // Once verification completes with no clear, the stored brief restores cleanly alongside edited notes.
+  const verifiedSame = trackedStore.get(remoteWithBrief, { briefVerified: true })
+  expect(verifiedSame.memo?.brief).toEqual(brief)
+  expect(verifiedSame.memo?.notes).toEqual(editedNotes)
+
+  // If verification instead finds a clear boundary, the stored brief migrates to preClearMemo.
+  const verifiedCleared = trackedStore.get(remoteWithBrief, {
+    clearAt: 9_000,
+    clearBoundaryId: 'saved:20:clear-remote',
+    briefVerified: true
+  })
+  expect(verifiedCleared.memo?.brief).toBeNull()
+  expect(verifiedCleared.memo?.notes).toEqual(editedNotes)
+  expect(verifiedCleared.preClearMemo?.brief).toEqual(brief)
+  expect(verifiedCleared.clearedInSession).toBe(true)
+  expect(trackedStore.getClearState(remoteWithBrief)).toMatchObject({
+    briefAnchorSequence: null,
+    briefAnchorEpoch: null
+  })
+})

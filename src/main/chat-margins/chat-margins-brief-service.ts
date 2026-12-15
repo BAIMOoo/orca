@@ -173,6 +173,8 @@ export class ChatMarginsBriefService {
       })
       signal.throwIfAborted()
       let clearedInFlight = false
+      let remoteUnverified: 'timeout' | 'failed' | null = null
+      let remoteAnchor: { sequence: number; epoch: string } | null = null
       if (executionHostId === 'local') {
         const latestLocal = await waitForPromiseWithSignal(
           readLocalChatClearBoundary(sessionId),
@@ -194,23 +196,33 @@ export class ChatMarginsBriefService {
           remoteState
             ? {
                 afterSequence: remoteState.tailSequence,
-                expectedEpoch: remoteState.epoch,
-                maxPages: 4
+                expectedEpoch: remoteState.epoch
               }
-            : { maxPages: 1 }
+            : undefined
         )
-        if (!remoteRecheck.ok && remoteRecheck.reset) {
-          clearedInFlight = true
-        } else if (remoteRecheck.ok) {
-          if (
-            (remoteState !== null && remoteRecheck.epoch !== remoteState.epoch) ||
-            (remoteRecheck.boundary !== null &&
-              (remoteRecheck.boundary.boundaryId !== initialLiveBoundary?.boundaryId ||
-                remoteRecheck.boundary.clearAt !== initialLiveBoundary?.clearAt))
-          ) {
+        if (!remoteRecheck.ok) {
+          if (remoteRecheck.reset) {
             clearedInFlight = true
+          } else {
+            remoteUnverified = remoteRecheck.timedOut ? 'timeout' : 'failed'
+          }
+        } else if (
+          (remoteState !== null && remoteRecheck.epoch !== remoteState.epoch) ||
+          (remoteRecheck.boundary !== null &&
+            (remoteRecheck.boundary.boundaryId !== startBoundary.clearBoundaryId ||
+              remoteRecheck.boundary.clearAt !== startBoundary.clearAt))
+        ) {
+          clearedInFlight = true
+        } else if (!remoteRecheck.verifiedComplete) {
+          remoteUnverified = 'failed'
+        } else {
+          remoteAnchor = {
+            sequence: remoteRecheck.tailSequence,
+            epoch: remoteRecheck.epoch
           }
         }
+      } else {
+        remoteUnverified = 'failed'
       }
       signal.throwIfAborted()
       const latestStoreClear = memos.getClearState(address)
@@ -233,6 +245,17 @@ export class ChatMarginsBriefService {
             ? failure('CANCELLED', 'Session brief generation was cancelled.')
             : failure('GENERATION_FAILED', 'The selected agent could not generate a session brief.')
       }
+      if (remoteUnverified !== null) {
+        return remoteUnverified === 'timeout'
+          ? failure(
+              'TIMEOUT',
+              'Timed out while verifying the paired session context before saving the brief.'
+            )
+          : failure(
+              'GENERATION_FAILED',
+              'Could not verify the paired session context before saving the brief.'
+            )
+      }
       const text = sanitizeSessionBrief(result.rawOutput)
       if (!text) {
         return failure('GENERATION_FAILED', 'The selected agent returned an empty session brief.')
@@ -251,7 +274,19 @@ export class ChatMarginsBriefService {
         model: selected.model,
         sourceMessageCount: messages.length
       }
-      const memo = memos.save({ ...address, brief }, isPostClear ? startBoundary : null)
+      const saveBoundary =
+        isPostClear || remoteAnchor !== null
+          ? {
+              ...(isPostClear ? startBoundary : {}),
+              ...(remoteAnchor
+                ? {
+                    briefAnchorSequence: remoteAnchor.sequence,
+                    briefAnchorEpoch: remoteAnchor.epoch
+                  }
+                : {})
+            }
+          : null
+      const memo = memos.save({ ...address, brief }, saveBoundary)
       return { ok: true, brief, memo }
     } catch {
       return (

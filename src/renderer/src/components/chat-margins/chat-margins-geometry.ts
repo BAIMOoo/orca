@@ -1,3 +1,24 @@
+import {
+  CHAT_MARGIN_LEFT_PILL_WIDTH_PX,
+  CHAT_MARGIN_PILL_EDGE_OFFSET_PX,
+  CHAT_MARGIN_RIGHT_PILL_WIDTH_PX,
+  DEFAULT_RETREATED_PILLS,
+  resolveRetreatedPills,
+  type ResolvedRetreatedPills
+} from './chat-margins-header-pills'
+
+export {
+  CHAT_MARGIN_COMPACT_PILL_WIDTH_PX,
+  CHAT_MARGIN_HEADER_CLEARANCE_PX,
+  CHAT_MARGIN_HEADER_LEFT_DEFAULT_INSET_PX,
+  CHAT_MARGIN_HEADER_PILL_HEIGHT_PX,
+  CHAT_MARGIN_HEADER_PILL_TOP_PX,
+  CHAT_MARGIN_HEADER_RIGHT_DEFAULT_RESERVE_PX,
+  CHAT_MARGIN_LEFT_PILL_WIDTH_PX,
+  CHAT_MARGIN_PILL_EDGE_OFFSET_PX,
+  CHAT_MARGIN_RIGHT_PILL_WIDTH_PX
+} from './chat-margins-header-pills'
+
 export const CHAT_MARGIN_MIN_SIDE_WIDTH_PX = 210
 export const CHAT_MARGIN_RIGHT_RAIL_CLEARANCE_PX = 44
 export const CHAT_MARGIN_NO_RAIL_OFFSET_PX = 20
@@ -5,17 +26,11 @@ export const CHAT_MARGIN_BOTTOM_TRIGGER_CLEARANCE_PX = 64
 export const CHAT_MARGIN_TRANSCRIPT_GAP_PX = 12
 export const CHAT_MARGIN_DEFAULT_HEADER_HEIGHT_PX = 38
 export const CHAT_MARGIN_FALLBACK_CONTENT_MAX_WIDTH_REM = 46
-export const CHAT_MARGIN_PILL_EDGE_OFFSET_PX = 12
-export const CHAT_MARGIN_LEFT_PILL_WIDTH_PX = 76
-export const CHAT_MARGIN_RIGHT_PILL_WIDTH_PX = 64
-export const CHAT_MARGIN_HEADER_PILL_TOP_PX = 6
-export const CHAT_MARGIN_HEADER_PILL_HEIGHT_PX = 24
-export const CHAT_MARGIN_HEADER_LEFT_DEFAULT_INSET_PX = 12
-export const CHAT_MARGIN_HEADER_RIGHT_DEFAULT_RESERVE_PX = 104
 
-export type ChatMarginPillPlacement = 'margin' | 'header'
+export type ChatMarginPillPlacement = 'margin' | 'header' | 'footer'
 
 export type ChatMarginMeasuredColumnBounds = { left: number; right: number }
+export type ChatMarginHeaderSpan = { left: number; right: number }
 
 export type ChatMarginGeometryInput = {
   containerWidth: number
@@ -26,6 +41,9 @@ export type ChatMarginGeometryInput = {
   headerHeightPx?: number
   headerLeftInsetPx?: number
   headerRightInsetPx?: number
+  headerLeftOccupiedEndPx?: number
+  headerCenterBannerBounds?: ChatMarginHeaderSpan | null
+  headerRightOccupiedStartPx?: number
   findBarHeightPx?: number
   hasMessageRail?: boolean
 }
@@ -43,13 +61,7 @@ export type ChatMarginGeometry = {
   topInsetPx: number
   memoDockedTopPx: number
   memoMaxDockedHeightPx: number
-  leftPillPlacement: ChatMarginPillPlacement
-  leftPillLeftPx: number
-  leftPillTopPx: number
-  rightPillPlacement: ChatMarginPillPlacement
-  rightPillRightPx: number
-  rightPillTopPx: number
-}
+} & ResolvedRetreatedPills
 
 export type ChatMarginRectSize = { width: number; height: number }
 
@@ -66,12 +78,7 @@ export const EMPTY_CHAT_MARGIN_GEOMETRY: ChatMarginGeometry = {
   topInsetPx: CHAT_MARGIN_DEFAULT_HEADER_HEIGHT_PX,
   memoDockedTopPx: CHAT_MARGIN_DEFAULT_HEADER_HEIGHT_PX + 8,
   memoMaxDockedHeightPx: 320,
-  leftPillPlacement: 'header',
-  leftPillLeftPx: CHAT_MARGIN_HEADER_LEFT_DEFAULT_INSET_PX,
-  leftPillTopPx: CHAT_MARGIN_HEADER_PILL_TOP_PX,
-  rightPillPlacement: 'header',
-  rightPillRightPx: CHAT_MARGIN_HEADER_RIGHT_DEFAULT_RESERVE_PX,
-  rightPillTopPx: CHAT_MARGIN_HEADER_PILL_TOP_PX
+  ...DEFAULT_RETREATED_PILLS
 }
 
 /** Returns null when chat width is set to `full` (`none`), otherwise pixels. */
@@ -122,28 +129,6 @@ export function computeChatMarginLayout(input: ChatMarginGeometryInput): ChatMar
       ? CHAT_MARGIN_RIGHT_RAIL_CLEARANCE_PX
       : CHAT_MARGIN_NO_RAIL_OFFSET_PX
 
-  const headerRightReservePx = Math.max(
-    CHAT_MARGIN_HEADER_RIGHT_DEFAULT_RESERVE_PX,
-    Math.ceil(Math.max(0, input.headerRightInsetPx ?? 0))
-  )
-  const maxHeaderLeftPx = Math.max(
-    CHAT_MARGIN_HEADER_LEFT_DEFAULT_INSET_PX,
-    Math.floor(
-      containerWidth -
-        headerRightReservePx -
-        CHAT_MARGIN_RIGHT_PILL_WIDTH_PX -
-        CHAT_MARGIN_LEFT_PILL_WIDTH_PX -
-        16
-    )
-  )
-  const headerLeftPx = Math.min(
-    Math.max(
-      CHAT_MARGIN_HEADER_LEFT_DEFAULT_INSET_PX,
-      Math.ceil(Math.max(0, input.headerLeftInsetPx ?? 0))
-    ),
-    maxHeaderLeftPx
-  )
-
   const maxWidthPx = parseChatContentMaxWidthPx(input.contentMaxWidthCss, input.rootFontSizePx)
   let leftMarginPx = 0
   let rightMarginPx = 0
@@ -181,6 +166,16 @@ export function computeChatMarginLayout(input: ChatMarginGeometryInput): ChatMar
   const rightInMargin =
     flooredRightMargin >=
     rightRailOffsetPx + CHAT_MARGIN_RIGHT_PILL_WIDTH_PX + CHAT_MARGIN_TRANSCRIPT_GAP_PX
+  const pills = resolveRetreatedPills({
+    input,
+    containerWidth,
+    containerHeight,
+    topInsetPx,
+    memoDockedTopPx,
+    rightRailOffsetPx,
+    leftInMargin,
+    rightInMargin
+  })
 
   return {
     containerWidth,
@@ -195,12 +190,7 @@ export function computeChatMarginLayout(input: ChatMarginGeometryInput): ChatMar
     topInsetPx,
     memoDockedTopPx,
     memoMaxDockedHeightPx,
-    leftPillPlacement: leftInMargin ? 'margin' : 'header',
-    leftPillLeftPx: leftInMargin ? CHAT_MARGIN_PILL_EDGE_OFFSET_PX : headerLeftPx,
-    leftPillTopPx: leftInMargin ? memoDockedTopPx : CHAT_MARGIN_HEADER_PILL_TOP_PX,
-    rightPillPlacement: rightInMargin ? 'margin' : 'header',
-    rightPillRightPx: rightInMargin ? rightRailOffsetPx : headerRightReservePx,
-    rightPillTopPx: rightInMargin ? memoDockedTopPx : CHAT_MARGIN_HEADER_PILL_TOP_PX
+    ...pills
   }
 }
 

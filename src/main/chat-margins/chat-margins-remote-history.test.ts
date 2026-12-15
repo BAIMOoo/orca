@@ -1,12 +1,19 @@
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
+import type { ChatMarginBriefState, ChatMarginManualNote } from '../../shared/chat-margins'
 import { HistoryParams } from '../../shared/rpc-contract/structured-agent-session/structured-agent-session-params'
 import { callRuntimeEnvironment } from '../ipc/runtime-environments/requests/runtime-environment-transport-routing'
 import { migrateJournalDomainSchema } from '../native-chat/agent-session-journal/database/journal-domain-migrations'
 import { readJournalDomainHistoryPage } from '../native-chat/agent-session-journal/journal-domain-history-page'
 import SyncDatabase from '../sqlite/sync-database'
+import { ChatMarginsMemoStore } from './chat-margins-memo-store'
 import {
   readRemoteBriefTranscript,
-  readRemoteChatClearBoundary
+  readRemoteChatClearBoundary,
+  resolveRemoteMemoGet,
+  resolveRemoteMemoSave
 } from './chat-margins-remote-history'
 
 vi.mock('../ipc/runtime-environments/requests/runtime-environment-transport-routing', () => ({
@@ -15,13 +22,29 @@ vi.mock('../ipc/runtime-environments/requests/runtime-environment-transport-rout
 
 const sessionId = 'paired-session'
 const databases: SyncDatabase.Database[] = []
+const stores: ChatMarginsMemoStore[] = []
+const dirs: string[] = []
 
 afterEach(() => {
   vi.resetAllMocks()
+  for (const store of stores.splice(0)) {
+    store.close()
+  }
   for (const db of databases.splice(0)) {
     db.close()
   }
+  for (const dir of dirs.splice(0)) {
+    rmSync(dir, { recursive: true, force: true })
+  }
 })
+
+function openTempStore(): ChatMarginsMemoStore {
+  const dir = mkdtempSync(join(tmpdir(), 'orca-remote-history-'))
+  dirs.push(dir)
+  const store = new ChatMarginsMemoStore(join(dir, 'chat-margins.sqlite'))
+  stores.push(store)
+  return store
+}
 
 function serveHistory(last: number, clears: number[], rejectTail = false) {
   const db = new SyncDatabase(':memory:')
@@ -123,7 +146,8 @@ it('reads latest remote clear boundary with stable boundaryId and stops early wi
     ok: true,
     boundary: { clearAt: 2500, boundaryId: 'saved:250:clear-250' },
     epoch: 'saved',
-    tailSequence: 280
+    tailSequence: 280,
+    verifiedComplete: true
   })
 
   vi.mocked(callRuntimeEnvironment).mockClear()
@@ -143,7 +167,107 @@ it('reads latest remote clear boundary with stable boundaryId and stops early wi
     ok: true,
     boundary: null,
     epoch: 'saved',
-    tailSequence: 600
+    tailSequence: 600,
+    verifiedComplete: true
   })
   expect(callRuntimeEnvironment).toHaveBeenCalledTimes(1)
+})
+
+it('detects seq-20 clear in 900-row remote history and fails closed when page budget stops before verification (B1-b)', async () => {
+  const remoteAddress = { executionHostId: 'runtime:paired', sessionId }
+  const oldBrief: ChatMarginBriefState = {
+    text: '离线清空前的旧简介',
+    generatedAt: 100,
+    agentId: 'codex',
+    model: 'gpt-5.4-mini',
+    sourceMessageCount: 4
+  }
+  const manualNotes: ChatMarginManualNote[] = [
+    { id: 'n-long-1', text: '绝不丢失的手写短句', createdAt: 100, updatedAt: 100 }
+  ]
+
+  // 900-row real SQLite journal with /clear at sequence 20.
+  serveHistory(900, [20])
+
+  // Case 1: Page cap exhausted with hasOlder=true -> verifiedComplete MUST be false, never echo stale brief.
+  const cappedCheck = await readRemoteChatClearBoundary('local', 'paired', sessionId, undefined, {
+    maxPages: 3
+  })
+  expect(cappedCheck).toEqual({
+    ok: true,
+    boundary: null,
+    epoch: 'saved',
+    tailSequence: 900,
+    verifiedComplete: false
+  })
+
+  const store = openTempStore()
+  store.save({ ...remoteAddress, brief: oldBrief, notes: manualNotes })
+  const unverifiedGet = await resolveRemoteMemoGet({
+    directory: 'local',
+    environmentId: 'paired',
+    input: remoteAddress,
+    memos: store,
+    maxPages: 3
+  })
+  expect(unverifiedGet.memo?.brief).toBeNull()
+  expect(unverifiedGet.memo?.notes).toEqual(manualNotes)
+
+  // Case 2: Subsequent default 20-page scan traverses all 7 pages, finds seq-20 clear, and exposes preClearMemo.
+  const verifiedGet = await resolveRemoteMemoGet({
+    directory: 'local',
+    environmentId: 'paired',
+    input: remoteAddress,
+    memos: store
+  })
+  expect(verifiedGet.memo?.brief).toBeNull()
+  expect(verifiedGet.memo?.notes).toEqual(manualNotes)
+  expect(verifiedGet.preClearMemo?.brief).toEqual(oldBrief)
+  expect(verifiedGet.clearedInSession).toBe(true)
+
+  // Opposite path: anchored brief generated at seq 850 stops in 1 page with verifiedComplete=true.
+  vi.mocked(callRuntimeEnvironment).mockClear()
+  const freshBrief: ChatMarginBriefState = {
+    text: '新段在 850 序号生成的简介',
+    generatedAt: 9_000,
+    agentId: 'codex',
+    model: 'gpt-5.4-mini',
+    sourceMessageCount: 12
+  }
+  store.save(
+    { ...remoteAddress, brief: freshBrief, notes: manualNotes },
+    {
+      clearAt: 200,
+      clearBoundaryId: 'saved:20:clear-20',
+      briefAnchorSequence: 850,
+      briefAnchorEpoch: 'saved'
+    }
+  )
+  const anchoredGet = await resolveRemoteMemoGet({
+    directory: 'local',
+    environmentId: 'paired',
+    input: remoteAddress,
+    memos: store
+  })
+  expect(anchoredGet.memo?.brief).toEqual(freshBrief)
+  expect(anchoredGet.clearedInSession).toBe(false)
+  expect(callRuntimeEnvironment).toHaveBeenCalledTimes(1)
+})
+
+it('skips remote history round-trip on paired notes-only saveMemo calls (B6)', async () => {
+  const remoteAddress = { executionHostId: 'runtime:paired', sessionId }
+  const store = openTempStore()
+  vi.mocked(callRuntimeEnvironment).mockClear()
+
+  const notes: ChatMarginManualNote[] = [
+    { id: 'n-fast', text: '周六上午部署', createdAt: 100, updatedAt: 200 }
+  ]
+  const saved = await resolveRemoteMemoSave({
+    directory: 'local',
+    environmentId: 'paired',
+    input: { ...remoteAddress, notes },
+    memos: store
+  })
+  expect(saved.memo.notes).toEqual(notes)
+  expect(callRuntimeEnvironment).not.toHaveBeenCalled()
 })
