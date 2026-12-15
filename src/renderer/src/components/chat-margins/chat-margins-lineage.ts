@@ -122,6 +122,42 @@ export type SessionLineageRpcCaller = (
   options?: { suppressFeatureInteraction?: boolean; background?: boolean }
 ) => Promise<SessionLineageResult>
 
+export function collectDegradedExtraSessionIds(args: {
+  sessionId: string
+  namingSnapshot: AgentSessionConversationNames
+  workers: readonly OrchestrationSessionWorker[]
+  workersBySession: ReadonlyMap<string, readonly OrchestrationSessionWorker[]>
+  limit: number
+}): string[] {
+  const { sessionId, namingSnapshot, workers, workersBySession, limit } = args
+  const discovered: string[] = []
+  const seen = new Set<string>([sessionId])
+  const addCandidate = (candidate: string | null | undefined): void => {
+    if (!candidate || seen.has(candidate) || discovered.length >= limit) {
+      return
+    }
+    seen.add(candidate)
+    discovered.push(candidate)
+  }
+  let ancestor = namingSnapshot.get(sessionId)?.forkedFrom?.sessionId
+  while (ancestor && discovered.length < limit) {
+    if (seen.has(ancestor)) {
+      break
+    }
+    addCandidate(ancestor)
+    ancestor = namingSnapshot.get(ancestor)?.forkedFrom?.sessionId
+  }
+  for (const worker of workers) {
+    addCandidate(worker.chatSessionId)
+  }
+  for (const list of workersBySession.values()) {
+    for (const worker of list) {
+      addCandidate(worker.chatSessionId)
+    }
+  }
+  return discovered
+}
+
 export async function fetchSessionLineageWithFallback(args: {
   target: RuntimeClientTarget
   sessionId: string

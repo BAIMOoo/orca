@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, useSyncExternalStore } from 'react'
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { callRuntimeRpc } from '@/runtime/rpc/calls/runtime-rpc-call'
 import {
   getStructuredAgentSessionStatusFeed,
@@ -21,6 +21,7 @@ import {
 import type { ChatMarginsCopy } from './chat-margins-i18n'
 import {
   buildClientFallbackLineage,
+  collectDegradedExtraSessionIds,
   isLineageHostUnsupported,
   isLineageMethodNotFoundError,
   markLineageHostUnsupported,
@@ -95,8 +96,15 @@ export function useChatMarginLineage(args: {
     result: null,
     degraded: hostUnsupported
   })
-  const [pollTick, setPollTick] = useState(0)
   const [degradedExtraSessionIds, setDegradedExtraSessionIds] = useState<string[]>([])
+  const fetchControlRef = useRef<{
+    trigger: (source: 'poll' | 'signal') => void
+  } | null>(null)
+  const lastSignalRef = useRef<{
+    key: string
+    namingRevision: number
+    workerSignature: string
+  } | null>(null)
 
   const effectiveDegraded = hostUnsupported || rpcState.degraded
   const querySessionIds = useMemo(
@@ -111,24 +119,20 @@ export function useChatMarginLineage(args: {
   })
   const workers = workersBySession.get(sessionId) ?? NO_WORKERS
 
-  // When degraded, also query direct worker chat sessions so grandchildren attach under their true parent worker.
+  // When degraded, also query direct worker and ancestor fork sessions for verified parent -> child edges.
   useEffect(() => {
     if (!effectiveDegraded || !isVisible) {
       return
     }
-    const discovered: string[] = []
-    const seen = new Set<string>([sessionId])
-    for (const worker of workers) {
-      if (worker.chatSessionId && !seen.has(worker.chatSessionId)) {
-        seen.add(worker.chatSessionId)
-        discovered.push(worker.chatSessionId)
-        if (discovered.length >= MAX_DEGRADED_EXTRA_SESSIONS) {
-          break
-        }
-      }
-    }
+    const discovered = collectDegradedExtraSessionIds({
+      sessionId,
+      namingSnapshot: feed.getNamingSnapshot(),
+      workers,
+      workersBySession,
+      limit: MAX_DEGRADED_EXTRA_SESSIONS
+    })
     setDegradedExtraSessionIds((prev) => (sameStringList(prev, discovered) ? prev : discovered))
-  }, [effectiveDegraded, isVisible, sessionId, workers])
+  }, [effectiveDegraded, feed, isVisible, namingRevision, sessionId, workers, workersBySession])
 
   // Only read bots.chatTree when falling back to client-only lineage assembly.
   const botTree = useBotChatTree(effectiveDegraded && isVisible ? bot : null)
@@ -140,56 +144,98 @@ export function useChatMarginLineage(args: {
     [workers]
   )
 
+  // Keep one in-flight lineage RPC per session/target; poll ticks skip while in flight instead of cancelling slow replies.
   useEffect(() => {
     if (!isVisible || hostUnsupported) {
+      fetchControlRef.current = null
       return
     }
     let cancelled = false
-    void callRuntimeRpc<SessionLineageResult>(
-      target,
-      SESSION_LINEAGE_RPC_METHOD,
-      { sessionId },
-      { suppressFeatureInteraction: true, background: true }
-    )
-      .then((result) => {
+    let inFlight = false
+    let pendingSignal = false
+
+    const runFetch = (): void => {
+      if (cancelled || inFlight) {
+        return
+      }
+      inFlight = true
+      pendingSignal = false
+      void callRuntimeRpc<SessionLineageResult>(
+        target,
+        SESSION_LINEAGE_RPC_METHOD,
+        { sessionId },
+        { suppressFeatureInteraction: true, background: true }
+      )
+        .then((result) => {
+          if (cancelled) {
+            return
+          }
+          if (result && Array.isArray(result.nodes) && result.nodes.length > 0) {
+            setRpcState({ sessionId, hostKey, result, degraded: false })
+          } else {
+            setRpcState({ sessionId, hostKey, result: null, degraded: true })
+          }
+        })
+        .catch((error: unknown) => {
+          if (cancelled) {
+            return
+          }
+          if (isLineageMethodNotFoundError(error)) {
+            markLineageHostUnsupported(hostKey)
+            setRpcState({ sessionId, hostKey, result: null, degraded: true })
+            return
+          }
+          // Keep last valid RPC tree on transient poll errors; fall back when none loaded yet.
+          setRpcState((prev) =>
+            prev.sessionId === sessionId && prev.hostKey === hostKey && prev.result !== null
+              ? prev
+              : { sessionId, hostKey, result: null, degraded: true }
+          )
+        })
+        .finally(() => {
+          inFlight = false
+          if (!cancelled && pendingSignal) {
+            pendingSignal = false
+            runFetch()
+          }
+        })
+    }
+
+    fetchControlRef.current = {
+      trigger: (source) => {
         if (cancelled) {
           return
         }
-        if (result && Array.isArray(result.nodes) && result.nodes.length > 0) {
-          setRpcState({ sessionId, hostKey, result, degraded: false })
-        } else {
-          setRpcState({ sessionId, hostKey, result: null, degraded: true })
-        }
-      })
-      .catch((error: unknown) => {
-        if (cancelled) {
+        if (inFlight) {
+          if (source === 'signal') {
+            pendingSignal = true
+          }
           return
         }
-        if (isLineageMethodNotFoundError(error)) {
-          markLineageHostUnsupported(hostKey)
-          setRpcState({ sessionId, hostKey, result: null, degraded: true })
-          return
-        }
-        // Keep last valid RPC tree on transient poll errors; fall back when none loaded yet.
-        setRpcState((prev) =>
-          prev.sessionId === sessionId && prev.hostKey === hostKey && prev.result !== null
-            ? prev
-            : { sessionId, hostKey, result: null, degraded: true }
-        )
-      })
+        runFetch()
+      }
+    }
+
+    runFetch()
+
     return () => {
       cancelled = true
+      fetchControlRef.current = null
     }
-  }, [
-    hostKey,
-    hostUnsupported,
-    isVisible,
-    namingRevision,
-    pollTick,
-    sessionId,
-    target,
-    workerSignature
-  ])
+  }, [hostKey, hostUnsupported, isVisible, sessionId, target])
+
+  useEffect(() => {
+    const key = `${hostKey}\u0000${sessionId}`
+    const prev = lastSignalRef.current
+    lastSignalRef.current = { key, namingRevision, workerSignature }
+    if (
+      prev &&
+      prev.key === key &&
+      (prev.namingRevision !== namingRevision || prev.workerSignature !== workerSignature)
+    ) {
+      fetchControlRef.current?.trigger('signal')
+    }
+  }, [hostKey, namingRevision, sessionId, workerSignature])
 
   const activeRpcResult =
     rpcState.sessionId === sessionId && rpcState.hostKey === hostKey ? rpcState.result : null
@@ -208,10 +254,10 @@ export function useChatMarginLineage(args: {
     let mounted = false
     return installWindowVisibilityInterval({
       intervalMs: CHAT_MARGIN_LINEAGE_POLL_INTERVAL_MS,
-      run: () => setPollTick((tick) => tick + 1),
+      run: () => fetchControlRef.current?.trigger('poll'),
       runOnVisible: () => {
         if (mounted) {
-          setPollTick((tick) => tick + 1)
+          fetchControlRef.current?.trigger('poll')
         }
         mounted = true
       }

@@ -3,7 +3,6 @@ import { chatMarginMemoStorageKey, type ChatMarginBriefModelOption } from './cha
 import {
   getChatMarginMemo,
   hasNativeChatMarginsGetMemo,
-  listChatMarginBriefModels,
   subscribeChatMarginMemoUpdates
 } from './chat-margins-bridge'
 import {
@@ -16,6 +15,7 @@ import {
 } from './chat-margins-memo-notes'
 import {
   drainMemoWriteQueue,
+  loadMemoBriefModels,
   runMemoBriefGeneration,
   runMemoSegmentHydration
 } from './chat-margins-memo-actions'
@@ -32,18 +32,16 @@ import {
 
 export type { ChatMarginMemoHydrationStatus, UseChatMarginMemoArgs, UseChatMarginMemoResult }
 
-export function useChatMarginMemo(args: UseChatMarginMemoArgs): UseChatMarginMemoResult {
-  const {
-    executionHostId,
-    sessionId,
-    clearedFromSessionId,
-    clearCount = 0,
-    messages,
-    preferredModelId,
-    isVisible,
-    copy
-  } = args
-
+export function useChatMarginMemo({
+  executionHostId,
+  sessionId,
+  clearedFromSessionId,
+  clearCount = 0,
+  messages,
+  preferredModelId,
+  isVisible,
+  copy
+}: UseChatMarginMemoArgs): UseChatMarginMemoResult {
   const storageKey = chatMarginMemoStorageKey(executionHostId, sessionId)
   const segmentKey = memoSegmentKey(storageKey, clearCount)
 
@@ -66,15 +64,9 @@ export function useChatMarginMemo(args: UseChatMarginMemoArgs): UseChatMarginMem
 
   useEffect(() => {
     messagesRef.current = messages
-  }, [messages])
-
-  useEffect(() => {
     copyRef.current = copy
-  }, [copy])
-
-  useEffect(() => {
     clearedFromRef.current = clearedFromSessionId
-  }, [clearedFromSessionId])
+  }, [clearedFromSessionId, copy, messages])
 
   const getRuntime = useCallback((): MemoRuntimeState => {
     if (!runtimeRef.current) {
@@ -132,6 +124,7 @@ export function useChatMarginMemo(args: UseChatMarginMemoArgs): UseChatMarginMem
       executionHostId,
       sessionId,
       clearedFromSessionId,
+      clearCount,
       storageKey,
       segmentKey,
       reloadNonce,
@@ -189,22 +182,18 @@ export function useChatMarginMemo(args: UseChatMarginMemoArgs): UseChatMarginMem
     })
   }, [drainQueue, executionHostId, getRuntime, sessionId])
 
-  const loadModels = useCallback((): Promise<ChatMarginBriefModelOption[]> => {
-    const rt = getRuntime()
-    if (rt.modelsKey === storageKey && rt.modelsPromise) {
-      return rt.modelsPromise
-    }
-    rt.modelsKey = storageKey
-    const promise = listChatMarginBriefModels({ executionHostId, sessionId }).then((list) => {
-      if (rt.modelsKey === storageKey) {
-        rt.models = list
-        setModels(list)
-      }
-      return list
-    })
-    rt.modelsPromise = promise
-    return promise
-  }, [executionHostId, getRuntime, sessionId, storageKey])
+  const loadModels = useCallback(
+    (options?: { force?: boolean }): Promise<ChatMarginBriefModelOption[]> =>
+      loadMemoBriefModels({
+        rt: getRuntime(),
+        storageKey,
+        executionHostId,
+        sessionId,
+        force: options?.force === true,
+        setModels
+      }),
+    [executionHostId, getRuntime, sessionId, storageKey]
+  )
 
   useEffect(() => {
     if (isVisible) {

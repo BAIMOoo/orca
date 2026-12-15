@@ -96,6 +96,11 @@ export function SessionMemoPanel(props: SessionMemoPanelProps): React.JSX.Elemen
   } | null>(null)
 
   const isNarrowMode = !geometry.canDockRight
+
+  // Clear transient narrow overlay immediately when right-docking is restored so a later shrink retreats to pill.
+  if (geometry.canDockRight && narrowOverlay !== null) {
+    setNarrowOverlay(null)
+  }
   const drag = useMemoFloatingDrag({
     rootRef,
     memoRef,
@@ -198,6 +203,18 @@ export function SessionMemoPanel(props: SessionMemoPanelProps): React.JSX.Elemen
       })
     : null
 
+  const cardWidth = resolvedFloatingBox ? resolvedFloatingBox.width : geometry.rightMemoWidth
+  const cardLeft = resolvedFloatingBox
+    ? resolvedFloatingBox.left
+    : Math.max(0, geometry.containerWidth - geometry.rightRailOffsetPx - cardWidth)
+  const cardTop = resolvedFloatingBox ? resolvedFloatingBox.top : geometry.memoDockedTopPx
+  const menuAlignLeft = cardLeft < 180
+  const menuSpaceBelow = geometry.containerHeight - (cardTop + 36)
+  const menuSpaceAbove = cardTop - geometry.topInsetPx
+  const menuOpenUpward = menuSpaceBelow < 244 && menuSpaceAbove > menuSpaceBelow
+  const menuAvailableVertical = menuOpenUpward ? menuSpaceAbove : menuSpaceBelow
+  const menuMaxHeightPx = Math.min(220, Math.max(96, Math.floor(menuAvailableVertical - 12)))
+
   const panelStyle: CSSProperties = resolvedFloatingBox
     ? {
         left: resolvedFloatingBox.left,
@@ -255,6 +272,9 @@ export function SessionMemoPanel(props: SessionMemoPanelProps): React.JSX.Elemen
               preferredModelId={preferredModelId}
               generating={generating}
               open={modelMenuOpen}
+              menuAlignLeft={menuAlignLeft}
+              menuOpenUpward={menuOpenUpward}
+              menuMaxHeightPx={menuMaxHeightPx}
               copy={copy}
               onOpenChange={setModelMenuOpen}
               onLoadModels={onLoadModels}

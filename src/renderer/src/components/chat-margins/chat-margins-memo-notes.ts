@@ -35,7 +35,7 @@ export type UseChatMarginMemoResult = {
   noteErrorMessage: string | null
   loadErrorMessage: string | null
   models: ChatMarginBriefModelOption[]
-  loadModels: () => Promise<ChatMarginBriefModelOption[]>
+  loadModels: (options?: { force?: boolean }) => Promise<ChatMarginBriefModelOption[]>
   retryLoad: () => void
   addNote: (text: string) => Promise<boolean>
   updateNote: (noteId: string, text: string) => Promise<boolean>
@@ -224,4 +224,52 @@ export function sameNoteList(
     }
   }
   return true
+}
+
+export type QueuedNoteWrite = {
+  op: PendingMemoNoteOp | null
+  reconcileNotes?: ChatMarginManualNote[]
+  carried: boolean
+  resolve: (ok: boolean) => void
+}
+
+export type MemoSessionSlice = {
+  storageKey: string
+  segmentKey: string
+  hydration: ChatMarginMemoHydrationStatus
+  brief: ChatMarginBriefState | null
+  notes: ChatMarginManualNote[]
+  preClearMemo: ChatMarginMemoRecord | null
+  preClearCarried: boolean
+  carrying: boolean
+  generating: boolean
+  briefError: string | null
+  noteError: string | null
+  loadError: string | null
+}
+
+export function memoSegmentKey(storageKey: string, clearCount: number): string {
+  return `${storageKey}#${Math.max(0, Math.floor(clearCount))}`
+}
+
+export function createMemoSlice(
+  storageKey: string,
+  segmentKey: string,
+  overrides?: Partial<MemoSessionSlice>
+): MemoSessionSlice {
+  return {
+    storageKey,
+    segmentKey,
+    hydration: 'loading',
+    brief: null,
+    notes: [],
+    preClearMemo: null,
+    preClearCarried: false,
+    carrying: false,
+    generating: false,
+    briefError: null,
+    noteError: null,
+    loadError: null,
+    ...overrides
+  }
 }

@@ -8,6 +8,7 @@ export type SessionTreeViewportPan = {
 }
 
 const DEFAULT_ROOT_Y = 46
+export const TREE_VIEWPORT_MIN_SCALE = 0.35
 
 export function formatShortTreeLabel(label: string, maxUnits = 12): string {
   const normalized = label.replace(/\s+/g, ' ').trim()
@@ -118,22 +119,38 @@ export function computeCenteredTreePan(
   if (layout.nodes.length === 0 || viewWidth <= 0 || viewHeight <= 0) {
     return { x: 0, y: 0, scale: 1 }
   }
-  const minScale = options?.minScale ?? 0.7
+  const minScale = options?.minScale ?? TREE_VIEWPORT_MIN_SCALE
   const maxScale = options?.maxScale ?? 1
   const padX = 16
+  const padTop = Math.min(16, Math.floor(viewHeight * 0.1))
+  const padBottom = Math.min(52, Math.floor(viewHeight * 0.2))
+  const usableW = Math.max(80, viewWidth - padX * 2)
+  const usableH = Math.max(80, viewHeight - padTop - padBottom)
 
   let allMinX = Number.POSITIVE_INFINITY
   let allMaxX = Number.NEGATIVE_INFINITY
+  let allMinY = Number.POSITIVE_INFINITY
+  let allMaxY = Number.NEGATIVE_INFINITY
   for (const item of layout.nodes) {
     allMinX = Math.min(allMinX, item.x - 24)
     allMaxX = Math.max(allMaxX, item.x + (item.labelPlacement === 'right' ? 76 : 36))
+    allMinY = Math.min(allMinY, item.y - 20)
+    allMaxY = Math.max(allMaxY, item.y + (item.labelPlacement === 'below' ? 30 : 18))
   }
 
   const allWidth = allMaxX - allMinX
-  if (allWidth <= viewWidth - padX * 2) {
-    const alreadyInView = allMinX >= 8 && allMaxX <= viewWidth - 8
-    const panX = alreadyInView ? 0 : Math.round((viewWidth - (allMinX + allMaxX)) / 2)
-    return { x: panX, y: 0, scale: 1 }
+  const allHeight = allMaxY - allMinY
+  if (allWidth <= usableW && allHeight <= usableH) {
+    const alreadyInViewX = allMinX >= 8 && allMaxX <= viewWidth - 8
+    const panX = alreadyInViewX ? 0 : Math.round((viewWidth - (allMinX + allMaxX)) / 2)
+    let panY = 0
+    if (allMaxY > viewHeight - padBottom) {
+      panY = Math.round(viewHeight - padBottom - allMaxY)
+    }
+    if (allMinY + panY < padTop) {
+      panY = Math.round(padTop - allMinY)
+    }
+    return { x: panX, y: panY, scale: 1 }
   }
 
   const priorityNodes = layout.nodes.filter(
@@ -142,27 +159,51 @@ export function computeCenteredTreePan(
   const focusNodes = priorityNodes.length > 0 ? priorityNodes : layout.nodes
   let priMinX = Number.POSITIVE_INFINITY
   let priMaxX = Number.NEGATIVE_INFINITY
+  let priMinY = Number.POSITIVE_INFINITY
+  let priMaxY = Number.NEGATIVE_INFINITY
   for (const item of focusNodes) {
     priMinX = Math.min(priMinX, item.x - 22)
     priMaxX = Math.max(priMaxX, item.x + (item.labelPlacement === 'right' ? 68 : 28))
+    priMinY = Math.min(priMinY, item.y - 20)
+    priMaxY = Math.max(priMaxY, item.y + (item.labelPlacement === 'below' ? 30 : 18))
   }
 
-  const usableW = Math.max(80, viewWidth - padX * 2)
-  const wholeFitScale = usableW / Math.max(1, allWidth)
-  const priFitScale = usableW / Math.max(1, priMaxX - priMinX)
-  const chosenScale = Number(
-    Math.max(
-      minScale,
-      Math.min(maxScale, wholeFitScale >= minScale ? wholeFitScale : priFitScale)
-    ).toFixed(2)
+  const wholeFitScale = Math.min(usableW / Math.max(1, allWidth), usableH / Math.max(1, allHeight))
+  const priFitScale = Math.min(
+    usableW / Math.max(1, priMaxX - priMinX),
+    usableH / Math.max(1, priMaxY - priMinY)
   )
+  const fitWhole = wholeFitScale >= minScale
+  const rawScale = fitWhole ? wholeFitScale : priFitScale
+  const clampedScale = Math.max(minScale, Math.min(maxScale, rawScale))
+  const chosenScale = Math.max(minScale, Math.floor(clampedScale * 100) / 100)
 
-  const focusCenterX = wholeFitScale >= minScale ? (allMinX + allMaxX) / 2 : (priMinX + priMaxX) / 2
+  const focusMinX = fitWhole ? allMinX : priMinX
+  const focusMaxX = fitWhole ? allMaxX : priMaxX
+  const focusMinY = fitWhole ? allMinY : priMinY
+  const focusMaxY = fitWhole ? allMaxY : priMaxY
+
+  const focusCenterX = (focusMinX + focusMaxX) / 2
   const panX = Math.round(viewWidth / 2 - focusCenterX * chosenScale)
   const targetRootY = options?.targetRootY ?? layout.rootPosition?.y ?? DEFAULT_ROOT_Y
-  const panY = layout.rootPosition
+  const preferredPanY = layout.rootPosition
     ? Math.round(targetRootY - layout.rootPosition.y * chosenScale)
-    : 0
+    : Math.round(padTop - focusMinY * chosenScale)
+
+  const scaledFocusH = (focusMaxY - focusMinY) * chosenScale
+  let panY = preferredPanY
+  if (scaledFocusH <= usableH) {
+    if (focusMaxY * chosenScale + panY > viewHeight - padBottom) {
+      panY = Math.round(viewHeight - padBottom - focusMaxY * chosenScale)
+    }
+    if (focusMinY * chosenScale + panY < padTop) {
+      panY = Math.round(padTop - focusMinY * chosenScale)
+    }
+  } else {
+    const focusCenterY = (focusMinY + focusMaxY) / 2
+    panY = Math.round(padTop + usableH / 2 - focusCenterY * chosenScale)
+  }
+
   return { x: panX, y: panY, scale: chosenScale }
 }
 

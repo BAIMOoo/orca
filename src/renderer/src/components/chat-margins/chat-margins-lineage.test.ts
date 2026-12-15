@@ -76,6 +76,24 @@ describe('chat-margins-lineage', () => {
       }
     ]
 
+    const rootWorkers: OrchestrationSessionWorker[] = [
+      {
+        dispatchId: 'disp-bot-1',
+        taskId: 'task-bot-1',
+        runId: 'run-bot-1',
+        title: 'v3.2 收尾',
+        agent: 'claude',
+        state: 'completed',
+        liveness: 'exited',
+        host: 'local',
+        worktreeId: 'wt-1',
+        paneKey: null,
+        chatSessionId: null,
+        startedAt: 500,
+        settledAt: 900
+      }
+    ]
+
     const botChats: BotChatTreeChat[] = [
       {
         chatId: 'root-chat',
@@ -96,9 +114,18 @@ describe('chat-margins-lineage', () => {
             startedAt: 500,
             settledAt: 900,
             agent: 'claude'
+          },
+          {
+            key: 'bot-w-unverified',
+            dispatchId: 'disp-bot-unverified',
+            title: '未证实深层 Worker',
+            state: 'done',
+            startedAt: 600,
+            settledAt: 950,
+            agent: 'codex'
           }
         ],
-        finishedTotal: 1,
+        finishedTotal: 2,
         failedTotal: 0
       }
     ]
@@ -111,6 +138,10 @@ describe('chat-margins-lineage', () => {
       currentIsWorking: true,
       namingSnapshot,
       workers,
+      workersBySession: new Map([
+        ['root-chat', rootWorkers],
+        ['fork-mid', workers]
+      ]),
       botChats,
       copy,
       callRpc
@@ -151,6 +182,7 @@ describe('chat-margins-lineage', () => {
     expect(ids).toContain('session:fork-leaf')
     expect(ids).toContain('worker:disp-1')
     expect(ids).toContain('worker:disp-bot-1')
+    expect(ids).not.toContain('worker:disp-bot-unverified')
     expect(ids).toContain('subagent:sub-1')
 
     const subNode = merged.nodes.find((node) => node.id === 'subagent:sub-1')
@@ -367,5 +399,87 @@ describe('chat-margins-lineage', () => {
     const w2Node = multiLevel.nodes.find((n) => n.id === 'worker:disp-w2')
     expect(w2Node?.parentId).toBe('worker:disp-w1')
     expect(w2Node?.sessionId).toBe('s-w2')
+  })
+
+  it('never fabricates direct root workers from flattened bots.chatTree when sessionWorkers is empty or cold-starting (B14)', () => {
+    const namingSnapshot: AgentSessionConversationNames = new Map([
+      ['root-bot', { sessionId: 'root-bot', conversationName: 'Bot 主会话', forkedFrom: null }],
+      [
+        'fork-child',
+        {
+          sessionId: 'fork-child',
+          conversationName: '已证实 Fork',
+          forkedFrom: { sessionId: 'root-bot' }
+        }
+      ]
+    ])
+    const botChats: BotChatTreeChat[] = [
+      {
+        chatId: 'root-bot',
+        title: 'Bot 主会话',
+        origin: 'home',
+        live: 'replying',
+        lastActiveAt: 2000,
+        unread: false,
+        closed: false,
+        running: [
+          {
+            key: 'bot-deep-grandchild',
+            dispatchId: 'within-other-child',
+            title: '深层孙 Worker',
+            state: 'running',
+            startedAt: 1500,
+            worktreeId: 'wt-1',
+            agent: 'claude'
+          },
+          {
+            key: 'bot-auto-run',
+            title: '根级定时巡检',
+            state: 'running',
+            startedAt: 1600,
+            hostId: 'runtime:env-1',
+            run: { automationId: 'auto-1', runId: 'run-99' }
+          },
+          {
+            key: 'bot-handed-pane',
+            title: '根级交接终端',
+            state: 'running',
+            startedAt: 1700,
+            worktreeId: 'wt-handed',
+            paneKey: 'tab-9:leaf-3',
+            note: 'handed-over'
+          }
+        ],
+        runningTotal: 3,
+        finished: [],
+        finishedTotal: 0,
+        failedTotal: 0
+      }
+    ]
+
+    for (const workersBySession of [
+      undefined,
+      new Map<string, OrchestrationSessionWorker[]>([['root-bot', []]])
+    ]) {
+      const result = buildClientFallbackLineage({
+        sessionId: 'root-bot',
+        worktreeId: 'wt-1',
+        environmentId: null,
+        currentTitle: 'Bot 主会话',
+        currentIsWorking: false,
+        namingSnapshot,
+        workers: [],
+        workersBySession,
+        botChats,
+        copy
+      })
+      const ids = result.nodes.map((node) => node.id)
+      expect(ids).toContain('session:root-bot')
+      expect(ids).toContain('session:fork-child')
+      expect(ids).toContain('worker:bot-auto-run')
+      expect(ids).toContain('worker:bot-handed-pane')
+      expect(ids).not.toContain('worker:within-other-child')
+      expect(ids).not.toContain('worker:bot-deep-grandchild')
+    }
   })
 })

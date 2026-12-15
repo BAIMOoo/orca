@@ -195,6 +195,9 @@ export function SessionMemoModelPicker({
   preferredModelId,
   generating,
   open,
+  menuAlignLeft = false,
+  menuOpenUpward = false,
+  menuMaxHeightPx = 220,
   copy,
   onOpenChange,
   onLoadModels,
@@ -205,6 +208,9 @@ export function SessionMemoModelPicker({
   preferredModelId: string | null
   generating: boolean
   open: boolean
+  menuAlignLeft?: boolean
+  menuOpenUpward?: boolean
+  menuMaxHeightPx?: number
   copy: ChatMarginsCopy
   onOpenChange: (open: boolean) => void
   onLoadModels: () => Promise<ChatMarginBriefModelOption[]> | void
@@ -213,6 +219,9 @@ export function SessionMemoModelPicker({
 }): React.JSX.Element {
   const wrapRef = useRef<HTMLDivElement | null>(null)
   const pickerBtnRef = useRef<HTMLButtonElement | null>(null)
+  const showPicker =
+    models.length > 1 ||
+    (preferredModelId !== null && !models.some((option) => option.id === preferredModelId))
 
   useEffect(() => {
     if (!open) {
@@ -258,7 +267,7 @@ export function SessionMemoModelPicker({
       >
         {generating ? copy.memoGenerating : copy.memoAiBrief}
       </button>
-      {models.length > 1 ? (
+      {showPicker ? (
         <button
           ref={pickerBtnRef}
           type="button"
@@ -276,8 +285,19 @@ export function SessionMemoModelPicker({
           ▾
         </button>
       ) : null}
-      {open && models.length > 1 ? (
-        <div className="orca-cm-model-menu" role="menu">
+      {open && showPicker ? (
+        <div
+          className={cn(
+            'orca-cm-model-menu',
+            menuAlignLeft && 'is-align-left',
+            menuOpenUpward && 'is-open-up'
+          )}
+          data-memo-model-menu="true"
+          data-menu-align-x={menuAlignLeft ? 'left' : 'right'}
+          data-menu-align-y={menuOpenUpward ? 'up' : 'down'}
+          style={{ maxHeight: menuMaxHeightPx }}
+          role="menu"
+        >
           <button
             type="button"
             role="menuitemradio"

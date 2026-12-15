@@ -8,6 +8,7 @@ import {
   type ChatMarginNodeOpenOutcome
 } from './chat-margins-navigation'
 import {
+  TREE_VIEWPORT_MIN_SCALE,
   computeCenteredTreePan,
   computePanToRevealNode,
   computeSessionTreeLayout,
@@ -94,7 +95,7 @@ export function SessionTreeOverview({
         Math.max(240, bodySize.width),
         Math.max(220, bodySize.height),
         {
-          minScale: 0.55,
+          minScale: TREE_VIEWPORT_MIN_SCALE,
           maxScale: 1,
           targetRootY: 42
         }
@@ -282,7 +283,10 @@ export function SessionTreeOverview({
             const delta = event.deltaY < 0 ? 0.08 : -0.08
             setUserPan({
               ...pan,
-              scale: Math.max(0.55, Math.min(1.65, Number((pan.scale + delta).toFixed(2))))
+              scale: Math.max(
+                TREE_VIEWPORT_MIN_SCALE,
+                Math.min(1.65, Number((pan.scale + delta).toFixed(2)))
+              )
             })
           }}
         >

@@ -5,6 +5,7 @@ import type { ChatMarginGeometry } from './chat-margins-geometry'
 import type { ChatMarginsCopy } from './chat-margins-i18n'
 import type { ChatMarginNodeOpenOutcome } from './chat-margins-navigation'
 import {
+  TREE_VIEWPORT_MIN_SCALE,
   computeCenteredTreePan,
   computePanToRevealNode,
   computeSessionTreeLayout,
@@ -77,7 +78,7 @@ export function SessionTreePanel({
   const centeredPan = useMemo(
     () =>
       computeCenteredTreePan(layout, zoneWidth, viewHeight, {
-        minScale: 0.7,
+        minScale: TREE_VIEWPORT_MIN_SCALE,
         maxScale: 1,
         targetRootY: rootY
       }),
@@ -189,7 +190,10 @@ export function SessionTreePanel({
               const delta = event.deltaY < 0 ? 0.08 : -0.08
               setUserPan({
                 ...pan,
-                scale: Math.max(0.7, Math.min(1.45, Number((pan.scale + delta).toFixed(2))))
+                scale: Math.max(
+                  TREE_VIEWPORT_MIN_SCALE,
+                  Math.min(1.45, Number((pan.scale + delta).toFixed(2)))
+                )
               })
             }}
           >

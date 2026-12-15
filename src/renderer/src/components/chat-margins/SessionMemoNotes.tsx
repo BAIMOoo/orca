@@ -22,7 +22,6 @@ export function SessionMemoNotes({
   const [editingId, setEditingId] = useState<string | null>(null)
   const [editingDraft, setEditingDraft] = useState('')
   const [newNoteDraft, setNewNoteDraft] = useState('')
-  const [submittingAdd, setSubmittingAdd] = useState(false)
   const committingEditIdRef = useRef<string | null>(null)
 
   const startEditing = (note: ChatMarginManualNote): void => {
@@ -62,22 +61,23 @@ export function SessionMemoNotes({
 
   const handleAddSubmit = (event: FormEvent<HTMLFormElement>): void => {
     event.preventDefault()
-    if (disabled || submittingAdd) {
+    if (disabled) {
       return
     }
     const trimmed = newNoteDraft.trim()
     if (!trimmed) {
       return
     }
-    setSubmittingAdd(true)
+    // Clear synchronously so a second draft typed during save is never wiped by the first receipt.
+    setNewNoteDraft('')
     void Promise.resolve(onAddNote(trimmed))
       .then((ok) => {
-        if (ok !== false) {
-          setNewNoteDraft('')
+        if (ok === false) {
+          setNewNoteDraft((current) => (current.length === 0 ? trimmed : current))
         }
       })
-      .finally(() => {
-        setSubmittingAdd(false)
+      .catch(() => {
+        setNewNoteDraft((current) => (current.length === 0 ? trimmed : current))
       })
   }
 

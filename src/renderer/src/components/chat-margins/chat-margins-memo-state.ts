@@ -8,40 +8,29 @@ import type {
 import { hasNativeChatMarginsGetMemo, readFallbackChatMarginMemo } from './chat-margins-bridge'
 import {
   applyPendingNoteOps,
+  createMemoSlice,
+  memoSegmentKey,
   mergeNoteListsById,
   sameNoteList,
   type ChatMarginMemoHydrationStatus,
-  type PendingMemoNoteOp
+  type MemoSessionSlice,
+  type PendingMemoNoteOp,
+  type QueuedNoteWrite
 } from './chat-margins-memo-notes'
 
-export type { ChatMarginMemoHydrationStatus }
-
-export type QueuedNoteWrite = {
-  op: PendingMemoNoteOp | null
-  reconcileNotes?: ChatMarginManualNote[]
-  carried: boolean
-  resolve: (ok: boolean) => void
-}
-
-export type MemoSessionSlice = {
-  storageKey: string
-  segmentKey: string
-  hydration: ChatMarginMemoHydrationStatus
-  brief: ChatMarginBriefState | null
-  notes: ChatMarginManualNote[]
-  preClearMemo: ChatMarginMemoRecord | null
-  preClearCarried: boolean
-  carrying: boolean
-  generating: boolean
-  briefError: string | null
-  noteError: string | null
-  loadError: string | null
+export {
+  createMemoSlice,
+  memoSegmentKey,
+  type ChatMarginMemoHydrationStatus,
+  type MemoSessionSlice,
+  type QueuedNoteWrite
 }
 
 export type MemoRuntimeState = {
   segmentKey: string
   storageKey: string
   segmentEpoch: number
+  clearedAt: number | null
   hydration: ChatMarginMemoHydrationStatus
   confirmedNotes: ChatMarginManualNote[]
   brief: ChatMarginBriefState | null
@@ -57,33 +46,8 @@ export type MemoRuntimeState = {
   nextOpId: number
   modelsKey: string | null
   models: ChatMarginBriefModelOption[]
+  modelsLoaded: boolean
   modelsPromise: Promise<ChatMarginBriefModelOption[]> | null
-}
-
-export function memoSegmentKey(storageKey: string, clearCount: number): string {
-  return `${storageKey}#${Math.max(0, Math.floor(clearCount))}`
-}
-
-export function createMemoSlice(
-  storageKey: string,
-  segmentKey: string,
-  overrides?: Partial<MemoSessionSlice>
-): MemoSessionSlice {
-  return {
-    storageKey,
-    segmentKey,
-    hydration: 'loading',
-    brief: null,
-    notes: [],
-    preClearMemo: null,
-    preClearCarried: false,
-    carrying: false,
-    generating: false,
-    briefError: null,
-    noteError: null,
-    loadError: null,
-    ...overrides
-  }
 }
 
 export function createInitialMemoSlice(args: {
@@ -110,6 +74,7 @@ export function createMemoRuntimeState(): MemoRuntimeState {
     segmentKey: '',
     storageKey: '',
     segmentEpoch: 0,
+    clearedAt: null,
     hydration: 'loading',
     confirmedNotes: [],
     brief: null,
@@ -125,6 +90,7 @@ export function createMemoRuntimeState(): MemoRuntimeState {
     nextOpId: 1,
     modelsKey: null,
     models: [],
+    modelsLoaded: false,
     modelsPromise: null
   }
 }
@@ -143,7 +109,8 @@ export function resetRuntimeForSegment(
   rt: MemoRuntimeState,
   storageKey: string,
   segmentKey: string,
-  reloadNonce: number
+  reloadNonce: number,
+  clearedAt: number | null = null
 ): void {
   rt.lastReloadNonce = reloadNonce
   rt.segmentEpoch += 1
@@ -156,6 +123,7 @@ export function resetRuntimeForSegment(
   }
   rt.segmentKey = segmentKey
   rt.storageKey = storageKey
+  rt.clearedAt = clearedAt
   rt.localAddedNotes.clear()
   rt.localDeletedIds.clear()
   rt.lastCommitUpdatedAt = 0
@@ -230,11 +198,30 @@ export function applyIncomingMemoUpdate(
 } {
   const incomingMemo = event.memo
   const incomingNotes = incomingMemo?.notes ?? []
-  const incomingBrief = incomingMemo?.brief ?? null
+  const rawIncomingBrief = incomingMemo?.brief ?? null
+  const stalePreClearBrief =
+    rt.clearedAt !== null &&
+    rawIncomingBrief !== null &&
+    rawIncomingBrief.generatedAt < rt.clearedAt
+  const incomingBrief = stalePreClearBrief ? rt.brief : rawIncomingBrief
   const shouldRefreshPreClear =
     rt.brief !== null && incomingBrief === null && rt.preClearMemo === null
 
   const pendingOps = collectPendingMemoOps(rt)
+  if (
+    stalePreClearBrief &&
+    incomingMemo !== null &&
+    rt.lastCommitUpdatedAt > 0 &&
+    incomingMemo.updatedAt < rt.lastCommitUpdatedAt
+  ) {
+    return {
+      brief: rt.brief,
+      notes: applyPendingNoteOps(rt.confirmedNotes, pendingOps),
+      needsReconcileDrain: false,
+      shouldRefreshPreClear: false
+    }
+  }
+
   if (pendingOps.length > 0 || rt.inFlight !== null) {
     const filteredIncoming = incomingNotes.filter((note) => !rt.localDeletedIds.has(note.id))
     const mergedConfirmed = mergeNoteListsById(rt.confirmedNotes, filteredIncoming)
@@ -277,15 +264,24 @@ export function applyIncomingMemoUpdate(
     }
   }
 
+  const sanitizedIncoming =
+    rt.localDeletedIds.size > 0
+      ? incomingNotes.filter((note) => !rt.localDeletedIds.has(note.id))
+      : incomingNotes
+  const resurrectedLocalDelete = sanitizedIncoming.length !== incomingNotes.length
+
   const prevIds = new Set(rt.confirmedNotes.map((note) => note.id))
-  const incomingIds = new Set(incomingNotes.map((note) => note.id))
-  const hasUnknownRemoteAddition = incomingNotes.some((note) => !prevIds.has(note.id))
+  const incomingIds = new Set(sanitizedIncoming.map((note) => note.id))
+  const hasUnknownRemoteAddition = sanitizedIncoming.some((note) => !prevIds.has(note.id))
   const missingLocalAdds = [...rt.localAddedNotes.values()].filter(
     (note) => !incomingIds.has(note.id)
   )
 
-  if (hasUnknownRemoteAddition && missingLocalAdds.length > 0) {
-    const merged = mergeNoteListsById(incomingNotes, missingLocalAdds)
+  if ((hasUnknownRemoteAddition && missingLocalAdds.length > 0) || resurrectedLocalDelete) {
+    const merged =
+      hasUnknownRemoteAddition && missingLocalAdds.length > 0
+        ? mergeNoteListsById(sanitizedIncoming, missingLocalAdds)
+        : sanitizedIncoming
     rt.confirmedNotes = merged
     rt.brief = incomingBrief
     const needsReconcileDrain = enqueueReconcileIfAllowed(rt, merged)
@@ -302,14 +298,14 @@ export function applyIncomingMemoUpdate(
       rt.localAddedNotes.delete(localId)
     }
   }
-  rt.confirmedNotes = incomingNotes
+  rt.confirmedNotes = sanitizedIncoming
   rt.brief = incomingBrief
   if (incomingMemo) {
     rt.lastCommitUpdatedAt = Math.max(rt.lastCommitUpdatedAt, incomingMemo.updatedAt)
   }
   return {
     brief: incomingBrief,
-    notes: incomingNotes,
+    notes: sanitizedIncoming,
     needsReconcileDrain: false,
     shouldRefreshPreClear
   }

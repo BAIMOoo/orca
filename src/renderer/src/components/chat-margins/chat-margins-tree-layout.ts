@@ -11,6 +11,7 @@ import {
 } from './chat-margins-tree-viewport'
 
 export {
+  TREE_VIEWPORT_MIN_SCALE,
   computeCenteredTreePan,
   computePanToRevealNode,
   formatShortTreeLabel,

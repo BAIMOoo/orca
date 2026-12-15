@@ -135,12 +135,8 @@ export async function listChatMarginBriefModels(request?: {
 }): Promise<ChatMarginBriefModelOption[]> {
   const bridge = getNativeBridge()
   if (bridge && typeof bridge.listBriefModels === 'function') {
-    try {
-      const models = await bridge.listBriefModels(request)
-      return Array.isArray(models) ? models : []
-    } catch {
-      return []
-    }
+    const models = await bridge.listBriefModels(request)
+    return Array.isArray(models) ? models : []
   }
   return []
 }

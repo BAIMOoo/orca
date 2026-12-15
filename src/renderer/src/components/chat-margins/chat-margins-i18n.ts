@@ -53,6 +53,7 @@ export type ChatMarginsCopy = {
   memoLoadError: string
   memoSaveError: string
   memoRetry: string
+  memoPreferredModelUnavailable: string
   briefErrorMessages: Record<ChatMarginGenerateBriefErrorCode, string>
 }
 
@@ -119,6 +120,8 @@ const ZH_COPY: ChatMarginsCopy = {
   memoLoadError: '备忘读取失败，暂不可写入以免覆盖旧短句。',
   memoSaveError: '备忘保存失败，改动未落盘，请重试。',
   memoRetry: '重试',
+  memoPreferredModelUnavailable:
+    '无法加载已选择的简介模型，未自动切换为默认模型，请重试或改选其他模型。',
   briefErrorMessages: {
     EMPTY_TRANSCRIPT: '当前对话还没有可总结的内容。',
     NO_AVAILABLE_MODEL: '未找到可用的轻量模型，请先登录任意受支持的 Agent。',
@@ -191,6 +194,8 @@ const EN_COPY: ChatMarginsCopy = {
   memoLoadError: 'Could not load memo. Retry before editing to protect saved notes.',
   memoSaveError: 'Could not save note changes. Retry to persist.',
   memoRetry: 'Retry',
+  memoPreferredModelUnavailable:
+    'Could not load the selected brief model. Stopped instead of falling back to the default model; retry or choose another model.',
   briefErrorMessages: {
     EMPTY_TRANSCRIPT: 'There is no conversation content to summarize yet.',
     NO_AVAILABLE_MODEL: 'No lightweight model is available. Sign in to a supported agent first.',

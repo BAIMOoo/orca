@@ -109,10 +109,16 @@ function makeLineage(
   }
 }
 
-function LineageProbe({ isVisible = true }: { isVisible?: boolean }) {
+function LineageProbe({
+  sessionId = 'root-sid',
+  isVisible = true
+}: {
+  sessionId?: string
+  isVisible?: boolean
+}) {
   const { tree } = useChatMarginLineage({
     target: localTarget,
-    sessionId: 'root-sid',
+    sessionId,
     worktreeId: 'wt-1',
     bot: null,
     subagentRoster: emptyRoster,
@@ -178,6 +184,78 @@ describe('use-chat-margin-lineage live grandchild refresh (B17)', () => {
       await Promise.resolve()
     })
     expect(callRuntimeRpcMock).toHaveBeenCalledTimes(3)
+  })
+
+  it('keeps slow 4-15s in-flight lineage replies alive across poll ticks without overlapping requests, and cancels on session switch (B17)', async () => {
+    let resolveSlowPoll!: (value: SessionLineageResult) => void
+    const slowPollPromise = new Promise<SessionLineageResult>((resolve) => {
+      resolveSlowPoll = resolve
+    })
+    let resolveSwitchedOld!: (value: SessionLineageResult) => void
+    const switchedOldPromise = new Promise<SessionLineageResult>((resolve) => {
+      resolveSwitchedOld = resolve
+    })
+
+    callRuntimeRpcMock
+      .mockResolvedValueOnce(makeLineage('working', 'working'))
+      .mockReturnValueOnce(slowPollPromise)
+      .mockReturnValueOnce(switchedOldPromise)
+      .mockResolvedValueOnce(makeLineage('done', 'done'))
+
+    const { container, rerender } = render(<LineageProbe sessionId="root-sid" />)
+    const readStatus = (attr: 'w1Status' | 'w2Status'): string | undefined =>
+      container.querySelector<HTMLElement>('[data-w1-status]')?.dataset[attr]
+
+    await act(async () => {
+      await Promise.resolve()
+    })
+    expect(callRuntimeRpcMock).toHaveBeenCalledTimes(1)
+    expect(readStatus('w2Status')).toBe('working')
+
+    // 4s tick starts slow paired-host RPC (#2).
+    await act(async () => {
+      vi.advanceTimersByTime(CHAT_MARGIN_LINEAGE_POLL_INTERVAL_MS)
+      await Promise.resolve()
+    })
+    expect(callRuntimeRpcMock).toHaveBeenCalledTimes(2)
+
+    // Subsequent 8s and 12s ticks MUST skip while #2 is still in flight (no cancel, no overlap).
+    await act(async () => {
+      vi.advanceTimersByTime(CHAT_MARGIN_LINEAGE_POLL_INTERVAL_MS * 2)
+      await Promise.resolve()
+    })
+    expect(callRuntimeRpcMock).toHaveBeenCalledTimes(2)
+
+    // Slow reply finally returns after ~12s (within 15s RPC timeout) with grandchild done!
+    await act(async () => {
+      resolveSlowPoll(makeLineage('working', 'done'))
+      await slowPollPromise
+    })
+    expect(readStatus('w1Status')).toBe('working')
+    expect(readStatus('w2Status')).toBe('done')
+
+    // Next poll (#3) starts cleanly after #2 settled; switching session cancels #3 and fetches #4.
+    await act(async () => {
+      vi.advanceTimersByTime(CHAT_MARGIN_LINEAGE_POLL_INTERVAL_MS)
+      await Promise.resolve()
+    })
+    expect(callRuntimeRpcMock).toHaveBeenCalledTimes(3)
+
+    rerender(<LineageProbe sessionId="other-sid" />)
+    await act(async () => {
+      await Promise.resolve()
+    })
+    expect(callRuntimeRpcMock).toHaveBeenCalledTimes(4)
+    expect(readStatus('w1Status')).toBe('done')
+    expect(readStatus('w2Status')).toBe('done')
+
+    // Late resolution from the previous session (#3) MUST be ignored.
+    await act(async () => {
+      resolveSwitchedOld(makeLineage('working', 'working'))
+      await switchedOldPromise
+    })
+    expect(readStatus('w1Status')).toBe('done')
+    expect(readStatus('w2Status')).toBe('done')
   })
 
   it('opens fallback automation run and handed-over pane nodes via preserved metadata (B14)', () => {

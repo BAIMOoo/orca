@@ -1,24 +1,13 @@
 import type { Dispatch, SetStateAction } from 'react'
-import type { NativeChatMessage } from '../../../../shared/native-chat/native-chat-types'
-import type {
-  ChatMarginBriefModelOption,
-  ChatMarginGenerateBriefResult,
-  ChatMarginMemoRecord
-} from './chat-margins-contracts'
+import type { ChatMarginMemoRecord } from './chat-margins-contracts'
 import {
-  generateChatMarginBrief,
   getChatMarginMemo,
   hasNativeChatMarginsGetMemo,
   readFallbackChatMarginMemo,
   saveChatMarginMemo
 } from './chat-margins-bridge'
 import type { ChatMarginsCopy } from './chat-margins-i18n'
-import {
-  applyPendingNoteOps,
-  extractFallbackTranscript,
-  mergeNoteListsById,
-  sameNoteList
-} from './chat-margins-memo-notes'
+import { applyPendingNoteOps, mergeNoteListsById, sameNoteList } from './chat-margins-memo-notes'
 import {
   collectPendingMemoOps,
   createMemoSlice,
@@ -109,109 +98,33 @@ export function drainMemoWriteQueue(args: {
     })
 }
 
-export function runMemoBriefGeneration(args: {
-  rt: MemoRuntimeState
-  executionHostId: string
-  sessionId: string
-  preferredModelId: string | null
-  overrideModel?: ChatMarginBriefModelOption | null
-  loadModels: () => Promise<ChatMarginBriefModelOption[]>
-  readCopy: () => ChatMarginsCopy
-  readMessages: () => readonly NativeChatMessage[]
-  setSlice: Dispatch<SetStateAction<MemoSessionSlice>>
-}): void {
-  const {
-    rt,
-    executionHostId,
-    sessionId,
-    preferredModelId,
-    overrideModel,
-    loadModels,
-    readCopy,
-    readMessages,
-    setSlice
-  } = args
-  const epoch = rt.segmentEpoch
-  const activeSegmentKey = rt.segmentKey
-  patchSegmentSlice(setSlice, activeSegmentKey, { generating: true, briefError: null })
+export { loadMemoBriefModels, runMemoBriefGeneration } from './chat-margins-memo-brief'
 
-  const startRequest = (
-    chosen: ChatMarginBriefModelOption | null
-  ): Promise<ChatMarginGenerateBriefResult> | null =>
-    rt.segmentEpoch !== epoch
-      ? null
-      : generateChatMarginBrief({
-          executionHostId,
-          sessionId,
-          ...(chosen ? { agentId: chosen.agentId, model: chosen.model } : {}),
-          language: readCopy().locale,
-          fallbackTranscript: extractFallbackTranscript(readMessages())
-        })
-
-  const knownModel =
-    overrideModel ??
-    (preferredModelId ? (rt.models.find((item) => item.id === preferredModelId) ?? null) : null)
-
-  const requestPromise =
-    preferredModelId && !knownModel
-      ? loadModels().then((fetched) =>
-          startRequest(fetched.find((item) => item.id === preferredModelId) ?? null)
-        )
-      : Promise.resolve(startRequest(knownModel))
-
-  void requestPromise
-    .then((result) => {
-      if (!result || rt.segmentEpoch !== epoch) {
-        return
-      }
-      if (result.ok) {
-        rt.brief = result.brief
-        patchSegmentSlice(setSlice, activeSegmentKey, {
-          brief: result.brief,
-          generating: false,
-          briefError: null
-        })
-        return
-      }
-      patchSegmentSlice(setSlice, activeSegmentKey, {
-        generating: false,
-        briefError: readCopy().briefErrorMessages[result.errorCode] ?? result.message
-      })
-    })
-    .catch(() => {
-      if (rt.segmentEpoch === epoch) {
-        patchSegmentSlice(setSlice, activeSegmentKey, {
-          generating: false,
-          briefError: readCopy().briefErrorMessages.GENERATION_FAILED
-        })
-      }
-    })
-}
-
-export function runMemoSegmentHydration(args: {
+export function runMemoSegmentHydration({
+  rt,
+  executionHostId,
+  sessionId,
+  clearedFromSessionId,
+  clearCount = 0,
+  storageKey,
+  segmentKey,
+  reloadNonce,
+  readCopy,
+  setSlice
+}: {
   rt: MemoRuntimeState
   executionHostId: string
   sessionId: string
   clearedFromSessionId: string | null
+  clearCount?: number
   storageKey: string
   segmentKey: string
   reloadNonce: number
   readCopy: () => ChatMarginsCopy
   setSlice: Dispatch<SetStateAction<MemoSessionSlice>>
 }): () => void {
-  const {
-    rt,
-    executionHostId,
-    sessionId,
-    clearedFromSessionId,
-    storageKey,
-    segmentKey,
-    reloadNonce,
-    readCopy,
-    setSlice
-  } = args
   const segmentChanged = rt.segmentKey !== segmentKey
-  const sameSessionClear = segmentChanged && rt.storageKey === storageKey
+  const sameSessionClear = segmentChanged && rt.storageKey === storageKey && clearCount > 0
   const prevSnapshot: ChatMarginMemoRecord | null =
     sameSessionClear && (rt.brief !== null || rt.confirmedNotes.length > 0)
       ? {
@@ -226,7 +139,8 @@ export function runMemoSegmentHydration(args: {
       : null
 
   if (segmentChanged || rt.hydration === 'error' || rt.lastReloadNonce !== reloadNonce) {
-    resetRuntimeForSegment(rt, storageKey, segmentKey, reloadNonce)
+    const nextClearedAt = sameSessionClear ? Date.now() : segmentChanged ? null : rt.clearedAt
+    resetRuntimeForSegment(rt, storageKey, segmentKey, reloadNonce, nextClearedAt)
     if (!hasNativeChatMarginsGetMemo()) {
       const local = sameSessionClear
         ? { memo: null, preClearMemo: prevSnapshot }
@@ -276,7 +190,12 @@ export function runMemoSegmentHydration(args: {
       if (rt.inFlight === null && rt.queue.length === 0) {
         rt.confirmedNotes = result.memo?.notes ?? []
       }
-      rt.brief = result.memo?.brief ?? rt.brief
+      const hydratedBrief =
+        result.memo?.brief &&
+        (rt.clearedAt === null || result.memo.brief.generatedAt >= rt.clearedAt)
+          ? result.memo.brief
+          : null
+      rt.brief = hydratedBrief ?? rt.brief
       const displayed = applyPendingNoteOps(rt.confirmedNotes, collectPendingMemoOps(rt))
       setSlice((prev) => {
         const sameSeg = prev.segmentKey === segmentKey

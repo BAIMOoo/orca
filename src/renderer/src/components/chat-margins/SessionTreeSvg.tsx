@@ -10,7 +10,7 @@ export type SessionTreePanState = {
   scale: number
 }
 
-export const TREE_BRANCH_SINGLE_CLICK_DELAY_MS = 220
+export const TREE_BRANCH_SINGLE_CLICK_DELAY_MS = 380
 
 function statusStrokeColor(status: SessionLineageNodeStatus): string {
   switch (status) {
@@ -176,7 +176,7 @@ export function SessionTreeSvg({
 
   const handleNodeClick = (event: MouseEvent<SVGGElement>, item: PositionedTreeNode): void => {
     event.stopPropagation()
-    if (!item.hasChildren) {
+    if (!item.hasChildren || item.isActive) {
       cancelPendingClick()
       onSelectNode(item)
       return
@@ -305,6 +305,15 @@ export function SessionTreeSvg({
                 onMouseLeave={() => onHoverNode(null, null)}
               >
                 <circle cx={x} cy={y} r={13} fill="transparent" />
+                <circle
+                  cx={x}
+                  cy={y}
+                  r={12}
+                  fill="none"
+                  className="orca-cm-node-focus-ring"
+                  data-tree-node-focus-ring="true"
+                  pointerEvents="none"
+                />
                 <circle cx={x} cy={y} r={8} fill="var(--k-canvas)" />
                 {isActive && node.kind !== 'root' ? (
                   <circle

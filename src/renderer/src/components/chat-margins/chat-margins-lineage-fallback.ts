@@ -230,7 +230,9 @@ export function buildClientFallbackLineage(input: {
     }
   }
 
-  // Priority 2: supplement uncovered non-dispatch entries (or unqueried chats) from `bots.chatTree`.
+  // Priority 2: enrich already-verified sessionWorkers from `bots.chatTree` and include only
+  // non-flattened root entries (automation runs / handed-over panes without a dispatchId).
+  // Never attach unverified flattened `dispatchId` entries directly under Root.
   const matchingBotChat = botChats.find(
     (chat) =>
       chat.chatId === sessionId || chat.liveSessionId === sessionId || chat.chatId === rootSessionId
@@ -238,7 +240,6 @@ export function buildClientFallbackLineage(input: {
   if (matchingBotChat) {
     const targetSession = matchingBotChat.liveSessionId ?? matchingBotChat.chatId
     const parentNodeId = nodeIdBySession.get(targetSession) ?? currentNodeId
-    const hasAuthoritativeDirectWorkers = workersByOwner.has(targetSession)
     const seenBotKeys = new Set<string>()
 
     for (const worker of [...matchingBotChat.running, ...matchingBotChat.finished]) {
@@ -263,27 +264,26 @@ export function buildClientFallbackLineage(input: {
           if (worker.neverStarted) {
             existingNode.neverStarted = true
           }
-          continue
         }
-        if (hasAuthoritativeDirectWorkers || seenDispatches.has(dispatchId)) {
-          continue
-        }
-        seenDispatches.add(dispatchId)
-      } else {
-        if (seenBotKeys.has(worker.key)) {
-          continue
-        }
-        seenBotKeys.add(worker.key)
+        continue
       }
+
+      if (!automationRun && !worker.paneKey && worker.note !== 'handed-over') {
+        continue
+      }
+      if (seenBotKeys.has(worker.key)) {
+        continue
+      }
+      seenBotKeys.add(worker.key)
 
       const status = mapBotWorkerStatus(worker)
       const kind = worker.host === 'remote' ? 'remote' : 'worker'
       nodes.push({
-        id: `worker:${dispatchId ?? worker.key}`,
+        id: `worker:${worker.key}`,
         parentId: parentNodeId,
         kind,
         sessionId: null,
-        dispatchId,
+        dispatchId: null,
         botItemId: null,
         workspaceId: worker.worktreeId ?? worktreeId,
         environmentId: worker.hostId ?? environmentId,
