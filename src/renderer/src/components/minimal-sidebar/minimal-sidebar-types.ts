@@ -1,3 +1,13 @@
+export type {
+  MinimalSidebarManualOrder,
+  MinimalSidebarPrefs,
+  MinimalSidebarSettlementMaps
+} from './minimal-sidebar-prefs-types'
+
+import type {
+  MinimalSidebarCompletionEvidence,
+  MinimalSidebarReadVersion
+} from './minimal-sidebar-read-ledger'
 import type { Bot } from '../../../../shared/bot-types'
 import type { BotChatOrigin, BotChatTreeChat } from '../../../../shared/bots/bot-chat-tree'
 import type { BotItem, BotItemStatus } from '../../../../shared/bots/bot-items'
@@ -87,7 +97,13 @@ export type MinimalSidebarAttributedItem = {
   readonly item: BotItem
 }
 
+export type MinimalSidebarArchiveBaseline = {
+  readonly activityEventAt?: number
+  readonly versions?: Readonly<Record<string, MinimalSidebarReadVersion>>
+}
+
 export type MinimalSidebarClosedSession = {
+  readonly archiveBaseline?: MinimalSidebarArchiveBaseline
   readonly sessionId: string
   readonly providerSessionId?: string
   readonly workspaceId: string
@@ -137,6 +153,13 @@ export type MinimalSidebarTarget =
   | { readonly kind: 'chat'; readonly bot: Bot; readonly chat: BotChatTreeChat }
   | { readonly kind: 'bot_home'; readonly bot: Bot }
 
+export type MinimalSidebarRowActivitySource =
+  | { readonly kind: 'home_workers'; readonly count: number }
+  | { readonly kind: 'closed_topic_handover' }
+  | { readonly kind: 'handed_over_agent' }
+  | { readonly kind: 'items_active' }
+  | { readonly kind: 'paired_ask' }
+
 export type MinimalSidebarRow = {
   readonly id: string
   readonly settlementKey?: string
@@ -161,9 +184,19 @@ export type MinimalSidebarRow = {
   readonly summary: string
   readonly question?: string
   readonly status: MinimalSidebarStatus
+  readonly activitySource?: MinimalSidebarRowActivitySource
+  readonly canMarkRead?: boolean
+  readonly canMarkUnread?: boolean
+  readonly completionEvidence?: readonly MinimalSidebarCompletionEvidence[]
+  readonly completionPaneKey?: string
+  readonly completionAlias?: string
+  readonly readVersions?: Readonly<Record<string, MinimalSidebarReadVersion>>
+  readonly suppressReadLedger?: boolean
+  readonly activityEventAt?: number
   readonly endedWithoutCompletion?: boolean
   readonly settledState?: MinimalSidebarRowSettledState
   readonly settledAt?: number
+  readonly archiveBaseline?: MinimalSidebarArchiveBaseline
   readonly settledFailedCount?: number
   readonly settledFailedWorkerIds?: readonly string[]
   readonly unread: boolean
@@ -212,6 +245,11 @@ export type MinimalSidebarBotSummary = {
   readonly listedNeedsOwner: number
   readonly fallbackStatus: MinimalSidebarStatus
   readonly homeStatus: MinimalSidebarStatus
+  readonly homePaneKey?: string
+  readonly homeCompletion?: MinimalSidebarCompletionEvidence
+  readonly homeNativeUnread?: boolean
+  readonly homeEndedWithoutCompletion?: boolean
+  readonly pairedAsk?: boolean
   readonly fallbackUnread: boolean
   readonly fallbackWorkerCounts?: {
     readonly needsYou: number
@@ -226,6 +264,7 @@ export type MinimalSidebarBotSummary = {
 export type MinimalSidebarBotGroup = {
   readonly bot: MinimalSidebarBotSummary
   readonly homeRow: MinimalSidebarRow | null
+  readonly allConversationRows?: readonly MinimalSidebarRow[]
   readonly topicRows: readonly MinimalSidebarRow[]
   readonly rows: readonly MinimalSidebarRow[]
   readonly unassignedItems?: readonly MinimalSidebarAttributedItem[]
@@ -255,12 +294,8 @@ export type MinimalSidebarFolds = {
   readonly collapsedProjectKeys: Readonly<Record<string, boolean>>
 }
 
-export type MinimalSidebarSettlementMaps = {
-  readonly unsettledRows?: Readonly<Record<string, number>>
-  readonly settledRows?: Readonly<Record<string, number>>
-}
-
 export type MinimalSidebarSettledBotChatMeta = {
+  readonly archiveBaseline?: MinimalSidebarArchiveBaseline
   readonly chatId: string
   readonly botKey: string
   readonly botId: string
@@ -273,31 +308,4 @@ export type MinimalSidebarSettledBotChatMeta = {
   readonly settledAt: number
   readonly settledFailedCount?: number
   readonly settledFailedWorkerIds?: readonly string[]
-}
-
-export type MinimalSidebarPrefs = {
-  readonly version?: number
-  readonly view: MinimalSidebarView
-  readonly splitRatio?: Readonly<Partial<Record<MinimalSidebarSplitView, number>>>
-  readonly fuseProjectBots: boolean
-  readonly manualOrder?: MinimalSidebarManualOrder
-  readonly activeDevice: MinimalSidebarDeviceScope
-  readonly folds: MinimalSidebarFolds
-  readonly unsettledRows: Readonly<Record<string, number>>
-  readonly settledRows: Readonly<Record<string, number>>
-  readonly openSettledKeys: readonly string[]
-  readonly settledBotChats: Readonly<Record<string, MinimalSidebarSettledBotChatMeta>>
-  readonly closedSessions: Readonly<Record<string, MinimalSidebarClosedSession>>
-  readonly deviceAliases: Readonly<Record<string, string>>
-  readonly hiddenHostIds: readonly ExecutionHostId[]
-  readonly unhiddenHostIds: readonly ExecutionHostId[]
-}
-
-export type MinimalSidebarManualOrder = {
-  readonly projects: readonly string[]
-  readonly sessionsByProject: Readonly<Record<string, readonly string[]>>
-  readonly unboundBotSessions: readonly string[]
-  readonly bots: readonly string[]
-  readonly topicsByBot: Readonly<Record<string, readonly string[]>>
-  readonly personalSessionsInBots: readonly string[]
 }

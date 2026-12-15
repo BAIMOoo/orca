@@ -5,7 +5,7 @@ import { composeWorktreeHostIdentity } from '../../../../shared/worktree/host-qu
 import type { Worktree } from '../../../../shared/worktree/types'
 import {
   recordMinimalSidebarClosedSessions,
-  removeMinimalSidebarClosedSessions
+  readMinimalSidebarPrefs
 } from './minimal-sidebar-prefs'
 import type { MinimalSidebarRepoIndex } from './minimal-sidebar-devices'
 import type {
@@ -119,7 +119,7 @@ export function useMinimalSidebarMergedClosedSessions(input: {
   return useMemo<readonly MinimalSidebarClosedSession[]>(() => {
     const merged = new Map<string, MinimalSidebarClosedSession>()
     const providerKeysSeen = new Set<string>()
-    const isExcludedClosed = (session: MinimalSidebarClosedSession): boolean => {
+    const isExcludedClosed = (session: MinimalSidebarClosedSession, stored = false): boolean => {
       const wtId = composeWorktreeHostIdentity(
         session.physicalHostId ?? session.hostId,
         session.workspaceId
@@ -127,6 +127,9 @@ export function useMinimalSidebarMergedClosedSessions(input: {
       const scopeWtId = composeWorktreeHostIdentity(session.hostId, session.workspaceId)
       if (excludedIdentities.has(wtId) || excludedIdentities.has(scopeWtId)) {
         return true
+      }
+      if (stored) {
+        return false
       }
       if (allOpenKeys.has(`${session.hostId}\u0000${session.sessionId}`)) {
         return true
@@ -157,7 +160,7 @@ export function useMinimalSidebarMergedClosedSessions(input: {
         !input.deletedSessionKeys.has(key) &&
         !(providerKey && input.deletedSessionKeys.has(providerKey)) &&
         !reconciledDropKeys.has(key) &&
-        !isExcludedClosed(session)
+        !isExcludedClosed(session, true)
       ) {
         merged.set(key, session)
       }
@@ -203,17 +206,25 @@ export function useMinimalSidebarClosedTabTracker(input: {
       ) {
         continue
       }
-      closedEntries.push([key, { ...snapshot, closedAt: Date.now() }])
+      const prefs = readMinimalSidebarPrefs()
+      if (!prefs.closedSessions[key]) {
+        closedEntries.push([
+          key,
+          {
+            ...snapshot,
+            closedAt: Date.now(),
+            archiveBaseline: {
+              ...snapshot.archiveBaseline,
+              versions: prefs.readLedger?.[key]?.versions
+            }
+          }
+        ])
+      }
     }
-
-    const reopenedKeys = [...input.openSessionSnapshots.keys()].filter((key) => !prev.has(key))
 
     previousRef.current = input.openSessionSnapshots
     if (closedEntries.length > 0) {
       recordMinimalSidebarClosedSessions(closedEntries)
-    }
-    if (reopenedKeys.length > 0) {
-      removeMinimalSidebarClosedSessions(reopenedKeys)
     }
   }, [input.activeWorktreeIdentities, input.deletedSessionKeysRef, input.openSessionSnapshots])
 }

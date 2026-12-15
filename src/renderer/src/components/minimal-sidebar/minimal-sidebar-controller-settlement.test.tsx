@@ -540,4 +540,58 @@ describe('minimal-sidebar controller settlement', () => {
     expect(mounted.result.current.effectiveDevice).toBe('all')
     mounted.unmount()
   })
+  it('shares the local green count across views and resurfaces a no-tab Topic after a new reply', async () => {
+    const bot = makeBot('read-ledger')
+    const key = botRefKey(bot)
+    mockBotsState.bots = [bot]
+    mockBotsState.homes = [makeFolder(bot.folderWorkspaceId, bot.name, '/work/bot')]
+    const mounted = renderHook(useController)
+    const ctl = () => mounted.result.current
+    const paneKey = 'chat:topic-1'
+    const turn = {
+      ...makeClosedTopicChat(1, 100),
+      closed: false,
+      closedAt: undefined,
+      tab: true,
+      unread: true,
+      turnDone: { paneKey, at: 100 }
+    }
+    const update = (chat: BotChatTreeChat) => act(() => ctl().liveCache.setChats(key, [chat], true))
+    const counts = () => [
+      ctl().doneUnreadCount,
+      ctl().scopedSessionCounts.doneUnread,
+      ctl().scopedBotCounts.doneUnread,
+      ctl().scopedCounts.doneUnread,
+      ctl().devices.find((device) => device.id === 'local')?.counts.doneUnread
+    ]
+    const topic = () => ctl().botView.groups[0]?.topicRows[0]
+
+    update(turn)
+    expect(counts()).toEqual([1, 1, 1, 1, 1])
+    update({ ...turn, unread: false, lastActiveAt: 10_000 })
+    expect(counts()).toEqual([1, 1, 1, 1, 1])
+
+    const green = topic()
+    if (!green) {
+      throw new Error('Expected the active Topic')
+    }
+    act(() => expect(ctl().markRowRead(green)).toBe(true))
+    expect(counts()).toEqual([0, 0, 0, 0, 0])
+    const gray = topic()
+    if (!gray) {
+      throw new Error('Expected the read Topic in the active list')
+    }
+    expect(gray).toMatchObject({ status: 'idle', unread: false, canMarkUnread: true })
+    act(() => expect(ctl().markRowUnread(gray)).toBe(true))
+    expect(counts()).toEqual([1, 1, 1, 1, 1])
+
+    update({ ...turn, tab: false, unread: false })
+    expect(ctl().botView.settledTopicChats[0]?.settledState).toBe('settled')
+    expect(counts()).toEqual([0, 0, 0, 0, 0])
+    update({ ...turn, tab: true, unread: false })
+    expect(ctl().botView.settledTopicChats[0]?.settledState).toBe('settled')
+    update({ ...turn, tab: false, unread: false, turnDone: { paneKey, at: 101 } })
+    expect(topic()).toMatchObject({ status: 'done_unread', unread: true })
+    expect(counts()).toEqual([1, 1, 1, 1, 1])
+  })
 })

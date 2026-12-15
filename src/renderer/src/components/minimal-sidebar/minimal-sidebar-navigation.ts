@@ -4,6 +4,11 @@ import { openBotChatTab, openWorkspaceChatRow } from '@/components/bots/bot-sess
 import { openBotItem } from '@/components/bots/items/bot-item-open'
 import { callBotRpc } from '@/lib/bot-hosts'
 import { activateWorktreeAgentPane } from '@/components/sidebar/workspace-card/activity/use-worktree-agent-activation'
+import { activateTabAndFocusPane } from '@/lib/workspace/tabs/activate-tab-and-focus-pane'
+import { activateTerminalTabOnOwner } from '@/lib/workspace/tabs/terminal-tab-owner-activation'
+import { isExecutionHostForWorktree } from '@/lib/workspace/ownership/qualified-worktree-execution-owner'
+import { getPtyExecutionHost } from '../../../../shared/terminal/pty/lifecycle/terminal-execution-host'
+import { parsePaneKey } from '../../../../shared/workspace-layout/stable-pane-id'
 import { activateAndRevealWorkspace } from '@/lib/workspace/activation/worktree-activation'
 import { launchAgentInNewTabWithOutcome } from '@/lib/agent-session/launch/new-tab/launch-agent-in-new-tab'
 import { readAgentLaunchPreferencesForWorktree } from '@/runtime/agent-launch-settings/use-host-agent-launch-preferences'
@@ -32,9 +37,14 @@ export function openMinimalSidebarTarget(
 ): void {
   switch (target.kind) {
     case 'session': {
-      activateWorktreeAgentPane(target.worktreeId, target.tabId, target.paneKey, target.hostId, {
-        revealInSidebar: false
-      })
+      if (target.isStructuredChat) {
+        activateWorktreeAgentPane(target.worktreeId, target.tabId, target.paneKey, target.hostId, {
+          revealInSidebar: false
+        })
+      } else if (!openTerminalSession(target)) {
+        onCancelled?.()
+        return
+      }
       onOpened?.()
       onAfterOpen()
       return
@@ -103,6 +113,38 @@ export function openMinimalSidebarTarget(
       )
     }
   }
+}
+
+function openTerminalSession(target: Extract<MinimalSidebarTarget, { kind: 'session' }>): boolean {
+  const state = useAppStore.getState()
+  const terminal = state.unifiedTabsByWorktree[target.worktreeId]?.find(
+    (tab) => tab.id === target.tabId && tab.contentType === 'terminal'
+  )
+  const pane = parsePaneKey(target.paneKey)
+  if (!terminal || (pane && pane.tabId !== terminal.entityId)) {
+    return false
+  }
+  const tabId = terminal.entityId
+  const leafId = pane?.leafId ?? null
+  const pty =
+    (leafId ? state.terminalLayoutsByTabId[tabId]?.ptyIdsByLeafId?.[leafId] : undefined) ??
+    state.ptyIdsByTabId[tabId]?.[0]
+  const ptyHost = getPtyExecutionHost(pty)
+  if (
+    (ptyHost && !isExecutionHostForWorktree(state, target.worktreeId, target.hostId, ptyHost)) ||
+    !activateAndRevealWorkspace(target.worktreeId, {
+      executionHostId: target.hostId,
+      revealInSidebar: false
+    })
+  ) {
+    return false
+  }
+  activateTabAndFocusPane(tabId, leafId, {
+    flashFocusedPane: true,
+    scrollToBottomIfOutputSinceLastView: true
+  })
+  activateTerminalTabOnOwner(target.worktreeId, tabId, leafId)
+  return true
 }
 
 export function resolveDefaultProjectChatAgent(worktreeId: string): TuiAgent {

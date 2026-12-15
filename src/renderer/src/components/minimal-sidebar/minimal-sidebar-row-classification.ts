@@ -41,13 +41,16 @@ export function minimalSidebarRowSettlementKey(
     'id' | 'settlementKey' | 'kind' | 'botKey' | 'origin' | 'target' | 'isHomeChat'
   >
 ): string {
-  if (row.settlementKey) {
-    return row.settlementKey
-  }
   if (row.botKey && isMinimalSidebarHomeChat(row)) {
     return `bot-home:${row.botKey}`
   }
-  return row.id
+  return row.settlementKey ?? row.id
+}
+
+export function findMinimalSidebarHomeChat(
+  chats: readonly BotChatTreeChat[] | undefined
+): BotChatTreeChat | undefined {
+  return chats?.find((chat) => chat.origin === 'home' && !chat.closed && !chat.homeOf)
 }
 
 export function isMinimalBotItemUnread(
@@ -129,6 +132,7 @@ export function attributeBotItemsToChats(input: {
   readonly botItemActivityMarks: BotItemActivityMarks
   readonly loadedChats?: readonly BotChatTreeChat[]
   readonly isBotPaused: boolean
+  readonly includeReadCompletions?: boolean
   readonly isItemsLiveSubscribed: boolean
   readonly now: number
 }): {
@@ -185,7 +189,7 @@ export function attributeBotItemsToChats(input: {
     if (!input.isItemsLiveSubscribed && (status === 'needs_you' || status === 'working')) {
       status = 'idle'
     }
-    if (item.status === 'done' && status === 'idle') {
+    if (item.status === 'done' && status === 'idle' && !input.includeReadCompletions) {
       continue
     }
     if (status === 'needs_you') {
@@ -205,8 +209,11 @@ export function attributeBotItemsToChats(input: {
       item
     }
 
+    const includeInGroup = item.status !== 'done' || status !== 'idle'
     if (item.chat.gone === true) {
-      unassignedItems.push(attributed)
+      if (includeInGroup) {
+        unassignedItems.push(attributed)
+      }
       continue
     }
     const mappedTarget =
@@ -223,7 +230,7 @@ export function attributeBotItemsToChats(input: {
       } else {
         byChatId.set(mappedTarget, [attributed])
       }
-    } else {
+    } else if (includeInGroup) {
       // Unloaded Topic T stays at Bot level until T's chat tree loads; never stain Home Chat (B16).
       unassignedItems.push(attributed)
     }

@@ -1,13 +1,11 @@
+import { useMinimalSidebarViewCounts } from './use-minimal-sidebar-view-counts'
 import { useEffect, useMemo } from 'react'
-import { buildBotViewGroups, summarizeStatusCounts } from './minimal-sidebar-model'
+import { buildBotViewGroups } from './minimal-sidebar-model'
 import {
   collectMinimalSidebarVisibleRowIds,
   resolveDefaultOpenBotKey
 } from './minimal-sidebar-bot-groups'
-import {
-  resolveMinimalSidebarSettledDrawerForceBotKeys,
-  sumBotGroupStatusCounts
-} from './minimal-sidebar-bot-subscriptions-plan'
+import { resolveMinimalSidebarSettledDrawerForceBotKeys } from './minimal-sidebar-bot-subscriptions-plan'
 import {
   collectMinimalSidebarOrderInventory,
   scopeMinimalSidebarBotView,
@@ -15,16 +13,12 @@ import {
 } from './minimal-sidebar-dual-views'
 import { registerMinimalSidebarManualOrder } from './minimal-sidebar-prefs'
 import { buildProjectTreeView } from './minimal-sidebar-project-tree'
-import { countMinimalSidebarReadyToSettle } from './minimal-sidebar-settlement'
+
 import { buildMinimalSidebarWorkingView } from './minimal-sidebar-working-view'
 import type { MinimalSidebarData } from './use-minimal-sidebar-data'
 import { useMinimalSidebarSubscriptionPlan } from './use-minimal-sidebar-subscription-plan'
 import { useMinimalSidebarHeldCloseRows } from './use-minimal-sidebar-closed-sessions'
-import type {
-  MinimalSidebarPrefs,
-  MinimalSidebarSettlementMaps,
-  MinimalStatusCounts
-} from './minimal-sidebar-types'
+import type { MinimalSidebarPrefs, MinimalSidebarSettlementMaps } from './minimal-sidebar-types'
 
 const EMPTY_STRING_SET: ReadonlySet<string> = new Set()
 
@@ -187,26 +181,14 @@ export function useMinimalSidebarProjections(input: {
     [projectTree, baselineBotView, query]
   )
 
-  const scopedSessionCounts = useMemo(
-    () => summarizeStatusCounts(projectTree.allScopedActiveRows, settlement, { projected: true }),
-    [projectTree.allScopedActiveRows, settlement]
+  const counts = useMinimalSidebarViewCounts(
+    data,
+    allProjectTree,
+    projectTree,
+    allBotView,
+    baselineBotView,
+    effectiveDevice
   )
-  const scopedBotCounts = useMemo(
-    () => sumBotGroupStatusCounts(baselineBotView.groups),
-    [baselineBotView.groups]
-  )
-  const readyToSettleCount = useMemo(
-    () => countMinimalSidebarReadyToSettle(projectTree.allScopedActiveRows),
-    [projectTree.allScopedActiveRows]
-  )
-  const scopedCounts = useMemo<MinimalStatusCounts>(() => {
-    const manual = summarizeStatusCounts(projectTree.personalProjectSessions, settlement)
-    const needsYou = manual.needsYou + scopedBotCounts.needsYou
-    const failed = manual.failed + scopedBotCounts.failed
-    const working = manual.working + scopedBotCounts.working
-    const doneUnread = readyToSettleCount
-    return { needsYou, failed, working, doneUnread, urgent: needsYou + failed + doneUnread }
-  }, [projectTree.personalProjectSessions, scopedBotCounts, settlement, readyToSettleCount])
 
   const inactiveBotKeys = useMemo<ReadonlySet<string>>(
     () => new Set(baselineBotView.inactiveGroups.map((group) => group.bot.botKey)),
@@ -291,16 +273,15 @@ export function useMinimalSidebarProjections(input: {
 
   return {
     effectiveDevice,
+    allActiveRows: allProjectTree.allScopedActiveRows,
+    allSettledTopicChats: allBotView.settledTopicChats,
     botsInDeviceScope,
     subscriptionBots: data.bots,
     scopedBotRows,
     projectTree,
     botView,
     workingView,
-    scopedSessionCounts,
-    scopedBotCounts,
-    scopedCounts,
-    readyToSettleCount,
+    ...counts,
     inactiveBotKeys,
     defaultOpenBotKey,
     archiveDrawerOpen,

@@ -270,12 +270,13 @@ describe('minimal-sidebar-bot-groups & explicit settlement protection (Invariant
     expect(isMinimalBotGroupActive(pausedGroup!, now)).toBe(false)
   })
 
-  it('synchronously writes unsettledRows BEFORE navigation clears unread so clicked ready_to_settle sessions never disappear (Invariant 2)', () => {
+  it('retains the completion when navigation synchronously clears native unread', () => {
     const doneSession = makeRow({
       id: 'session:local\u0000sess-green',
       settlementKey: 'session:local\u0000sess-green',
       status: 'done_unread',
       unread: true,
+      completionEvidence: [{ source: 'turn', at: 1_000, unread: true }],
       lastActivityAt: 1_000
     })
 
@@ -286,8 +287,7 @@ describe('minimal-sidebar-bot-groups & explicit settlement protection (Invariant
       projectedDuringNav = applyRowSettlementState(
         { ...doneSession, status: 'idle', unread: false },
         {
-          unsettledRows: prefsDuringNav.unsettledRows,
-          settledRows: prefsDuringNav.settledRows
+          readLedger: prefsDuringNav.readLedger
         }
       )
     })
@@ -297,7 +297,6 @@ describe('minimal-sidebar-bot-groups & explicit settlement protection (Invariant
         onOpenTarget: () => {},
         hidePeekImmediate: vi.fn(),
         liveCache: createMinimalSidebarLiveBotCache(),
-        scopedBotRows: [],
         inactiveBotKeys: new Set(),
         inactiveBotsFoldOpen: false,
         defaultOpenBotKey: null,
@@ -311,32 +310,13 @@ describe('minimal-sidebar-bot-groups & explicit settlement protection (Invariant
       result.current.handleSelectRow(doneSession)
     })
 
-    // Even at the exact instant native isUnread dropped to false, the row remained visible as ready_to_settle ('viewed').
     expect(projectedDuringNav).toMatchObject({
       id: doneSession.id,
       status: 'done_unread',
-      settledState: 'viewed'
+      settledState: 'unread'
     })
-    expect(readMinimalSidebarPrefs().unsettledRows[doneSession.id]).toBeGreaterThan(0)
+    expect(readMinimalSidebarPrefs().unsettledRows[doneSession.id]).toBeUndefined()
     expect(readMinimalSidebarPrefs().settledRows[doneSession.id]).toBeUndefined()
-
-    // Synchronous throw during navigation rolls back the settlement protection cleanly.
-    const throwingRow = makeRow({
-      id: 'session:local\u0000sess-throw',
-      settlementKey: 'session:local\u0000sess-throw',
-      status: 'done_unread',
-      unread: true,
-      lastActivityAt: 1_000
-    })
-    activateWorktreeAgentPaneSpy.mockImplementationOnce(() => {
-      throw new Error('Pane gone')
-    })
-    expect(() => {
-      act(() => {
-        result.current.handleSelectRow(throwingRow)
-      })
-    }).toThrow('Pane gone')
-    expect(readMinimalSidebarPrefs().unsettledRows[throwingRow.id]).toBeUndefined()
   })
 
   it('restores a closed Topic out of the settled drawer', async () => {
@@ -362,7 +342,6 @@ describe('minimal-sidebar-bot-groups & explicit settlement protection (Invariant
         onOpenTarget: vi.fn(),
         hidePeekImmediate: vi.fn(),
         liveCache: createMinimalSidebarLiveBotCache(),
-        scopedBotRows: [closedTopicRow],
         inactiveBotKeys: new Set(),
         inactiveBotsFoldOpen: false,
         defaultOpenBotKey: null,

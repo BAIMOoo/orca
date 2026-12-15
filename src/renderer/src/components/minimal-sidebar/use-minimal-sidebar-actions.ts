@@ -1,15 +1,13 @@
 import { useCallback } from 'react'
 import { useAppStore } from '@/store/index'
+import { launchNewProjectSession, openMinimalSidebarTarget } from './minimal-sidebar-navigation'
 import {
-  clearMinimalSidebarTargetUnread,
-  launchNewProjectSession,
-  openMinimalSidebarTarget
-} from './minimal-sidebar-navigation'
-import {
+  buildSettledBotChatMetaEntry,
   markMinimalSidebarRowUnsettled,
+  recordMinimalSidebarClosedSessions,
+  recordMinimalSidebarSettledBotChats,
   readMinimalSidebarPrefs,
   removeMinimalSidebarClosedSessions,
-  restoreMinimalSidebarRowSettlement,
   selectMinimalSidebarDevice,
   setMinimalSidebarBotOpen,
   setMinimalSidebarBotsOpen,
@@ -27,6 +25,12 @@ import {
   isMinimalSidebarHomeChat,
   minimalSidebarRowSettlementKey
 } from './minimal-sidebar-row-classification'
+import {
+  captureMinimalSidebarRowReadVersions,
+  markMinimalSidebarRowRead,
+  markMinimalSidebarRowUnread,
+  writeMinimalSidebarRowReadState
+} from './minimal-sidebar-prefs-read'
 import { settleMinimalSidebarConversation } from './minimal-sidebar-native-settle'
 import { minimalSidebarRecoveryTarget } from './minimal-sidebar-close-recovery'
 import type { MinimalSidebarLiveBotCache } from './MinimalSidebarBotSubscriptions'
@@ -39,48 +43,11 @@ import type {
   MinimalSidebarView
 } from './minimal-sidebar-types'
 
-function openWithSyncSettlementProtection(
-  row: MinimalSidebarRow,
-  onOpenTarget: () => void,
-  onOpened?: () => void,
-  target = row.target
-): void {
-  const needsProtection =
-    !isMinimalSidebarHomeChat(row) &&
-    (row.status === 'done_unread' || row.settledState === 'viewed')
-  const key = minimalSidebarRowSettlementKey(row)
-  let previous: { readonly unsettledAt?: number; readonly settledAt?: number } | null = null
-
-  if (needsProtection) {
-    const current = readMinimalSidebarPrefs()
-    previous = {
-      unsettledAt: current.unsettledRows[key],
-      settledAt: current.settledRows[key]
-    }
-    // Synchronously protect ready_to_settle rows BEFORE navigation may synchronously clear native isUnread (Invariant 2).
-    markMinimalSidebarRowUnsettled(key, Math.max(row.lastActivityAt, Date.now()))
-  }
-
-  const rollback = (): void => {
-    if (previous) {
-      restoreMinimalSidebarRowSettlement(key, previous)
-    }
-  }
-
-  try {
-    openMinimalSidebarTarget(target, onOpenTarget, onOpened, rollback)
-  } catch (error) {
-    rollback()
-    throw error
-  }
-}
-
 export function useMinimalSidebarActions(input: {
   readonly onOpenTarget: () => void
   readonly hidePeekImmediate: () => void
   readonly liveCache: MinimalSidebarLiveBotCache
   readonly openRowSettlementKeys?: ReadonlySet<string>
-  readonly scopedBotRows: readonly MinimalSidebarRow[]
   readonly inactiveBotKeys: ReadonlySet<string>
   readonly inactiveBotsFoldOpen: boolean
   readonly defaultOpenBotKey: string | null
@@ -94,7 +61,6 @@ export function useMinimalSidebarActions(input: {
     hidePeekImmediate,
     liveCache,
     openRowSettlementKeys,
-    scopedBotRows,
     inactiveBotKeys,
     inactiveBotsFoldOpen,
     defaultOpenBotKey,
@@ -103,37 +69,37 @@ export function useMinimalSidebarActions(input: {
     setQuery
   } = input
 
-  const markHomeRead = useCallback(
-    (row: MinimalSidebarRow) => {
-      clearMinimalSidebarTargetUnread(row.target, {
-        status: row.status === 'done_unread' ? 'done_unread' : 'idle',
-        unread: row.unread,
-        attributedItems: row.attributedItems,
-        liveCache
-      })
-    },
-    [liveCache]
-  )
-
   const handleSelectRow = useCallback(
     (row: MinimalSidebarRow) => {
       hidePeekImmediate()
-      const key = minimalSidebarRowSettlementKey(row)
-      const onOpened = isMinimalSidebarHomeChat(row)
-        ? () => markHomeRead(row)
-        : row.kind === 'closed_session'
-          ? () => {
-              removeMinimalSidebarClosedSessions([key])
-            }
-          : undefined
-      openWithSyncSettlementProtection(
-        row,
-        onOpenTarget,
-        onOpened,
-        minimalSidebarRecoveryTarget(row)
-      )
+      const seen = captureMinimalSidebarRowReadVersions(row)
+      if (row.settledState === 'settled') {
+        const topic = buildSettledBotChatMetaEntry(seen)
+        if (topic) {
+          recordMinimalSidebarSettledBotChats([topic])
+        }
+        const { target } = row
+        const key = minimalSidebarRowSettlementKey(row)
+        if (target.kind === 'closed_session' && !readMinimalSidebarPrefs().closedSessions[key]) {
+          recordMinimalSidebarClosedSessions([
+            [
+              key,
+              {
+                ...target,
+                path: row.path,
+                title: row.title,
+                projectKey: row.projectKey ?? '',
+                projectName: row.projectName ?? row.repoName,
+                closedAt: row.settledAt ?? row.lastActivityAt,
+                archiveBaseline: { versions: seen.readVersions }
+              }
+            ]
+          ])
+        }
+      }
+      openMinimalSidebarTarget(minimalSidebarRecoveryTarget(row) ?? row.target, onOpenTarget)
     },
-    [hidePeekImmediate, markHomeRead, onOpenTarget]
+    [hidePeekImmediate, onOpenTarget]
   )
 
   const handleSettleRow = useCallback(
@@ -151,28 +117,20 @@ export function useMinimalSidebarActions(input: {
         return
       }
       const key = minimalSidebarRowSettlementKey(row)
-      if (row.kind === 'closed_session') {
-        openMinimalSidebarTarget(row.target, onOpenTarget, () => {
-          removeMinimalSidebarClosedSessions([key])
-          markMinimalSidebarRowUnsettled(key, Math.max(row.lastActivityAt, Date.now()))
-        })
-        return
+      const seen = captureMinimalSidebarRowReadVersions(row)
+      const restore = () => {
+        writeMinimalSidebarRowReadState(seen, false)
+        markMinimalSidebarRowUnsettled(key, Math.max(row.settledAt ?? 0, Date.now()) + 1)
+        removeMinimalSidebarClosedSessions([key])
       }
-      if (row.target.kind === 'chat' && (row.target.chat.closed || row.target.chat.tab === false)) {
-        const closedAt = row.target.chat.closedAt ?? row.lastActivityAt
-        const restoreStamp = Math.max(closedAt + 1, row.lastActivityAt + 1, Date.now())
-        const current = readMinimalSidebarPrefs()
-        const previous = {
-          unsettledAt: current.unsettledRows[key],
-          settledAt: current.settledRows[key]
-        }
-        markMinimalSidebarRowUnsettled(key, restoreStamp)
-        openMinimalSidebarTarget(row.target, onOpenTarget, undefined, () => {
-          restoreMinimalSidebarRowSettlement(key, previous)
-        })
-        return
+      if (
+        row.target.kind === 'closed_session' ||
+        (row.target.kind === 'chat' && (row.target.chat.closed || row.target.chat.tab === false))
+      ) {
+        openMinimalSidebarTarget(row.target, onOpenTarget, restore)
+      } else {
+        restore()
       }
-      markMinimalSidebarRowUnsettled(key, Math.max(row.lastActivityAt, Date.now()))
     },
     [hidePeekImmediate, onOpenTarget]
   )
@@ -236,23 +194,17 @@ export function useMinimalSidebarActions(input: {
         toggleMinimalSidebarSectionFold('inactiveBots')
       }
       setMinimalSidebarBotOpen(botKey, true, defaultOpenBotKey)
-      const homeRow =
-        group.homeRow ??
-        scopedBotRows.find((row) => row.botKey === botKey && isMinimalSidebarHomeChat(row))
-      openMinimalSidebarTarget(
-        { kind: 'bot_home', bot: group.bot.bot },
-        onOpenTarget,
-        homeRow ? () => markHomeRead(homeRow) : undefined
-      )
+      if (group.homeRow) {
+        captureMinimalSidebarRowReadVersions(group.homeRow)
+      }
+      openMinimalSidebarTarget({ kind: 'bot_home', bot: group.bot.bot }, onOpenTarget)
     },
     [
       defaultOpenBotKey,
       hidePeekImmediate,
       inactiveBotKeys,
       inactiveBotsFoldOpen,
-      markHomeRead,
       onOpenTarget,
-      scopedBotRows,
       setFilterBotCollapsed
     ]
   )
@@ -297,6 +249,8 @@ export function useMinimalSidebarActions(input: {
   }, [hidePeekImmediate])
 
   return {
+    markRowRead: markMinimalSidebarRowRead,
+    markRowUnread: markMinimalSidebarRowUnread,
     handleSelectRow,
     handleSettleRow,
     handleRestoreRow,

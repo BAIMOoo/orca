@@ -1,3 +1,7 @@
+import { chatPaneKey } from '../../../../shared/agent-session/view/structured-agent-session-projection'
+import type { AgentStatusEntry } from '../../../../shared/agent-status/contracts/agent-status-types'
+import { buildBotSummaries } from './minimal-sidebar-bot-summaries'
+import { makeChat } from './minimal-sidebar-model.test-fixture'
 import { describe, expect, it } from 'vitest'
 import { botRefKey } from '@/lib/bot-hosts'
 import type { Bot } from '../../../../shared/bot-types'
@@ -645,5 +649,70 @@ describe('minimal-sidebar v3 project tree, zero ghost worktrees, Bot fusion & Bo
     expect(rolledUp.groups[0]?.unassignedItems?.map((item) => item.uid)).toEqual(['item-unloaded'])
     expect(rolledUp.groups[0]?.dotStatus).toBe('needs_you')
     expect(sumBotGroupStatusCounts(rolledUp.groups).needsYou).toBe(1)
+  })
+})
+
+it('keeps the folder rollup on the Bot and rejects the old Home pane after clear', () => {
+  const bot = makeBot('home-owner', 'Owner', 'local', { chatSessionId: 'home-root' })
+  const key = botRefKey(bot)
+  const folder = makeHome(bot, true)
+  const summaryInput: Parameters<typeof buildBotSummaries>[0] = {
+    orderedBots: [bot],
+    botMetaSnapshot: '',
+    activeSelection: EMPTY_ACTIVE,
+    hostLabels: new Map(),
+    localDeviceLabel: 'Local',
+    offlineHostIds: new Set(),
+    previewByBotKey: new Map([
+      [
+        key,
+        {
+          ownStatus: 'permission',
+          status: 'permission',
+          rollupMinimalStatus: 'needs_you',
+          unread: true,
+          paused: false
+        }
+      ]
+    ])
+  }
+  const project = (chat?: BotChatTreeChat, entry?: AgentStatusEntry) =>
+    assembleBotConversationRows({
+      bots: buildBotSummaries(summaryInput),
+      homeByBotKey: new Map([[key, folder]]),
+      itemsByBotKey: new Map(),
+      liveItemBotKeys: new Set(),
+      botSeenCursorByBotKey: new Map(),
+      botItemActivityMarks: {},
+      chatsByBotKey: chat ? new Map([[key, [chat]]]) : new Map(),
+      liveChatBotKeys: chat ? new Set([key]) : new Set(),
+      agentEntriesByBotKey: entry ? new Map([[key, new Map([[entry.paneKey, entry]])]]) : new Map(),
+      active: EMPTY_ACTIVE,
+      labels: ROW_LABELS,
+      now: 30
+    })[0]
+  const oldPane: AgentStatusEntry = {
+    paneKey: chatPaneKey('home-root'),
+    state: 'blocked',
+    updatedAt: 20,
+    stateStartedAt: 20,
+    stateHistory: [],
+    prompt: ''
+  }
+  const live = makeChat({ chatId: 'home-root', origin: 'home', liveSessionId: 'home-next' })
+  expect(buildBotSummaries(summaryInput)[0]?.fallbackStatus).toBe('needs_you')
+  expect(project()).toMatchObject({ kind: 'bot_home', status: 'idle', unread: false })
+  expect(project(live, oldPane)).toMatchObject({ kind: 'chat', status: 'idle', unread: false })
+  expect(project(live, { ...oldPane, paneKey: chatPaneKey('home-next') })?.status).toBe('needs_you')
+  const worker = { key: 'worker', title: 'Worker', startedAt: 20, state: 'needs-you' } as const
+  expect(project({ ...live, running: [worker], runningTotal: 1 })).toMatchObject({
+    status: 'needs_you',
+    activitySource: { kind: 'home_workers', count: 1 }
+  })
+  expect(
+    project({ ...live, running: [{ ...worker, note: 'from-closed-chat' }], runningTotal: 1 })
+  ).toMatchObject({
+    status: 'needs_you',
+    activitySource: { kind: 'closed_topic_handover' }
   })
 })
