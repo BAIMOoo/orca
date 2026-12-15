@@ -23,14 +23,15 @@ import './global-canvas-components.css'
 
 const INTERACTIVE_OVERLAY_SELECTOR =
   '.orca-gc-card, .orca-gc-hub, .orca-gc-note, .orca-gc-popover, .orca-gc-peek, .orca-gc-tray, [role="menu"], [data-radix-menu-content], [data-slot="context-menu-content"], [data-radix-popper-content-wrapper]'
+const EMPTY_LAYOUT = { cardPositions: {}, projectFrames: [] }
 
 export function GlobalCanvasBoard({
   hosts,
   cards,
-  cardPositions: initialCardPositions,
-  resolveHostCardPositions,
+  cardPositions: initialCardPositions = EMPTY_LAYOUT.cardPositions,
+  resolveLayout,
   hostPositions,
-  projectFrames,
+  projectFrames: initialProjectFrames = EMPTY_LAYOUT.projectFrames,
   edges,
   notes,
   trayCards,
@@ -101,9 +102,13 @@ export function GlobalCanvasBoard({
     overviewMode,
     zoom: effectiveViewport.zoom
   })
-  const cardPositions = useMemo(
-    () => resolveHostCardPositions?.(detailed) ?? initialCardPositions,
-    [resolveHostCardPositions, detailed, initialCardPositions]
+  const { cardPositions, projectFrames } = useMemo(
+    () =>
+      resolveLayout?.(detailed) ?? {
+        cardPositions: initialCardPositions,
+        projectFrames: initialProjectFrames
+      },
+    [resolveLayout, detailed, initialCardPositions, initialProjectFrames]
   )
 
   const attentionQueue = useMemo(() => {
@@ -242,12 +247,12 @@ export function GlobalCanvasBoard({
   const handleHubPointerDown = useCallback(
     (hostId: string, event: React.PointerEvent<HTMLDivElement>) => {
       const idx = hosts.findIndex((entry) => entry.hostId === hostId)
-      if (idx === -1) {
+      if (idx === -1 || groupingMode !== 'host') {
         return
       }
       startItemDrag('host', hostId, resolveHostPosition(hostId, hostPositions, idx), event)
     },
-    [hosts, hostPositions, startItemDrag]
+    [groupingMode, hosts, hostPositions, startItemDrag]
   )
 
   const handleNotePointerDown = useCallback(

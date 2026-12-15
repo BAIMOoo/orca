@@ -1,4 +1,4 @@
-import type { CanvasHostColumnSizes } from '../core/global-canvas-layout-engine'
+import type { CanvasMeasuredSizes } from './use-canvas-node-sizes'
 
 export type GlobalCanvasGroupingMode = 'host' | 'project'
 
@@ -162,13 +162,16 @@ export type CanvasActiveDragPreview =
   | { kind: 'host'; id: string; dx: number; dy: number }
   | { kind: 'note'; id: string; dx: number; dy: number }
 
-export type GlobalCanvasBoardProps = {
+export type CanvasBoardLayout = {
+  cardPositions: Readonly<Record<string, CanvasPoint>>
+  projectFrames: readonly CanvasProjectFrameModel[]
+}
+
+export type GlobalCanvasBoardProps = Partial<CanvasBoardLayout> & {
   hosts: readonly CanvasHostHubModel[]
   cards: readonly CanvasSessionCardModel[]
-  cardPositions: Readonly<Record<string, CanvasPoint>>
-  resolveHostCardPositions?: (sizes: CanvasHostColumnSizes) => Readonly<Record<string, CanvasPoint>>
+  resolveLayout?: (sizes: CanvasMeasuredSizes) => CanvasBoardLayout
   hostPositions: Readonly<Record<string, CanvasPoint>>
-  projectFrames: readonly CanvasProjectFrameModel[]
   edges: readonly CanvasLineageEdgeModel[]
   notes: readonly GlobalCanvasNoteRecord[]
   trayCards: readonly CanvasSessionCardModel[]

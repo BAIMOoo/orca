@@ -75,12 +75,11 @@ export function resolveHostPosition(
   hostPositions: Readonly<Record<string, CanvasPoint>>,
   fallbackIndex: number
 ): CanvasPoint {
-  return (
-    hostPositions[hostId] ?? {
-      x: 36 + fallbackIndex * (CANVAS_HUB_WIDTH + CANVAS_COLUMN_GAP),
-      y: 24
-    }
-  )
+  return hostPositions[hostId] ?? defaultCanvasHostPosition(fallbackIndex)
+}
+
+export function defaultCanvasHostPosition(index: number, y = 24): CanvasPoint {
+  return { x: 36 + index * (CANVAS_HUB_WIDTH + CANVAS_COLUMN_GAP), y }
 }
 
 export function resolveCardPosition(

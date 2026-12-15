@@ -1,9 +1,10 @@
 import { describe, expect, it } from 'vitest'
+import { layoutCanvasProjectHubs, layoutCanvasProjects } from '../canvas-workspace-layout'
 import {
   getCanvasHostPosition,
   isCanvasCardInScope,
-  layoutCanvasCards,
-  layoutCanvasHostColumns
+  layoutCanvasHostColumns,
+  selectCanvasCards
 } from './global-canvas-layout-engine'
 import { createGlobalCanvasLayoutStore } from './global-canvas-layout-store'
 import type { CanvasSessionCardModel } from './global-canvas-types'
@@ -49,14 +50,23 @@ describe('canvas layout persistence', () => {
     reopened.registerCards([earlierKey, current])
     const position = (mode: 'host' | 'project') => {
       const snapshot = reopened.getSnapshot()
-      return layoutCanvasCards({
-        cards: [current],
+      const cards = selectCanvasCards({
+        cards: [earlierKey, current],
         layout: snapshot.modes[mode],
         groupingMode: mode,
         scope: snapshot.scope,
         tray: snapshot.tray,
         now: 100
-      })[0]
+      })
+      const sizes = { cards: {}, hubs: {} }
+      const positions =
+        mode === 'host'
+          ? layoutCanvasHostColumns(cards, snapshot.modes.host, sizes)
+          : layoutCanvasProjects(cards, snapshot.modes.project, [], sizes).cardPositions
+      return {
+        card: cards.find(({ rowKey }) => rowKey === current.rowKey),
+        position: positions[current.rowKey]
+      }
     }
     expect(reopened.getSnapshot().groupingMode).toBe('project')
     expect(getCanvasHostPosition(reopened.getSnapshot().modes.host, 'local')).toEqual({
@@ -69,7 +79,7 @@ describe('canvas layout persistence', () => {
       position: { x: 70, y: 80 }
     })
     reopened.organize('host', [earlierKey, current])
-    expect(position('host')).toMatchObject({ card: { slotOrder: 1 }, position: { x: 0, y: 252 } })
+    expect(position('host')).toMatchObject({ card: { slotOrder: 1 }, position: { x: 0, y: 310 } })
     expect(reopened.undoOrganize()).toBe(true)
     expect(position('host')).toMatchObject({ card: { slotOrder: 0 }, position: { x: 140, y: 240 } })
     reopened.flush()
@@ -88,7 +98,7 @@ describe('canvas layout persistence', () => {
     expect(isCanvasCardInScope({ ...card, visualState: 'settled' }, 'with_settled', now)).toBe(true)
   })
 
-  it('packs sparse host slots by measured height while preserving manual offsets', () => {
+  it('host_mode_columns_and_manual_drag_positions_preserved', () => {
     const store = createGlobalCanvasLayoutStore()
     const first = { ...card, rowKey: 'first', slotOrder: 2 }
     const moved = { ...card, rowKey: 'moved', slotOrder: 5 }
@@ -112,4 +122,73 @@ describe('canvas layout persistence', () => {
     })
     store.flush()
   })
+
+  it.each([1, 3])(
+    'project_mode_host_hub_does_not_overlap_project_frames_and_no_empty_slot_gap (%i hosts)',
+    (hostCount) => {
+      const hosts = ['local', 'remote-one', 'remote-two'].slice(0, hostCount).map((hostId) => ({
+        hostId
+      }))
+      const first = { ...card, rowKey: 'first', groupKind: 'bot' as const }
+      const settled = { ...first, rowKey: 'settled', visualState: 'settled' as const }
+      const middle = { ...first, rowKey: 'middle' }
+      const tucked = { ...first, rowKey: 'tucked' }
+      const last = { ...first, rowKey: 'last' }
+      const project = { ...card, rowKey: 'project' }
+      const store = createGlobalCanvasLayoutStore()
+      store.registerCards([first], hosts)
+      store.registerCards([settled])
+      store.registerCards([middle])
+      store.registerCards([tucked])
+      store.registerCards([last, project])
+      store.setTuckedInTray(tucked.rowKey, true)
+      const snapshot = store.getSnapshot()
+      const input = {
+        cards: [last, project, tucked, middle, settled, first],
+        layout: snapshot.modes.project,
+        groupingMode: 'project' as const,
+        scope: 'active' as const,
+        tray: snapshot.tray,
+        now: 100
+      }
+      const sizes = {
+        hubs: { 'remote-two': { width: 256, height: 170 } },
+        cards: { first: { width: 256, height: 92 } }
+      }
+      const visible = selectCanvasCards(input).filter((card) => !card.tuckedInTray)
+      const { cardPositions: positions, projectFrames: frames } = layoutCanvasProjects(
+        visible,
+        snapshot.modes.project,
+        hosts,
+        sizes
+      )
+      const hubs = layoutCanvasProjectHubs(hosts)
+
+      expect(frames).toHaveLength(2)
+      for (const [index, host] of hosts.entries()) {
+        expect(hubs[host.hostId]).toEqual({ x: 36 + index * 304, y: 0 })
+      }
+      expect(frames.map(({ y }) => y)).toEqual(hostCount === 1 ? [158, 158] : [202, 202])
+      expect(positions.middle.y - positions.first.y - 92).toBe(20)
+      expect(positions.last.y - positions.middle.y - 144).toBe(20)
+      expect(positions).not.toHaveProperty('tucked')
+      expect(positions).not.toHaveProperty('settled')
+
+      const updated = selectCanvasCards({
+        ...input,
+        cards: [first, { ...middle, visualState: 'needs_you' }, last, project, tucked, settled]
+      }).filter((card) => !card.tuckedInTray)
+      expect(layoutCanvasProjects(updated, snapshot.modes.project, hosts, sizes)).toEqual({
+        cardPositions: positions,
+        projectFrames: expect.arrayContaining([...frames])
+      })
+
+      store.setCardPosition('project', first.rowKey, { x: 60, y: 75 }, { x: 0, y: 0 })
+      const dragged = layoutCanvasProjects(visible, store.getSnapshot().modes.project, hosts, sizes)
+      expect(dragged.cardPositions.first).toEqual({ x: 60, y: 75 })
+      expect(dragged.cardPositions.middle).toEqual(positions.middle)
+      expect(dragged.projectFrames.map(({ y }) => y)).toEqual(frames.map(({ y }) => y))
+      store.flush()
+    }
+  )
 })

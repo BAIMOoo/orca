@@ -2,13 +2,17 @@ import { useEffect, useMemo, useState } from 'react'
 import { useMinimalSidebarCanvasData } from '@/components/minimal-sidebar/MinimalSidebarSharedOwnerProvider'
 import { Button } from '@/components/ui/button'
 import { useTranslate } from '@/i18n/use-translate'
-import { buildCanvasProjectFrames, scopeForCanvasFocus } from './canvas-workspace-layout'
+import {
+  layoutCanvasProjectHubs,
+  layoutCanvasProjects,
+  scopeForCanvasFocus
+} from './canvas-workspace-layout'
 import {
   canvasLayoutGroupKey,
   getCanvasGroupPosition,
   getCanvasHostPosition,
-  layoutCanvasCards,
-  layoutCanvasHostColumns
+  layoutCanvasHostColumns,
+  selectCanvasCards
 } from './core/global-canvas-layout-engine'
 import {
   createGlobalCanvasLayoutStore,
@@ -61,9 +65,9 @@ function CanvasWorkspace({ data }: { data: CanvasData }): React.JSX.Element {
     () => new Set(hosts.filter(({ isOnline }) => isOnline).map(({ hostId }) => hostId)),
     [hosts]
   )
-  const placedCards = useMemo(
+  const scopedCards = useMemo(
     () =>
-      layoutCanvasCards({
+      selectCanvasCards({
         cards: model.cards,
         layout: mode,
         groupingMode,
@@ -74,9 +78,9 @@ function CanvasWorkspace({ data }: { data: CanvasData }): React.JSX.Element {
       }),
     [model.cards, mode, groupingMode, scope, tray, now, pendingRowKey, focusedOutOfScope]
   )
-  const onBoard = useMemo(() => placedCards.filter(({ card }) => !card.tuckedInTray), [placedCards])
+  const onBoard = useMemo(() => scopedCards.filter((card) => !card.tuckedInTray), [scopedCards])
   const lineageCards = useMemo(() => {
-    const visibleKeys = new Set(onBoard.map(({ card }) => card.rowKey))
+    const visibleKeys = new Set(onBoard.map(({ rowKey }) => rowKey))
     return model.lineageCards.filter(({ rowKey }) => visibleKeys.has(rowKey))
   }, [model.lineageCards, onBoard])
   const edges = useCanvasLineageEdges(lineageCards, onlineHostIds)
@@ -106,7 +110,7 @@ function CanvasWorkspace({ data }: { data: CanvasData }): React.JSX.Element {
     pendingRowKey &&
     focusScope === scope &&
     quickPeek?.rowKey === pendingRowKey &&
-    onBoard.some(({ card }) => card.rowKey === pendingRowKey)
+    onBoard.some(({ rowKey }) => rowKey === pendingRowKey)
       ? { rowKey: pendingRowKey, seq: focusJumpSeq }
       : null
 
@@ -144,7 +148,7 @@ function CanvasWorkspace({ data }: { data: CanvasData }): React.JSX.Element {
             ...host,
             resources: resources.get(host.hostId) ?? null
           }))}
-          cards={onBoard.map(({ card }) => {
+          cards={onBoard.map((card) => {
             const row = model.rows.get(card.rowKey)
             return row && peekedRows.has(card.rowKey)
               ? {
@@ -155,30 +159,21 @@ function CanvasWorkspace({ data }: { data: CanvasData }): React.JSX.Element {
                 }
               : card
           })}
-          cardPositions={Object.fromEntries(
-            onBoard.map(({ card, position }) => [card.rowKey, position])
-          )}
-          resolveHostCardPositions={
+          resolveLayout={(sizes) =>
             groupingMode === 'host'
-              ? (sizes) =>
-                  layoutCanvasHostColumns(
-                    onBoard.map(({ card }) => card),
-                    mode,
-                    sizes
-                  )
-              : undefined
+              ? { cardPositions: layoutCanvasHostColumns(onBoard, mode, sizes), projectFrames: [] }
+              : layoutCanvasProjects(onBoard, mode, model.hosts, sizes)
           }
           hostPositions={
             groupingMode === 'host'
               ? Object.fromEntries(
                   model.hosts.map(({ hostId }) => [hostId, getCanvasHostPosition(mode, hostId)])
                 )
-              : {}
+              : layoutCanvasProjectHubs(model.hosts)
           }
-          projectFrames={groupingMode === 'project' ? buildCanvasProjectFrames(onBoard) : []}
           edges={edges}
           notes={notes.notes}
-          trayCards={placedCards.flatMap(({ card }) => (card.tuckedInTray ? [card] : []))}
+          trayCards={scopedCards.filter((card) => card.tuckedInTray)}
           groupingMode={groupingMode}
           scopeFilter={scope}
           viewport={viewport}
