@@ -90,10 +90,9 @@ function mergeHourlySeries(
       }
     }
   }
-  const commonPhase = phases.size === 1 ? [...phases][0] : null
-  const seedAnchorMs =
-    commonPhase !== null ? alignToHourPhaseMs(nowMs, commonPhase) : alignToLocalHourMs(nowMs)
-  for (const seed of buildEmptyHourlyBucketsAnchored(seedAnchorMs)) {
+  const hostAnchors = [...phases].map((phase) => alignToHourPhaseMs(nowMs, phase))
+  const seedAnchors = hostAnchors.length > 0 ? hostAnchors : [alignToLocalHourMs(nowMs)]
+  for (const seed of seedAnchors.flatMap((anchor) => buildEmptyHourlyBucketsAnchored(anchor))) {
     bucketMap.set(seed.bucketStartMs, seed)
   }
   for (const response of responses) {

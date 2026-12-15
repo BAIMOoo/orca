@@ -611,6 +611,7 @@
   border-bottom: none;
 }
 
+.orca-ud-table th.orca-ud-num,
 .orca-ud-num {
   text-align: right;
   white-space: nowrap;

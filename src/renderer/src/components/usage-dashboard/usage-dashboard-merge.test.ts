@@ -228,6 +228,9 @@ describe('usage-dashboard-merge', () => {
     })
     expect(merged.series).toHaveLength(48)
     expect(new Set(merged.series.map((b) => b.bucketStartMs)).size).toBe(48)
+    expect(
+      merged.series.some((b) => ((b.bucketStartMs % HOUR_MS) + HOUR_MS) % HOUR_MS === 15 * 60_000)
+    ).toBe(false)
     const shanghaiZero = merged.series.find((b) => b.bucketStartMs === shanghaiZeroMs)
     const kolkataZero = merged.series.find((b) => b.bucketStartMs === kolkataZeroMs)
     expect(shanghaiZero).toMatchObject({ totalTokens: 0, totalCostUsd: 0 })
@@ -243,6 +246,33 @@ describe('usage-dashboard-merge', () => {
       merged.series.find((b) => b.bucketStartMs === Date.UTC(2026, 11, 15, 11, 0, 0))?.totalCostUsd
     ).toBe(1)
   })
+  it('seeds empty 24h template when all responses are empty', () => {
+    const endHourUtcMs = Date.UTC(2026, 11, 15, 7, 0, 0)
+    const empty = (provider: 'antigravity' | 'codex'): UsageDashboardQueryResponse => ({
+      ...makeHourlyHostResponse({
+        endHourUtcMs,
+        offsetHours: 8,
+        provider,
+        latestHourTokens: 0,
+        latestHourCostUsd: 0
+      }),
+      series: []
+    })
+    const merged = mergeUsageDashboardResponses([empty('antigravity'), empty('codex')], {
+      range: '24h',
+      scope: 'orca',
+      nowMs: endHourUtcMs + 15 * 60_000
+    })
+    expect(merged.series).toHaveLength(24)
+    expect(new Set(merged.series.map((b) => b.bucketStartMs)).size).toBe(24)
+    expect(merged.series.every((b) => b.totalTokens === 0 && b.totalCostUsd === 0)).toBe(true)
+    for (let i = 1; i < merged.series.length; i += 1) {
+      expect(merged.series[i]?.bucketStartMs).toBe(
+        (merged.series[i - 1]?.bucketStartMs ?? 0) + HOUR_MS
+      )
+    }
+  })
+
   it('normalizes legacy opencode reasoning and preserves remote boundary days without fabricating daily cost', () => {
     const nowMs = new Date(2026, 11, 14, 20, 0, 0, 0).getTime()
     // Remote host is ahead by one calendar day (2026-12-15) while browser is still on 2026-12-14.
