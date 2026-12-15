@@ -1,5 +1,8 @@
 import { KEYBINDING_DEFINITIONS } from '../../../../shared/keybindings/definitions'
-import { keybindingMatchesAction } from '../../../../shared/keybindings/matching'
+import {
+  keybindingMatchesAction,
+  keybindingMatchesInput
+} from '../../../../shared/keybindings/matching'
 import { textInputOwnsComposition } from '../../../../shared/keybindings/text-input-shortcut-policy'
 import type {
   KeybindingActionId,
@@ -9,7 +12,19 @@ import type {
 import { matchesRecentTabSwitcherChord } from '../../../../shared/keybindings/window-shortcut-policy'
 import { isFloatingWorkspaceKeyTarget } from '@/components/floating-terminal/workspace/floating-workspace-terminal-actions'
 import type { ShortcutDispatchInput } from '@/lib/app-commands/app-command-handlers'
+import { isEditableTarget } from '@/lib/text-input/focus/editable-target'
 import { readGlobalCanvasVisibility } from './core/global-canvas-visibility-store'
+
+const textEditingBindings = [
+  'Mod+C',
+  'Mod+V',
+  'Mod+Shift+V',
+  'Mod+X',
+  'Mod+A',
+  'Mod+Z',
+  'Mod+Shift+Z',
+  'Mod+Y'
+]
 
 const coveredActions = new Set<KeybindingActionId>(
   KEYBINDING_DEFINITIONS.filter(
@@ -17,7 +32,6 @@ const coveredActions = new Set<KeybindingActionId>(
       scope === 'tabs' ||
       scope === 'editor' ||
       scope === 'chat' ||
-      scope === 'browser' ||
       (id.startsWith('terminal.') &&
         ![
           'terminal.copySelection',
@@ -53,6 +67,12 @@ export function claimCoveredWorkbenchKey(
   const matches = (actionId: KeybindingActionId): boolean =>
     keybindingMatchesAction(actionId, input, platform, keybindings)
   if (matches('sidebar.left.toggle')) {
+    return false
+  }
+  if (
+    textEditingBindings.some((binding) => keybindingMatchesInput(binding, input, platform)) &&
+    (isEditableTarget(event.target) || window.getSelection()?.toString())
+  ) {
     return false
   }
   const covered =

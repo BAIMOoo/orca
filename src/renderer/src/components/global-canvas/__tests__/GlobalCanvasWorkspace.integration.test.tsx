@@ -284,3 +284,50 @@ it('gc-2a-notes-flush-and-stop-poll saves an immediate edit at close and reloads
     'Keep this edit'
   )
 })
+
+it('B1_Mod_C_and_Mod_Shift_V_not_prevented_in_note_textarea_and_text_selection', async () => {
+  setupApi()
+  const { container } = await renderShell()
+  await openCanvas()
+  expect(readGlobalCanvasVisibility().canvasOpen).toBe(true)
+  const mod = shortcutPlatform === 'darwin' ? { metaKey: true } : { ctrlKey: true }
+  const copy = { key: 'c', code: 'KeyC', ...mod }
+  const pastePlainText = { key: 'V', code: 'KeyV', shiftKey: true, ...mod }
+
+  fireEvent.click(required(container, '[data-add-note-btn]'))
+  const note = required<HTMLTextAreaElement>(container, '[data-note-textarea]')
+  fireEvent.change(note, { target: { value: 'Text to copy' } })
+  note.focus()
+  note.select()
+  expect.soft(fireEvent.keyDown(note, copy)).toBe(true)
+  expect.soft(fireEvent.keyDown(note, pastePlainText)).toBe(true)
+
+  fireEvent.click(card(container, liveRowKey)!)
+  const reply = await screen.findByText('Cached conversation reply')
+  const range = document.createRange()
+  range.selectNodeContents(reply)
+  const selection = window.getSelection()!
+  try {
+    selection.removeAllRanges()
+    selection.addRange(range)
+    expect(selection.toString()).toBe('Cached conversation reply')
+    expect.soft(fireEvent.keyDown(reply, copy)).toBe(true)
+    expect.soft(fireEvent.keyDown(reply, pastePlainText)).toBe(true)
+  } finally {
+    selection.removeAllRanges()
+  }
+})
+
+it('B1_covered_workbench_shortcuts_still_blocked_while_canvas_open', async () => {
+  setupApi()
+  const { container } = await renderShell()
+  await openCanvas()
+  expect(readGlobalCanvasVisibility().canvasOpen).toBe(true)
+  const mod = shortcutPlatform === 'darwin' ? { metaKey: true } : { ctrlKey: true }
+  const board = required(container, '[data-global-canvas-board]')
+  expect(fireEvent.keyDown(board, { key: 'V', code: 'KeyV', shiftKey: true, ...mod })).toBe(false)
+
+  fireEvent.click(required(board, '[data-add-note-btn]'))
+  const note = required(board, '[data-note-textarea]')
+  expect(fireEvent.keyDown(note, { key: 'w', code: 'KeyW', ...mod })).toBe(false)
+})
