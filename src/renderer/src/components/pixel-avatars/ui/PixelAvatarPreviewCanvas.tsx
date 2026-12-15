@@ -205,7 +205,7 @@ export function PixelAvatarMultiSizePreview({
       <div
         data-preview-surface={surface}
         className={cn(
-          'flex items-end justify-between gap-2 rounded-lg border border-border px-3 py-3 transition-colors',
+          'flex flex-wrap items-end justify-between gap-2 rounded-lg border border-border px-3 py-3 transition-colors',
           surface === 'light'
             ? 'bg-brand-mark text-brand-mark-foreground'
             : 'bg-brand-mark-foreground/92 text-brand-mark'

@@ -51,6 +51,10 @@ export type ImageCropParams = {
   readonly offsetY: number
 }
 
+export type ExportLibraryJsonOptions = {
+  readonly extraDraft?: CustomPixelAvatarItem
+}
+
 export type PixelAvatarStudioAdapter = {
   readonly animePresets: readonly PixelSpriteEntry[]
   readonly classicPresets: readonly PixelSpriteEntry[]
@@ -81,7 +85,7 @@ export type PixelAvatarStudioAdapter = {
     name: string
   ) => PixelLibraryWriteResult<CustomPixelAvatarItem>
   readonly onDeleteCustomAvatar: (id: string) => PixelLibraryWriteResult<void>
-  readonly onExportLibraryJson: () => Promise<void> | void
+  readonly onExportLibraryJson: (options?: ExportLibraryJsonOptions) => Promise<void> | void
   readonly onImportLibraryJson: (
     file: File
   ) => Promise<PixelLibraryWriteResult<{ readonly imported: number; readonly skipped: number }>>
@@ -152,9 +156,15 @@ export type PixelAvatarStudioLabels = {
   readonly editorFillPastelBg: string
   readonly editorRightClickHint: string
   readonly editorCanvasAria: string
+  readonly editorCellTransparent: string
+  readonly editorCellRowLabel: string
+  readonly editorCellColumnLabel: string
+  readonly editorCellPickedPrefix: string
   readonly editorPaletteHeading: string
   readonly editorCustomColorAria: string
   readonly editorCustomColorButton: string
+  readonly editorCustomColorHexLabel: string
+  readonly editorCustomColorInvalidHex: string
   readonly editorOriginBlankTag: string
   readonly editorOriginRemixTag: string
   readonly editorOriginCustomTag: string
@@ -187,9 +197,17 @@ export type PixelAvatarStudioLabels = {
   readonly importConfirmToCanvas: string
   readonly importCancel: string
   readonly importErrTooLarge: string
+  readonly importErrDimensionsTooLarge: string
   readonly importErrSvgRejected: string
   readonly importErrInvalidType: string
   readonly importErrDecodeFailed: string
+  readonly importDecodingNotice: string
+  readonly unsavedDraftHeading: string
+  readonly unsavedDraftBody: string
+  readonly failedDraftDiscardHeading: string
+  readonly failedDraftDiscardBody: string
+  readonly actionKeepDraft: string
+  readonly actionDiscardDraft: string
   readonly libraryHeading: string
   readonly libraryNewBlank: string
   readonly libraryExportJson: string

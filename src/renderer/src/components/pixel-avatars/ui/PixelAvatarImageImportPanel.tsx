@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { AlertCircle, Check, ImageUp, RotateCcw, Upload } from 'lucide-react'
+import { AlertCircle, Check, ImageUp, Loader2, RotateCcw, Upload } from 'lucide-react'
+import { RASTER_IMAGE_PREVIEW_TOO_LARGE_ERROR } from '../../../../../shared/file-preview/raster-image-preview-limits'
 import { Button } from '@/components/ui/button'
 import { Slider } from '@/components/ui/slider'
 import { cn } from '@/lib/class-names'
@@ -12,53 +13,20 @@ import type {
   PixelMatrix
 } from './pixel-avatar-studio-contract'
 import {
+  decodeLocalBitmapFile,
+  inspectImportImageHeader,
+  type DecodedImportImage
+} from './pixel-import-decode'
+import {
   fallbackConvertImageToPixels,
   validateImportImageFile,
   type ImageFileRejectionReason
 } from './pixel-import-quantize'
 import { PixelAvatarPreviewCanvas } from './PixelAvatarPreviewCanvas'
 
-export type DecodedImportImage = {
-  readonly rgba: Uint8ClampedArray
-  readonly width: number
-  readonly height: number
-  readonly fileName: string
-}
+export type { DecodedImportImage } from './pixel-import-decode'
 
-const MAX_DECODE_SIDE = 1024
 const CROP_PREVIEW_SIZE = 144
-
-async function decodeLocalBitmapFile(file: File): Promise<DecodedImportImage> {
-  const objectUrl = URL.createObjectURL(file)
-  try {
-    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
-      const element = new Image()
-      element.onload = () => resolve(element)
-      element.onerror = () => reject(new Error('image_decode_failed'))
-      element.src = objectUrl
-    })
-    const naturalW = img.naturalWidth || img.width
-    const naturalH = img.naturalHeight || img.height
-    if (naturalW <= 0 || naturalH <= 0) {
-      throw new Error('image_decode_failed')
-    }
-    const scale = Math.min(1, MAX_DECODE_SIDE / Math.max(naturalW, naturalH))
-    const width = Math.max(1, Math.round(naturalW * scale))
-    const height = Math.max(1, Math.round(naturalH * scale))
-    const canvas = document.createElement('canvas')
-    canvas.width = width
-    canvas.height = height
-    const ctx = canvas.getContext('2d')
-    if (!ctx) {
-      throw new Error('image_decode_failed')
-    }
-    ctx.drawImage(img, 0, 0, width, height)
-    const imageData = ctx.getImageData(0, 0, width, height)
-    return { rgba: imageData.data, width, height, fileName: file.name }
-  } finally {
-    URL.revokeObjectURL(objectUrl)
-  }
-}
 
 function rejectionReasonMessage(
   reason: ImageFileRejectionReason,
@@ -74,9 +42,39 @@ function rejectionReasonMessage(
   }
 }
 
+async function loadValidatedImportImage(
+  file: File,
+  labels: PixelAvatarStudioLabels,
+  decodeImageFile?: (file: File) => Promise<DecodedImportImage>
+): Promise<
+  | { readonly ok: true; readonly decoded: DecodedImportImage }
+  | { readonly ok: false; readonly errorMessage: string }
+> {
+  try {
+    const header = await inspectImportImageHeader(file)
+    if (!header.ok) {
+      if (header.reason === 'dimensions_too_large') {
+        return { ok: false, errorMessage: labels.importErrDimensionsTooLarge }
+      }
+      if (!decodeImageFile) {
+        return { ok: false, errorMessage: labels.importErrDecodeFailed }
+      }
+    }
+    const decoder = decodeImageFile ?? decodeLocalBitmapFile
+    const decoded = await decoder(file)
+    return { ok: true, decoded }
+  } catch (error) {
+    if (error instanceof Error && error.message === RASTER_IMAGE_PREVIEW_TOO_LARGE_ERROR) {
+      return { ok: false, errorMessage: labels.importErrDimensionsTooLarge }
+    }
+    return { ok: false, errorMessage: labels.importErrDecodeFailed }
+  }
+}
+
 export type PixelAvatarImageImportPanelProps = {
   readonly gridSize: PixelGridSize
   readonly labels: PixelAvatarStudioLabels
+  readonly disabled?: boolean
   readonly onConvertImageToPixels?: PixelAvatarStudioAdapter['onConvertImageToPixels']
   readonly decodeImageFile?: (file: File) => Promise<DecodedImportImage>
   readonly onConfirmPixels: (pixels: PixelMatrix) => void
@@ -88,18 +86,26 @@ const QUANTIZE_OPTIONS: readonly ImageQuantizeMode[] = ['original', '16', '8']
 export function PixelAvatarImageImportPanel({
   gridSize,
   labels,
+  disabled = false,
   onConvertImageToPixels,
-  decodeImageFile = decodeLocalBitmapFile,
+  decodeImageFile,
   onConfirmPixels,
   onCancel
 }: PixelAvatarImageImportPanelProps): React.JSX.Element {
   const fileInputRef = useRef<HTMLInputElement | null>(null)
   const cropCanvasRef = useRef<HTMLCanvasElement | null>(null)
+  const decodeRequestIdRef = useRef(0)
   const [decoded, setDecoded] = useState<DecodedImportImage | null>(null)
   const [errorText, setErrorText] = useState<string | null>(null)
   const [isLoading, setIsLoading] = useState(false)
   const [crop, setCrop] = useState<ImageCropParams>({ zoom: 1, offsetX: 0, offsetY: 0 })
   const [quantizeMode, setQuantizeMode] = useState<ImageQuantizeMode>('16')
+
+  useEffect(() => {
+    return () => {
+      decodeRequestIdRef.current += 1
+    }
+  }, [])
 
   const pixelPreview = useMemo<PixelMatrix | null>(() => {
     if (!decoded) {
@@ -150,25 +156,34 @@ export function PixelAvatarImageImportPanel({
   const handleFileChange = async (event: React.ChangeEvent<HTMLInputElement>): Promise<void> => {
     const file = event.target.files?.[0]
     event.target.value = ''
-    if (!file) {
+    if (!file || disabled) {
       return
     }
+    const requestId = decodeRequestIdRef.current + 1
+    decodeRequestIdRef.current = requestId
+
     const rejection = validateImportImageFile(file)
     if (rejection) {
+      setDecoded(null)
+      setIsLoading(false)
       setErrorText(rejectionReasonMessage(rejection, labels))
       return
     }
+
+    setDecoded(null)
     setErrorText(null)
     setIsLoading(true)
-    try {
-      const next = await decodeImageFile(file)
-      setDecoded(next)
-      setCrop({ zoom: 1, offsetX: 0, offsetY: 0 })
-    } catch {
-      setErrorText(labels.importErrDecodeFailed)
-    } finally {
-      setIsLoading(false)
+    const outcome = await loadValidatedImportImage(file, labels, decodeImageFile)
+    if (decodeRequestIdRef.current !== requestId) {
+      return
     }
+    setIsLoading(false)
+    if (!outcome.ok) {
+      setErrorText(outcome.errorMessage)
+      return
+    }
+    setDecoded(outcome.decoded)
+    setCrop({ zoom: 1, offsetX: 0, offsetY: 0 })
   }
 
   const quantizeLabel = (mode: ImageQuantizeMode): string => {
@@ -181,6 +196,8 @@ export function PixelAvatarImageImportPanel({
         return labels.importQuantize8
     }
   }
+
+  const controlsLocked = isLoading || disabled
 
   return (
     <div
@@ -205,10 +222,15 @@ export function PixelAvatarImageImportPanel({
             type="button"
             variant="outline"
             size="sm"
-            disabled={isLoading}
+            data-testid="pixel-image-import-pick-button"
+            disabled={controlsLocked}
             onClick={() => fileInputRef.current?.click()}
           >
-            <Upload className="size-3.5" />
+            {isLoading ? (
+              <Loader2 className="size-3.5 animate-spin" />
+            ) : (
+              <Upload className="size-3.5" />
+            )}
             {decoded ? labels.importChangeImage : labels.importChooseImage}
           </Button>
         </div>
@@ -217,14 +239,14 @@ export function PixelAvatarImageImportPanel({
       {errorText ? (
         <div
           role="alert"
-          className="flex items-start gap-2 rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive"
+          className="flex items-start gap-2 rounded-lg border border-destructive/45 bg-destructive/10 px-3 py-2 text-xs text-foreground"
         >
-          <AlertCircle className="mt-0.5 size-4 shrink-0" />
+          <AlertCircle className="mt-0.5 size-4 shrink-0 text-destructive" />
           <span>{errorText}</span>
         </div>
       ) : null}
 
-      {decoded && pixelPreview ? (
+      {decoded && pixelPreview && !isLoading ? (
         <div className="grid grid-cols-1 gap-4 md:grid-cols-[minmax(0,1fr)_220px]">
           <div className="flex flex-col gap-3.5">
             <div className="flex flex-wrap items-center gap-4">
@@ -250,6 +272,7 @@ export function PixelAvatarImageImportPanel({
                     min={1}
                     max={4}
                     step={0.1}
+                    disabled={controlsLocked}
                     value={[crop.zoom]}
                     thumbLabels={[labels.importZoomField]}
                     onValueChange={(values) =>
@@ -269,6 +292,7 @@ export function PixelAvatarImageImportPanel({
                     min={-1}
                     max={1}
                     step={0.05}
+                    disabled={controlsLocked}
                     value={[crop.offsetX]}
                     thumbLabels={[labels.importOffsetXField]}
                     onValueChange={(values) =>
@@ -288,6 +312,7 @@ export function PixelAvatarImageImportPanel({
                     min={-1}
                     max={1}
                     step={0.05}
+                    disabled={controlsLocked}
                     value={[crop.offsetY]}
                     thumbLabels={[labels.importOffsetYField]}
                     onValueChange={(values) =>
@@ -302,15 +327,16 @@ export function PixelAvatarImageImportPanel({
               <span className="text-xs font-medium text-muted-foreground">
                 {labels.importQuantizeHeading}
               </span>
-              <div className="inline-flex rounded-md border border-border bg-muted/60 p-0.5">
+              <div className="inline-flex flex-wrap rounded-md border border-border bg-muted/60 p-0.5">
                 {QUANTIZE_OPTIONS.map((mode) => (
                   <button
                     key={mode}
                     type="button"
+                    disabled={controlsLocked}
                     aria-pressed={quantizeMode === mode}
                     onClick={() => setQuantizeMode(mode)}
                     className={cn(
-                      'cursor-pointer rounded px-2.5 py-1 text-xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                      'cursor-pointer rounded px-2.5 py-1 text-xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50',
                       quantizeMode === mode
                         ? 'bg-background text-foreground shadow-xs'
                         : 'text-muted-foreground hover:text-foreground'
@@ -339,17 +365,34 @@ export function PixelAvatarImageImportPanel({
       ) : (
         <button
           type="button"
+          data-testid="pixel-image-import-empty-button"
+          disabled={controlsLocked}
           onClick={() => fileInputRef.current?.click()}
-          className="flex cursor-pointer flex-col items-center justify-center gap-2 rounded-lg border border-dashed border-border bg-muted/20 px-4 py-10 text-center transition-colors hover:bg-accent/50 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+          className="flex cursor-pointer flex-col items-center justify-center gap-2 rounded-lg border border-dashed border-border bg-muted/20 px-4 py-10 text-center transition-colors hover:bg-accent/50 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-60"
         >
-          <ImageUp className="size-7 text-muted-foreground" />
-          <span className="text-sm font-medium text-foreground">{labels.importChooseImage}</span>
+          {isLoading ? (
+            <Loader2 className="size-7 animate-spin text-muted-foreground" />
+          ) : (
+            <ImageUp className="size-7 text-muted-foreground" />
+          )}
+          <span className="text-sm font-medium text-foreground">
+            {isLoading ? labels.importDecodingNotice : labels.importChooseImage}
+          </span>
           <span className="text-xs text-muted-foreground">{labels.importPanelHint}</span>
         </button>
       )}
 
       <div className="flex items-center justify-end gap-2 border-t border-border pt-3">
-        <Button type="button" variant="ghost" size="sm" onClick={onCancel}>
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          disabled={disabled}
+          onClick={() => {
+            decodeRequestIdRef.current += 1
+            onCancel()
+          }}
+        >
           <RotateCcw className="size-3.5" />
           {labels.importCancel}
         </Button>
@@ -357,9 +400,9 @@ export function PixelAvatarImageImportPanel({
           type="button"
           variant="default"
           size="sm"
-          disabled={!pixelPreview}
+          disabled={!pixelPreview || controlsLocked}
           onClick={() => {
-            if (pixelPreview) {
+            if (pixelPreview && !controlsLocked) {
               onConfirmPixels(pixelPreview)
             }
           }}

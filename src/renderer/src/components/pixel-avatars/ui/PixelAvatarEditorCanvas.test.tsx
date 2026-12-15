@@ -26,6 +26,9 @@ function EditorHarness({
 
   return (
     <TooltipProvider>
+      <button type="button" data-testid="outside-close-button">
+        Close
+      </button>
       <PixelAvatarEditorTab
         state={state}
         dispatch={dispatch}
@@ -44,7 +47,7 @@ function EditorHarness({
         onSaveAsNew={() => {}}
         onApplyCustom={async () => {}}
         onExportPng={() => {}}
-        onExportLibraryJson={() => {}}
+        onExportFailedDraftJson={() => {}}
       />
     </TooltipProvider>
   )
@@ -126,13 +129,22 @@ it('supports drag brush stroke, right-click erase, flood fill, eyedropper, and g
   expect(screen.queryByTestId('pixel-cell-15-15')).toBeNull()
 })
 
-it('handles single-key shortcuts on canvas and ignores them while typing in the artwork name input', () => {
+it('handles single-key shortcuts on canvas and ignores them on external controls or text inputs (B1)', () => {
   render(<EditorHarness />)
 
-  fireEvent.keyDown(window, { key: 'e' })
+  const outsideButton = screen.getByTestId('outside-close-button')
+  outsideButton.focus()
+  fireEvent.keyDown(outsideButton, { key: 'e' })
+  fireEvent.keyDown(outsideButton, { key: 'm' })
+  expect(screen.getByTestId('editor-tool-eraser').getAttribute('aria-pressed')).toBe('false')
+  expect(screen.getByTestId('editor-toggle-mirror').getAttribute('aria-pressed')).toBe('false')
+
+  const canvas = screen.getByRole('grid', { name: EN_PIXEL_AVATAR_STUDIO_LABELS.editorCanvasAria })
+  canvas.focus()
+  fireEvent.keyDown(canvas, { key: 'e' })
   expect(screen.getByTestId('editor-tool-eraser').getAttribute('aria-pressed')).toBe('true')
 
-  fireEvent.keyDown(window, { key: 'm' })
+  fireEvent.keyDown(canvas, { key: 'm' })
   expect(screen.getByTestId('editor-toggle-mirror').getAttribute('aria-pressed')).toBe('true')
 
   const nameInput = screen.getByLabelText(EN_PIXEL_AVATAR_STUDIO_LABELS.editorArtworkNameField)
@@ -140,7 +152,119 @@ it('handles single-key shortcuts on canvas and ignores them while typing in the 
   fireEvent.keyDown(nameInput, { key: 'b' })
   fireEvent.keyDown(nameInput, { key: 'm' })
 
-  // Tool and mirror stay unchanged when keydown originated inside the text input
   expect(screen.getByTestId('editor-tool-eraser').getAttribute('aria-pressed')).toBe('true')
   expect(screen.getByTestId('editor-toggle-mirror').getAttribute('aria-pressed')).toBe('true')
+})
+
+it('exposes ARIA gridcell semantics, live announcements, and dual-tone focus ring for keyboard navigation (B2/B3)', () => {
+  render(<EditorHarness />)
+
+  const canvas = screen.getByRole('grid', { name: EN_PIXEL_AVATAR_STUDIO_LABELS.editorCanvasAria })
+  const liveStatus = screen.getByTestId('pixel-canvas-live-status')
+  expect(liveStatus.getAttribute('aria-live')).toBe('polite')
+
+  canvas.focus()
+  fireEvent.focus(canvas)
+  const cell00 = screen.getByTestId('pixel-cell-0-0')
+  expect(cell00.getAttribute('role')).toBe('gridcell')
+  expect(canvas.getAttribute('aria-activedescendant')).toBe(cell00.id)
+  expect(liveStatus.textContent).toContain('Row 1, Column 1, #eef3fb')
+
+  // Dual-tone high-contrast focus ring overlay (black + white bands, not low-contrast ring-ring)
+  const focusRing = screen.getByTestId('pixel-cell-focus-ring')
+  expect(focusRing.className).toContain('ring-brand-mark-foreground')
+  expect(focusRing.className).toContain('after:ring-brand-mark')
+
+  fireEvent.keyDown(canvas, { key: 'ArrowRight' })
+  fireEvent.keyDown(canvas, { key: 'ArrowDown' })
+  const cell11 = screen.getByTestId('pixel-cell-1-1')
+  expect(canvas.getAttribute('aria-activedescendant')).toBe(cell11.id)
+  expect(cell11.getAttribute('aria-selected')).toBe('true')
+  expect(liveStatus.textContent).toContain('Row 2, Column 2, #eef3fb')
+
+  fireEvent.keyDown(canvas, { key: ' ' })
+  expect(cell11.getAttribute('data-color')).toBe('#2b3040')
+  expect(cell11.getAttribute('aria-label')).toContain('Row 2, Column 2, #2b3040')
+  expect(liveStatus.textContent).toContain('Row 2, Column 2, #2b3040')
+
+  // Eyedropper keyboard pick announces picked hex color
+  fireEvent.keyDown(canvas, { key: 'i' })
+  fireEvent.keyDown(canvas, { key: ' ' })
+  expect(liveStatus.textContent).toContain('#2b3040')
+
+  fireEvent.keyDown(canvas, { key: 'Delete' })
+  expect(cell11.getAttribute('data-color')).toBe('')
+  expect(cell11.getAttribute('aria-label')).toContain('transparent')
+  expect(liveStatus.textContent).toContain('Row 2, Column 2, transparent')
+})
+
+it('draws continuous touch/pen strokes via board pointermove hit-testing and pointer capture (B9/B8/B4)', () => {
+  render(<EditorHarness />)
+
+  // B4: responsive auto-fill palette grid (no fixed 12-col overflow on narrow viewports)
+  const paletteGrid = screen.getByTestId('editor-palette-grid')
+  expect(paletteGrid.className).not.toContain('grid-cols-12')
+  expect(paletteGrid.className).toContain('auto-fill')
+
+  const canvas = screen.getByRole('grid', { name: EN_PIXEL_AVATAR_STUDIO_LABELS.editorCanvasAria })
+  const captureSpy = vi.fn()
+  Object.defineProperty(canvas, 'setPointerCapture', { value: captureSpy, configurable: true })
+  Object.defineProperty(canvas, 'getBoundingClientRect', {
+    value: () => ({
+      left: 0,
+      top: 0,
+      width: 240,
+      height: 240,
+      right: 240,
+      bottom: 240,
+      x: 0,
+      y: 0,
+      toJSON: () => ({})
+    }),
+    configurable: true
+  })
+
+  // Stroke 1: single pixel at (1,2)
+  fireEvent.click(screen.getByRole('button', { name: '#d44c59' }))
+  const startCell = screen.getByTestId('pixel-cell-1-2')
+  fireEvent.pointerDown(startCell, {
+    button: 0,
+    buttons: 1,
+    pointerId: 7,
+    pointerType: 'touch',
+    clientX: 30,
+    clientY: 50
+  })
+  fireEvent.pointerUp(canvas, { pointerId: 7, pointerType: 'touch' })
+  expect(captureSpy).toHaveBeenCalledWith(7)
+  expect(startCell.getAttribute('data-color')).toBe('#d44c59')
+
+  // Stroke 2 (B8 + B9): touch drag starting on same-color (1,2) and sliding across to (4,2)
+  // without dispatching pointerEnter on intermediate cells (implicit touch capture)
+  fireEvent.pointerDown(startCell, {
+    button: 0,
+    buttons: 1,
+    pointerId: 8,
+    pointerType: 'pen',
+    clientX: 30,
+    clientY: 50
+  })
+  fireEvent.pointerMove(startCell, {
+    buttons: 1,
+    pointerId: 8,
+    pointerType: 'pen',
+    clientX: 90,
+    clientY: 50
+  })
+  fireEvent.pointerUp(canvas, { pointerId: 8, pointerType: 'pen' })
+
+  expect(screen.getByTestId('pixel-cell-2-2').getAttribute('data-color')).toBe('#d44c59')
+  expect(screen.getByTestId('pixel-cell-3-2').getAttribute('data-color')).toBe('#d44c59')
+  expect(screen.getByTestId('pixel-cell-4-2').getAttribute('data-color')).toBe('#d44c59')
+
+  // Undo reverts Stroke 2 independently while Stroke 1's (1,2) stays painted
+  fireEvent.click(screen.getByTestId('editor-action-undo'))
+  expect(screen.getByTestId('pixel-cell-1-2').getAttribute('data-color')).toBe('#d44c59')
+  expect(screen.getByTestId('pixel-cell-2-2').getAttribute('data-color')).toBe('#eef3fb')
+  expect(screen.getByTestId('pixel-cell-4-2').getAttribute('data-color')).toBe('#eef3fb')
 })

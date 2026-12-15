@@ -28,11 +28,34 @@ import {
 } from './pixel-avatar-studio-labels'
 import { PixelAvatarPreviewCanvas } from './PixelAvatarPreviewCanvas'
 
+async function runImportLibraryJson(
+  onImportLibraryJson: PixelAvatarStudioAdapter['onImportLibraryJson'],
+  file: File,
+  labels: PixelAvatarStudioLabels
+): Promise<
+  | { readonly ok: true; readonly summary: string }
+  | { readonly ok: false; readonly errorMessage: string }
+> {
+  try {
+    const result = await onImportLibraryJson(file)
+    if (!result.ok) {
+      return { ok: false, errorMessage: result.message || labels.libraryImportFailedFallback }
+    }
+    return {
+      ok: true,
+      summary: formatImportResultSummary(labels, result.value.imported, result.value.skipped)
+    }
+  } catch {
+    return { ok: false, errorMessage: labels.libraryImportFailedFallback }
+  }
+}
+
 export type PixelAvatarLibraryTabProps = {
   readonly items: readonly CustomPixelAvatarItem[]
   readonly currentBotAvatarSource?: BotPixelAvatarSource | null
   readonly isBotReadOnlyOrOffline: boolean
   readonly isBusy: boolean
+  readonly hasFailedDraft?: boolean
   readonly locale: string | undefined
   readonly labels: PixelAvatarStudioLabels
   readonly applyError: string | null
@@ -51,6 +74,7 @@ export function PixelAvatarLibraryTab({
   currentBotAvatarSource,
   isBotReadOnlyOrOffline,
   isBusy,
+  hasFailedDraft = false,
   locale,
   labels,
   applyError,
@@ -116,20 +140,13 @@ export function PixelAvatarLibraryTab({
     setFeedbackError(null)
     setFeedbackSuccess(null)
     setIsImporting(true)
-    try {
-      const result = await onImportLibraryJson(file)
-      if (!result.ok) {
-        setFeedbackError(result.message || labels.libraryImportFailedFallback)
-        return
-      }
-      setFeedbackSuccess(
-        formatImportResultSummary(labels, result.value.imported, result.value.skipped)
-      )
-    } catch {
-      setFeedbackError(labels.libraryImportFailedFallback)
-    } finally {
-      setIsImporting(false)
+    const outcome = await runImportLibraryJson(onImportLibraryJson, file, labels)
+    setIsImporting(false)
+    if (!outcome.ok) {
+      setFeedbackError(outcome.errorMessage)
+      return
     }
+    setFeedbackSuccess(outcome.summary)
   }
 
   const combinedError = feedbackError ?? applyError
@@ -154,7 +171,13 @@ export function PixelAvatarLibraryTab({
             className="hidden"
             onChange={handleImportFileChange}
           />
-          <Button type="button" variant="outline" size="toolbar" onClick={onCreateBlank}>
+          <Button
+            type="button"
+            variant="outline"
+            size="toolbar"
+            disabled={isBusy}
+            onClick={onCreateBlank}
+          >
             <FilePlus2 className="size-3.5" />
             {labels.libraryNewBlank}
           </Button>
@@ -162,7 +185,7 @@ export function PixelAvatarLibraryTab({
             type="button"
             variant="outline"
             size="toolbar"
-            disabled={isImporting}
+            disabled={isImporting || isBusy}
             onClick={() => importInputRef.current?.click()}
           >
             {isImporting ? (
@@ -176,7 +199,7 @@ export function PixelAvatarLibraryTab({
             type="button"
             variant="outline"
             size="toolbar"
-            disabled={items.length === 0}
+            disabled={isBusy || (items.length === 0 && !hasFailedDraft)}
             onClick={() => void onExportLibraryJson()}
           >
             <Download className="size-3.5" />
@@ -198,9 +221,9 @@ export function PixelAvatarLibraryTab({
       {combinedError ? (
         <div
           role="alert"
-          className="flex items-start gap-2 rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive"
+          className="flex items-start gap-2 rounded-lg border border-destructive/45 bg-destructive/10 px-3 py-2 text-xs text-foreground"
         >
-          <AlertCircle className="mt-0.5 size-4 shrink-0" />
+          <AlertCircle className="mt-0.5 size-4 shrink-0 text-destructive" />
           <span>{combinedError}</span>
         </div>
       ) : null}
@@ -224,7 +247,13 @@ export function PixelAvatarLibraryTab({
               <p className="max-w-md text-xs text-muted-foreground">{labels.libraryEmptyHint}</p>
             </div>
             <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
-              <Button type="button" variant="default" size="sm" onClick={onCreateBlank}>
+              <Button
+                type="button"
+                variant="default"
+                size="sm"
+                disabled={isBusy}
+                onClick={onCreateBlank}
+              >
                 <FilePlus2 className="size-4" />
                 {labels.libraryNewBlank}
               </Button>
@@ -232,6 +261,7 @@ export function PixelAvatarLibraryTab({
                 type="button"
                 variant="outline"
                 size="sm"
+                disabled={isImporting || isBusy}
                 onClick={() => importInputRef.current?.click()}
               >
                 <Upload className="size-4" />
@@ -339,6 +369,7 @@ export function PixelAvatarLibraryTab({
                       type="button"
                       variant="ghost"
                       size="icon-xs"
+                      disabled={isBusy}
                       aria-label={labels.libraryActionRename}
                       onClick={() => startRename(item)}
                     >
@@ -348,6 +379,7 @@ export function PixelAvatarLibraryTab({
                       type="button"
                       variant="ghost"
                       size="icon-xs"
+                      disabled={isBusy}
                       aria-label={labels.libraryActionExportPng}
                       onClick={() =>
                         void onExportSinglePng({
@@ -363,6 +395,7 @@ export function PixelAvatarLibraryTab({
                       type="button"
                       variant="ghost-muted-destructive"
                       size="icon-xs"
+                      disabled={isBusy}
                       aria-label={labels.libraryActionDelete}
                       className="ml-auto"
                       onClick={() => handleDelete(item.id)}

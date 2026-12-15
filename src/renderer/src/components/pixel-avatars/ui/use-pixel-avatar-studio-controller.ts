@@ -9,8 +9,17 @@ import type {
   PixelSpriteEntry
 } from './pixel-avatar-studio-contract'
 import { getPresetDisplayName, resolvePixelAvatarStudioLabels } from './pixel-avatar-studio-labels'
-import { createInitialEditorState, pixelEditorReducer } from './pixel-avatar-editor-history'
-import { spriteEntryToMatrix } from './pixel-matrix-operations'
+import { isEditorDraftDirty, pixelEditorReducer } from './pixel-avatar-editor-history'
+import {
+  buildDraftBackupItem,
+  buildSaveCustomInput,
+  createCustomApplyPayload,
+  createPresetApplyPayload,
+  initStudioEditorState,
+  runAsyncBotMutation,
+  type ApplyPixelAvatarPayload,
+  type PendingDiscardAction
+} from './pixel-avatar-draft-guard'
 
 export function usePixelAvatarStudioController({
   onOpenChange,
@@ -40,28 +49,23 @@ export function usePixelAvatarStudioController({
     ? (allPresets.find((entry) => entry.id === initialRemixPresetId) ?? null)
     : null
 
-  const [activeTab, setActiveTab] = useState<PixelAvatarStudioTab>(() => {
-    if (initialTab) {
-      return initialTab
-    }
-    return initialCustomItem || initialRemixEntry ? 'editor' : 'gallery'
-  })
-
+  const [activeTab, setActiveTabState] = useState<PixelAvatarStudioTab>(
+    () => initialTab ?? (initialCustomItem || initialRemixEntry ? 'editor' : 'gallery')
+  )
   const [editorState, dispatchEditor] = useReducer(pixelEditorReducer, undefined, () =>
-    createInitialEditorState({
-      defaultName: labels.editorDefaultArtworkName,
+    initStudioEditorState({
+      labels,
+      locale: activeLocale,
       initialCustomItem,
-      initialRemixPreset: initialRemixEntry
-        ? {
-            entry: initialRemixEntry,
-            remixName: `${getPresetDisplayName(initialRemixEntry, activeLocale)} ${labels.editorRemixNameSuffix}`
-          }
-        : null
+      initialRemixEntry
     })
   )
 
   const [isApplying, setIsApplying] = useState(false)
   const [isResetting, setIsResetting] = useState(false)
+  const [pendingDiscardAction, setPendingDiscardAction] = useState<PendingDiscardAction | null>(
+    null
+  )
   const [galleryError, setGalleryError] = useState<string | null>(null)
   const [libraryApplyError, setLibraryApplyError] = useState<string | null>(null)
   const [editorApplyError, setEditorApplyError] = useState<string | null>(null)
@@ -75,6 +79,7 @@ export function usePixelAvatarStudioController({
 
   const isReadOnlyOrOffline = Boolean(adapter.isBotReadOnlyOrOffline)
   const isBusy = isApplying || isResetting
+  const hasUnsavedDraft = isEditorDraftDirty(editorState) || editorWriteError !== null
   const currentCustomAvatar =
     adapter.currentBotAvatarSource?.kind === 'custom'
       ? (adapter.customLibrary.find(
@@ -97,17 +102,9 @@ export function usePixelAvatarStudioController({
     mode: 'create' | 'overwrite'
   ): PixelLibraryWriteResult<CustomPixelAvatarItem> => {
     setEditorApplyError(null)
-    const origin = editorState.origin
-    const sourcePresetId = origin.kind === 'blank' ? undefined : origin.sourcePresetId
-    const targetId = mode === 'overwrite' && origin.kind === 'custom' ? origin.customId : undefined
-    const result = adapter.onSaveCustomAvatar({
-      id: targetId,
-      name: resolveArtworkName(),
-      gridSize: editorState.gridSize,
-      pixels: editorState.pixels,
-      sourcePresetId,
-      mode
-    })
+    const result = adapter.onSaveCustomAvatar(
+      buildSaveCustomInput(editorState, resolveArtworkName(), mode)
+    )
     if (!result.ok) {
       setEditorStatus(null)
       setEditorWriteError({ error: result.error, message: result.message })
@@ -120,7 +117,7 @@ export function usePixelAvatarStudioController({
   }
 
   const runApply = async (
-    payload: Parameters<typeof adapter.onApplyPixelAvatar>[0],
+    payload: ApplyPixelAvatarPayload,
     setError: (message: string | null) => void
   ): Promise<void> => {
     if (isReadOnlyOrOffline || isBusy) {
@@ -128,39 +125,78 @@ export function usePixelAvatarStudioController({
     }
     setError(null)
     setIsApplying(true)
-    try {
-      const result = await adapter.onApplyPixelAvatar(payload)
-      if (!result.ok) {
-        setError(result.errorMessage || labels.applyFailedFallback)
-        return
-      }
+    const outcome = await runAsyncBotMutation(
+      () => adapter.onApplyPixelAvatar(payload),
+      labels.applyFailedFallback
+    )
+    setIsApplying(false)
+    if (!outcome.ok) {
+      setError(outcome.errorMessage)
+      return
+    }
+    onOpenChange(false)
+  }
+
+  const performResetToDefault = async (): Promise<void> => {
+    if (!adapter.canResetToDefault || isReadOnlyOrOffline || !adapter.onResetToDefault || isBusy) {
+      return
+    }
+    setResetError(null)
+    setResetStatus(null)
+    setIsResetting(true)
+    const outcome = await runAsyncBotMutation(adapter.onResetToDefault, labels.resetFailedFallback)
+    setIsResetting(false)
+    if (!outcome.ok) {
+      setResetError(outcome.errorMessage)
+      return
+    }
+    setResetStatus(labels.resetSucceededNotice)
+    onOpenChange(false)
+  }
+
+  const executeDiscardAction = async (action: PendingDiscardAction): Promise<void> => {
+    if (action.kind === 'close_dialog') {
       onOpenChange(false)
-    } catch {
-      setError(labels.applyFailedFallback)
-    } finally {
-      setIsApplying(false)
+      return
+    }
+    if (action.kind === 'apply_preset') {
+      await runApply(createPresetApplyPayload(action.entry), setGalleryError)
+      return
+    }
+    if (action.kind === 'apply_library_item') {
+      await runApply(createCustomApplyPayload(action.item), setLibraryApplyError)
+      return
+    }
+    if (action.kind === 'reset_default') {
+      await performResetToDefault()
+      return
+    }
+    clearEditorNotices()
+    if (action.kind === 'reset_blank' || action.kind === 'create_blank') {
+      dispatchEditor({ type: 'reset_blank', defaultName: labels.editorDefaultArtworkName })
+    } else if (action.kind === 'remix_preset') {
+      dispatchEditor({
+        type: 'load_preset_remix',
+        preset: action.entry,
+        remixName: `${getPresetDisplayName(action.entry, activeLocale)} ${labels.editorRemixNameSuffix}`
+      })
+    } else {
+      dispatchEditor({ type: 'load_custom_item', item: action.item })
+    }
+    if (action.kind !== 'reset_blank') {
+      setActiveTabState('editor')
     }
   }
 
-  const handleApplyPreset = (entry: PixelSpriteEntry): Promise<void> =>
-    runApply(
-      {
-        gridSize: entry.gridSize,
-        pixels: spriteEntryToMatrix(entry),
-        sourceKind: 'preset',
-        sourceId: entry.id
-      },
-      setGalleryError
-    )
-
-  const handleRemixPreset = (entry: PixelSpriteEntry): void => {
-    clearEditorNotices()
-    dispatchEditor({
-      type: 'load_preset_remix',
-      preset: entry,
-      remixName: `${getPresetDisplayName(entry, activeLocale)} ${labels.editorRemixNameSuffix}`
-    })
-    setActiveTab('editor')
+  const requestGuardedAction = async (action: PendingDiscardAction): Promise<void> => {
+    if (isBusy) {
+      return
+    }
+    if (hasUnsavedDraft) {
+      setPendingDiscardAction(action)
+      return
+    }
+    await executeDiscardAction(action)
   }
 
   const handleSaveAndApply = async (): Promise<void> => {
@@ -168,28 +204,26 @@ export function usePixelAvatarStudioController({
       return
     }
     const saved = runSaveCustom('create')
-    if (!saved.ok) {
-      return
+    if (saved.ok) {
+      await runApply(createCustomApplyPayload(saved.value), setEditorApplyError)
     }
-    await runApply(
-      {
-        gridSize: saved.value.gridSize,
-        pixels: saved.value.pixels,
-        sourceKind: 'custom',
-        sourceId: saved.value.id
-      },
-      setEditorApplyError
-    )
   }
 
   const handleApplyCurrentCustom = async (): Promise<void> => {
-    if (editorState.origin.kind !== 'custom') {
+    if (isReadOnlyOrOffline || isBusy || editorState.origin.kind !== 'custom') {
+      return
+    }
+    if (hasUnsavedDraft) {
+      const saved = runSaveCustom('overwrite')
+      if (saved.ok) {
+        await runApply(createCustomApplyPayload(saved.value), setEditorApplyError)
+      }
       return
     }
     await runApply(
       {
-        gridSize: editorState.gridSize,
-        pixels: editorState.pixels,
+        gridSize: editorState.savedBaseline.gridSize,
+        pixels: editorState.savedBaseline.pixels,
         sourceKind: 'custom',
         sourceId: editorState.origin.customId
       },
@@ -197,62 +231,28 @@ export function usePixelAvatarStudioController({
     )
   }
 
-  const handleApplyLibraryItem = (item: CustomPixelAvatarItem): Promise<void> =>
-    runApply(
-      {
-        gridSize: item.gridSize,
-        pixels: item.pixels,
-        sourceKind: 'custom',
-        sourceId: item.id
-      },
-      setLibraryApplyError
-    )
-
-  const handleEditCustomItem = (item: CustomPixelAvatarItem): void => {
-    clearEditorNotices()
-    dispatchEditor({ type: 'load_custom_item', item })
-    setActiveTab('editor')
-  }
-
-  const handleCreateBlank = (): void => {
-    clearEditorNotices()
-    dispatchEditor({ type: 'reset_blank', defaultName: labels.editorDefaultArtworkName })
-    setActiveTab('editor')
-  }
-
-  const handleResetToDefault = async (): Promise<void> => {
-    if (!adapter.canResetToDefault || isReadOnlyOrOffline || !adapter.onResetToDefault || isBusy) {
-      return
-    }
-    setResetError(null)
-    setResetStatus(null)
-    setIsResetting(true)
-    try {
-      const result = await adapter.onResetToDefault()
-      if (!result.ok) {
-        setResetError(result.errorMessage || labels.resetFailedFallback)
-        return
-      }
-      setResetStatus(labels.resetSucceededNotice)
-      onOpenChange(false)
-    } catch {
-      setResetError(labels.resetFailedFallback)
-    } finally {
-      setIsResetting(false)
-    }
-  }
+  const handleExportFailedDraftJson = (): Promise<void> | void =>
+    adapter.onExportLibraryJson({
+      extraDraft: buildDraftBackupItem(editorState, resolveArtworkName())
+    })
 
   return {
     activeLocale,
     labels,
     allPresets,
     activeTab,
-    setActiveTab,
+    setActiveTab: (nextTab: PixelAvatarStudioTab) => {
+      if (!isBusy) {
+        setActiveTabState(nextTab)
+      }
+    },
     editorState,
     dispatchEditor,
     isReadOnlyOrOffline,
     isBusy,
     isResetting,
+    hasUnsavedDraft,
+    pendingDiscardAction,
     currentCustomAvatar,
     galleryError,
     libraryApplyError,
@@ -263,13 +263,44 @@ export function usePixelAvatarStudioController({
     resetStatus,
     resolveArtworkName,
     runSaveCustom,
-    handleApplyPreset,
-    handleRemixPreset,
+    handleApplyPreset: (entry: PixelSpriteEntry) =>
+      isReadOnlyOrOffline
+        ? Promise.resolve()
+        : requestGuardedAction({ kind: 'apply_preset', entry }),
+    handleRemixPreset: (entry: PixelSpriteEntry) =>
+      void requestGuardedAction({ kind: 'remix_preset', entry }),
     handleSaveAndApply,
     handleApplyCurrentCustom,
-    handleApplyLibraryItem,
-    handleEditCustomItem,
-    handleCreateBlank,
-    handleResetToDefault
+    handleApplyLibraryItem: (item: CustomPixelAvatarItem) =>
+      isReadOnlyOrOffline
+        ? Promise.resolve()
+        : requestGuardedAction({ kind: 'apply_library_item', item }),
+    handleEditCustomItem: (item: CustomPixelAvatarItem) =>
+      void requestGuardedAction({ kind: 'edit_custom', item }),
+    handleCreateBlank: () => void requestGuardedAction({ kind: 'create_blank' }),
+    handleResetBlankInEditor: () => void requestGuardedAction({ kind: 'reset_blank' }),
+    handleResetToDefault: () =>
+      !adapter.canResetToDefault || isReadOnlyOrOffline || !adapter.onResetToDefault
+        ? Promise.resolve()
+        : requestGuardedAction({ kind: 'reset_default' }),
+    handleDialogOpenChange: (nextOpen: boolean) => {
+      if (nextOpen) {
+        onOpenChange(true)
+        return
+      }
+      void requestGuardedAction({ kind: 'close_dialog' })
+    },
+    handleExportFailedDraftJson,
+    handleExportLibraryJson: () =>
+      editorWriteError ? handleExportFailedDraftJson() : adapter.onExportLibraryJson(),
+    handleConfirmDiscard: () => {
+      const action = pendingDiscardAction
+      if (!action || isBusy) {
+        return
+      }
+      setPendingDiscardAction(null)
+      void executeDiscardAction(action)
+    },
+    handleCancelDiscard: () => setPendingDiscardAction(null)
   }
 }

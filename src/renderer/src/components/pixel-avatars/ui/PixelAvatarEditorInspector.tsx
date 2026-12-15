@@ -16,6 +16,7 @@ export type PixelAvatarEditorInspectorProps = {
   readonly pixels: PixelMatrix
   readonly artworkName: string
   readonly origin: EditorOrigin
+  readonly isDirty: boolean
   readonly isBotReadOnlyOrOffline: boolean
   readonly isBusy: boolean
   readonly labels: PixelAvatarStudioLabels
@@ -29,13 +30,14 @@ export type PixelAvatarEditorInspectorProps = {
   readonly onSaveAsNew: () => void
   readonly onApplyCustom: () => Promise<void>
   readonly onExportPng: () => Promise<void> | void
-  readonly onExportLibraryJson: () => Promise<void> | void
+  readonly onExportFailedDraftJson: () => Promise<void> | void
 }
 
 export function PixelAvatarEditorInspector({
   pixels,
   artworkName,
   origin,
+  isDirty,
   isBotReadOnlyOrOffline,
   isBusy,
   labels,
@@ -49,7 +51,7 @@ export function PixelAvatarEditorInspector({
   onSaveAsNew,
   onApplyCustom,
   onExportPng,
-  onExportLibraryJson
+  onExportFailedDraftJson
 }: PixelAvatarEditorInspectorProps): React.JSX.Element {
   const artworkNameInputId = useId()
   const originTag =
@@ -58,6 +60,12 @@ export function PixelAvatarEditorInspector({
       : origin.kind === 'remix'
         ? labels.editorOriginRemixTag
         : labels.editorOriginBlankTag
+
+  const customPrimaryLabel = isBusy
+    ? labels.actionApplying
+    : isDirty
+      ? labels.actionSaveAndApply
+      : labels.actionApplyToBot
 
   return (
     <aside className="flex flex-col gap-3 rounded-xl border border-border bg-muted/20 p-3.5">
@@ -79,6 +87,7 @@ export function PixelAvatarEditorInspector({
           id={artworkNameInputId}
           density="compact"
           maxLength={48}
+          disabled={isBusy}
           value={artworkName}
           placeholder={labels.editorArtworkNameHint}
           onChange={(event) => onChangeName(event.target.value)}
@@ -89,16 +98,22 @@ export function PixelAvatarEditorInspector({
         <div
           role="alert"
           data-testid="pixel-write-failure-banner"
-          className="flex flex-col gap-2 rounded-lg border border-destructive/40 bg-destructive/10 p-3 text-xs text-destructive"
+          className="flex flex-col gap-2 rounded-lg border border-destructive/45 bg-destructive/10 p-3 text-xs text-foreground"
         >
-          <div className="flex items-start gap-2 font-medium">
-            <AlertCircle className="mt-0.5 size-4 shrink-0" />
+          <div className="flex items-start gap-2 font-semibold">
+            <AlertCircle className="mt-0.5 size-4 shrink-0 text-destructive" />
             <span>{labels.writeFailureHeading}</span>
           </div>
-          <p className="text-2xs opacity-90">{writeError.message}</p>
-          <p className="text-2xs opacity-85">{labels.writeFailureBackupHint}</p>
+          <p className="text-2xs text-foreground">{writeError.message}</p>
+          <p className="text-2xs text-foreground">{labels.writeFailureBackupHint}</p>
           <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-            <Button type="button" variant="outline" size="xs" onClick={() => void onExportPng()}>
+            <Button
+              type="button"
+              variant="outline"
+              size="xs"
+              disabled={isBusy}
+              onClick={() => void onExportPng()}
+            >
               <Download className="size-3" />
               {labels.actionExportPng}
             </Button>
@@ -106,7 +121,9 @@ export function PixelAvatarEditorInspector({
               type="button"
               variant="outline"
               size="xs"
-              onClick={() => void onExportLibraryJson()}
+              data-testid="pixel-write-failure-export-json"
+              disabled={isBusy}
+              onClick={() => void onExportFailedDraftJson()}
             >
               <Download className="size-3" />
               {labels.writeFailureExportJson}
@@ -118,9 +135,9 @@ export function PixelAvatarEditorInspector({
       {applyError ? (
         <div
           role="alert"
-          className="flex items-start gap-2 rounded-lg border border-destructive/40 bg-destructive/10 px-2.5 py-2 text-2xs text-destructive"
+          className="flex items-start gap-2 rounded-lg border border-destructive/45 bg-destructive/10 px-2.5 py-2 text-2xs text-foreground"
         >
-          <AlertCircle className="mt-0.5 size-3.5 shrink-0" />
+          <AlertCircle className="mt-0.5 size-3.5 shrink-0 text-destructive" />
           <span>{applyError}</span>
         </div>
       ) : null}
@@ -152,12 +169,13 @@ export function PixelAvatarEditorInspector({
               type="button"
               variant="default"
               size="sm"
+              data-testid="editor-primary-apply-button"
               disabled={isBotReadOnlyOrOffline || isBusy}
               onClick={() => void onApplyCustom()}
               className="w-full"
             >
               {isBusy ? <Loader2 className="size-4 animate-spin" /> : <Check className="size-4" />}
-              {isBusy ? labels.actionApplying : labels.actionApplyToBot}
+              {customPrimaryLabel}
             </Button>
             <div className="grid grid-cols-2 gap-2">
               <Button
@@ -190,6 +208,7 @@ export function PixelAvatarEditorInspector({
               type="button"
               variant="default"
               size="sm"
+              data-testid="editor-primary-apply-button"
               disabled={isBotReadOnlyOrOffline || isBusy}
               onClick={() => void onSaveAndApply()}
               className="w-full"

@@ -221,9 +221,9 @@ export function PixelAvatarGalleryTab({
               {errorMessage ? (
                 <div
                   role="alert"
-                  className="flex items-start gap-2 rounded-lg border border-destructive/40 bg-destructive/10 px-2.5 py-2 text-2xs text-destructive"
+                  className="flex items-start gap-2 rounded-lg border border-destructive/45 bg-destructive/10 px-2.5 py-2 text-2xs text-foreground"
                 >
-                  <AlertCircle className="mt-0.5 size-3.5 shrink-0" />
+                  <AlertCircle className="mt-0.5 size-3.5 shrink-0 text-destructive" />
                   <span>{errorMessage}</span>
                 </div>
               ) : null}

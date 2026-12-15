@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { FilePlus2, ImageUp } from 'lucide-react'
 import { isMacUserAgent } from '@/app-shell/platform/user-agent-platform'
 import { Button } from '@/components/ui/button'
@@ -18,7 +18,11 @@ import type {
   PixelSpriteEntry
 } from './pixel-avatar-studio-contract'
 import { getPresetDisplayName } from './pixel-avatar-studio-labels'
-import type { PixelEditorAction, PixelEditorState } from './pixel-avatar-editor-history'
+import {
+  isEditorDraftDirty,
+  type PixelEditorAction,
+  type PixelEditorState
+} from './pixel-avatar-editor-history'
 import { PixelAvatarEditorCanvas } from './PixelAvatarEditorCanvas'
 import { PixelAvatarEditorInspector } from './PixelAvatarEditorInspector'
 import { PixelAvatarEditorToolbar } from './PixelAvatarEditorToolbar'
@@ -45,13 +49,15 @@ export type PixelAvatarEditorTabProps = {
   readonly statusMessage: string | null
   readonly onResizePixels?: PixelAvatarStudioAdapter['onResizePixels']
   readonly onConvertImageToPixels?: PixelAvatarStudioAdapter['onConvertImageToPixels']
+  readonly onRequestResetBlank?: () => void
+  readonly onRequestRemixPreset?: (entry: PixelSpriteEntry) => void
   readonly onSaveCreateOnly: () => void
   readonly onSaveAndApply: () => Promise<void>
   readonly onSaveOverwrite: () => void
   readonly onSaveAsNew: () => void
   readonly onApplyCustom: () => Promise<void>
   readonly onExportPng: () => Promise<void> | void
-  readonly onExportLibraryJson: () => Promise<void> | void
+  readonly onExportFailedDraftJson: () => Promise<void> | void
 }
 
 export function PixelAvatarEditorTab({
@@ -67,23 +73,26 @@ export function PixelAvatarEditorTab({
   statusMessage,
   onResizePixels,
   onConvertImageToPixels,
+  onRequestResetBlank,
+  onRequestRemixPreset,
   onSaveCreateOnly,
   onSaveAndApply,
   onSaveOverwrite,
   onSaveAsNew,
   onApplyCustom,
   onExportPng,
-  onExportLibraryJson
+  onExportFailedDraftJson
 }: PixelAvatarEditorTabProps): React.JSX.Element {
+  const editorWorkspaceRef = useRef<HTMLDivElement | null>(null)
   const [showImageImport, setShowImageImport] = useState(false)
   const [presetSelectKey, setPresetSelectKey] = useState(0)
 
   useEffect(() => {
-    if (showImageImport) {
+    if (showImageImport || isBusy) {
       return undefined
     }
     const handleKeyDown = (event: KeyboardEvent): void => {
-      if (isTextInputTarget(event.target)) {
+      if (isTextInputTarget(event.target) || isTextInputTarget(document.activeElement)) {
         return
       }
       const key = event.key.toLowerCase()
@@ -103,6 +112,18 @@ export function PixelAvatarEditorTab({
       if (event.ctrlKey || event.metaKey || event.altKey) {
         return
       }
+
+      const workspace = editorWorkspaceRef.current
+      const activeElement = document.activeElement
+      const focusInWorkspace =
+        workspace !== null &&
+        activeElement instanceof Node &&
+        workspace.contains(activeElement) &&
+        (!(event.target instanceof Node) || workspace.contains(event.target))
+      if (!focusInWorkspace) {
+        return
+      }
+
       if (key === 'b') {
         event.preventDefault()
         dispatch({ type: 'set_tool', tool: 'brush' })
@@ -122,15 +143,39 @@ export function PixelAvatarEditorTab({
     }
     window.addEventListener('keydown', handleKeyDown)
     return () => window.removeEventListener('keydown', handleKeyDown)
-  }, [dispatch, showImageImport])
+  }, [dispatch, isBusy, showImageImport])
 
   const handleSwitchGrid = (targetSize: PixelGridSize): void => {
+    if (isBusy) {
+      return
+    }
     dispatch({ type: 'resize_grid', targetSize, resizer: onResizePixels })
   }
 
+  const handleStartBlank = (): void => {
+    if (isBusy) {
+      return
+    }
+    setShowImageImport(false)
+    if (onRequestResetBlank) {
+      onRequestResetBlank()
+      return
+    }
+    dispatch({ type: 'reset_blank', defaultName: labels.editorDefaultArtworkName })
+  }
+
   const handleSelectRemixPreset = (presetId: string): void => {
+    if (isBusy) {
+      return
+    }
     const preset = allPresets.find((entry) => entry.id === presetId)
     if (!preset) {
+      return
+    }
+    setPresetSelectKey((prev) => prev + 1)
+    setShowImageImport(false)
+    if (onRequestRemixPreset) {
+      onRequestRemixPreset(preset)
       return
     }
     const presetName = getPresetDisplayName(preset, locale)
@@ -139,9 +184,9 @@ export function PixelAvatarEditorTab({
       preset,
       remixName: `${presetName} ${labels.editorRemixNameSuffix}`
     })
-    setPresetSelectKey((prev) => prev + 1)
-    setShowImageImport(false)
   }
+
+  const isDirty = isEditorDraftDirty(state) || writeError !== null
 
   return (
     <div
@@ -149,18 +194,19 @@ export function PixelAvatarEditorTab({
       className="flex min-h-0 flex-1 flex-col gap-3 overflow-hidden"
     >
       <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-muted/25 px-3 py-2">
-        <div className="inline-flex rounded-md border border-border bg-muted/60 p-0.5">
+        <div className="inline-flex flex-wrap rounded-md border border-border bg-muted/60 p-0.5">
           {([12, 16] as const).map((sizeOption) => {
             const active = state.gridSize === sizeOption
             return (
               <button
                 key={sizeOption}
                 type="button"
+                disabled={isBusy}
                 data-testid={`editor-grid-${sizeOption}`}
                 aria-pressed={active}
                 onClick={() => handleSwitchGrid(sizeOption)}
                 className={cn(
-                  'cursor-pointer rounded px-2.5 py-1 text-xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                  'cursor-pointer rounded px-2.5 py-1 text-xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50',
                   active
                     ? 'bg-background text-foreground shadow-xs'
                     : 'text-muted-foreground hover:text-foreground'
@@ -177,18 +223,20 @@ export function PixelAvatarEditorTab({
             type="button"
             variant="outline"
             size="toolbar"
-            onClick={() => {
-              dispatch({ type: 'reset_blank', defaultName: labels.editorDefaultArtworkName })
-              setShowImageImport(false)
-            }}
+            disabled={isBusy}
+            onClick={handleStartBlank}
           >
             <FilePlus2 className="size-3.5" />
             {labels.editorStartBlank}
           </Button>
 
           {allPresets.length > 0 ? (
-            <Select key={presetSelectKey} onValueChange={handleSelectRemixPreset}>
-              <SelectTrigger size="xs" aria-label={labels.editorLoadPresetHint} className="w-40">
+            <Select key={presetSelectKey} disabled={isBusy} onValueChange={handleSelectRemixPreset}>
+              <SelectTrigger
+                size="xs"
+                aria-label={labels.editorLoadPresetHint}
+                className="w-full max-w-40 sm:w-40"
+              >
                 <SelectValue placeholder={labels.editorLoadPresetHint} />
               </SelectTrigger>
               <SelectContent>
@@ -205,6 +253,7 @@ export function PixelAvatarEditorTab({
             type="button"
             variant={showImageImport ? 'secondary' : 'outline'}
             size="toolbar"
+            disabled={isBusy}
             onClick={() => setShowImageImport((prev) => !prev)}
           >
             <ImageUp className="size-3.5" />
@@ -214,11 +263,16 @@ export function PixelAvatarEditorTab({
       </div>
 
       <div className="grid min-h-0 flex-1 grid-cols-1 gap-4 overflow-y-auto scrollbar-sleek pr-1 lg:grid-cols-[minmax(0,1fr)_292px]">
-        <div className="flex flex-col gap-3">
+        <div
+          ref={editorWorkspaceRef}
+          data-slot="pixel-editor-workspace"
+          className="flex min-w-0 flex-col gap-3"
+        >
           {showImageImport ? (
             <PixelAvatarImageImportPanel
               gridSize={state.gridSize}
               labels={labels}
+              disabled={isBusy}
               onConvertImageToPixels={onConvertImageToPixels}
               onConfirmPixels={(importedPixels) => {
                 dispatch({ type: 'apply_imported_pixels', pixels: importedPixels })
@@ -235,8 +289,10 @@ export function PixelAvatarEditorTab({
                   tool={state.tool}
                   mirrorHorizontal={state.mirrorHorizontal}
                   showGrid={state.showGrid}
+                  disabled={isBusy}
                   labels={labels}
                   onPaint={(payload) => dispatch({ type: 'paint', ...payload })}
+                  onEndStroke={() => dispatch({ type: 'end_stroke' })}
                   onFill={(x, y) => dispatch({ type: 'fill', x, y })}
                   onPickColor={(hex) => dispatch({ type: 'pick_color', hex })}
                 />
@@ -249,6 +305,7 @@ export function PixelAvatarEditorTab({
                 showGrid={state.showGrid}
                 canUndo={state.past.length > 0}
                 canRedo={state.future.length > 0}
+                disabled={isBusy}
                 labels={labels}
                 onSelectTool={(tool) => dispatch({ type: 'set_tool', tool })}
                 onSelectColor={(hex) => dispatch({ type: 'set_color', hex })}
@@ -267,6 +324,7 @@ export function PixelAvatarEditorTab({
           pixels={state.pixels}
           artworkName={state.artworkName}
           origin={state.origin}
+          isDirty={isDirty}
           isBotReadOnlyOrOffline={isBotReadOnlyOrOffline}
           isBusy={isBusy}
           labels={labels}
@@ -280,7 +338,7 @@ export function PixelAvatarEditorTab({
           onSaveAsNew={onSaveAsNew}
           onApplyCustom={onApplyCustom}
           onExportPng={onExportPng}
-          onExportLibraryJson={onExportLibraryJson}
+          onExportFailedDraftJson={onExportFailedDraftJson}
         />
       </div>
     </div>

@@ -11,12 +11,12 @@ import {
   Undo2
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
-import { ColorPicker } from '@/components/ui/color-picker'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { cn } from '@/lib/class-names'
 import type { PixelAvatarStudioLabels } from './pixel-avatar-studio-contract'
 import type { EditorTool } from './pixel-avatar-editor-history'
 import { ANIME_EDITOR_PALETTE } from './pixel-import-quantize'
+import { PixelAvatarCustomColorPicker } from './PixelAvatarCustomColorPicker'
 
 export type PixelAvatarEditorToolbarProps = {
   readonly tool: EditorTool
@@ -25,6 +25,7 @@ export type PixelAvatarEditorToolbarProps = {
   readonly showGrid: boolean
   readonly canUndo: boolean
   readonly canRedo: boolean
+  readonly disabled?: boolean
   readonly labels: PixelAvatarStudioLabels
   readonly onSelectTool: (tool: EditorTool) => void
   readonly onSelectColor: (hex: string) => void
@@ -81,6 +82,7 @@ export function PixelAvatarEditorToolbar({
   showGrid,
   canUndo,
   canRedo,
+  disabled = false,
   labels,
   onSelectTool,
   onSelectColor,
@@ -92,11 +94,12 @@ export function PixelAvatarEditorToolbar({
   onFillPastelBg
 }: PixelAvatarEditorToolbarProps): React.JSX.Element {
   return (
-    <div className="flex flex-col gap-3">
+    <div className="flex min-w-0 flex-col gap-3">
       <div className="flex flex-wrap items-center justify-center gap-1.5">
         <ToolIconButton
           title={labels.editorToolBrush}
           pressed={tool === 'brush'}
+          disabled={disabled}
           testId="editor-tool-brush"
           onClick={() => onSelectTool('brush')}
         >
@@ -105,6 +108,7 @@ export function PixelAvatarEditorToolbar({
         <ToolIconButton
           title={labels.editorToolEraser}
           pressed={tool === 'eraser'}
+          disabled={disabled}
           testId="editor-tool-eraser"
           onClick={() => onSelectTool('eraser')}
         >
@@ -113,6 +117,7 @@ export function PixelAvatarEditorToolbar({
         <ToolIconButton
           title={labels.editorToolFill}
           pressed={tool === 'fill'}
+          disabled={disabled}
           testId="editor-tool-fill"
           onClick={() => onSelectTool('fill')}
         >
@@ -121,6 +126,7 @@ export function PixelAvatarEditorToolbar({
         <ToolIconButton
           title={labels.editorToolEyedropper}
           pressed={tool === 'eyedropper'}
+          disabled={disabled}
           testId="editor-tool-eyedropper"
           onClick={() => onSelectTool('eyedropper')}
         >
@@ -132,6 +138,7 @@ export function PixelAvatarEditorToolbar({
         <ToolIconButton
           title={labels.editorMirrorToggle}
           pressed={mirrorHorizontal}
+          disabled={disabled}
           testId="editor-toggle-mirror"
           onClick={onToggleMirror}
         >
@@ -140,6 +147,7 @@ export function PixelAvatarEditorToolbar({
         <ToolIconButton
           title={labels.editorGridToggle}
           pressed={showGrid}
+          disabled={disabled}
           testId="editor-toggle-grid"
           onClick={onToggleGrid}
         >
@@ -150,7 +158,7 @@ export function PixelAvatarEditorToolbar({
 
         <ToolIconButton
           title={labels.editorUndo}
-          disabled={!canUndo}
+          disabled={disabled || !canUndo}
           testId="editor-action-undo"
           onClick={onUndo}
         >
@@ -158,7 +166,7 @@ export function PixelAvatarEditorToolbar({
         </ToolIconButton>
         <ToolIconButton
           title={labels.editorRedo}
-          disabled={!canRedo}
+          disabled={disabled || !canRedo}
           testId="editor-action-redo"
           onClick={onRedo}
         >
@@ -169,6 +177,7 @@ export function PixelAvatarEditorToolbar({
 
         <ToolIconButton
           title={labels.editorFillPastelBg}
+          disabled={disabled}
           testId="editor-action-pastel-bg"
           onClick={onFillPastelBg}
         >
@@ -176,6 +185,7 @@ export function PixelAvatarEditorToolbar({
         </ToolIconButton>
         <ToolIconButton
           title={labels.editorClearCanvas}
+          disabled={disabled}
           testId="editor-action-clear"
           onClick={onClear}
         >
@@ -183,32 +193,30 @@ export function PixelAvatarEditorToolbar({
         </ToolIconButton>
       </div>
 
-      <div className="flex flex-col gap-2 rounded-xl border border-border bg-card p-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <span className="text-2xs font-semibold tracking-wider text-muted-foreground uppercase">
-            {labels.editorPaletteHeading}
-          </span>
-          <ColorPicker
-            value={activeColor}
-            onChange={(nextHex) => {
-              onSelectColor(nextHex)
-              if (tool === 'eraser') {
-                onSelectTool('brush')
-              }
-            }}
-            label={labels.editorCustomColorAria}
-            triggerLabel={labels.editorCustomColorButton}
-            showHexInTrigger
-          />
-        </div>
+      <div className="flex min-w-0 flex-col gap-2 rounded-xl border border-border bg-card p-3">
+        <PixelAvatarCustomColorPicker
+          value={activeColor}
+          disabled={disabled}
+          labels={labels}
+          onChange={(nextHex) => {
+            onSelectColor(nextHex)
+            if (tool === 'eraser') {
+              onSelectTool('brush')
+            }
+          }}
+        />
 
-        <div className="grid grid-cols-12 gap-1.5">
+        <div
+          data-testid="editor-palette-grid"
+          className="grid grid-cols-[repeat(auto-fill,minmax(1.75rem,1fr))] gap-1.5"
+        >
           {ANIME_EDITOR_PALETTE.map((swatch) => {
             const isSelected = activeColor.toLowerCase() === swatch.hex.toLowerCase()
             return (
               <button
                 key={swatch.code}
                 type="button"
+                disabled={disabled}
                 aria-label={swatch.hex}
                 aria-pressed={isSelected}
                 data-swatch={swatch.hex}
@@ -219,7 +227,7 @@ export function PixelAvatarEditorToolbar({
                   }
                 }}
                 className={cn(
-                  'size-6 cursor-pointer rounded-md border border-border/80 transition-transform outline-none hover:scale-105 focus-visible:ring-2 focus-visible:ring-ring',
+                  'aspect-square w-full cursor-pointer rounded-md border border-border/80 transition-transform outline-none hover:scale-105 focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50',
                   isSelected && 'ring-2 ring-foreground ring-offset-1 ring-offset-background'
                 )}
                 style={{ backgroundColor: swatch.hex }}

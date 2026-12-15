@@ -84,9 +84,15 @@ export function resolvePixelAvatarStudioLabels(
     editorFillPastelBg: pick('editorFillPastelBg', 'editorFillPastelBg'),
     editorRightClickHint: pick('editorRightClickHint', 'editorRightClickHint'),
     editorCanvasAria: pick('editorCanvasAria', 'editorCanvasAria'),
+    editorCellTransparent: pick('editorCellTransparent', 'editorCellTransparent'),
+    editorCellRowLabel: pick('editorCellRowLabel', 'editorCellRowLabel'),
+    editorCellColumnLabel: pick('editorCellColumnLabel', 'editorCellColumnLabel'),
+    editorCellPickedPrefix: pick('editorCellPickedPrefix', 'editorCellPickedPrefix'),
     editorPaletteHeading: pick('editorPaletteHeading', 'editorPaletteHeading'),
     editorCustomColorAria: pick('editorCustomColorAria', 'editorCustomColorAria'),
     editorCustomColorButton: pick('editorCustomColorButton', 'editorCustomColorButton'),
+    editorCustomColorHexLabel: pick('editorCustomColorHexLabel', 'editorCustomColorHexLabel'),
+    editorCustomColorInvalidHex: pick('editorCustomColorInvalidHex', 'editorCustomColorInvalidHex'),
     editorOriginBlankTag: pick('editorOriginBlankTag', 'editorOriginBlankTag'),
     editorOriginRemixTag: pick('editorOriginRemixTag', 'editorOriginRemixTag'),
     editorOriginCustomTag: pick('editorOriginCustomTag', 'editorOriginCustomTag'),
@@ -119,9 +125,17 @@ export function resolvePixelAvatarStudioLabels(
     importConfirmToCanvas: pick('importConfirmToCanvas', 'importConfirmToCanvas'),
     importCancel: pick('importCancel', 'importCancel'),
     importErrTooLarge: pick('importErrTooLarge', 'importErrTooLarge'),
+    importErrDimensionsTooLarge: pick('importErrDimensionsTooLarge', 'importErrDimensionsTooLarge'),
     importErrSvgRejected: pick('importErrSvgRejected', 'importErrSvgRejected'),
     importErrInvalidType: pick('importErrInvalidType', 'importErrInvalidType'),
     importErrDecodeFailed: pick('importErrDecodeFailed', 'importErrDecodeFailed'),
+    importDecodingNotice: pick('importDecodingNotice', 'importDecodingNotice'),
+    unsavedDraftHeading: pick('unsavedDraftHeading', 'unsavedDraftHeading'),
+    unsavedDraftBody: pick('unsavedDraftBody', 'unsavedDraftBody'),
+    failedDraftDiscardHeading: pick('failedDraftDiscardHeading', 'failedDraftDiscardHeading'),
+    failedDraftDiscardBody: pick('failedDraftDiscardBody', 'failedDraftDiscardBody'),
+    actionKeepDraft: pick('actionKeepDraft', 'actionKeepDraft'),
+    actionDiscardDraft: pick('actionDiscardDraft', 'actionDiscardDraft'),
     libraryHeading: pick('libraryHeading', 'libraryHeading'),
     libraryNewBlank: pick('libraryNewBlank', 'libraryNewBlank'),
     libraryExportJson: pick('libraryExportJson', 'libraryExportJson'),
@@ -187,6 +201,31 @@ export function formatImportResultSummary(
   skipped: number
 ): string {
   return `${labels.libraryImportSuccessPrefix} ${imported} ${labels.libraryImportSkippedSeparator} ${skipped} ${labels.libraryImportSkippedSuffix}`
+}
+
+export function formatPixelCellLabel(
+  labels: PixelAvatarStudioLabels,
+  x: number,
+  y: number,
+  color: string | null
+): string {
+  const value = color ?? labels.editorCellTransparent
+  if (labels.editorCellRowLabel === '第') {
+    return `第 ${y + 1} 行，第 ${x + 1} ${labels.editorCellColumnLabel}，${value}`
+  }
+  return `${labels.editorCellRowLabel} ${y + 1}, ${labels.editorCellColumnLabel} ${x + 1}, ${value}`
+}
+
+export function formatPixelColorPickedLabel(
+  labels: PixelAvatarStudioLabels,
+  x: number,
+  y: number,
+  color: string
+): string {
+  if (labels.editorCellRowLabel === '第') {
+    return `第 ${y + 1} 行，第 ${x + 1} ${labels.editorCellColumnLabel}，${labels.editorCellPickedPrefix} ${color}`
+  }
+  return `${labels.editorCellRowLabel} ${y + 1}, ${labels.editorCellColumnLabel} ${x + 1}, ${labels.editorCellPickedPrefix} ${color}`
 }
 
 export function formatLibraryTimestamp(timestamp: number, locale: string | undefined): string {
