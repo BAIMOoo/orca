@@ -60,11 +60,18 @@ function formatTabBadgeCount(count: number, ultraNarrow: boolean): string {
 
 function directoryTabAriaLabel(
   label: string,
+  doneUnreadCount: number,
   urgentCount: number,
   workingCount: number,
   fallbackCount: number | null,
   t: Translate
 ): string {
+  if (doneUnreadCount > 0) {
+    return t('minimalSidebar.viewTabUnreadAria', '{{label}}, {{count}} unread', {
+      label,
+      count: doneUnreadCount
+    })
+  }
   if (urgentCount > 0) {
     return t('minimalSidebar.viewTabNeedsAttentionAria', '{{label}}, {{count}} needing attention', {
       label,
@@ -87,13 +94,12 @@ function directoryTabAriaLabel(
 
 type MinimalSidebarHeaderProps = {
   view: MinimalSidebarView
+  doneUnreadCount: number
   sessionUrgentCount: number
   sessionWorkingCount?: number
-  sessionUrgentTone?: MinimalUrgentTone | null
   botCount: number
   botUrgentCount: number
   botWorkingCount?: number
-  botUrgentTone: MinimalUrgentTone | null
   workingCount?: number
   workingBadgeStatus?: MinimalSidebarWorkingStatus | null
   canCollapseAll?: boolean
@@ -119,13 +125,12 @@ export const MinimalSidebarHeader = React.memo(function MinimalSidebarHeader({
 }: MinimalSidebarHeaderProps): React.JSX.Element {
   const {
     view,
+    doneUnreadCount,
     sessionUrgentCount,
     sessionWorkingCount = 0,
-    sessionUrgentTone = null,
     botCount,
     botUrgentCount,
     botWorkingCount = 0,
-    botUrgentTone,
     workingCount = 0,
     workingBadgeStatus = null,
     canCollapseAll = false,
@@ -149,16 +154,9 @@ export const MinimalSidebarHeader = React.memo(function MinimalSidebarHeader({
     }
   }
 
-  // Reflect working activity in header tab badges when urgent === 0 && working > 0 (B17).
-  const sessionBadgeCount = sessionUrgentCount > 0 ? sessionUrgentCount : sessionWorkingCount
-  const sessionBadgeTone =
-    sessionBadgeCount > 0 ? (sessionUrgentTone ?? (sessionWorkingCount > 0 ? 'blue' : null)) : null
-  const botBadgeCount =
-    botUrgentCount > 0 ? botUrgentCount : botWorkingCount > 0 ? botWorkingCount : botCount
-  const botBadgeTone =
-    botUrgentCount > 0 || botWorkingCount > 0
-      ? (botUrgentTone ?? (botWorkingCount > 0 ? 'blue' : null))
-      : null
+  // Directory view badges strictly reflect independent green done_unread count; vanish at 0 with no fallback.
+  const unreadBadgeCount = doneUnreadCount > 0 ? doneUnreadCount : null
+  const unreadBadgeTone: MinimalUrgentTone | null = doneUnreadCount > 0 ? 'green' : null
   const workingBadgeTone = workingCount > 0 ? workingStatusTone(workingBadgeStatus) : null
 
   const sessionsLabel = t('minimalSidebar.viewTodos', 'Sessions')
@@ -168,7 +166,7 @@ export const MinimalSidebarHeader = React.memo(function MinimalSidebarHeader({
     readonly id: MinimalSidebarView
     readonly label: string
     readonly ariaLabel: string
-    readonly count: number
+    readonly count: number | null
     readonly tone: MinimalUrgentTone | null
   }[] = [
     {
@@ -176,20 +174,28 @@ export const MinimalSidebarHeader = React.memo(function MinimalSidebarHeader({
       label: sessionsLabel,
       ariaLabel: directoryTabAriaLabel(
         sessionsLabel,
+        doneUnreadCount,
         sessionUrgentCount,
         sessionWorkingCount,
         null,
         t
       ),
-      count: sessionBadgeCount,
-      tone: sessionBadgeTone
+      count: unreadBadgeCount,
+      tone: unreadBadgeTone
     },
     {
       id: 'bots',
       label: botsLabel,
-      ariaLabel: directoryTabAriaLabel(botsLabel, botUrgentCount, botWorkingCount, botCount, t),
-      count: botBadgeCount,
-      tone: botBadgeTone
+      ariaLabel: directoryTabAriaLabel(
+        botsLabel,
+        doneUnreadCount,
+        botUrgentCount,
+        botWorkingCount,
+        botCount,
+        t
+      ),
+      count: unreadBadgeCount,
+      tone: unreadBadgeTone
     },
     {
       id: 'working',
@@ -233,12 +239,14 @@ export const MinimalSidebarHeader = React.memo(function MinimalSidebarHeader({
               onClick={() => props.onSelectView(tab.id)}
             >
               <span className="orca-ms-view-label">{tab.label}</span>
-              <span
-                aria-hidden="true"
-                className={cn('orca-ms-view-cnt', urgentToneClass(tab.tone))}
-              >
-                {formatTabBadgeCount(tab.count, isUltraNarrow)}
-              </span>
+              {tab.count !== null ? (
+                <span
+                  aria-hidden="true"
+                  className={cn('orca-ms-view-cnt', urgentToneClass(tab.tone))}
+                >
+                  {formatTabBadgeCount(tab.count, isUltraNarrow)}
+                </span>
+              ) : null}
             </button>
           ))}
         </div>

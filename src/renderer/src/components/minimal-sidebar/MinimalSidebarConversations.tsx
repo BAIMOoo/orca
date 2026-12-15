@@ -25,6 +25,7 @@ export type MinimalSidebarConversationProps = Pick<
   | 'query'
   | 'now'
   | 'onSelect'
+  | 'onMarkRead'
   | 'onSettle'
   | 'onRestore'
   | 'onHoverStart'

@@ -61,11 +61,12 @@ const BOT_MENU_HANDLERS = {
 }
 const CHAT_MENU_HANDLERS = {
   onRenameSession: NOOP,
+  onMarkRowRead: NOOP,
+  onMarkRowUnread: NOOP,
   onSettleRow: NOOP,
   onRestoreRow: NOOP,
   onCopyText: NOOP,
-  onDeleteSession: NOOP,
-  onMarkHomeChatRead: NOOP
+  onDeleteSession: NOOP
 }
 
 function makeBotGroup(bot: Bot, offline = false): MinimalSidebarBotGroup {

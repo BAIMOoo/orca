@@ -9,7 +9,11 @@ import {
   statusDotClassName
 } from './MinimalSidebarRow'
 import { clampPeekTop } from './use-minimal-sidebar-peek'
-import type { MinimalSidebarBotGroup, MinimalSidebarRow } from './minimal-sidebar-types'
+import type {
+  MinimalSidebarBotGroup,
+  MinimalSidebarRow,
+  MinimalSidebarRowActivitySource
+} from './minimal-sidebar-types'
 
 export type MinimalSidebarPeekState = {
   readonly row: MinimalSidebarRow
@@ -87,15 +91,10 @@ function kindCopy(displayKind: MinimalSidebarPeekDisplayKind, t: Translate): str
   }
 }
 
-export type MinimalSidebarActivitySource =
-  | { readonly kind: 'home_workers'; readonly count: number }
-  | { readonly kind: 'closed_topic_handover' }
-  | { readonly kind: 'handed_over_agent' }
-  | { readonly kind: 'items_active' }
-  | { readonly kind: 'paired_ask' }
+export type MinimalSidebarActivitySource = MinimalSidebarRowActivitySource
 
 export function formatMinimalSidebarActivitySourceLabel(
-  source: MinimalSidebarActivitySource,
+  source: MinimalSidebarRowActivitySource,
   t: Translate
 ): string {
   switch (source.kind) {
@@ -312,6 +311,10 @@ export function MinimalSidebarHoverPeek({
   const ownerLabel =
     row.botName ?? row.projectName ?? t('minimalSidebar.standaloneOwner', 'Project session')
   const detailText = row.question || row.summary
+  const activitySourceLabel =
+    row.activitySource && displayKind !== 'bot_overview' && displayKind !== 'bot_background'
+      ? formatMinimalSidebarActivitySourceLabel(row.activitySource, t)
+      : ''
   const attributedItems = row.attributedItems ?? []
   const targetBot =
     row.target.kind === 'chat' || row.target.kind === 'bot_home' ? row.target.bot : null
@@ -340,6 +343,12 @@ export function MinimalSidebarHoverPeek({
         <span>{peekStatusCopy(row, displayKind, t)}</span>
       </div>
       <div className="orca-ms-peek-title">{row.title}</div>
+      {activitySourceLabel ? (
+        <div className="orca-ms-peek-source">
+          <span aria-hidden="true" className={cn('orca-ms-dot', statusDotClassName(row.status))} />
+          <span>{activitySourceLabel}</span>
+        </div>
+      ) : null}
       {detailText ? <div className="orca-ms-peek-summary">{detailText}</div> : null}
 
       {shownItems.length > 0 ? (

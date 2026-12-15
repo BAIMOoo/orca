@@ -248,9 +248,25 @@ export function useMinimalSidebarActions(input: {
     setMinimalSidebarEnabled(false)
   }, [hidePeekImmediate])
 
+  const markRowRead = useCallback(
+    (row: MinimalSidebarRow): boolean => {
+      hidePeekImmediate()
+      return markMinimalSidebarRowRead(row)
+    },
+    [hidePeekImmediate]
+  )
+
+  const markRowUnread = useCallback(
+    (row: MinimalSidebarRow): boolean => {
+      hidePeekImmediate()
+      return markMinimalSidebarRowUnread(row)
+    },
+    [hidePeekImmediate]
+  )
+
   return {
-    markRowRead: markMinimalSidebarRowRead,
-    markRowUnread: markMinimalSidebarRowUnread,
+    markRowRead,
+    markRowUnread,
     handleSelectRow,
     handleSettleRow,
     handleRestoreRow,

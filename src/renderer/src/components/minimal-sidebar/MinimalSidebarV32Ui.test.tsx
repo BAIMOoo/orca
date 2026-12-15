@@ -375,11 +375,10 @@ describe('MinimalSidebar v3.2 UI integration', () => {
     const headerView = render(
       <MinimalSidebarHeader
         view="status"
+        doneUnreadCount={12}
         sessionUrgentCount={12}
-        sessionUrgentTone="yellow"
         botCount={4}
         botUrgentCount={0}
-        botUrgentTone={null}
         workingCount={14}
         workingBadgeStatus="working"
         canCollapseAll
@@ -408,6 +407,10 @@ describe('MinimalSidebar v3.2 UI integration', () => {
         }}
       />
     )
+    const compactSessions = within(headerView.container).getByRole('tab', {
+      name: 'Sessions, 12 unread'
+    })
+    expect(compactSessions.querySelector('.orca-ms-view-cnt.is-green')?.textContent).toBe('9+')
     const compactWorking = within(headerView.container).getByRole('tab', {
       name: 'Working, 14 active to follow up'
     })
@@ -449,20 +452,17 @@ describe('MinimalSidebar v3.2 UI integration', () => {
     const onCopyText = vi.fn()
     const botChatHandlers = {
       onRenameSession: NOOP,
+      onMarkRowRead: NOOP,
+      onMarkRowUnread: NOOP,
       onSettleRow: NOOP,
       onRestoreRow: NOOP,
       onCopyText,
-      onDeleteSession: NOOP,
-      onMarkHomeChatRead: NOOP
+      onDeleteSession: NOOP
     }
     const sessionHandlers = {
-      onRenameSession: NOOP,
-      onSettleRow: NOOP,
-      onRestoreRow: NOOP,
+      ...botChatHandlers,
       onTogglePinSession: NOOP,
-      onCopyText,
       onCloseSessionTab: NOOP,
-      onDeleteSession: NOOP,
       onDeleteSessionBranch: NOOP
     }
 
@@ -579,14 +579,16 @@ describe('MinimalSidebar v3.2 UI integration', () => {
     expect(onCopyText).toHaveBeenCalledWith('sess-topic-1')
     topicView.unmount()
 
-    // 2. Uninitialized Bot Home menu omits both Copy Tab ID and Copy session ID and keeps no dangling separator.
+    // 2. Uninitialized idle Bot Home menu omits read/unread, Copy Tab ID, Copy session ID, and keeps no dangling separator.
     const uninitView = render(
       <MinimalSidebarBotChatContextMenu row={uninitHomeRow} handlers={botChatHandlers}>
         <button type="button">Open Uninit Home Menu</button>
       </MinimalSidebarBotChatContextMenu>
     )
     fireEvent.contextMenu(screen.getByText('Open Uninit Home Menu'))
-    expect(await screen.findByRole('menuitem', { name: 'Mark as read' })).toBeTruthy()
+    expect(await screen.findByRole('menuitem', { name: 'Bot settings…' })).toBeTruthy()
+    expect(screen.queryByRole('menuitem', { name: 'Mark as read' })).toBeNull()
+    expect(screen.queryByRole('menuitem', { name: 'Mark as unread' })).toBeNull()
     expect(screen.queryByRole('menuitem', { name: 'Copy Tab ID' })).toBeNull()
     expect(screen.queryByRole('menuitem', { name: 'Copy session ID' })).toBeNull()
     expect(document.querySelector('[data-slot="context-menu-separator"]')).toBeNull()

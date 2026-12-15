@@ -31,19 +31,23 @@ import type { MinimalSidebarBotSummary, MinimalSidebarRow } from './minimal-side
 const noop = (): void => {}
 const rowHandlers = {
   onSelect: noop,
+  onMarkRead: noop,
   onSettle: noop,
   onHoverStart: noop,
   onHoverEnd: noop,
   botChatMenuHandlers: {
     onRenameSession: noop,
+    onMarkRowRead: noop,
+    onMarkRowUnread: noop,
     onSettleRow: noop,
     onRestoreRow: noop,
     onCopyText: noop,
-    onDeleteSession: noop,
-    onMarkHomeChatRead: noop
+    onDeleteSession: noop
   },
   sessionMenuHandlers: {
     onRenameSession: noop,
+    onMarkRowRead: noop,
+    onMarkRowUnread: noop,
     onSettleRow: noop,
     onRestoreRow: noop,
     onTogglePinSession: noop,
@@ -378,13 +382,13 @@ it('keeps the two view orders independent and Home fixed while sharing settled r
   }
   expect(
     within(generic).getByText('Reviewer · Home Chat').closest('button')?.textContent
-  ).toContain('Unread')
+  ).toContain('Done · unread')
   expect(within(generic).queryByRole('button', { name: /Drag .*Home Chat/ })).toBeNull()
   expect(
     within(generic)
       .getByText('Reviewer · Viewed topic')
       .closest('.orca-ms-row')
-      ?.querySelector('.is-done-viewed')
+      ?.querySelector('.is-idle')
   ).toBeTruthy()
   expect(
     within(generic)
@@ -394,6 +398,18 @@ it('keeps the two view orders independent and Home fixed while sharing settled r
   ).toBeTruthy()
   const settled = () => within(screen.getByRole('region', { name: 'Settled' }))
   expect(settled().getByText('Reviewer · Old topic')).toBeTruthy()
+  expect(
+    settled()
+      .getByText('Reviewer · Old topic')
+      .closest('.orca-ms-row')
+      ?.querySelector('.orca-ms-dot.is-settled')
+  ).toBeTruthy()
+  expect(
+    settled()
+      .getByText('Reviewer · Old topic')
+      .closest('.orca-ms-row')
+      ?.querySelector('button[data-minimal-restore]')
+  ).toBeTruthy()
   expect(settled().queryByText('Reviewer', { exact: true })).toBeNull()
   pointerDrag('Alpha', itemFor('Beta')).drop()
   pointerDrag('Reviewer · Viewed topic', itemFor('Reviewer · Unread topic')).drop()

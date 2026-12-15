@@ -35,7 +35,7 @@ export const MinimalSidebarFooter = React.memo(function MinimalSidebarFooter({
         </span>
         <span
           className="orca-ms-stat is-green"
-          title={t('minimalSidebar.statusDoneUnread', 'Ready to settle')}
+          title={t('minimalSidebar.statusDoneUnread', 'Done · unread')}
         >
           <span aria-hidden="true" className="orca-ms-stat-dot" />
           {counts.doneUnread}

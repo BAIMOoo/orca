@@ -31,6 +31,8 @@ const FIXED_NOW = 1_700_000_010_000
 
 const sessionMenuHandlers = {
   onRenameSession: NOOP,
+  onMarkRowRead: NOOP,
+  onMarkRowUnread: NOOP,
   onSettleRow: NOOP,
   onRestoreRow: NOOP,
   onTogglePinSession: NOOP,
@@ -51,11 +53,12 @@ const botMenuHandlers = {
 
 const botChatMenuHandlers = {
   onRenameSession: NOOP,
+  onMarkRowRead: NOOP,
+  onMarkRowUnread: NOOP,
   onSettleRow: NOOP,
   onRestoreRow: NOOP,
   onCopyText: NOOP,
-  onDeleteSession: NOOP,
-  onMarkHomeChatRead: NOOP
+  onDeleteSession: NOOP
 }
 
 function makeBotSummary(
@@ -523,6 +526,50 @@ describe('MinimalSidebar v3.3 HoverPeek display classification', () => {
       'Awaiting paired server approval'
     )
   })
+
+  it('renders .orca-ms-peek-source for live Home Chat activity sources and Settled status for settled rows', () => {
+    const botSummary = makeBotSummary()
+    const homeWithWorkers: MinimalSidebarRow = {
+      ...makeChatRow(botSummary, {
+        chatId: 'home-workers',
+        home: true,
+        title: 'Home Chat',
+        status: 'working'
+      }),
+      activitySource: { kind: 'home_workers', count: 2 }
+    }
+    const peekView = render(
+      <MinimalSidebarHoverPeek peek={{ row: homeWithWorkers, top: 20, left: 260 }} />
+    )
+    expect(document.querySelector('.orca-ms-peek .orca-ms-peek-source')?.textContent).toBe(
+      'Home chat replied, 2 worker(s) running'
+    )
+
+    const handedOverHome: MinimalSidebarRow = {
+      ...homeWithWorkers,
+      status: 'needs_you',
+      activitySource: { kind: 'closed_topic_handover' }
+    }
+    peekView.rerender(
+      <MinimalSidebarHoverPeek peek={{ row: handedOverHome, top: 20, left: 260 }} />
+    )
+    expect(document.querySelector('.orca-ms-peek .orca-ms-peek-source')?.textContent).toBe(
+      'Handed over from closed topic'
+    )
+
+    const settledTopic: MinimalSidebarRow = {
+      ...makeChatRow(botSummary, {
+        chatId: 'topic-settled',
+        title: 'Archived topic',
+        status: 'idle'
+      }),
+      settledState: 'settled'
+    }
+    peekView.rerender(<MinimalSidebarHoverPeek peek={{ row: settledTopic, top: 20, left: 260 }} />)
+    expect(document.querySelector('.orca-ms-peek-top')?.textContent).toContain('Settled')
+    expect(document.querySelector('.orca-ms-peek .orca-ms-peek-source')).toBeNull()
+    peekView.unmount()
+  })
 })
 
 function readMinimalSidebarLocale(filePath: string): Record<string, string> {
@@ -607,6 +654,8 @@ describe('MinimalSidebar v3.3 CSS tokens, contrast, and i18n parity', () => {
     expect(css).toContain('.orca-ms-row-actions:focus-within')
     expect(css).toMatch(/@media\s*\(hover:\s*none\)\s*\{[\s\S]*\.orca-ms-row-actions/)
     expect(css).toMatch(/@container\s*\(max-width:\s*251\.99px\)\s*\{[\s\S]*\.orca-ms-row-actions/)
+    expect(css).toContain('.orca-ms-peek-source')
+    expect(css).not.toContain('.is-done-viewed')
   })
 
   it('keeps en.json and zh.json minimalSidebar keys 100% symmetric with all v3.3 copy', () => {
@@ -614,11 +663,17 @@ describe('MinimalSidebar v3.3 CSS tokens, contrast, and i18n parity', () => {
     const zh = readMinimalSidebarLocale(zhPath)
 
     expect(Object.keys(en).sort()).toEqual(Object.keys(zh).sort())
+    expect(en.statusDoneViewed).toBeUndefined()
+    expect(en.statusHomeUnread).toBeUndefined()
 
     const expectedPairs: Record<string, readonly [string, string]> = {
       kindBotOverview: ['Bot overview', 'Bot 总览'],
       kindBotBackground: ['Bot background', 'Bot 后台'],
       markRead: ['Mark as read', '标为已读'],
+      markUnread: ['Mark as unread', '标为未读'],
+      statusDoneUnread: ['Done · unread', '刚完成·未读'],
+      statusSettled: ['Settled', '已收尾'],
+      viewTabUnreadAria: ['{{label}}, {{count}} unread', '{{label}}，{{count}} 条未读'],
       activitySourceHomeWorkers: [
         'Home chat replied, {{count}} worker(s) running',
         '主对话已回复，{{count}} 个 Worker 运行中'

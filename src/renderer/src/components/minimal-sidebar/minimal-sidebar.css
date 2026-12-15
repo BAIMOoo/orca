@@ -634,11 +634,6 @@
   box-shadow: 0 0 0 2.5px var(--mo-green-glow);
 }
 
-.orca-ms-dot.is-done-viewed {
-  background: transparent;
-  border: 1.5px solid var(--mo-green);
-}
-
 .orca-ms-dot.is-working {
   width: 10px;
   height: 10px;
@@ -824,10 +819,16 @@
   color: var(--ms-ink);
 }
 
-.orca-ms-row-action.is-settle:hover {
+.orca-ms-row-action.is-mark-read:hover {
   background: var(--mo-green-bg);
   border-color: var(--mo-green-border);
   color: var(--mo-green-text);
+}
+
+.orca-ms-row-action.is-settle:hover {
+  background: color-mix(in srgb, var(--ms-settled-dot) 12%, var(--ms-sidebar));
+  border-color: color-mix(in srgb, var(--ms-settled-dot) 38%, var(--ms-sidebar));
+  color: var(--ms-settled-dot);
 }
 
 @container (max-width: 251.99px) {
@@ -2131,6 +2132,21 @@
   font-size: 12.5px;
   font-weight: 600;
   color: var(--ms-ink);
+  word-break: break-word;
+}
+
+.orca-ms-peek-source {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 7px;
+  border-radius: 6px;
+  background: var(--ms-hover);
+  border: 1px solid var(--ms-border-soft);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.4;
+  color: var(--ms-ink-2);
   word-break: break-word;
 }
 

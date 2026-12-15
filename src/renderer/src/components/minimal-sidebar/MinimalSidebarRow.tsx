@@ -1,5 +1,5 @@
 import React from 'react'
-import { Check, Pin, RotateCcw } from 'lucide-react'
+import { Archive, Check, Pin, RotateCcw } from 'lucide-react'
 import { useTranslate, type Translate } from '@/i18n/use-translate'
 import { cn } from '@/lib/class-names'
 import {
@@ -8,8 +8,7 @@ import {
   splitHighlightSegments
 } from './minimal-sidebar-model'
 import { MinimalSidebarPixelAvatar } from './MinimalSidebarPixelAvatar'
-import { isMinimalSidebarHomeChat } from './minimal-sidebar-row-classification'
-import { canDragSettleRow, minimalSidebarRowCompletion } from './minimal-sidebar-settlement'
+import { canDragSettleRow } from './minimal-sidebar-settlement'
 import type {
   MinimalSidebarAttributedItem,
   MinimalSidebarRow,
@@ -35,11 +34,8 @@ export function minimalSidebarStatusAccessibleLabel(
   row: Pick<MinimalSidebarRow, 'status' | 'settledState'>,
   t: Translate
 ): string {
-  if (row.settledState === 'viewed') {
-    return t('minimalSidebar.statusDoneViewed', 'Viewed · to settle')
-  }
   if (row.settledState === 'settled') {
-    return t('minimalSidebar.sectionRecent', 'Settled')
+    return t('minimalSidebar.statusSettled', 'Settled')
   }
   switch (row.status) {
     case 'needs_you':
@@ -49,7 +45,7 @@ export function minimalSidebarStatusAccessibleLabel(
     case 'working':
       return t('minimalSidebar.statusWorking', 'Working')
     case 'done_unread':
-      return t('minimalSidebar.statusDoneUnread', 'Ready to settle')
+      return t('minimalSidebar.statusDoneUnread', 'Done · unread')
     case 'idle':
       return t('minimalSidebar.statusIdle', 'Idle')
   }
@@ -58,23 +54,23 @@ export function minimalSidebarStatusAccessibleLabel(
 function conversationDisplayState(
   row: MinimalSidebarRow
 ): Pick<MinimalSidebarRow, 'status' | 'settledState'> {
-  const completion = minimalSidebarRowCompletion(row)
-  if (completion === 'ready_viewed') {
-    return { status: row.status, settledState: 'viewed' }
+  if (row.settledState === 'settled' || row.kind === 'closed_session') {
+    return { status: 'idle', settledState: 'settled' }
   }
-  if (isMinimalSidebarHomeChat(row)) {
-    return { status: row.status === 'done_unread' && !completion ? 'idle' : row.status }
+  if (row.status === 'done_unread' && !row.unread) {
+    return { status: 'idle' }
   }
-  return row
+  return {
+    status: row.status,
+    ...(row.status === 'done_unread' && row.unread ? { settledState: 'unread' } : {})
+  }
 }
 
 export function minimalSidebarConversationStatusLabel(
   row: MinimalSidebarRow,
   t: Translate
 ): string {
-  return minimalSidebarRowCompletion(row) === 'done_unread'
-    ? t('minimalSidebar.statusHomeUnread', 'Unread')
-    : minimalSidebarStatusAccessibleLabel(conversationDisplayState(row), t)
+  return minimalSidebarStatusAccessibleLabel(conversationDisplayState(row), t)
 }
 
 function attributedBadgeToneClass(items: readonly MinimalSidebarAttributedItem[]): string {
@@ -130,6 +126,7 @@ export const MinimalSidebarRowItem = React.memo(function MinimalSidebarRowItem({
   action,
   pinnedPeekRowId,
   onSelect,
+  onMarkRead,
   onSettle,
   onRestore,
   onHoverStart,
@@ -145,6 +142,7 @@ export const MinimalSidebarRowItem = React.memo(function MinimalSidebarRowItem({
   action?: 'settle' | 'restore'
   pinnedPeekRowId?: string | null
   onSelect: (row: MinimalSidebarRow) => void
+  onMarkRead?: (row: MinimalSidebarRow) => void
   onSettle?: (row: MinimalSidebarRow) => void
   onRestore?: (row: MinimalSidebarRow) => void
   onHoverStart: (row: MinimalSidebarRow, element: HTMLElement) => void
@@ -157,13 +155,22 @@ export const MinimalSidebarRowItem = React.memo(function MinimalSidebarRowItem({
 }): React.JSX.Element {
   const t = useTranslate()
   const timeLabel = formatCompactRelativeTime(row.lastActivityAt, now)
-  const canSettle = action === 'settle' && Boolean(onSettle) && canDragSettleRow(row).allowed
+  const { status, settledState } = conversationDisplayState(row)
+  const canMarkRead =
+    settledState !== 'settled' &&
+    action !== 'restore' &&
+    Boolean(row.canMarkRead) &&
+    Boolean(onMarkRead)
+  const canSettle =
+    settledState !== 'settled' &&
+    action === 'settle' &&
+    Boolean(onSettle) &&
+    canDragSettleRow(row).allowed
   const canRestore = action === 'restore' && Boolean(onRestore)
-  const hasAction = canSettle || canRestore
+  const hasAction = canMarkRead || canSettle || canRestore
   const attributedItems = row.attributedItems ?? []
   const hasInteractiveBadge = attributedItems.length > 0
   const useSplitLayout = hasAction || hasInteractiveBadge || Boolean(dragHandle)
-  const { status, settledState } = conversationDisplayState(row)
   const isUnreadBold = settledState ? settledState === 'unread' : row.unread
   const isMuted = settledState === 'settled' || (!settledState && status === 'idle')
   const statusAccessibleLabel = minimalSidebarConversationStatusLabel(row, t)
@@ -177,11 +184,7 @@ export const MinimalSidebarRowItem = React.memo(function MinimalSidebarRowItem({
   )
   const dotClass = cn(
     'orca-ms-dot',
-    settledState === 'viewed'
-      ? 'is-done-viewed'
-      : settledState === 'settled'
-        ? 'is-idle'
-        : statusDotClassName(status)
+    settledState === 'settled' ? 'is-settled' : statusDotClassName(status)
   )
   const attributedItemsLabel = t('minimalSidebar.attributedItemsCount', '{{count}} linked items', {
     count: attributedItems.length
@@ -240,12 +243,11 @@ export const MinimalSidebarRowItem = React.memo(function MinimalSidebarRowItem({
     )
   }
 
-  const actionLabel = canSettle
-    ? t('minimalSidebar.settleRow', 'Settle')
-    : t('minimalSidebar.restoreRow', 'Move back')
-  const actionTitle = canSettle
-    ? t('minimalSidebar.settleRowTooltip', 'Settle (move to Settled)')
-    : t('minimalSidebar.restoreRowTooltip', 'Move back to active list')
+  const markReadLabel = t('minimalSidebar.markRead', 'Mark as read')
+  const settleLabel = t('minimalSidebar.settleRow', 'Settle')
+  const settleTitle = t('minimalSidebar.settleRowTooltip', 'Settle (move to Settled)')
+  const restoreLabel = t('minimalSidebar.restoreRow', 'Move back')
+  const restoreTitle = t('minimalSidebar.restoreRowTooltip', 'Move back to active list')
 
   return (
     <div
@@ -293,26 +295,53 @@ export const MinimalSidebarRowItem = React.memo(function MinimalSidebarRowItem({
       {hasAction ? (
         <span className="orca-ms-row-trail">
           {timeLabel ? <span className="orca-ms-row-time">{timeLabel}</span> : null}
-          <button
-            type="button"
-            className={cn('orca-ms-row-action', canSettle ? 'is-settle' : 'is-restore')}
-            aria-label={actionLabel}
-            title={actionTitle}
-            onClick={(event) => {
-              event.stopPropagation()
-              if (canSettle) {
-                onSettle?.(row)
-              } else {
-                onRestore?.(row)
-              }
-            }}
-          >
+          <span className="orca-ms-row-actions">
+            {canMarkRead ? (
+              <button
+                type="button"
+                className="orca-ms-row-action is-mark-read"
+                data-minimal-mark-read=""
+                aria-label={markReadLabel}
+                title={markReadLabel}
+                onClick={(event) => {
+                  event.stopPropagation()
+                  onMarkRead?.(row)
+                }}
+              >
+                <Check aria-hidden="true" className="size-3.5" />
+              </button>
+            ) : null}
             {canSettle ? (
-              <Check aria-hidden="true" className="size-3.5" />
-            ) : (
-              <RotateCcw aria-hidden="true" className="size-3" />
-            )}
-          </button>
+              <button
+                type="button"
+                className="orca-ms-row-action is-settle"
+                data-minimal-settle=""
+                aria-label={settleLabel}
+                title={settleTitle}
+                onClick={(event) => {
+                  event.stopPropagation()
+                  onSettle?.(row)
+                }}
+              >
+                <Archive aria-hidden="true" className="size-3.5" />
+              </button>
+            ) : null}
+            {canRestore ? (
+              <button
+                type="button"
+                className="orca-ms-row-action is-restore"
+                data-minimal-restore=""
+                aria-label={restoreLabel}
+                title={restoreTitle}
+                onClick={(event) => {
+                  event.stopPropagation()
+                  onRestore?.(row)
+                }}
+              >
+                <RotateCcw aria-hidden="true" className="size-3" />
+              </button>
+            ) : null}
+          </span>
         </span>
       ) : timeLabel ? (
         <span className="orca-ms-row-time orca-ms-row-time-pad">{timeLabel}</span>

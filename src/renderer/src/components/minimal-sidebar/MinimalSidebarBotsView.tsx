@@ -69,6 +69,7 @@ type MinimalSidebarBotGroupListProps = {
   onToggleBot: (botKey: string, currentlyOpen: boolean) => void
   onSelectBot: (group: MinimalSidebarBotGroup, currentlyOpen: boolean) => void
   onSelectRow: (row: MinimalSidebarRow) => void
+  onMarkRowRead?: (row: MinimalSidebarRow) => void
   onSettleRow?: (row: MinimalSidebarRow) => void
   onHoverStart: (row: MinimalSidebarRow, element: HTMLElement) => void
   onHoverEnd: () => void
@@ -91,6 +92,7 @@ export const MinimalSidebarBotGroupList = React.memo(function MinimalSidebarBotG
   onToggleBot,
   onSelectBot,
   onSelectRow,
+  onMarkRowRead,
   onSettleRow,
   onHoverStart,
   onHoverEnd,
@@ -105,6 +107,7 @@ export const MinimalSidebarBotGroupList = React.memo(function MinimalSidebarBotG
     query,
     now,
     onSelect: onSelectRow,
+    onMarkRead: onMarkRowRead,
     onSettle: onSettleRow,
     onHoverStart,
     onHoverEnd,
@@ -301,7 +304,8 @@ export const MinimalSidebarBotsView = React.memo(function MinimalSidebarBotsView
   sessionMenuHandlers: MinimalSidebarConversationProps['sessionMenuHandlers']
 }): React.JSX.Element {
   const t = useTranslate()
-  const { groups, query, now, onSelectRow, onSettleRow, onHoverStart, onHoverEnd } = listProps
+  const { groups, query, now, onSelectRow, onMarkRowRead, onSettleRow, onHoverStart, onHoverEnd } =
+    listProps
   const hasQuery = query.trim().length > 0
   const hasUpper = groups.length > 0
   const hasLower = personalProjectSessions.length > 0
@@ -333,6 +337,7 @@ export const MinimalSidebarBotsView = React.memo(function MinimalSidebarBotsView
             query={query}
             now={now}
             onSelect={onSelectRow}
+            onMarkRead={onMarkRowRead}
             onSettle={onSettleRow}
             onHoverStart={onHoverStart}
             onHoverEnd={onHoverEnd}

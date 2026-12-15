@@ -1,5 +1,6 @@
 import React from 'react'
 import {
+  Archive,
   Check,
   Code2,
   Copy,
@@ -13,6 +14,7 @@ import {
   Trash2,
   X
 } from 'lucide-react'
+import { MarkUnreadIcon } from '@/components/icons/MarkUnreadIcon'
 import {
   ContextMenu,
   ContextMenuContent,
@@ -47,6 +49,8 @@ export type MinimalSidebarProjectMenuHandlers = {
 
 export type MinimalSidebarSessionMenuHandlers = {
   readonly onRenameSession: (row: MinimalSidebarRow) => void
+  readonly onMarkRowRead: (row: MinimalSidebarRow) => void
+  readonly onMarkRowUnread: (row: MinimalSidebarRow) => void
   readonly onSettleRow: (row: MinimalSidebarRow) => void
   readonly onRestoreRow: (row: MinimalSidebarRow) => void
   readonly onTogglePinSession: (row: MinimalSidebarRow) => void
@@ -170,6 +174,8 @@ function SessionMenuBody({
   const t = useTranslate()
   const isOpenSession = row.target.kind === 'session'
   const isSettled = settled || row.settledState === 'settled' || row.kind === 'closed_session'
+  const canMarkRead = !isSettled && Boolean(row.canMarkRead)
+  const canMarkUnread = !isSettled && Boolean(row.canMarkUnread)
   const canSettle = !isSettled && row.status !== 'needs_you' && row.status !== 'working'
   const childWorktree =
     row.target.kind === 'session' &&
@@ -189,6 +195,20 @@ function SessionMenuBody({
         </ContextMenuItem>
       ) : null}
 
+      {canMarkRead ? (
+        <ContextMenuItem onSelect={() => handlers.onMarkRowRead(row)}>
+          <Check className="size-3.5" />
+          {t('minimalSidebar.markRead', 'Mark as read')}
+        </ContextMenuItem>
+      ) : null}
+
+      {canMarkUnread ? (
+        <ContextMenuItem onSelect={() => handlers.onMarkRowUnread(row)}>
+          <MarkUnreadIcon className="size-3.5" />
+          {t('minimalSidebar.markUnread', 'Mark as unread')}
+        </ContextMenuItem>
+      ) : null}
+
       {isSettled ? (
         <ContextMenuItem onSelect={() => handlers.onRestoreRow(row)}>
           <RotateCcw className="size-3.5" />
@@ -196,7 +216,7 @@ function SessionMenuBody({
         </ContextMenuItem>
       ) : canSettle ? (
         <ContextMenuItem onSelect={() => handlers.onSettleRow(row)}>
-          <Check className="size-3.5" />
+          <Archive className="size-3.5" />
           {t('minimalSidebar.settleRow', 'Settle')}
         </ContextMenuItem>
       ) : null}
