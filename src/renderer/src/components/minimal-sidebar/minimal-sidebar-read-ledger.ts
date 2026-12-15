@@ -89,7 +89,7 @@ function compareVersions(left: MinimalSidebarCompletion, right: MinimalSidebarCo
 function observeRow(
   previous: MinimalSidebarReadEntry | undefined,
   row: MinimalSidebarRow,
-  legacyViewed: boolean
+  legacyViewedAt: number | undefined
 ): MinimalSidebarReadEntry | undefined {
   if (row.suppressReadLedger || row.kind === 'closed_session') {
     return previous
@@ -125,7 +125,16 @@ function observeRow(
       continue
     }
     // A newly hydrated stream may already contain history. Subsequent versions are independent of native ack.
-    const initialUnread = legacyViewed ? false : unread
+    const completionAt = source.startsWith('item:')
+      ? row.attributedItems?.find((e) => e.uid === source.slice(5))?.lastActivityAt ||
+        row.lastActivityAt
+      : next.at
+    const initialUnread =
+      legacyViewedAt !== undefined &&
+      positiveEventNumber(completionAt) &&
+      completionAt <= legacyViewedAt
+        ? false
+        : unread
     const advanced =
       current !== undefined ||
       (source === 'turn' && !paneChanged && previous?.turnInProgress && !turnInProgress)
@@ -168,11 +177,12 @@ export function observeMinimalSidebarRows(
     const exact = (next ?? ledger)[key]
     const provisional = alias && alias !== key ? (next ?? ledger)[alias] : undefined
     activeKeys?.add(key)
+    const keyAt = legacyViewedRows?.[key]
+    const aliasAt = alias ? legacyViewedRows?.[alias] : undefined
     const entry = observeRow(
       exact ?? provisional,
       row,
-      legacyViewedRows?.[key] !== undefined ||
-        Boolean(alias && legacyViewedRows?.[alias] !== undefined)
+      keyAt !== undefined && aliasAt !== undefined ? Math.max(keyAt, aliasAt) : (keyAt ?? aliasAt)
     )
     if (entry && (entry !== exact || provisional)) {
       next ??= { ...ledger }

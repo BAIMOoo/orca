@@ -310,7 +310,52 @@ describe('local completion versions', () => {
     expect(projectMinimalSidebarReadState(archived, ledger)).toBe(archived)
     expect(projectMinimalSidebarReadState(muted, ledger)).toBe(muted)
     expect(projectMinimalSidebarReadState(live, ledger)).toBe(live)
-    const baseline = observeMinimalSidebarRows({}, [reply(20)], { [session.id]: 1 })
-    expect(projectMinimalSidebarReadState(session, baseline).status).toBe('idle')
+    const coveredBaseline = observeMinimalSidebarRows({}, [reply(20)], { [session.id]: 20 })
+    expect(projectMinimalSidebarReadState(session, coveredBaseline).status).toBe('idle')
+    const newerThanLegacy = observeMinimalSidebarRows({}, [reply(20)], { [session.id]: 1 })
+    expect(projectMinimalSidebarReadState(session, newerThanLegacy).status).toBe('done_unread')
+  })
+
+  it('compares legacyViewedAt against completion timestamp during v3 to v4 migration', () => {
+    const completed = { ...reply(2000, true), lastActivityAt: 2000 }
+    const newerTurnLedger = observeMinimalSidebarRows({}, [completed], { [session.id]: 1000 })
+    expect(projectMinimalSidebarReadState(completed, newerTurnLedger)).toMatchObject({
+      status: 'done_unread',
+      unread: true,
+      settledState: 'unread'
+    })
+    expect(newerTurnLedger[session.id]?.versions.turn?.unread).toBe(true)
+
+    const coveredTurnLedger = observeMinimalSidebarRows({}, [completed], { [session.id]: 2500 })
+    expect(projectMinimalSidebarReadState(completed, coveredTurnLedger)).toMatchObject({
+      status: 'idle',
+      unread: false,
+      canMarkUnread: true
+    })
+    expect(coveredTurnLedger[session.id]?.versions.turn?.unread).toBe(false)
+
+    // BotItem completion uses item wall-clock lastActivityAt rather than small event sequence ids.
+    // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: Only uid and lastActivityAt are read from attributedItems.
+    const attributedItems = [
+      { uid: 'A', lastActivityAt: 2000, unread: true }
+    ] as unknown as MinimalSidebarAttributedItem[]
+    const itemRow: MinimalSidebarRow = {
+      ...session,
+      lastActivityAt: 2000,
+      attributedItems,
+      completionEvidence: [{ source: 'item:A', at: 16, unread: true }]
+    }
+    expect(
+      projectMinimalSidebarReadState(
+        itemRow,
+        observeMinimalSidebarRows({}, [itemRow], { [session.id]: 1000 })
+      ).status
+    ).toBe('done_unread')
+    expect(
+      projectMinimalSidebarReadState(
+        itemRow,
+        observeMinimalSidebarRows({}, [itemRow], { [session.id]: 2500 })
+      ).status
+    ).toBe('idle')
   })
 })

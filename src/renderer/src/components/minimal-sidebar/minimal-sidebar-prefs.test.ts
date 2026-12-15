@@ -272,18 +272,20 @@ describe('minimal-sidebar-prefs (v4 schema, fusion toggle, closed sessions, devi
 
 it('baselines viewed and historical v3 completions while preserving genuine unread and archived rows', () => {
   const viewed = 'session:local\u0000viewed'
+  const newerAfterView = 'session:local\u0000newer-after-view'
+  const coveredView = 'session:local\u0000covered-view'
   const archived = 'session:local\u0000archived'
   window.localStorage.setItem(
     MINIMAL_SIDEBAR_PREFS_KEY,
     JSON.stringify({
       version: 3,
-      unsettledRows: { [viewed]: 70 },
+      unsettledRows: { [viewed]: 70, [newerAfterView]: 1000, [coveredView]: 2500 },
       settledRows: { [archived]: 80 }
     })
   )
   resetMinimalSidebarPrefsForTest()
   const prefs = readMinimalSidebarPrefs()
-  const rows = ['active', 'viewed', 'history'].map((id): MinimalSidebarRow => ({
+  const makeRow = (id: string, at: number, unread: boolean): MinimalSidebarRow => ({
     id: `session:local\u0000${id}`,
     kind: 'session',
     botKey: null,
@@ -297,9 +299,9 @@ it('baselines viewed and historical v3 completions while preserving genuine unre
     path: '',
     selected: false,
     status: 'done_unread',
-    unread: id !== 'history',
-    lastActivityAt: 1000,
-    completionEvidence: [{ source: 'turn', at: 50, unread: id !== 'history' }],
+    unread,
+    lastActivityAt: at,
+    completionEvidence: [{ source: 'turn', at, unread }],
     target: {
       kind: 'session',
       hostId: 'local',
@@ -309,13 +311,29 @@ it('baselines viewed and historical v3 completions while preserving genuine unre
       sessionId: id,
       isStructuredChat: true
     }
-  }))
+  })
+  const rows = [
+    makeRow('active', 50, true),
+    makeRow('viewed', 50, true),
+    makeRow('history', 50, false),
+    makeRow('newer-after-view', 2000, true),
+    makeRow('covered-view', 2000, true)
+  ]
   const ledger = observeMinimalSidebarRows(prefs.readLedger ?? {}, rows, prefs.legacyViewedRows)
   expect(prefs.version).toBe(4)
   expect(prefs.settledRows[archived]).toBe(80)
+  expect(prefs.legacyViewedRows).toEqual({
+    [viewed]: 70,
+    [newerAfterView]: 1000,
+    [coveredView]: 2500
+  })
   expect(rows.map((row) => projectMinimalSidebarReadState(row, ledger).status)).toEqual([
     'done_unread',
     'idle',
+    'idle',
+    'done_unread',
     'idle'
   ])
+  expect(ledger[newerAfterView]?.versions.turn?.unread).toBe(true)
+  expect(ledger[coveredView]?.versions.turn?.unread).toBe(false)
 })
