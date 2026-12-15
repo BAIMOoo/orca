@@ -1,3 +1,4 @@
+import { countMinimalSidebarBotGroup } from './minimal-sidebar-bot-group-counts'
 import type {
   MinimalSidebarAttributedItem,
   MinimalSidebarBotGroup,
@@ -7,8 +8,7 @@ import type {
   MinimalSidebarRow,
   MinimalSidebarSettledBotChatMeta,
   MinimalSidebarSettlementMaps,
-  MinimalSidebarStatus,
-  MinimalStatusCounts
+  MinimalSidebarStatus
 } from './minimal-sidebar-types'
 import {
   applyRowSettlementState,
@@ -24,7 +24,6 @@ import {
 } from './minimal-sidebar-bot-settled-rows'
 import {
   collectPersistedBotFailureCredits,
-  computeRemainingBotFallbackFailed,
   resolveSettledTopicFailureCredit,
   type MinimalSidebarSettledFailureCredit
 } from './minimal-sidebar-settlement'
@@ -52,7 +51,13 @@ export function isMinimalBotGroupActive(
   if (group.dotStatus !== 'idle') {
     return true
   }
-  if (group.bot.active || group.rows.some((row) => row.selected)) {
+  if (
+    group.bot.active ||
+    group.rows.some(
+      (row) =>
+        row.selected || Object.values(row.readVersions ?? {}).some((event) => event.manuallyRead)
+    )
+  ) {
     return true
   }
   if (group.bot.offline) {
@@ -87,6 +92,7 @@ export function buildBotViewGroups(
   const settledTopicChats: MinimalSidebarRow[] = []
   const seenSettledChatKeys = new Set<string>()
   const liveActiveChatKeys = new Set<string>()
+  const resurfacedTopicKeys = new Set(options.settlement?.resurfacedBotTopicKeys)
   const botByKey = new Map<string, MinimalSidebarBotSummary>()
   const rowsByBot = new Map<string, MinimalSidebarRow[]>()
   for (const row of scopedBotRows) {
@@ -140,11 +146,17 @@ export function buildBotViewGroups(
       }
       const unsettledAt = options.settlement?.unsettledRows?.[key]
       const settledAt = options.settlement?.settledRows?.[key]
-      const topic = resolveMinimalSidebarTopicSettlement(rawRow, settledAt, unsettledAt)
-      const tabClosed = row.target.kind === 'chat' && row.target.chat.tab === false
-      const inProgress = row.status === 'working' || row.status === 'needs_you'
-      if (!inProgress && (tabClosed || topic.settled || row.settledState === 'settled')) {
-        const persistedMeta = !isFreshBot ? options.persistedSettledBotChats?.[key] : undefined
+      const persistedMeta = options.persistedSettledBotChats?.[key]
+      const archiveBaseline =
+        persistedMeta?.archiveBaseline ?? options.settlement?.settledRowBaselines?.[key]
+      const topic = resolveMinimalSidebarTopicSettlement(
+        row,
+        settledAt ?? persistedMeta?.settledAt,
+        unsettledAt,
+        archiveBaseline,
+        resurfacedTopicKeys.has(key)
+      )
+      if (topic.settled || row.settledState === 'settled') {
         const entrySettledAt = row.settledAt ?? topic.closedAt ?? row.lastActivityAt
         const resolved = resolveSettledTopicFailureCredit({
           rawRow,
@@ -161,8 +173,14 @@ export function buildBotViewGroups(
           isTopicChat: true,
           status: 'idle',
           unread: false,
+          canMarkRead: false,
+          canMarkUnread: false,
           settledState: 'settled',
           settledAt: entrySettledAt,
+          archiveBaseline: archiveBaseline ?? {
+            activityEventAt: rawRow.activityEventAt,
+            versions: row.readVersions ?? options.settlement?.readLedger?.[key]?.versions
+          },
           ...(resolved.count > 0 ? { settledFailedCount: resolved.count } : {}),
           ...(resolved.workerIds.length > 0 ? { settledFailedWorkerIds: resolved.workerIds } : {})
         }
@@ -176,8 +194,7 @@ export function buildBotViewGroups(
       const topicRow: MinimalSidebarRow = {
         ...row,
         isHomeChat: false,
-        isTopicChat: true,
-        ...(topic.restored && row.status === 'idle' ? { settledState: 'viewed' } : {})
+        isTopicChat: true
       }
       activeTopicRows.push(topicRow)
     }
@@ -217,46 +234,23 @@ export function buildBotViewGroups(
     const rawCounts = summarizeStatusCounts(activeForCounts, options.settlement, {
       projected: true
     })
-    let unassignedNeedsYou = 0
-    let unassignedWorking = 0
-    let unassignedDoneUnread = 0
-    for (const item of unassignedItems) {
-      unassignedNeedsYou += Number(item.status === 'needs_you')
-      unassignedWorking += Number(item.status === 'working')
-      unassignedDoneUnread += Number(item.status === 'done_unread')
-    }
-    // Fold known collapsed worker states into Bot group counts so Bot/Device/Header share one 5-state rollup (B17).
-    const fallbackNeedsYou =
-      bot.fallbackStatus === 'needs_you' ? Math.max(1, bot.fallbackWorkerCounts?.needsYou ?? 0) : 0
-    const fallbackFailed = computeRemainingBotFallbackFailed(bot, settledFailureCredits)
-    const fallbackWorking =
-      bot.fallbackStatus === 'working' || (bot.fallbackWorkerCounts?.working ?? 0) > 0
-        ? Math.max(1, bot.fallbackWorkerCounts?.working ?? 0)
-        : 0
-    const needsYou = isPaused
-      ? 0
-      : Math.max(rawCounts.needsYou + unassignedNeedsYou, bot.listedNeedsOwner, fallbackNeedsYou)
-    const failed = isPaused ? 0 : Math.max(rawCounts.failed, fallbackFailed)
-    const working = isPaused ? 0 : Math.max(rawCounts.working + unassignedWorking, fallbackWorking)
-    const doneUnreadBase = rawCounts.doneUnread + unassignedDoneUnread
-    const hasFallbackDoneUnread =
-      homeRow?.target.kind !== 'chat' &&
-      (bot.fallbackUnread || bot.fallbackStatus === 'done_unread')
-    const doneUnread = isPaused
-      ? 0
-      : doneUnreadBase > 0 || !hasFallbackDoneUnread
-        ? doneUnreadBase
-        : 1
-    const counts: MinimalStatusCounts = isPaused
-      ? { needsYou: 0, failed: 0, working: 0, doneUnread: 0, urgent: 0 }
-      : { needsYou, failed, working, doneUnread, urgent: needsYou + failed + doneUnread }
+    const { counts, unassignedDoneUnread } = countMinimalSidebarBotGroup(
+      bot,
+      rawCounts,
+      unassignedItems,
+      settledFailureCredits,
+      isPaused
+    )
     // Derive dotStatus strictly from counts so settling a failed Topic never leaves a stale red Bot dot (B17).
-    const dotStatus: MinimalSidebarStatus = isPaused ? 'idle' : highestStatusFromCounts(counts)
+    const dotStatus: MinimalSidebarStatus = isPaused
+      ? 'idle'
+      : highestStatusFromCounts({ ...counts, doneUnread: counts.doneUnread + unassignedDoneUnread })
 
     if (!queryTrimmed || nameMatchesQuery || orderedRows.length > 0) {
       groups.push({
         bot,
         homeRow: visibleHome,
+        allConversationRows: activeForCounts,
         topicRows: visibleTopics,
         rows: orderedRows,
         ...(unassignedItems.length > 0 ? { unassignedItems } : {}),

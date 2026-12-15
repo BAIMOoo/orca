@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { act, renderHook } from '@testing-library/react'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { botRefKey } from '@/lib/bot-hosts'
 import type { Bot } from '../../../../shared/bot-types'
 import type { BotChatTreeChat } from '../../../../shared/bots/bot-chat-tree'
@@ -15,6 +15,9 @@ vi.mock('@/components/sidebar/workspace-card/activity/use-worktree-agent-activat
 vi.mock('@/components/bots/bot-session-open', () => ({
   openBotChatTab: () => openBotChatTab()
 }))
+vi.mock('@/lib/agent-session/open/activate-ai-vault-structured-session', () => ({
+  activateAiVaultStructuredSession: async () => true
+}))
 import {
   buildBotViewGroups,
   INACTIVE_BOT_THRESHOLD_MS,
@@ -22,6 +25,7 @@ import {
 } from './minimal-sidebar-bot-groups'
 import { applyRowSettlementState } from './minimal-sidebar-model'
 import { readMinimalSidebarPrefs, resetMinimalSidebarPrefsForTest } from './minimal-sidebar-prefs'
+import { buildClosedSessionRow } from './minimal-sidebar-project-tree-rows'
 import { createMinimalSidebarLiveBotCache } from './MinimalSidebarBotSubscriptions'
 import type { MinimalSidebarBotSummary, MinimalSidebarRow } from './minimal-sidebar-types'
 import { useMinimalSidebarActions } from './use-minimal-sidebar-actions'
@@ -125,6 +129,10 @@ describe('minimal-sidebar-bot-groups & explicit settlement protection (Invariant
     activateWorktreeAgentPaneSpy.mockReset()
     openBotChatTab.mockReset()
     openBotChatTab.mockResolvedValue(true)
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
   })
 
   it('partitions active/inactive bots, pins Home Chat first, and collects settled/closed topics into unified settledTopicChats drawer', () => {
@@ -270,12 +278,13 @@ describe('minimal-sidebar-bot-groups & explicit settlement protection (Invariant
     expect(isMinimalBotGroupActive(pausedGroup!, now)).toBe(false)
   })
 
-  it('synchronously writes unsettledRows BEFORE navigation clears unread so clicked ready_to_settle sessions never disappear (Invariant 2)', () => {
+  it('retains the completion when navigation synchronously clears native unread', () => {
     const doneSession = makeRow({
       id: 'session:local\u0000sess-green',
       settlementKey: 'session:local\u0000sess-green',
       status: 'done_unread',
       unread: true,
+      completionEvidence: [{ source: 'turn', at: 1_000, unread: true }],
       lastActivityAt: 1_000
     })
 
@@ -286,8 +295,7 @@ describe('minimal-sidebar-bot-groups & explicit settlement protection (Invariant
       projectedDuringNav = applyRowSettlementState(
         { ...doneSession, status: 'idle', unread: false },
         {
-          unsettledRows: prefsDuringNav.unsettledRows,
-          settledRows: prefsDuringNav.settledRows
+          readLedger: prefsDuringNav.readLedger
         }
       )
     })
@@ -297,7 +305,6 @@ describe('minimal-sidebar-bot-groups & explicit settlement protection (Invariant
         onOpenTarget: () => {},
         hidePeekImmediate: vi.fn(),
         liveCache: createMinimalSidebarLiveBotCache(),
-        scopedBotRows: [],
         inactiveBotKeys: new Set(),
         inactiveBotsFoldOpen: false,
         defaultOpenBotKey: null,
@@ -311,32 +318,13 @@ describe('minimal-sidebar-bot-groups & explicit settlement protection (Invariant
       result.current.handleSelectRow(doneSession)
     })
 
-    // Even at the exact instant native isUnread dropped to false, the row remained visible as ready_to_settle ('viewed').
     expect(projectedDuringNav).toMatchObject({
       id: doneSession.id,
       status: 'done_unread',
-      settledState: 'viewed'
+      settledState: 'unread'
     })
-    expect(readMinimalSidebarPrefs().unsettledRows[doneSession.id]).toBeGreaterThan(0)
+    expect(readMinimalSidebarPrefs().unsettledRows[doneSession.id]).toBeUndefined()
     expect(readMinimalSidebarPrefs().settledRows[doneSession.id]).toBeUndefined()
-
-    // Synchronous throw during navigation rolls back the settlement protection cleanly.
-    const throwingRow = makeRow({
-      id: 'session:local\u0000sess-throw',
-      settlementKey: 'session:local\u0000sess-throw',
-      status: 'done_unread',
-      unread: true,
-      lastActivityAt: 1_000
-    })
-    activateWorktreeAgentPaneSpy.mockImplementationOnce(() => {
-      throw new Error('Pane gone')
-    })
-    expect(() => {
-      act(() => {
-        result.current.handleSelectRow(throwingRow)
-      })
-    }).toThrow('Pane gone')
-    expect(readMinimalSidebarPrefs().unsettledRows[throwingRow.id]).toBeUndefined()
   })
 
   it('restores a closed Topic out of the settled drawer', async () => {
@@ -362,7 +350,6 @@ describe('minimal-sidebar-bot-groups & explicit settlement protection (Invariant
         onOpenTarget: vi.fn(),
         hidePeekImmediate: vi.fn(),
         liveCache: createMinimalSidebarLiveBotCache(),
-        scopedBotRows: [closedTopicRow],
         inactiveBotKeys: new Set(),
         inactiveBotsFoldOpen: false,
         defaultOpenBotKey: null,
@@ -404,5 +391,95 @@ describe('minimal-sidebar-bot-groups & explicit settlement protection (Invariant
       failed.lastActivityAt
     )
     expect(readMinimalSidebarPrefs().unsettledRows[failed.id]).toBeUndefined()
+  })
+
+  it('persists the Vault close baseline on viewing and dismisses a skewed failure on explicit restore', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(20_000)
+    const { closedKey, row: archived } = buildClosedSessionRow({
+      closed: {
+        sessionId: 'vault-session',
+        workspaceId: 'repo::main',
+        hostId: 'local',
+        projectKey: 'repo',
+        projectName: 'Repo',
+        title: 'History',
+        path: '/repo',
+        closedAt: 10_000,
+        isStructuredChat: true
+      },
+      hostLabels: new Map(),
+      localDeviceLabel: 'Local'
+    })
+    const failed = makeRow({
+      id: closedKey,
+      status: 'failed',
+      activityEventAt: 5_000
+    })
+    const { result } = renderHook(() =>
+      useMinimalSidebarActions({
+        onOpenTarget: () => {},
+        hidePeekImmediate: () => {},
+        liveCache: createMinimalSidebarLiveBotCache(),
+        inactiveBotKeys: new Set(),
+        inactiveBotsFoldOpen: false,
+        defaultOpenBotKey: null,
+        isFilterAutoExpandActive: false,
+        setFilterBotCollapsed: () => {},
+        setQuery: () => {}
+      })
+    )
+
+    await act(async () => result.current.handleSelectRow(archived))
+    const prefs = readMinimalSidebarPrefs()
+    expect(prefs.closedSessions[closedKey]).toMatchObject({
+      closedAt: 10_000,
+      archiveBaseline: { activityEventAt: 10_000 }
+    })
+    expect(applyRowSettlementState(failed, prefs)).toMatchObject({
+      status: 'idle',
+      settledState: 'settled'
+    })
+    expect(
+      applyRowSettlementState(failed, {
+        closedSessions: {
+          [closedKey]: { ...prefs.closedSessions[closedKey]!, archiveBaseline: {} }
+        }
+      }).settledState
+    ).toBe('settled')
+
+    const newerFailure = { ...failed, activityEventAt: 30_000 }
+    expect(applyRowSettlementState(newerFailure, prefs).status).toBe('failed')
+    await act(async () => result.current.handleRestoreRow(archived))
+    const restored = applyRowSettlementState(failed, readMinimalSidebarPrefs())
+    expect(restored.status).toBe('idle')
+    expect(restored.settledState).toBeUndefined()
+    act(() => result.current.handleRestoreRow(newerFailure))
+    expect(applyRowSettlementState(newerFailure, readMinimalSidebarPrefs()).status).toBe('idle')
+  })
+
+  it('uses the retained row baseline when Topic metadata was evicted', () => {
+    const bot = makeBot('topic-baseline', 'Bot')
+    const key = `chat:${botRefKey(bot)}:topic`
+    const row = makeRow({
+      id: key,
+      kind: 'chat',
+      botKey: botRefKey(bot),
+      status: 'done_unread',
+      unread: true,
+      target: { kind: 'chat', bot, chat: makeChat('topic', { tab: false }) },
+      completionEvidence: [{ source: 'turn', at: 101, unread: true }],
+      activityEventAt: 101
+    })
+    const view = buildBotViewGroups([makeBotSummary(bot)], [row], {
+      activeDevice: 'all',
+      query: '',
+      settlement: {
+        settledRows: { [key]: 200 },
+        settledRowBaselines: { [key]: { versions: { turn: { at: 100, unread: false } } } }
+      }
+    })
+    expect(view.groups[0]?.topicRows[0]?.status).toBe('done_unread')
+    expect(view.settledTopicChats).toEqual([])
   })
 })

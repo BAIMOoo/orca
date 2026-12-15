@@ -1125,6 +1125,7 @@
     "orchestration.runStop",
     "orchestration.runUse",
     "orchestration.send",
+    "orchestration.sessionLineage",
     "orchestration.sessionWorkers",
     "orchestration.taskCreate",
     "orchestration.taskList",

@@ -367,19 +367,18 @@ describe('MinimalSidebar v3.2 UI integration', () => {
     expect(restoredFallbackBody?.scrollTop).toBe(246)
     expect(restoredLowerOuter?.scrollTop).toBe(0)
 
-    // Compact width (< 252px) caps visual badge at 9+ while keeping true count in aria-label and short placeholder.
+    // Compact width (220px): directory unread caps at 99 (11->10 stays distinct, 100->99+), Working caps at 9+, 0 Bots unread announces 0 active.
     const compactInputRef = { current: null }
     vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(
       new DOMRect(0, 0, 220, 96)
     )
-    const headerView = render(
+    const compactHeader = (sessionDoneUnreadCount: number, botDoneUnreadCount: number) => (
       <MinimalSidebarHeader
         view="status"
+        sessionDoneUnreadCount={sessionDoneUnreadCount}
         sessionUrgentCount={12}
-        sessionUrgentTone="yellow"
-        botCount={4}
+        botDoneUnreadCount={botDoneUnreadCount}
         botUrgentCount={0}
-        botUrgentTone={null}
         workingCount={14}
         workingBadgeStatus="working"
         canCollapseAll
@@ -408,15 +407,27 @@ describe('MinimalSidebar v3.2 UI integration', () => {
         }}
       />
     )
-    const compactWorking = within(headerView.container).getByRole('tab', {
-      name: 'Working, 14 active to follow up'
-    })
-    expect(compactWorking.querySelector('.orca-ms-view-cnt')?.textContent).toBe('9+')
+    const headerView = render(compactHeader(12, 11))
+    const q = within(headerView.container)
+    const badgeOf = (name: string) =>
+      q.getByRole('tab', { name }).querySelector('.orca-ms-view-cnt')?.textContent ?? null
+    expect([
+      badgeOf('Sessions, 12 unread'),
+      badgeOf('Bots, 11 unread'),
+      badgeOf('Working, 14 active to follow up')
+    ]).toEqual(['12', '11', '9+'])
     expect(
-      within(headerView.container)
-        .getByRole('textbox', { name: 'Filter minimal sidebar' })
-        .getAttribute('placeholder')
+      q.getByRole('textbox', { name: 'Filter minimal sidebar' }).getAttribute('placeholder')
     ).toBe('Search…')
+
+    headerView.rerender(compactHeader(11, 10))
+    expect([badgeOf('Sessions, 11 unread'), badgeOf('Bots, 10 unread')]).toEqual(['11', '10'])
+
+    headerView.rerender(compactHeader(10, 100))
+    expect([badgeOf('Sessions, 10 unread'), badgeOf('Bots, 100 unread')]).toEqual(['10', '99+'])
+
+    headerView.rerender(compactHeader(100, 0))
+    expect([badgeOf('Sessions, 100 unread'), badgeOf('Bots, 0 active')]).toEqual(['99+', null])
   })
 
   it('wires CopyTabIdMenuItem on Bot menus, omits copy on uninitialized Bot Home, and renders flat alignment for Bot Home and Topic rows', async () => {
@@ -449,20 +460,17 @@ describe('MinimalSidebar v3.2 UI integration', () => {
     const onCopyText = vi.fn()
     const botChatHandlers = {
       onRenameSession: NOOP,
+      onMarkRowRead: NOOP,
+      onMarkRowUnread: NOOP,
       onSettleRow: NOOP,
       onRestoreRow: NOOP,
       onCopyText,
-      onDeleteSession: NOOP,
-      onMarkHomeChatRead: NOOP
+      onDeleteSession: NOOP
     }
     const sessionHandlers = {
-      onRenameSession: NOOP,
-      onSettleRow: NOOP,
-      onRestoreRow: NOOP,
+      ...botChatHandlers,
       onTogglePinSession: NOOP,
-      onCopyText,
       onCloseSessionTab: NOOP,
-      onDeleteSession: NOOP,
       onDeleteSessionBranch: NOOP
     }
 
@@ -579,14 +587,16 @@ describe('MinimalSidebar v3.2 UI integration', () => {
     expect(onCopyText).toHaveBeenCalledWith('sess-topic-1')
     topicView.unmount()
 
-    // 2. Uninitialized Bot Home menu omits both Copy Tab ID and Copy session ID and keeps no dangling separator.
+    // 2. Uninitialized idle Bot Home menu omits read/unread, Copy Tab ID, Copy session ID, and keeps no dangling separator.
     const uninitView = render(
       <MinimalSidebarBotChatContextMenu row={uninitHomeRow} handlers={botChatHandlers}>
         <button type="button">Open Uninit Home Menu</button>
       </MinimalSidebarBotChatContextMenu>
     )
     fireEvent.contextMenu(screen.getByText('Open Uninit Home Menu'))
-    expect(await screen.findByRole('menuitem', { name: 'Mark as read' })).toBeTruthy()
+    expect(await screen.findByRole('menuitem', { name: 'Bot settings…' })).toBeTruthy()
+    expect(screen.queryByRole('menuitem', { name: 'Mark as read' })).toBeNull()
+    expect(screen.queryByRole('menuitem', { name: 'Mark as unread' })).toBeNull()
     expect(screen.queryByRole('menuitem', { name: 'Copy Tab ID' })).toBeNull()
     expect(screen.queryByRole('menuitem', { name: 'Copy session ID' })).toBeNull()
     expect(document.querySelector('[data-slot="context-menu-separator"]')).toBeNull()

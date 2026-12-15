@@ -53,18 +53,23 @@ function workingStatusTone(status: MinimalSidebarWorkingStatus | null): MinimalU
         : null
 }
 
-function formatTabBadgeCount(count: number, ultraNarrow: boolean): string {
-  const cap = ultraNarrow ? 9 : 99
+function formatTabBadgeCount(count: number, cap: 9 | 99): string {
   return count > cap ? `${cap}+` : String(count)
 }
 
 function directoryTabAriaLabel(
   label: string,
+  doneUnreadCount: number,
   urgentCount: number,
   workingCount: number,
-  fallbackCount: number | null,
   t: Translate
 ): string {
+  if (doneUnreadCount > 0) {
+    return t('minimalSidebar.viewTabUnreadAria', '{{label}}, {{count}} unread', {
+      label,
+      count: doneUnreadCount
+    })
+  }
   if (urgentCount > 0) {
     return t('minimalSidebar.viewTabNeedsAttentionAria', '{{label}}, {{count}} needing attention', {
       label,
@@ -77,23 +82,17 @@ function directoryTabAriaLabel(
       count: workingCount
     })
   }
-  return fallbackCount !== null
-    ? t('minimalSidebar.viewTabBotsCountAria', '{{label}}, {{count}} bots', {
-        label,
-        count: fallbackCount
-      })
-    : t('minimalSidebar.viewTabIdleAria', '{{label}}, 0 active', { label })
+  return t('minimalSidebar.viewTabIdleAria', '{{label}}, 0 active', { label })
 }
 
 type MinimalSidebarHeaderProps = {
   view: MinimalSidebarView
+  sessionDoneUnreadCount: number
   sessionUrgentCount: number
   sessionWorkingCount?: number
-  sessionUrgentTone?: MinimalUrgentTone | null
-  botCount: number
+  botDoneUnreadCount: number
   botUrgentCount: number
   botWorkingCount?: number
-  botUrgentTone: MinimalUrgentTone | null
   workingCount?: number
   workingBadgeStatus?: MinimalSidebarWorkingStatus | null
   canCollapseAll?: boolean
@@ -119,13 +118,12 @@ export const MinimalSidebarHeader = React.memo(function MinimalSidebarHeader({
 }: MinimalSidebarHeaderProps): React.JSX.Element {
   const {
     view,
+    sessionDoneUnreadCount,
     sessionUrgentCount,
     sessionWorkingCount = 0,
-    sessionUrgentTone = null,
-    botCount,
+    botDoneUnreadCount,
     botUrgentCount,
     botWorkingCount = 0,
-    botUrgentTone,
     workingCount = 0,
     workingBadgeStatus = null,
     canCollapseAll = false,
@@ -149,16 +147,7 @@ export const MinimalSidebarHeader = React.memo(function MinimalSidebarHeader({
     }
   }
 
-  // Reflect working activity in header tab badges when urgent === 0 && working > 0 (B17).
-  const sessionBadgeCount = sessionUrgentCount > 0 ? sessionUrgentCount : sessionWorkingCount
-  const sessionBadgeTone =
-    sessionBadgeCount > 0 ? (sessionUrgentTone ?? (sessionWorkingCount > 0 ? 'blue' : null)) : null
-  const botBadgeCount =
-    botUrgentCount > 0 ? botUrgentCount : botWorkingCount > 0 ? botWorkingCount : botCount
-  const botBadgeTone =
-    botUrgentCount > 0 || botWorkingCount > 0
-      ? (botUrgentTone ?? (botWorkingCount > 0 ? 'blue' : null))
-      : null
+  // Directory view badges reflect each view's own green done_unread count (cap 99); vanish at 0 with no fallback.
   const workingBadgeTone = workingCount > 0 ? workingStatusTone(workingBadgeStatus) : null
 
   const sessionsLabel = t('minimalSidebar.viewTodos', 'Sessions')
@@ -168,28 +157,37 @@ export const MinimalSidebarHeader = React.memo(function MinimalSidebarHeader({
     readonly id: MinimalSidebarView
     readonly label: string
     readonly ariaLabel: string
-    readonly count: number
+    readonly count: number | null
     readonly tone: MinimalUrgentTone | null
+    readonly badgeCap: 9 | 99
   }[] = [
     {
       id: 'status',
       label: sessionsLabel,
       ariaLabel: directoryTabAriaLabel(
         sessionsLabel,
+        sessionDoneUnreadCount,
         sessionUrgentCount,
         sessionWorkingCount,
-        null,
         t
       ),
-      count: sessionBadgeCount,
-      tone: sessionBadgeTone
+      count: sessionDoneUnreadCount > 0 ? sessionDoneUnreadCount : null,
+      tone: sessionDoneUnreadCount > 0 ? 'green' : null,
+      badgeCap: 99
     },
     {
       id: 'bots',
       label: botsLabel,
-      ariaLabel: directoryTabAriaLabel(botsLabel, botUrgentCount, botWorkingCount, botCount, t),
-      count: botBadgeCount,
-      tone: botBadgeTone
+      ariaLabel: directoryTabAriaLabel(
+        botsLabel,
+        botDoneUnreadCount,
+        botUrgentCount,
+        botWorkingCount,
+        t
+      ),
+      count: botDoneUnreadCount > 0 ? botDoneUnreadCount : null,
+      tone: botDoneUnreadCount > 0 ? 'green' : null,
+      badgeCap: 99
     },
     {
       id: 'working',
@@ -200,7 +198,8 @@ export const MinimalSidebarHeader = React.memo(function MinimalSidebarHeader({
         { label: workingLabel, count: workingCount }
       ),
       count: workingCount,
-      tone: workingBadgeTone
+      tone: workingBadgeTone,
+      badgeCap: isUltraNarrow ? 9 : 99
     }
   ]
 
@@ -233,12 +232,14 @@ export const MinimalSidebarHeader = React.memo(function MinimalSidebarHeader({
               onClick={() => props.onSelectView(tab.id)}
             >
               <span className="orca-ms-view-label">{tab.label}</span>
-              <span
-                aria-hidden="true"
-                className={cn('orca-ms-view-cnt', urgentToneClass(tab.tone))}
-              >
-                {formatTabBadgeCount(tab.count, isUltraNarrow)}
-              </span>
+              {tab.count !== null ? (
+                <span
+                  aria-hidden="true"
+                  className={cn('orca-ms-view-cnt', urgentToneClass(tab.tone))}
+                >
+                  {formatTabBadgeCount(tab.count, tab.badgeCap)}
+                </span>
+              ) : null}
             </button>
           ))}
         </div>

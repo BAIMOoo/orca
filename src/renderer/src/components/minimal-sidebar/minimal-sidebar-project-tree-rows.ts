@@ -102,6 +102,7 @@ export function buildClosedSessionRow(input: {
       status: 'idle',
       settledState: 'settled',
       settledAt: closed.closedAt,
+      archiveBaseline: closed.archiveBaseline,
       unread: false,
       lastActivityAt: closed.closedAt,
       repoName: closed.projectName,

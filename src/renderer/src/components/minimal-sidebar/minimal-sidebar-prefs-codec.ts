@@ -1,3 +1,4 @@
+import { parseMinimalSidebarReadLedger } from './minimal-sidebar-read-ledger'
 import {
   LOCAL_EXECUTION_HOST_ID,
   parseExecutionHostId,
@@ -8,6 +9,7 @@ import {
   capSettledBotChatsMap,
   MAX_MINIMAL_SIDEBAR_CLOSED_SESSIONS,
   MAX_MINIMAL_SIDEBAR_SETTLED_BOT_CHATS,
+  parseArchiveBaselines,
   parseClosedSessionsMap,
   parseSettledBotChatsMap
 } from './minimal-sidebar-prefs-records'
@@ -25,7 +27,7 @@ export {
   MAX_MINIMAL_SIDEBAR_SETTLED_BOT_CHATS
 }
 
-export const MINIMAL_SIDEBAR_PREFS_VERSION = 3
+export const MINIMAL_SIDEBAR_PREFS_VERSION = 4
 export const MAX_MINIMAL_SIDEBAR_SETTLEMENT_ROWS = 200
 
 export const DEFAULT_MINIMAL_SIDEBAR_FOLDS: MinimalSidebarFolds = {
@@ -240,17 +242,21 @@ export function parseMinimalSidebarPrefs(raw: string | null): MinimalSidebarPref
     const storedVersion = typeof parsed.version === 'number' ? parsed.version : 1
     const isV2Plus = storedVersion >= 2
     const isV3Plus = storedVersion >= 3
+    const isV4Plus = storedVersion >= 4
+    const unsettledRows = isV2Plus ? parseSettlementTimestampMap(parsed.unsettledRows, false) : {}
     const manualOrder = parseManualOrder(parsed.manualOrder)
     const splitRatio = parseSplitRatio(parsed.splitRatio)
     const hasOpenSettledKeysField = isV3Plus && Array.isArray(parsed.openSettledKeys)
     const rawOpenSettledKeys = hasOpenSettledKeysField
       ? parseUniqueStringList(parsed.openSettledKeys).filter((key) => !key.startsWith('bot-home:'))
       : []
-    const openSettledKeySet = new Set(rawOpenSettledKeys)
-    // Preserve open settled tabs across cold reloads; for legacy prefs lacking `openSettledKeys`, keep full
-    // `settledRows` uncapped until startup hydration reconciles which tabs remain open (B27).
+    // Keep legacy settlements uncapped until hydration confirms which tabs are open.
     const settledRows = isV2Plus
-      ? parseSettlementTimestampMap(parsed.settledRows, hasOpenSettledKeysField, openSettledKeySet)
+      ? parseSettlementTimestampMap(
+          parsed.settledRows,
+          hasOpenSettledKeysField,
+          new Set(rawOpenSettledKeys)
+        )
       : {}
     const openSettledKeys = hasOpenSettledKeysField
       ? rawOpenSettledKeys.filter((key) => Object.hasOwn(settledRows, key))
@@ -290,8 +296,18 @@ export function parseMinimalSidebarPrefs(raw: string | null): MinimalSidebarPref
         collapsedProjectKeys: parseBooleanMap(rawFolds.collapsedProjectKeys)
       },
       // Exempt active unsettledRows from 200-entry LRU eviction; cap settled history only (A5/B27).
-      unsettledRows: isV2Plus ? parseSettlementTimestampMap(parsed.unsettledRows, false) : {},
+      unsettledRows,
+      resurfacedBotTopicKeys: parseUniqueStringList(parsed.resurfacedBotTopicKeys),
+      ...(isV4Plus && isRecord(parsed.readLedger)
+        ? { readLedger: parseMinimalSidebarReadLedger(parsed.readLedger) }
+        : {}),
+      legacyViewedRows: isV4Plus
+        ? parseSettlementTimestampMap(parsed.legacyViewedRows, false)
+        : unsettledRows,
       settledRows,
+      settledRowBaselines: isV4Plus
+        ? parseArchiveBaselines(parsed.settledRowBaselines, settledRows)
+        : {},
       openSettledKeys,
       settledBotChats: isV3Plus ? parseSettledBotChatsMap(parsed.settledBotChats) : {},
       closedSessions: isV3Plus ? parseClosedSessionsMap(parsed.closedSessions) : {},
