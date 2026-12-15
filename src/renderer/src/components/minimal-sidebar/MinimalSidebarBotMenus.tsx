@@ -4,6 +4,7 @@ import {
   Check,
   CheckCheck,
   Copy,
+  Grid2x2,
   MessageSquarePlus,
   Pause,
   Pencil,
@@ -27,7 +28,10 @@ import { useAppStore } from '@/store/index'
 import { selectFolderWorkspaceOnHost } from '@/store/folder-workspaces/folder-workspace-record-index'
 import { useBotNewChatLaunch } from '@/components/bots/use-bot-new-chat-launch'
 import { useDeleteBot } from '@/components/bots/use-delete-bot'
-import { useTeamSharingOffered } from '@/runtime/hosts/shared-bot-hosts/shared-bot-host-catalog'
+import {
+  useSharedBotHostOf,
+  useTeamSharingOffered
+} from '@/runtime/hosts/shared-bot-hosts/shared-bot-host-catalog'
 import type { Bot } from '../../../../shared/bot-types'
 import { botChatOffersDelete } from '../../../../shared/bots/bot-chat-tree'
 import { resolveMinimalSidebarCopyIds } from './minimal-sidebar-tab-reference'
@@ -43,6 +47,7 @@ export type MinimalSidebarBotMenuHandlers = {
   readonly onCopyText: (value: string) => void
   readonly onShareBot: (bot: Bot) => void
   readonly onOpenBotSettings: (bot: Bot) => void
+  readonly onOpenPixelAvatarStudio?: (bot: Bot) => void
 }
 
 export type MinimalSidebarBotChatMenuHandlers = {
@@ -66,6 +71,7 @@ function BotMenuBody({
   const t = useTranslate()
   const { bot } = group.bot
   const offline = group.bot.offline
+  const shared = useSharedBotHostOf(bot.hostId)
   const paused = Boolean(group.bot.paused ?? bot.paused)
   const launch = useBotNewChatLaunch(bot)
   const handleDeleteBot = useDeleteBot(bot)
@@ -93,6 +99,15 @@ function BotMenuBody({
         <Pencil className="size-3.5" />
         {t('minimalSidebar.rename', 'Rename…')}
       </ContextMenuItem>
+      {handlers.onOpenPixelAvatarStudio ? (
+        <ContextMenuItem
+          disabled={offline || shared !== null}
+          onSelect={() => handlers.onOpenPixelAvatarStudio?.(bot)}
+        >
+          <Grid2x2 className="size-3.5" />
+          {t('minimalSidebar.botPixelAvatarStudio', 'Change pixel avatar…')}
+        </ContextMenuItem>
+      ) : null}
       <ContextMenuItem disabled={offline} onSelect={() => handlers.onToggleBotPaused(bot)}>
         {paused ? <Play className="size-3.5" /> : <Pause className="size-3.5" />}
         {paused

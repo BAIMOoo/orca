@@ -10,6 +10,10 @@ import type { BotOutfitArt, BotPictureSize } from './bot-mascot-look'
 import type { BotOutfitSprite } from './bot-outfit-art'
 import { useBotPictureGenerating } from './avatar-generation-requests'
 import { isBotPixelAvatarDataUri } from './bot-pixel-avatars'
+import {
+  isLocallyTrackedPixelUpload,
+  useBotPixelAvatarSource
+} from '../pixel-avatars/pixel-avatar-library-store'
 
 /** The bot's picture, else its emoji, else its initial; veiled with a spinner while a new one is being
  *  made for it, from a picker open or closed. */
@@ -26,6 +30,7 @@ export function BotAvatar({
   style?: React.CSSProperties
 }): React.JSX.Element {
   const look = useBotAvatarLook(bot, size)
+  const pixelSource = useBotPixelAvatarSource(bot.hostId, bot.id)
   return (
     <BotAvatarTile
       src={look.src}
@@ -33,6 +38,7 @@ export function BotAvatar({
       fallback={botFallback(bot)}
       className={className}
       style={style}
+      pixelUpload={!!pixelSource && isLocallyTrackedPixelUpload(bot.hostId, bot.id, bot.avatar)}
       generating={useBotPictureGenerating(bot)}
     />
   )
@@ -66,6 +72,7 @@ export function BotAvatarTile({
   outfit,
   className,
   style,
+  pixelUpload = false,
   generating = false
 }: {
   src: string | null
@@ -73,6 +80,7 @@ export function BotAvatarTile({
   outfit?: BotOutfitArt | null
   className?: string
   style?: React.CSSProperties
+  pixelUpload?: boolean
   /** A new picture is being made: a light veil with a spinner, the current face still showing. */
   generating?: boolean
 }): React.JSX.Element {
@@ -95,7 +103,7 @@ export function BotAvatarTile({
           src={src}
           alt=""
           draggable={false}
-          style={pixel ? { imageRendering: 'pixelated' } : undefined}
+          style={pixel || pixelUpload ? { imageRendering: 'pixelated' } : undefined}
           className="size-full object-cover"
         />
       ) : (
