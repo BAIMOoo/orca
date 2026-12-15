@@ -1,8 +1,12 @@
-import React, { Suspense, useEffect } from 'react'
+import React, { Suspense, useEffect, useRef } from 'react'
 import { lazyWithRetry as lazy } from '@/app-shell/startup/lazy-with-retry'
 import { getShortcutPlatform } from '@/lib/keyboard/shortcut-platform'
 import { isImeOwnedKeyboardEvent } from '@/lib/text-input/ime/ime-composition-keyboard-event'
-import { useUsageDashboardStore } from './usage-dashboard-store'
+import {
+  peekUsageDashboardReturnFocus,
+  restoreUsageDashboardReturnFocus,
+  useUsageDashboardStore
+} from './usage-dashboard-store'
 
 const UsageDashboardModal = lazy(() => import('./UsageDashboardModal'))
 
@@ -22,13 +26,13 @@ function isEditableElement(target: EventTarget | null): boolean {
 
 /**
  * Matches Ctrl+Shift+U (Windows/Linux) or Cmd+Shift+U (macOS) while guarding
- * against IME composition and focused editable fields.
+ * against key auto-repeat, IME composition, and focused editable fields.
  */
 export function shouldToggleUsageDashboardShortcut(
   event: KeyboardEvent,
   isMac: boolean = getShortcutPlatform() === 'darwin'
 ): boolean {
-  if (event.defaultPrevented || isImeOwnedKeyboardEvent(event)) {
+  if (event.repeat || event.defaultPrevented || isImeOwnedKeyboardEvent(event)) {
     return false
   }
   if (!event.shiftKey || event.altKey) {
@@ -56,9 +60,10 @@ export function getUsageDashboardShortcutLabel(
   return isMac ? '⌘⇧U' : 'Ctrl+Shift+U'
 }
 
-/** Root-hosted lazy modal with lightweight Ctrl/Cmd+Shift+U shortcut listener. */
+/** Root-hosted lazy modal with lightweight Ctrl/Cmd+Shift+U shortcut listener and close focus restore. */
 export function UsageDashboardModalHost(): React.JSX.Element | null {
   const open = useUsageDashboardStore((s) => s.open)
+  const wasOpenRef = useRef(false)
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent): void => {
@@ -73,6 +78,30 @@ export function UsageDashboardModalHost(): React.JSX.Element | null {
       window.removeEventListener('keydown', onKeyDown)
     }
   }, [])
+
+  // Restore opener focus after conditional unmount (Radix Dialog unmounts before onCloseAutoFocus runs).
+  useEffect(() => {
+    const wasOpen = wasOpenRef.current
+    wasOpenRef.current = open
+    if (!wasOpen || open) {
+      return
+    }
+    const target = peekUsageDashboardReturnFocus()
+    restoreUsageDashboardReturnFocus()
+    if (!target) {
+      return
+    }
+    queueMicrotask(() => {
+      const active = document.activeElement
+      if (
+        target.isConnected &&
+        !target.matches(':disabled') &&
+        (active === null || active === document.body || active === document.documentElement)
+      ) {
+        target.focus({ preventScroll: true })
+      }
+    })
+  }, [open])
 
   if (!open) {
     return null

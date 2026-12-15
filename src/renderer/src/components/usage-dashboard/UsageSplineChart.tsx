@@ -1,5 +1,6 @@
-import React, { useMemo, useRef, useState } from 'react'
+import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { useIntlLocale, useTranslate } from '@/i18n/use-translate'
+import type { UsageDashboardCoverage } from './usage-dashboard-client'
 import type {
   UsageDashboardMode,
   UsageDashboardProviderId,
@@ -21,7 +22,7 @@ import {
 
 const VIEWBOX_WIDTH = 480
 const VIEWBOX_HEIGHT = 196
-const PAD_LEFT = 44
+const PAD_LEFT = 46
 const PAD_RIGHT = 10
 const PAD_TOP = 12
 const PAD_BOTTOM = 26
@@ -36,6 +37,7 @@ export type UsageSplineChartProps = {
   readonly range: UsageDashboardRange
   readonly granularity: 'hour' | 'day'
   readonly mode: Exclude<UsageDashboardMode, 'limits'>
+  readonly dailyCostCoverage?: UsageDashboardCoverage
 }
 
 export const UsageSplineChart = React.memo(function UsageSplineChart({
@@ -43,16 +45,37 @@ export const UsageSplineChart = React.memo(function UsageSplineChart({
   providerIds,
   range,
   granularity,
-  mode
+  mode,
+  dailyCostCoverage = 'full'
 }: UsageSplineChartProps): React.JSX.Element {
   const t = useTranslate()
   const intlLocale = useIntlLocale()
   const svgRef = useRef<SVGSVGElement | null>(null)
-  const wrapRef = useRef<HTMLDivElement | null>(null)
+  const readoutRef = useRef<HTMLDivElement | null>(null)
   const [hoveredIndex, setHoveredIndex] = useState<number | null>(null)
-  const [tooltipLeftPx, setTooltipLeftPx] = useState<number>(12)
 
   const isCost = mode === 'cost'
+  const dailyCostUnavailable = isCost && dailyCostCoverage === 'unavailable'
+  const dailyCostPartial = isCost && dailyCostCoverage === 'partial'
+
+  // Capture Escape before Radix Dialog so dismissing an active chart readout never closes the modal.
+  useEffect(() => {
+    if (hoveredIndex === null) {
+      return
+    }
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.key !== 'Escape') {
+        return
+      }
+      event.preventDefault()
+      event.stopPropagation()
+      setHoveredIndex(null)
+    }
+    window.addEventListener('keydown', onKeyDown, { capture: true })
+    return () => {
+      window.removeEventListener('keydown', onKeyDown, { capture: true })
+    }
+  }, [hoveredIndex])
 
   const chartTitle =
     range === '24h'
@@ -122,19 +145,6 @@ export const UsageSplineChart = React.memo(function UsageSplineChart({
         (series.length <= 1 ? PLOT_WIDTH / 2 : (hoveredIndex / (series.length - 1)) * PLOT_WIDTH)
       : 0
 
-  const updateTooltipPosition = (index: number): void => {
-    const wrapWidth = wrapRef.current?.getBoundingClientRect().width ?? 0
-    if (wrapWidth <= 0 || series.length === 0) {
-      return
-    }
-    const svgX =
-      PAD_LEFT + (series.length <= 1 ? PLOT_WIDTH / 2 : (index / (series.length - 1)) * PLOT_WIDTH)
-    const px = (svgX / VIEWBOX_WIDTH) * wrapWidth
-    const nextLeft =
-      px > wrapWidth * 0.56 ? Math.max(8, px - 172) : Math.min(wrapWidth - 168, px + 12)
-    setTooltipLeftPx(Math.max(8, nextLeft))
-  }
-
   const handlePointerMove = (event: React.MouseEvent<SVGRectElement>): void => {
     const rect = svgRef.current?.getBoundingClientRect()
     if (!rect || series.length === 0) {
@@ -150,7 +160,22 @@ export const UsageSplineChart = React.memo(function UsageSplineChart({
       bucketCount: series.length
     })
     setHoveredIndex(nextIdx)
-    updateTooltipPosition(nextIdx)
+  }
+
+  const handleHitAreaLeave = (event: React.MouseEvent<SVGRectElement>): void => {
+    const next = event.relatedTarget
+    if (next instanceof Node && readoutRef.current?.contains(next)) {
+      return
+    }
+    setHoveredIndex(null)
+  }
+
+  const handleReadoutLeave = (event: React.MouseEvent<HTMLDivElement>): void => {
+    const next = event.relatedTarget
+    if (next instanceof Node && svgRef.current?.contains(next)) {
+      return
+    }
+    setHoveredIndex(null)
   }
 
   const handleKeyDown = (event: React.KeyboardEvent<SVGSVGElement>): void => {
@@ -161,15 +186,29 @@ export const UsageSplineChart = React.memo(function UsageSplineChart({
       event.preventDefault()
       const next = hoveredIndex === null ? 0 : Math.min(series.length - 1, hoveredIndex + 1)
       setHoveredIndex(next)
-      updateTooltipPosition(next)
     } else if (event.key === 'ArrowLeft') {
       event.preventDefault()
       const next = hoveredIndex === null ? series.length - 1 : Math.max(0, hoveredIndex - 1)
       setHoveredIndex(next)
-      updateTooltipPosition(next)
     } else if (event.key === 'Escape' && hoveredIndex !== null) {
+      event.preventDefault()
+      event.stopPropagation()
       setHoveredIndex(null)
     }
+  }
+
+  if (dailyCostUnavailable) {
+    return (
+      <div className="orca-ud-chart-panel">
+        <div className="orca-ud-section-title">{chartTitle}</div>
+        <div className="orca-ud-chart-empty" data-testid="usage-chart-legacy-cost-unavailable">
+          {t(
+            'usageDashboard.chartLegacyDailyCostUnavailable',
+            'Daily cost breakdown is unavailable from legacy daemon snapshots. Total and per-model costs remain accurate; switch to Tokens for the daily trend.'
+          )}
+        </div>
+      </div>
+    )
   }
 
   if (series.length === 0 || providerIds.length === 0) {
@@ -187,14 +226,52 @@ export const UsageSplineChart = React.memo(function UsageSplineChart({
     <div className="orca-ud-chart-panel">
       <div className="orca-ud-chart-header">
         <div className="orca-ud-section-title">{chartTitle}</div>
-        <div className="orca-ud-chart-readout">
-          {activeBucket
-            ? `${formatSeriesBucketLabel(activeBucket, granularity, intlLocale)} · ${formatMetric(activeBucketTotal)}`
-            : t('usageDashboard.chartHoverHint', 'Hover curve for details')}
-        </div>
+        {dailyCostPartial ? (
+          <div className="orca-ud-chart-note">
+            {t('usageDashboard.excludesLegacyHosts', 'Excludes legacy hosts')}
+          </div>
+        ) : null}
       </div>
 
-      <div className="orca-ud-chart-wrap" ref={wrapRef}>
+      {activeBucket ? (
+        <div
+          ref={readoutRef}
+          role="status"
+          data-testid="usage-spline-tooltip"
+          className="orca-ud-chart-readout-strip is-active"
+          onMouseLeave={handleReadoutLeave}
+        >
+          <span className="orca-ud-chart-readout-time">
+            {formatSeriesBucketLabel(activeBucket, granularity, intlLocale)} ·{' '}
+            {formatMetric(activeBucketTotal)}
+          </span>
+          <span className="orca-ud-chart-readout-chips">
+            {providerIds.map((pid) => {
+              const entry = activeBucket.byProvider[pid]
+              const val = entry ? (isCost ? entry.costUsd : entry.tokens) : 0
+              const meta = getUsageDashboardProviderMeta(pid)
+              return (
+                <span key={`tt-${pid}`} className="orca-ud-chart-readout-chip">
+                  <span
+                    className="orca-ud-provider-dot"
+                    style={{ backgroundColor: meta.colorVar }}
+                  />
+                  <span>{meta.displayName}</span>
+                  <strong>{formatMetric(val)}</strong>
+                </span>
+              )
+            })}
+          </span>
+        </div>
+      ) : (
+        <div className="orca-ud-chart-readout-strip">
+          <span className="orca-ud-chart-readout-hint">
+            {t('usageDashboard.chartHoverHint', 'Hover curve or use arrow keys for details')}
+          </span>
+        </div>
+      )}
+
+      <div className="orca-ud-chart-wrap">
         <svg
           ref={svgRef}
           role="img"
@@ -237,14 +314,23 @@ export const UsageSplineChart = React.memo(function UsageSplineChart({
               {curve.geometry.areaPath ? (
                 <path d={curve.geometry.areaPath} fill={curve.colorVar} fillOpacity={0.11} />
               ) : null}
-              <path
-                d={curve.geometry.linePath}
-                fill="none"
-                stroke={curve.colorVar}
-                strokeWidth={1.65}
-                strokeLinejoin="round"
-                strokeLinecap="round"
-              />
+              {curve.points.length === 1 && curve.points[0] ? (
+                <circle
+                  cx={curve.points[0].x.toFixed(1)}
+                  cy={curve.points[0].y.toFixed(1)}
+                  r={3}
+                  fill={curve.colorVar}
+                />
+              ) : (
+                <path
+                  d={curve.geometry.linePath}
+                  fill="none"
+                  stroke={curve.colorVar}
+                  strokeWidth={1.65}
+                  strokeLinejoin="round"
+                  strokeLinecap="round"
+                />
+              )}
             </g>
           ))}
 
@@ -288,7 +374,7 @@ export const UsageSplineChart = React.memo(function UsageSplineChart({
             const anchor = pos === 0 ? 'start' : pos === xTickIndices.length - 1 ? 'end' : 'middle'
             return (
               <text
-                key={`xtick-${bucket.bucketKey}`}
+                key={`xtick-${bucket.bucketKey}::${bucket.bucketStartMs}`}
                 x={x.toFixed(1)}
                 y={VIEWBOX_HEIGHT - 6}
                 textAnchor={anchor}
@@ -309,40 +395,9 @@ export const UsageSplineChart = React.memo(function UsageSplineChart({
             fill="transparent"
             className="cursor-crosshair"
             onMouseMove={handlePointerMove}
-            onMouseLeave={() => setHoveredIndex(null)}
+            onMouseLeave={handleHitAreaLeave}
           />
         </svg>
-
-        {activeBucket ? (
-          <div
-            role="status"
-            data-testid="usage-spline-tooltip"
-            className="orca-ud-chart-tooltip"
-            style={{ left: `${tooltipLeftPx}px` }}
-          >
-            <div className="orca-ud-chart-tooltip-time">
-              {formatSeriesBucketLabel(activeBucket, granularity, intlLocale)} ·{' '}
-              {formatMetric(activeBucketTotal)}
-            </div>
-            {providerIds.map((pid) => {
-              const entry = activeBucket.byProvider[pid]
-              const val = entry ? (isCost ? entry.costUsd : entry.tokens) : 0
-              const meta = getUsageDashboardProviderMeta(pid)
-              return (
-                <div key={`tt-${pid}`} className="orca-ud-chart-tooltip-row">
-                  <span className="orca-ud-chart-tooltip-left">
-                    <span
-                      className="orca-ud-provider-dot"
-                      style={{ backgroundColor: meta.colorVar }}
-                    />
-                    {meta.displayName}
-                  </span>
-                  <strong>{formatMetric(val)}</strong>
-                </div>
-              )
-            })}
-          </div>
-        ) : null}
       </div>
     </div>
   )

@@ -1,33 +1,48 @@
 import { USAGE_ANALYTICS_RUNTIME_CAPABILITY } from '../../../../shared/remote-runtime/protocol/host-runtime-capabilities'
+import { isWebClientLocation } from '@/app-shell/platform/web-client-location'
 import { callRuntimeRpc } from '@/runtime/rpc/calls/runtime-rpc-call'
 import { runtimeEnvironmentSupportsCapabilities } from '@/runtime/rpc/compatibility/runtime-capability-proof'
-import { usageApiForHost } from '@/store/slices/usage/usage-host'
 import {
   USAGE_DASHBOARD_RPC_METHOD,
   USAGE_DASHBOARD_RUNTIME_CAPABILITY,
-  type UsageDashboardProviderId,
   type UsageDashboardQueryRequest,
   type UsageDashboardQueryResponse
 } from './usage-dashboard-contract'
 import {
-  convertLegacySnapshotsToDashboardResponse,
-  type LegacyUsageSnapshots
-} from './usage-dashboard-legacy-adapter'
+  isEnvironmentConnected,
+  isEnvironmentConnecting,
+  resolveEffectiveEnvFilter,
+  type UsageDashboardEnvironmentDescriptor
+} from './usage-dashboard-environments'
+import type { LegacyUsageSnapshots } from './usage-dashboard-legacy-adapter'
+import {
+  errorMessageOf,
+  evaluateLegacyHostOutcome,
+  fetchLegacyHostSnapshots,
+  requestedLegacyProviders,
+  withTimeout
+} from './usage-dashboard-legacy-fetch'
 import { mergeUsageDashboardResponses } from './usage-dashboard-merge'
 import type { UsageDashboardEnvFilter } from './usage-dashboard-store'
 
+export {
+  buildUsageDashboardEnvironments,
+  isEnvironmentConnected,
+  isEnvironmentConnecting,
+  resolveEffectiveEnvFilter,
+  resolveEnvironmentConnectionState,
+  type UsageDashboardEnvironmentDescriptor
+} from './usage-dashboard-environments'
 export { mergeUsageDashboardResponses }
-
-export type UsageDashboardEnvironmentDescriptor = {
-  readonly id: string
-  readonly label: string
-  readonly kind: 'local' | 'remote'
-  readonly online: boolean
-}
 
 export type UsageDashboardNoticeKind =
   | 'legacy-24h-skipped'
   | 'legacy-degraded'
+  | 'legacy-disabled'
+  | 'legacy-unavailable'
+  | 'legacy-partial-failed'
+  | 'legacy-antigravity-unavailable'
+  | 'host-connecting'
   | 'host-unsupported'
   | 'host-failed'
   | 'local-backend-unavailable'
@@ -39,10 +54,26 @@ export type UsageDashboardNotice = {
   readonly detail?: string
 }
 
+export type UsageDashboardCoverage = 'full' | 'partial' | 'unavailable'
+
+export type UsageDashboardDegradedFlags = {
+  readonly dailyCostCoverage: UsageDashboardCoverage
+  readonly cacheSavingsCoverage: UsageDashboardCoverage
+  readonly combinedCacheReadWrite: boolean
+}
+
+export const FULL_DEGRADED_FLAGS: UsageDashboardDegradedFlags = {
+  dailyCostCoverage: 'full',
+  cacheSavingsCoverage: 'full',
+  combinedCacheReadWrite: false
+}
+
 export type UsageDashboardFetchResult = {
   readonly data: UsageDashboardQueryResponse
   readonly notices: readonly UsageDashboardNotice[]
+  readonly degraded: UsageDashboardDegradedFlags
   readonly queriedHostCount: number
+  readonly pendingHostLabels: readonly string[]
 }
 
 export type RemoteUsageCapabilities = {
@@ -66,6 +97,7 @@ export type UsageDashboardClientDeps = {
   ) => Promise<LegacyUsageSnapshots>
 }
 
+const LOCAL_QUERY_TIMEOUT_MS = 30_000
 const REMOTE_CAPABILITY_TIMEOUT_MS = 5_000
 const REMOTE_DASHBOARD_QUERY_TIMEOUT_MS = 30_000
 
@@ -73,69 +105,40 @@ type PreloadUsageDashboardApi = {
   query: (request: UsageDashboardQueryRequest) => Promise<UsageDashboardQueryResponse>
 }
 
-function isPreloadUsageDashboardApi(value: unknown): value is PreloadUsageDashboardApi {
-  return (
-    typeof value === 'object' &&
-    value !== null &&
-    'query' in value &&
-    typeof Reflect.get(value, 'query') === 'function'
-  )
-}
-
 function getLocalPreloadDashboardApi(): PreloadUsageDashboardApi | null {
   if (typeof window === 'undefined' || typeof window.api !== 'object' || window.api === null) {
     return null
   }
   const candidate: unknown = Reflect.get(window.api, 'usageDashboard')
-  return isPreloadUsageDashboardApi(candidate) ? candidate : null
-}
-
-async function fetchLegacyHostSnapshots(
-  target: { kind: 'local' } | { kind: 'environment'; environmentId: string },
-  request: UsageDashboardQueryRequest
-): Promise<LegacyUsageSnapshots> {
-  if (request.range === '24h') {
-    return {}
-  }
-  const legacyArgs = { scope: request.scope, range: request.range, limit: 1 } as const
-  const provider = request.provider
-  const shouldFetch = (id: UsageDashboardProviderId): boolean =>
-    !provider || provider === 'all' || provider === id
-
-  const [claudeRes, codexRes, openCodeRes, museRes] = await Promise.allSettled([
-    shouldFetch('claude') ? usageApiForHost(target, 'claudeUsage').getSnapshot(legacyArgs) : null,
-    shouldFetch('codex') ? usageApiForHost(target, 'codexUsage').getSnapshot(legacyArgs) : null,
-    shouldFetch('opencode')
-      ? usageApiForHost(target, 'openCodeUsage').getSnapshot(legacyArgs)
-      : null,
-    shouldFetch('muse') ? usageApiForHost(target, 'museUsage').getSnapshot(legacyArgs) : null
-  ])
-
-  return {
-    claude: claudeRes.status === 'fulfilled' ? claudeRes.value : null,
-    codex: codexRes.status === 'fulfilled' ? codexRes.value : null,
-    opencode: openCodeRes.status === 'fulfilled' ? openCodeRes.value : null,
-    muse: museRes.status === 'fulfilled' ? museRes.value : null
-  }
+  return typeof candidate === 'object' &&
+    candidate !== null &&
+    'query' in candidate &&
+    typeof Reflect.get(candidate, 'query') === 'function'
+    ? // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: Verified non-null object with callable query method above.
+      (candidate as PreloadUsageDashboardApi)
+    : null
 }
 
 export const defaultUsageDashboardClientDeps: UsageDashboardClientDeps = {
   queryLocalDashboard: async (request) => {
     const api = getLocalPreloadDashboardApi()
-    if (!api) {
-      return null
-    }
-    return api.query(request)
+    return api
+      ? withTimeout(api.query(request), LOCAL_QUERY_TIMEOUT_MS, 'Local usage query timed out')
+      : null
   },
-  queryLocalLegacy: (request) => fetchLegacyHostSnapshots({ kind: 'local' }, request),
+  queryLocalLegacy: (request) =>
+    fetchLegacyHostSnapshots({ kind: 'local' }, request, LOCAL_QUERY_TIMEOUT_MS),
   checkRemoteCapabilities: async (environmentId) => {
-    const [supportsDashboard, supportsLegacyAnalytics] =
-      await runtimeEnvironmentSupportsCapabilities(
+    const [supportsDashboard, supportsLegacyAnalytics] = await withTimeout(
+      runtimeEnvironmentSupportsCapabilities(
         environmentId,
         [USAGE_DASHBOARD_RUNTIME_CAPABILITY, USAGE_ANALYTICS_RUNTIME_CAPABILITY],
         REMOTE_CAPABILITY_TIMEOUT_MS,
         [USAGE_DASHBOARD_RUNTIME_CAPABILITY]
-      )
+      ),
+      REMOTE_CAPABILITY_TIMEOUT_MS + 1_000,
+      'Remote capability check timed out'
+    )
     return { supportsDashboard, supportsLegacyAnalytics }
   },
   queryRemoteDashboard: (environmentId, request) =>
@@ -146,14 +149,118 @@ export const defaultUsageDashboardClientDeps: UsageDashboardClientDeps = {
       { timeoutMs: REMOTE_DASHBOARD_QUERY_TIMEOUT_MS }
     ),
   queryRemoteLegacy: (environmentId, request) =>
-    fetchLegacyHostSnapshots({ kind: 'environment', environmentId }, request)
+    fetchLegacyHostSnapshots(
+      { kind: 'environment', environmentId },
+      request,
+      REMOTE_DASHBOARD_QUERY_TIMEOUT_MS
+    )
 }
 
-function errorMessageOf(error: unknown): string {
-  if (error instanceof Error && error.message.trim().length > 0) {
-    return error.message
+type HostQueryOutcome = {
+  readonly response: UsageDashboardQueryResponse | null
+  readonly source: 'modern' | 'legacy' | null
+  readonly combinedCacheReadWrite: boolean
+  readonly notices: readonly UsageDashboardNotice[]
+}
+
+function noticeOutcome(
+  kind: UsageDashboardNoticeKind,
+  env: UsageDashboardEnvironmentDescriptor,
+  detail?: string
+): HostQueryOutcome {
+  return {
+    response: null,
+    source: null,
+    combinedCacheReadWrite: false,
+    notices: [{ kind, hostId: env.id, hostLabel: env.label, ...(detail ? { detail } : {}) }]
   }
-  return String(error)
+}
+
+async function querySingleHost(
+  env: UsageDashboardEnvironmentDescriptor,
+  request: UsageDashboardQueryRequest,
+  deps: UsageDashboardClientDeps
+): Promise<HostQueryOutcome> {
+  if (env.kind === 'local') {
+    const modern = await deps.queryLocalDashboard(request)
+    if (modern !== null) {
+      return { response: modern, source: 'modern', combinedCacheReadWrite: false, notices: [] }
+    }
+    if (request.range === '24h') {
+      return noticeOutcome('local-backend-unavailable', env)
+    }
+    if (requestedLegacyProviders(request).length === 0) {
+      return noticeOutcome('legacy-antigravity-unavailable', env)
+    }
+    return evaluateLegacyHostOutcome(env, await deps.queryLocalLegacy(request), request)
+  }
+
+  const caps = await deps.checkRemoteCapabilities(env.id)
+  if (caps.supportsDashboard) {
+    return {
+      response: await deps.queryRemoteDashboard(env.id, request),
+      source: 'modern',
+      combinedCacheReadWrite: false,
+      notices: []
+    }
+  }
+  if (!caps.supportsLegacyAnalytics) {
+    return noticeOutcome('host-unsupported', env)
+  }
+  if (request.range === '24h') {
+    return noticeOutcome('legacy-24h-skipped', env)
+  }
+  if (requestedLegacyProviders(request).length === 0) {
+    return noticeOutcome('legacy-antigravity-unavailable', env)
+  }
+  return evaluateLegacyHostOutcome(env, await deps.queryRemoteLegacy(env.id, request), request)
+}
+
+function summarizeOutcomes(
+  targets: readonly UsageDashboardEnvironmentDescriptor[],
+  settled: readonly (HostQueryOutcome | null)[],
+  staticNotices: readonly UsageDashboardNotice[],
+  request: UsageDashboardQueryRequest
+): UsageDashboardFetchResult {
+  const responses: UsageDashboardQueryResponse[] = []
+  const notices: UsageDashboardNotice[] = [...staticNotices]
+  const pendingHostLabels: string[] = []
+  let modernCount = 0
+  let legacyCount = 0
+  let combinedCacheReadWrite = false
+
+  targets.forEach((env, index) => {
+    const outcome = settled[index]
+    if (!outcome) {
+      pendingHostLabels.push(env.label)
+      return
+    }
+    if (outcome.response) {
+      responses.push(outcome.response)
+    }
+    if (outcome.source === 'modern') {
+      modernCount += 1
+    } else if (outcome.source === 'legacy') {
+      legacyCount += 1
+    }
+    combinedCacheReadWrite = combinedCacheReadWrite || outcome.combinedCacheReadWrite
+    notices.push(...outcome.notices)
+  })
+
+  const coverage: UsageDashboardCoverage =
+    legacyCount === 0 ? 'full' : modernCount > 0 ? 'partial' : 'unavailable'
+
+  return {
+    data: mergeUsageDashboardResponses(responses, request),
+    notices,
+    degraded: {
+      dailyCostCoverage: coverage,
+      cacheSavingsCoverage: coverage,
+      combinedCacheReadWrite
+    },
+    queriedHostCount: targets.length,
+    pendingHostLabels
+  }
 }
 
 export async function queryUsageDashboardAcrossEnvironments(input: {
@@ -161,107 +268,55 @@ export async function queryUsageDashboardAcrossEnvironments(input: {
   readonly environments: readonly UsageDashboardEnvironmentDescriptor[]
   readonly request: UsageDashboardQueryRequest
   readonly deps?: UsageDashboardClientDeps
+  readonly isWebClient?: boolean
+  readonly onProgress?: (partial: UsageDashboardFetchResult) => void
 }): Promise<UsageDashboardFetchResult> {
   const deps = input.deps ?? defaultUsageDashboardClientDeps
-  const { envFilter, environments, request } = input
-  const targets =
-    envFilter === 'all'
-      ? environments.filter((env) => env.kind === 'local' || env.online)
-      : environments.filter((env) => env.id === envFilter)
+  const webClient = input.isWebClient ?? isWebClientLocation()
+  const effectiveEnvironments = webClient
+    ? input.environments.filter((env) => env.kind !== 'local')
+    : input.environments
+  const effectiveEnvFilter = resolveEffectiveEnvFilter(input.envFilter, effectiveEnvironments)
 
-  const notices: UsageDashboardNotice[] = []
-  const responses: UsageDashboardQueryResponse[] = []
+  const staticNotices: UsageDashboardNotice[] = []
+  const targets: UsageDashboardEnvironmentDescriptor[] = []
+  for (const env of effectiveEnvironments) {
+    if (effectiveEnvFilter !== 'all' && env.id !== effectiveEnvFilter) {
+      continue
+    }
+    if (isEnvironmentConnecting(env)) {
+      staticNotices.push({ kind: 'host-connecting', hostId: env.id, hostLabel: env.label })
+    } else if (effectiveEnvFilter !== 'all' || isEnvironmentConnected(env)) {
+      targets.push(env)
+    }
+  }
 
-  const results = await Promise.allSettled(
-    targets.map(async (env) => {
-      if (env.kind === 'local') {
-        const modern = await deps.queryLocalDashboard(request)
-        if (modern !== null) {
-          return { response: modern, notice: null }
-        }
-        if (request.range === '24h') {
-          return {
-            response: null,
-            notice: {
-              kind: 'local-backend-unavailable' as const,
-              hostId: env.id,
-              hostLabel: env.label
-            }
-          }
-        }
-        const legacy = await deps.queryLocalLegacy(request)
-        return {
-          response: convertLegacySnapshotsToDashboardResponse(legacy, request),
-          notice: {
-            kind: 'legacy-degraded' as const,
-            hostId: env.id,
-            hostLabel: env.label
-          }
-        }
-      }
+  if (targets.length === 0) {
+    return {
+      data: mergeUsageDashboardResponses([], input.request),
+      notices: staticNotices,
+      degraded: FULL_DEGRADED_FLAGS,
+      queriedHostCount: 0,
+      pendingHostLabels: []
+    }
+  }
 
-      const caps = await deps.checkRemoteCapabilities(env.id)
-      if (caps.supportsDashboard) {
-        const modern = await deps.queryRemoteDashboard(env.id, request)
-        return { response: modern, notice: null }
-      }
-      if (!caps.supportsLegacyAnalytics) {
-        return {
-          response: null,
-          notice: {
-            kind: 'host-unsupported' as const,
-            hostId: env.id,
-            hostLabel: env.label
-          }
-        }
-      }
-      if (request.range === '24h') {
-        return {
-          response: null,
-          notice: {
-            kind: 'legacy-24h-skipped' as const,
-            hostId: env.id,
-            hostLabel: env.label
-          }
-        }
-      }
-      const legacy = await deps.queryRemoteLegacy(env.id, request)
-      return {
-        response: convertLegacySnapshotsToDashboardResponse(legacy, request),
-        notice: {
-          kind: 'legacy-degraded' as const,
-          hostId: env.id,
-          hostLabel: env.label
+  const settled: (HostQueryOutcome | null)[] = targets.map(() => null)
+  let remaining = targets.length
+  await Promise.all(
+    targets.map(async (env, index) => {
+      try {
+        settled[index] = await querySingleHost(env, input.request, deps)
+      } catch (error: unknown) {
+        settled[index] = noticeOutcome('host-failed', env, errorMessageOf(error))
+      } finally {
+        remaining -= 1
+        if (input.onProgress && remaining > 0) {
+          input.onProgress(summarizeOutcomes(targets, settled, staticNotices, input.request))
         }
       }
     })
   )
 
-  results.forEach((result, index) => {
-    const env = targets[index]
-    if (!env) {
-      return
-    }
-    if (result.status === 'fulfilled') {
-      if (result.value.response) {
-        responses.push(result.value.response)
-      }
-      if (result.value.notice) {
-        notices.push(result.value.notice)
-      }
-    } else {
-      notices.push({
-        kind: 'host-failed',
-        hostId: env.id,
-        hostLabel: env.label,
-        detail: errorMessageOf(result.reason)
-      })
-    }
-  })
-
-  return {
-    data: mergeUsageDashboardResponses(responses, request),
-    notices,
-    queriedHostCount: targets.length
-  }
+  return summarizeOutcomes(targets, settled, staticNotices, input.request)
 }

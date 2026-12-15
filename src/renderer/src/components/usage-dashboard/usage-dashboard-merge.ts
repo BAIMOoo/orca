@@ -7,22 +7,176 @@ import {
   type UsageDashboardQueryResponse,
   type UsageDashboardSeriesBucket
 } from './usage-dashboard-contract'
-import { buildEmptySeriesBuckets } from './usage-dashboard-buckets'
+import {
+  alignToUtcHourMs,
+  buildEmptySeriesBuckets,
+  formatLocalHourKey,
+  parseCalendarDayStartMs,
+  rangeDayCount
+} from './usage-dashboard-buckets'
+
+function accumulateBucketProviders(
+  target: UsageDashboardSeriesBucket,
+  source: UsageDashboardSeriesBucket,
+  filterProvider: UsageDashboardProviderId | null
+): { addedTokens: number; addedCost: number } {
+  let addedTokens = 0
+  let addedCost = 0
+  for (const pid of USAGE_DASHBOARD_PROVIDER_ORDER) {
+    const entry = source.byProvider[pid]
+    if (!entry || (filterProvider && pid !== filterProvider)) {
+      continue
+    }
+    const prev = target.byProvider[pid] ?? { tokens: 0, costUsd: 0, cacheSavingsUsd: 0 }
+    prev.tokens += entry.tokens
+    prev.costUsd += entry.costUsd
+    prev.cacheSavingsUsd += entry.cacheSavingsUsd
+    target.byProvider[pid] = prev
+    target.totalTokens += entry.tokens
+    target.totalCostUsd += entry.costUsd
+    addedTokens += entry.tokens
+    addedCost += entry.costUsd
+  }
+  return { addedTokens, addedCost }
+}
+
+function hasFilteredBucketData(
+  bucket: UsageDashboardSeriesBucket,
+  filterProvider: UsageDashboardProviderId | null
+): boolean {
+  for (const pid of USAGE_DASHBOARD_PROVIDER_ORDER) {
+    const entry = bucket.byProvider[pid]
+    if (!entry || (filterProvider && pid !== filterProvider)) {
+      continue
+    }
+    if (entry.tokens > 0 || entry.costUsd > 0 || entry.cacheSavingsUsd > 0) {
+      return true
+    }
+  }
+  return false
+}
+
+function mergeHourlySeries(
+  responses: readonly UsageDashboardQueryResponse[],
+  nowMs: number,
+  filterProvider: UsageDashboardProviderId | null
+): UsageDashboardSeriesBucket[] {
+  const bucketMap = new Map<number, UsageDashboardSeriesBucket>()
+  const preserveSingleHostWindow = responses.length === 1 && responses[0].series.length >= 24
+
+  if (!preserveSingleHostWindow) {
+    for (const seed of buildEmptySeriesBuckets('24h', nowMs)) {
+      bucketMap.set(alignToUtcHourMs(seed.bucketStartMs), seed)
+    }
+  }
+
+  for (const response of responses) {
+    for (const bucket of response.series) {
+      const alignedStartMs = alignToUtcHourMs(bucket.bucketStartMs)
+      let target = bucketMap.get(alignedStartMs)
+      if (!target) {
+        if (!preserveSingleHostWindow && !hasFilteredBucketData(bucket, filterProvider)) {
+          continue
+        }
+        target = {
+          bucketKey: preserveSingleHostWindow
+            ? bucket.bucketKey
+            : formatLocalHourKey(new Date(alignedStartMs)),
+          bucketStartMs: alignedStartMs,
+          byProvider: {},
+          totalTokens: 0,
+          totalCostUsd: 0
+        }
+        bucketMap.set(alignedStartMs, target)
+      }
+      accumulateBucketProviders(target, bucket, filterProvider)
+    }
+  }
+
+  return [...bucketMap.values()].sort((a, b) => a.bucketStartMs - b.bucketStartMs)
+}
+
+function mergeDailySeries(
+  responses: readonly UsageDashboardQueryResponse[],
+  range: Exclude<UsageDashboardQueryRequest['range'], '24h'>,
+  nowMs: number,
+  filterProvider: UsageDashboardProviderId | null
+): UsageDashboardSeriesBucket[] {
+  const bucketMap = new Map<string, UsageDashboardSeriesBucket>()
+  const minFullWindow = rangeDayCount(range)
+  const preserveSingleHostWindow =
+    responses.length === 1 && responses[0].series.length >= minFullWindow
+
+  if (!preserveSingleHostWindow) {
+    for (const seed of buildEmptySeriesBuckets(range, nowMs)) {
+      bucketMap.set(seed.bucketKey, seed)
+    }
+  }
+
+  for (const response of responses) {
+    for (const bucket of response.series) {
+      let target = bucketMap.get(bucket.bucketKey)
+      if (!target) {
+        if (!preserveSingleHostWindow && !hasFilteredBucketData(bucket, filterProvider)) {
+          continue
+        }
+        const parsedStart = parseCalendarDayStartMs(bucket.bucketKey)
+        target = {
+          bucketKey: bucket.bucketKey,
+          bucketStartMs: Number.isFinite(bucket.bucketStartMs)
+            ? bucket.bucketStartMs
+            : (parsedStart ?? nowMs),
+          byProvider: {},
+          totalTokens: 0,
+          totalCostUsd: 0
+        }
+        bucketMap.set(bucket.bucketKey, target)
+      }
+      accumulateBucketProviders(target, bucket, filterProvider)
+    }
+  }
+
+  return [...bucketMap.values()].sort((a, b) => a.bucketKey.localeCompare(b.bucketKey))
+}
+
+function resolveAnchorNowMs(
+  responses: readonly UsageDashboardQueryResponse[],
+  request: UsageDashboardQueryRequest
+): number {
+  if (request.nowMs !== undefined) {
+    return request.nowMs
+  }
+  if (request.range === '24h') {
+    let maxBucketStart = -Infinity
+    for (const response of responses) {
+      for (const bucket of response.series) {
+        if (Number.isFinite(bucket.bucketStartMs) && bucket.bucketStartMs > maxBucketStart) {
+          maxBucketStart = bucket.bucketStartMs
+        }
+      }
+    }
+    if (Number.isFinite(maxBucketStart)) {
+      return maxBucketStart
+    }
+  }
+  let maxGenerated = -Infinity
+  for (const response of responses) {
+    if (Number.isFinite(response.generatedAtMs) && response.generatedAtMs > maxGenerated) {
+      maxGenerated = response.generatedAtMs
+    }
+  }
+  return Number.isFinite(maxGenerated) ? maxGenerated : Date.now()
+}
 
 export function mergeUsageDashboardResponses(
   responses: readonly UsageDashboardQueryResponse[],
   request: UsageDashboardQueryRequest
 ): UsageDashboardQueryResponse {
-  const nowMs = request.nowMs ?? Date.now()
+  const nowMs = resolveAnchorNowMs(responses, request)
   const filterProvider = request.provider && request.provider !== 'all' ? request.provider : null
 
   const providerMap = new Map<UsageDashboardProviderId, UsageDashboardProviderSummary>()
   const modelMap = new Map<string, UsageDashboardModelRow>()
-  const bucketMap = new Map<string, UsageDashboardSeriesBucket>()
-
-  for (const seed of buildEmptySeriesBuckets(request.range, nowMs)) {
-    bucketMap.set(seed.bucketKey, seed)
-  }
 
   let totalSessionCount = 0
   let zstFilesScanned = 0
@@ -55,33 +209,6 @@ export function mergeUsageDashboardResponses(
         existing.costUsd += p.costUsd
         existing.cacheSavingsUsd += p.cacheSavingsUsd
         existing.hasUnpricedModels = existing.hasUnpricedModels || p.hasUnpricedModels
-      }
-    }
-
-    for (const bucket of response.series) {
-      let target = bucketMap.get(bucket.bucketKey)
-      if (!target) {
-        target = {
-          bucketKey: bucket.bucketKey,
-          bucketStartMs: bucket.bucketStartMs,
-          byProvider: {},
-          totalTokens: 0,
-          totalCostUsd: 0
-        }
-        bucketMap.set(bucket.bucketKey, target)
-      }
-      for (const pid of USAGE_DASHBOARD_PROVIDER_ORDER) {
-        const entry = bucket.byProvider[pid]
-        if (!entry || (filterProvider && pid !== filterProvider)) {
-          continue
-        }
-        const prev = target.byProvider[pid] ?? { tokens: 0, costUsd: 0, cacheSavingsUsd: 0 }
-        prev.tokens += entry.tokens
-        prev.costUsd += entry.costUsd
-        prev.cacheSavingsUsd += entry.cacheSavingsUsd
-        target.byProvider[pid] = prev
-        target.totalTokens += entry.tokens
-        target.totalCostUsd += entry.costUsd
       }
     }
 
@@ -130,7 +257,10 @@ export function mergeUsageDashboardResponses(
     hasUnpricedModels = hasUnpricedModels || p.hasUnpricedModels
   }
 
-  const series = [...bucketMap.values()].sort((a, b) => a.bucketStartMs - b.bucketStartMs)
+  const series =
+    request.range === '24h'
+      ? mergeHourlySeries(responses, nowMs, filterProvider)
+      : mergeDailySeries(responses, request.range, nowMs, filterProvider)
   const models = [...modelMap.values()]
 
   return {

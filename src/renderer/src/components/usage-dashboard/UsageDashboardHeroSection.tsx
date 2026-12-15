@@ -1,6 +1,7 @@
 import React, { useMemo } from 'react'
 import { useIntlLocale, useTranslate } from '@/i18n/use-translate'
 import { ProviderIcon } from '@/components/status-bar/usage/provider-usage-panel'
+import type { UsageDashboardCoverage } from './usage-dashboard-client'
 import type {
   UsageDashboardMode,
   UsageDashboardProviderId,
@@ -19,6 +20,7 @@ export type UsageDashboardHeroSectionProps = {
   readonly data: UsageDashboardQueryResponse
   readonly mode: Exclude<UsageDashboardMode, 'limits'>
   readonly providerFilter: UsageDashboardProviderFilter
+  readonly dailyCostCoverage?: UsageDashboardCoverage
   readonly onToggleProvider: (provider: UsageDashboardProviderId) => void
 }
 
@@ -26,6 +28,7 @@ export const UsageDashboardHeroSection = React.memo(function UsageDashboardHeroS
   data,
   mode,
   providerFilter,
+  dailyCostCoverage = 'full',
   onToggleProvider
 }: UsageDashboardHeroSectionProps): React.JSX.Element {
   const t = useTranslate()
@@ -55,7 +58,7 @@ export const UsageDashboardHeroSection = React.memo(function UsageDashboardHeroS
 
   return (
     <section className="orca-ud-hero-grid">
-      <div>
+      <div className="orca-ud-hero-col">
         <div className="orca-ud-hero-value" data-testid="usage-hero-total">
           {heroPrimaryValue}
         </div>
@@ -70,7 +73,6 @@ export const UsageDashboardHeroSection = React.memo(function UsageDashboardHeroS
             sortedProviders.map((row) => {
               const meta = getUsageDashboardProviderMeta(row.provider)
               const selected = providerFilter === row.provider
-              const dimmed = providerFilter !== 'all' && !selected
               const share = isCost
                 ? formatSharePercent(row.costUsd, data.totals.costUsd)
                 : formatSharePercent(row.totalProcessedTokens, data.totals.totalProcessedTokens)
@@ -93,13 +95,7 @@ export const UsageDashboardHeroSection = React.memo(function UsageDashboardHeroS
                   type="button"
                   aria-pressed={selected}
                   data-provider-row={row.provider}
-                  className={
-                    selected
-                      ? 'orca-ud-provider-row is-active'
-                      : dimmed
-                        ? 'orca-ud-provider-row is-dimmed'
-                        : 'orca-ud-provider-row'
-                  }
+                  className={selected ? 'orca-ud-provider-row is-active' : 'orca-ud-provider-row'}
                   onClick={() => onToggleProvider(row.provider)}
                 >
                   <div className="orca-ud-provider-top">
@@ -133,6 +129,7 @@ export const UsageDashboardHeroSection = React.memo(function UsageDashboardHeroS
         range={data.range}
         granularity={data.granularity}
         mode={mode}
+        dailyCostCoverage={dailyCostCoverage}
       />
     </section>
   )

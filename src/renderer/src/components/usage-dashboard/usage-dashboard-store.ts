@@ -19,6 +19,16 @@ export type UsageDashboardOpenOptions = {
   range?: UsageDashboardRange
 }
 
+export type UsageDashboardRefreshRequest = {
+  readonly id: number
+  readonly mode: UsageDashboardMode
+  readonly force: boolean
+}
+
+export type UsageDashboardHostScope =
+  | { readonly kind: 'local' }
+  | { readonly kind: 'environment'; readonly environmentId: string }
+
 export type UsageDashboardState = {
   open: boolean
   envFilter: UsageDashboardEnvFilter
@@ -27,7 +37,7 @@ export type UsageDashboardState = {
   mode: UsageDashboardMode
   scope: UsageDashboardScope
   detailTab: UsageDashboardDetailTab
-  refreshNonce: number
+  refreshRequest: UsageDashboardRefreshRequest | null
   openDashboard: (options?: UsageDashboardOpenOptions) => void
   closeDashboard: () => void
   toggleDashboard: () => void
@@ -39,7 +49,55 @@ export type UsageDashboardState = {
   setScope: (scope: UsageDashboardScope) => void
   setDetailTab: (detailTab: UsageDashboardDetailTab) => void
   triggerRefresh: () => void
+  consumeRefreshRequest: (id: number) => void
   resetForTests: () => void
+}
+
+let nextRefreshRequestId = 0
+let returnFocusTarget: HTMLElement | null = null
+
+export function captureUsageDashboardReturnFocus(explicitTarget?: HTMLElement | null): void {
+  if (typeof document === 'undefined') {
+    return
+  }
+  const candidate = explicitTarget ?? document.activeElement
+  if (
+    candidate instanceof HTMLElement &&
+    candidate !== document.body &&
+    candidate !== document.documentElement
+  ) {
+    returnFocusTarget = candidate
+  }
+}
+
+export function peekUsageDashboardReturnFocus(): HTMLElement | null {
+  return returnFocusTarget
+}
+
+export function restoreUsageDashboardReturnFocus(): boolean {
+  const target = returnFocusTarget
+  if (!target) {
+    return false
+  }
+  returnFocusTarget = null
+  if (!target.isConnected || target.matches(':disabled')) {
+    return false
+  }
+  target.focus({ preventScroll: true })
+  return true
+}
+
+export function clearUsageDashboardReturnFocus(): void {
+  returnFocusTarget = null
+}
+
+/** Resolves explicit open options from status bar hostScope so local always resets prior remote selection. */
+export function resolveUsageDashboardOpenOptionsForHostScope(
+  hostScope: UsageDashboardHostScope
+): UsageDashboardOpenOptions {
+  return {
+    envFilter: hostScope.kind === 'environment' ? hostScope.environmentId : 'local'
+  }
 }
 
 export function readPersistedUsageDashboardScope(): UsageDashboardScope {
@@ -74,7 +132,7 @@ function buildInitialState(): Pick<
   | 'mode'
   | 'scope'
   | 'detailTab'
-  | 'refreshNonce'
+  | 'refreshRequest'
 > {
   return {
     open: false,
@@ -84,7 +142,7 @@ function buildInitialState(): Pick<
     mode: 'tokens',
     scope: readPersistedUsageDashboardScope(),
     detailTab: 'model',
-    refreshNonce: 0
+    refreshRequest: null
   }
 }
 
@@ -92,43 +150,74 @@ export const useUsageDashboardStore = create<UsageDashboardState>((set) => ({
   ...buildInitialState(),
 
   openDashboard: (options) =>
-    set((state) => ({
-      open: true,
-      envFilter: options?.envFilter ?? state.envFilter,
-      providerFilter: options?.providerFilter ?? state.providerFilter,
-      mode: options?.mode ?? state.mode,
-      range: options?.range ?? state.range
-    })),
+    set((state) => {
+      if (!state.open) {
+        captureUsageDashboardReturnFocus()
+      }
+      return {
+        open: true,
+        envFilter: options?.envFilter ?? state.envFilter,
+        providerFilter: options?.providerFilter ?? state.providerFilter,
+        mode: options?.mode ?? state.mode,
+        range: options?.range ?? state.range,
+        refreshRequest: null
+      }
+    }),
 
-  closeDashboard: () => set({ open: false }),
+  closeDashboard: () => set({ open: false, refreshRequest: null }),
 
-  toggleDashboard: () => set((state) => ({ open: !state.open })),
+  toggleDashboard: () =>
+    set((state) => {
+      if (!state.open) {
+        captureUsageDashboardReturnFocus()
+      }
+      return { open: !state.open, refreshRequest: null }
+    }),
 
-  setEnvFilter: (envFilter) => set({ envFilter }),
+  setEnvFilter: (envFilter) => set({ envFilter, refreshRequest: null }),
 
-  setProviderFilter: (providerFilter) => set({ providerFilter }),
+  setProviderFilter: (providerFilter) => set({ providerFilter, refreshRequest: null }),
 
   toggleProviderFilter: (provider) =>
     set((state) => ({
-      providerFilter: state.providerFilter === provider ? 'all' : provider
+      providerFilter: state.providerFilter === provider ? 'all' : provider,
+      refreshRequest: null
     })),
 
   setRange: (range) =>
     set((state) => ({
       range,
-      mode: state.mode === 'limits' ? 'tokens' : state.mode
+      mode: state.mode === 'limits' ? 'tokens' : state.mode,
+      refreshRequest: null
     })),
 
-  setMode: (mode) => set({ mode }),
+  setMode: (mode) => set({ mode, refreshRequest: null }),
 
   setScope: (scope) => {
     writePersistedUsageDashboardScope(scope)
-    set({ scope })
+    set({ scope, refreshRequest: null })
   },
 
   setDetailTab: (detailTab) => set({ detailTab }),
 
-  triggerRefresh: () => set((state) => ({ refreshNonce: state.refreshNonce + 1 })),
+  triggerRefresh: () =>
+    set((state) => {
+      nextRefreshRequestId += 1
+      return {
+        refreshRequest: {
+          id: nextRefreshRequestId,
+          mode: state.mode,
+          force: true
+        }
+      }
+    }),
 
-  resetForTests: () => set(buildInitialState())
+  consumeRefreshRequest: (id) =>
+    set((state) => (state.refreshRequest?.id === id ? { refreshRequest: null } : state)),
+
+  resetForTests: () => {
+    nextRefreshRequestId = 0
+    clearUsageDashboardReturnFocus()
+    set(buildInitialState())
+  }
 }))

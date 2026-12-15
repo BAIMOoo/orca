@@ -6,7 +6,7 @@ import { keepPaneFocusPressProps } from '@/lib/overlay-interaction/focus-keeping
 import { getUsageDashboardShortcutLabel } from './UsageDashboardModalHost'
 import { useUsageDashboardStore } from './usage-dashboard-store'
 
-/** Compact footer button placed next to Classic in MinimalSidebarFooter. */
+/** Compact icon footer button next to Classic so MinimalSidebarFooter fits cleanly at 220px. */
 export const UsageDashboardMinimalFooterButton = React.memo(
   function UsageDashboardMinimalFooterButton(): React.JSX.Element {
     const t = useTranslate()
@@ -18,17 +18,17 @@ export const UsageDashboardMinimalFooterButton = React.memo(
         type="button"
         className={
           open
-            ? 'orca-ms-footer-btn inline-flex items-center gap-1 is-on'
-            : 'orca-ms-footer-btn inline-flex items-center gap-1'
+            ? 'orca-ms-footer-btn inline-flex items-center justify-center is-on'
+            : 'orca-ms-footer-btn inline-flex items-center justify-center'
         }
         aria-pressed={open}
+        aria-label={t('usageDashboard.titlebarButtonAria', 'Open usage dashboard')}
         title={t('usageDashboard.openTooltipWithShortcut', 'Usage dashboard ({{shortcut}})', {
           shortcut: shortcutLabel
         })}
         onClick={() => useUsageDashboardStore.getState().openDashboard()}
       >
         <BarChart3 size={12} aria-hidden="true" />
-        <span>{t('usageDashboard.footerButtonLabel', 'Usage')}</span>
       </button>
     )
   }

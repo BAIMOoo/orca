@@ -1,10 +1,12 @@
 import React from 'react'
 import { useIntlLocale, useTranslate } from '@/i18n/use-translate'
+import { FULL_DEGRADED_FLAGS, type UsageDashboardDegradedFlags } from './usage-dashboard-client'
 import type { UsageDashboardQueryResponse } from './usage-dashboard-contract'
 import { formatCompactTokens, formatDashboardCurrency } from './usage-dashboard-format'
 
 export type UsageDashboardSummarySectionProps = {
   readonly totals: UsageDashboardQueryResponse['totals']
+  readonly degraded?: UsageDashboardDegradedFlags
 }
 
 function segmentWidthPercent(part: number, total: number): number {
@@ -15,7 +17,8 @@ function segmentWidthPercent(part: number, total: number): number {
 }
 
 export const UsageDashboardSummarySection = React.memo(function UsageDashboardSummarySection({
-  totals
+  totals,
+  degraded = FULL_DEGRADED_FLAGS
 }: UsageDashboardSummarySectionProps): React.JSX.Element {
   const t = useTranslate()
   const intlLocale = useIntlLocale()
@@ -28,6 +31,15 @@ export const UsageDashboardSummarySection = React.memo(function UsageDashboardSu
   const cacheReadPct = segmentWidthPercent(totals.cacheReadTokens, total)
   const cacheWritePct = showCacheWrite ? segmentWidthPercent(totals.cacheWriteTokens, total) : 0
   const outputPct = segmentWidthPercent(totals.outputTokens, total)
+
+  const cacheSavingsUnavailable = degraded.cacheSavingsCoverage === 'unavailable'
+  const cacheSavingsPartial = degraded.cacheSavingsCoverage === 'partial'
+
+  const cacheReadLabel = degraded.combinedCacheReadWrite
+    ? showCacheWrite
+      ? t('usageDashboard.typeCacheReadInclLegacyWrite', 'Cache read (incl. legacy write)')
+      : t('usageDashboard.typeCachedCombined', 'Cached input (read + write)')
+    : t('usageDashboard.typeCacheRead', 'Cache read')
 
   return (
     <>
@@ -64,9 +76,42 @@ export const UsageDashboardSummarySection = React.memo(function UsageDashboardSu
             <span className="orca-ud-kpi-label">
               {t('usageDashboard.kpiCacheSavings', 'Cache savings')}
             </span>
-            <span className="orca-ud-kpi-value orca-ud-savings">
-              {formatDashboardCurrency(totals.cacheSavingsUsd, intlLocale)}
-            </span>
+            {cacheSavingsUnavailable ? (
+              <span
+                className="orca-ud-kpi-value orca-ud-kpi-unavailable"
+                data-testid="usage-cache-savings-value"
+                title={t(
+                  'usageDashboard.cacheSavingsUnavailableTooltip',
+                  'Cache savings are unavailable from legacy daemon snapshots.'
+                )}
+              >
+                —
+              </span>
+            ) : (
+              <span
+                className="orca-ud-kpi-value orca-ud-savings"
+                data-testid="usage-cache-savings-value"
+                title={
+                  cacheSavingsPartial
+                    ? t(
+                        'usageDashboard.cacheSavingsPartialTooltip',
+                        'Includes modern hosts only; legacy daemon snapshots do not report cache savings.'
+                      )
+                    : undefined
+                }
+              >
+                {formatDashboardCurrency(totals.cacheSavingsUsd, intlLocale)}
+              </span>
+            )}
+            {cacheSavingsUnavailable ? (
+              <span className="orca-ud-kpi-note">
+                {t('usageDashboard.unavailableOnLegacy', 'Unavailable on legacy')}
+              </span>
+            ) : cacheSavingsPartial ? (
+              <span className="orca-ud-kpi-note">
+                {t('usageDashboard.excludesLegacyHosts', 'Excludes legacy hosts')}
+              </span>
+            ) : null}
           </div>
         </div>
       </section>
@@ -112,7 +157,7 @@ export const UsageDashboardSummarySection = React.memo(function UsageDashboardSu
           </span>
           <span className="orca-ud-legend-item">
             <span className="orca-ud-legend-swatch orca-ud-seg-cached" />
-            <span>{t('usageDashboard.typeCacheRead', 'Cache read')}</span>
+            <span>{cacheReadLabel}</span>
             <span className="orca-ud-legend-val">
               {formatCompactTokens(totals.cacheReadTokens)}
             </span>

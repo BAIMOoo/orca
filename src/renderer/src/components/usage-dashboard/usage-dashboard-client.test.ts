@@ -1,12 +1,22 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { ClaudeUsageSnapshot } from '../../../../shared/agent-usage/analytics/claude-usage-types'
 import type { CodexUsageSnapshot } from '../../../../shared/agent-usage/analytics/codex-usage-types'
+import type { PublicKnownRuntimeEnvironment } from '../../../../shared/remote-runtime/host-catalog/runtime-environments'
+import type { RuntimeEnvironmentStatus } from '../../../../shared/remote-runtime/host-status/runtime-host-status'
+import type { RuntimeStatus } from '../../../../shared/remote-runtime/session-graph/runtime-session-contracts'
 import {
+  buildUsageDashboardEnvironments,
   queryUsageDashboardAcrossEnvironments,
   type UsageDashboardClientDeps,
   type UsageDashboardEnvironmentDescriptor
 } from './usage-dashboard-client'
 import type { UsageDashboardQueryResponse } from './usage-dashboard-contract'
+import { formatAxisTick, formatDashboardCurrency } from './usage-dashboard-format'
+import { fetchLegacyHostSnapshots } from './usage-dashboard-legacy-fetch'
+import {
+  resolveUsageDashboardOpenOptionsForHostScope,
+  useUsageDashboardStore
+} from './usage-dashboard-store'
 
 const NOW_MS = new Date(2026, 11, 15, 16, 0, 0, 0).getTime()
 
@@ -223,7 +233,8 @@ describe('usage-dashboard-client', () => {
       envFilter: 'all',
       environments: ENVIRONMENTS,
       request: { range: '24h', scope: 'orca', provider: 'all', nowMs: NOW_MS },
-      deps
+      deps,
+      isWebClient: false
     })
     expect(queryRemoteDashboard).not.toHaveBeenCalled()
     expect(queryRemoteLegacy).not.toHaveBeenCalled()
@@ -238,12 +249,15 @@ describe('usage-dashboard-client', () => {
       envFilter: 'all',
       environments: ENVIRONMENTS,
       request: { range: '7d', scope: 'orca', provider: 'all', nowMs: NOW_MS },
-      deps
+      deps,
+      isWebClient: false
     })
     expect(queryRemoteLegacy).toHaveBeenCalledTimes(1)
     expect(res7d.notices).toEqual([
       { kind: 'legacy-degraded', hostId: 'env-mac', hostLabel: 'Mac Mini' }
     ])
+    expect(res7d.degraded.dailyCostCoverage).toBe('partial')
+    expect(res7d.degraded.cacheSavingsCoverage).toBe('partial')
     // 96M (local antigravity) + 44M (legacy claude) + 12.5M (legacy codex, uncached=2M+cached=10M+output=0.5M)
     expect(res7d.data.totals.totalProcessedTokens).toBe(152_500_000)
     expect(res7d.data.totals.uncachedInputTokens).toBe(5_000_000 + 2_000_000 + 2_000_000)
@@ -258,6 +272,7 @@ describe('usage-dashboard-client', () => {
     ])
     const dayBucket = res7d.data.series.find((b) => b.bucketKey === '2026-12-15')
     expect(dayBucket?.totalTokens).toBe(152_500_000)
+    expect(dayBucket?.totalCostUsd).toBe(30)
     expect(dayBucket?.byProvider.claude?.tokens).toBe(44_000_000)
     expect(dayBucket?.byProvider.codex?.tokens).toBe(12_500_000)
   })
@@ -277,7 +292,8 @@ describe('usage-dashboard-client', () => {
       envFilter: 'all',
       environments: ENVIRONMENTS,
       request: { range: '24h', scope: 'orca', provider: 'all', nowMs: NOW_MS },
-      deps
+      deps,
+      isWebClient: false
     })
 
     expect(result.data.totals.totalProcessedTokens).toBe(96_000_000)
@@ -289,5 +305,193 @@ describe('usage-dashboard-client', () => {
         detail: 'Request timed out'
       }
     ])
+  })
+
+  it('reports legacy failures disabled state and forwards explicit forceRefresh', async () => {
+    const depsAllFailed: UsageDashboardClientDeps = {
+      queryLocalDashboard: vi.fn(async () => null),
+      queryLocalLegacy: vi.fn(async () => ({})),
+      checkRemoteCapabilities: vi.fn(async () => ({
+        supportsDashboard: false,
+        supportsLegacyAnalytics: true
+      })),
+      queryRemoteDashboard: vi.fn(),
+      queryRemoteLegacy: vi.fn(async () => ({
+        errors: { codex: 'RPC failed' }
+      }))
+    }
+
+    // All requested legacy providers failed -> host-failed, NEVER legacy-degraded.
+    const failedRes = await queryUsageDashboardAcrossEnvironments({
+      envFilter: 'env-mac',
+      environments: ENVIRONMENTS,
+      request: { range: '7d', scope: 'orca', provider: 'codex', nowMs: NOW_MS },
+      deps: depsAllFailed,
+      isWebClient: false
+    })
+    expect(failedRes.notices).toEqual([
+      { kind: 'host-failed', hostId: 'env-mac', hostLabel: 'Mac Mini', detail: 'Codex: RPC failed' }
+    ])
+
+    // Legacy stats disabled (enabled=false) -> legacy-disabled, NEVER legacy-degraded.
+    const disabledCodex: CodexUsageSnapshot = {
+      ...LEGACY_CODEX_SNAPSHOT,
+      scanState: { ...LEGACY_CODEX_SNAPSHOT.scanState, enabled: false }
+    }
+    const disabledRes = await queryUsageDashboardAcrossEnvironments({
+      envFilter: 'env-mac',
+      environments: ENVIRONMENTS,
+      request: { range: '7d', scope: 'orca', provider: 'codex', nowMs: NOW_MS },
+      deps: {
+        ...depsAllFailed,
+        queryRemoteLegacy: vi.fn(async () => ({ codex: disabledCodex }))
+      },
+      isWebClient: false
+    })
+    expect(disabledRes.notices).toEqual([
+      { kind: 'legacy-disabled', hostId: 'env-mac', hostLabel: 'Mac Mini', detail: 'Codex' }
+    ])
+
+    // Partial failure keeps healthy provider and emits legacy-partial-failed alongside legacy-degraded.
+    const partialRes = await queryUsageDashboardAcrossEnvironments({
+      envFilter: 'env-mac',
+      environments: ENVIRONMENTS,
+      request: { range: '7d', scope: 'orca', provider: 'all', nowMs: NOW_MS },
+      deps: {
+        ...depsAllFailed,
+        queryRemoteLegacy: vi.fn(async () => ({
+          claude: LEGACY_CLAUDE_SNAPSHOT,
+          errors: { codex: 'timeout' }
+        }))
+      },
+      isWebClient: false
+    })
+    expect(partialRes.data.totals.totalProcessedTokens).toBe(44_000_000)
+    expect(partialRes.notices.map((n) => n.kind)).toEqual([
+      'legacy-degraded',
+      'legacy-partial-failed'
+    ])
+
+    // Explicit forceRefresh invokes legacy refresh({ force: true }) before getSnapshot.
+    const refreshSpy = vi.fn(async () => LEGACY_CODEX_SNAPSHOT.scanState)
+    const getSnapshotSpy = vi.fn(async () => LEGACY_CODEX_SNAPSHOT)
+    vi.stubGlobal('window', {
+      api: {
+        codexUsage: { refresh: refreshSpy, getSnapshot: getSnapshotSpy }
+      }
+    })
+    try {
+      const snap = await fetchLegacyHostSnapshots(
+        { kind: 'local' },
+        { range: '7d', scope: 'orca', provider: 'codex', forceRefresh: true },
+        5_000
+      )
+      expect(refreshSpy).toHaveBeenCalledWith({ force: true })
+      expect(getSnapshotSpy).toHaveBeenCalledTimes(1)
+      expect(snap.codex?.summary.totalTokens).toBe(12_500_000)
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('avoids double counting in web client and resets local host from status bar', async () => {
+    const pairedEnv: PublicKnownRuntimeEnvironment = {
+      id: 'env-paired',
+      name: 'Paired Host',
+      createdAt: 1,
+      updatedAt: 1,
+      pairingRevision: 1,
+      lastUsedAt: null,
+      runtimeId: 'rt-paired',
+      endpoints: [
+        { id: 'ws-paired', kind: 'websocket', label: 'WebSocket', endpoint: 'wss://paired.test' }
+      ],
+      preferredEndpointId: 'ws-paired'
+    }
+
+    const pairedStatus: RuntimeStatus = {
+      runtimeId: 'rt-paired',
+      rendererGraphEpoch: 1,
+      graphStatus: 'ready',
+      authoritativeWindowId: 1,
+      liveTabCount: 0,
+      liveLeafCount: 0
+    }
+    const pairedStatusEntry: RuntimeEnvironmentStatus = {
+      checkedAt: 1,
+      status: pairedStatus,
+      snapshot: {
+        environmentId: 'env-paired',
+        pairingRevision: 1,
+        sequence: 1,
+        checkedAt: 1,
+        status: pairedStatus,
+        verification: 'verified',
+        transport: 'ready'
+      }
+    }
+
+    // Web client omits synthetic local host from environment list.
+    const webEnvs = buildUsageDashboardEnvironments({
+      isWebClient: true,
+      localLabel: 'This computer',
+      runtimeEnvironments: [pairedEnv],
+      remoteLabels: ['Paired Host'],
+      runtimeStatuses: new Map<string, RuntimeEnvironmentStatus>([
+        ['env-paired', pairedStatusEntry]
+      ])
+    })
+    expect(webEnvs.map((e) => e.id)).toEqual(['env-paired'])
+
+    // Even if a synthetic local descriptor is passed in web mode, only the paired remote is queried once.
+    const queryLocalDashboard = vi.fn(async () => makeLocalResponse('7d'))
+    const queryLocalLegacy = vi.fn(async () => ({ claude: LEGACY_CLAUDE_SNAPSHOT }))
+    const queryRemoteDashboard = vi.fn(async () => makeLocalResponse('7d'))
+    const res = await queryUsageDashboardAcrossEnvironments({
+      envFilter: 'all',
+      environments: [
+        { id: 'local', label: 'This computer', kind: 'local', online: true },
+        ...webEnvs
+      ],
+      request: { range: '7d', scope: 'orca', provider: 'all', nowMs: NOW_MS },
+      deps: {
+        queryLocalDashboard,
+        queryLocalLegacy,
+        checkRemoteCapabilities: vi.fn(async () => ({
+          supportsDashboard: true,
+          supportsLegacyAnalytics: true
+        })),
+        queryRemoteDashboard,
+        queryRemoteLegacy: vi.fn(async () => ({}))
+      },
+      isWebClient: true
+    })
+    expect(queryLocalDashboard).not.toHaveBeenCalled()
+    expect(queryLocalLegacy).not.toHaveBeenCalled()
+    expect(queryRemoteDashboard).toHaveBeenCalledTimes(1)
+    expect(res.data.totals.totalProcessedTokens).toBe(96_000_000)
+
+    // Status bar entry from remote then back to local explicitly resets envFilter to 'local'.
+    useUsageDashboardStore.getState().resetForTests()
+    useUsageDashboardStore.getState().openDashboard(
+      resolveUsageDashboardOpenOptionsForHostScope({
+        kind: 'environment',
+        environmentId: 'env-paired'
+      })
+    )
+    expect(useUsageDashboardStore.getState().envFilter).toBe('env-paired')
+    useUsageDashboardStore.getState().closeDashboard()
+
+    useUsageDashboardStore
+      .getState()
+      .openDashboard(resolveUsageDashboardOpenOptionsForHostScope({ kind: 'local' }))
+    expect(useUsageDashboardStore.getState().envFilter).toBe('local')
+
+    // B11: Currency formatting includes explicit US$ prefix in both en-US and zh-CN.
+    expect(formatDashboardCurrency(0, 'en-US')).toBe('US$0.00')
+    expect(formatDashboardCurrency(0, 'zh-CN')).toBe('US$0.00')
+    expect(formatDashboardCurrency(138.4, 'en-US')).toBe('US$138.40')
+    expect(formatAxisTick(0.01, true)).toBe('$0.01')
+    expect(formatAxisTick(0.02, true)).toBe('$0.02')
   })
 })

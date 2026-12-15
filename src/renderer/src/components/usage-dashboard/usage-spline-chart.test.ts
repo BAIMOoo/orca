@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import React from 'react'
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
-import { afterEach, describe, expect, it } from 'vitest'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { UsageDashboardSeriesBucket } from './usage-dashboard-contract'
 import {
   buildMonotoneCubicSpline,
@@ -85,8 +85,8 @@ describe('usage-spline-chart', () => {
     })
 
     const hitArea = screen.getByTestId('usage-spline-hit-area')
-    // Bucket 1 sits at x = 44 + (1/3)*426 = 186 in the 480px viewBox.
-    fireEvent.mouseMove(hitArea, { clientX: 186 })
+    // Bucket 1 sits at x = 46 + (1/3)*424 ≈ 187 in the 480px viewBox.
+    fireEvent.mouseMove(hitArea, { clientX: 187 })
 
     const tooltip = screen.getByTestId('usage-spline-tooltip')
     expect(tooltip.textContent).toContain('16:00')
@@ -95,6 +95,31 @@ describe('usage-spline-chart', () => {
     expect(tooltip.textContent).toContain('Antigravity')
     expect(tooltip.textContent).toContain('6.66M')
 
+    // Moving pointer onto the non-overlapping readout strip keeps it open (WCAG 1.4.13 hoverable).
+    fireEvent.mouseLeave(hitArea, { relatedTarget: tooltip })
+    expect(screen.getByTestId('usage-spline-tooltip')).toBeTruthy()
+
+    // Pressing Escape while hovered (even with SVG unfocused) dismisses readout without bubbling to dialog.
+    const parentEscape = vi.fn()
+    document.addEventListener('keydown', parentEscape)
+    try {
+      const escEvent = new KeyboardEvent('keydown', {
+        key: 'Escape',
+        bubbles: true,
+        cancelable: true
+      })
+      act(() => {
+        document.body.dispatchEvent(escEvent)
+      })
+      expect(screen.queryByTestId('usage-spline-tooltip')).toBeNull()
+      expect(parentEscape).not.toHaveBeenCalled()
+    } finally {
+      document.removeEventListener('keydown', parentEscape)
+    }
+
+    // Re-hover then leave to outside clears readout.
+    fireEvent.mouseMove(hitArea, { clientX: 187 })
+    expect(screen.getByTestId('usage-spline-tooltip')).toBeTruthy()
     fireEvent.mouseLeave(hitArea)
     expect(screen.queryByTestId('usage-spline-tooltip')).toBeNull()
   })

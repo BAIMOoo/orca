@@ -7,9 +7,16 @@ import type {
   ProviderRateLimits,
   RateLimitState
 } from '../../../../shared/agent-usage/rate-limits/rate-limit-types'
+import type { RuntimeHostConnectionState } from '../../../../shared/remote-runtime/host-status/runtime-host-connection-state'
 import { getWindowSections } from '@/components/status-bar/usage/provider-usage-panel'
 import { formatResetsInCaption } from '@/components/status-bar/usage/usage-reset-caption'
+import type { OwnerAccountsState } from '@/runtime/provider-accounts/observations/owner-accounts-stream'
 import type { Translate } from '@/i18n/use-translate'
+import {
+  isEnvironmentConnected,
+  resolveEffectiveEnvFilter,
+  type UsageDashboardEnvironmentDescriptor
+} from './usage-dashboard-environments'
 import type { UsageDashboardEnvFilter, UsageDashboardProviderFilter } from './usage-dashboard-store'
 
 export type LimitsEnvironmentSource = {
@@ -17,8 +24,10 @@ export type LimitsEnvironmentSource = {
   readonly label: string
   readonly kind: 'local' | 'remote'
   readonly online: boolean
+  readonly connectionState?: RuntimeHostConnectionState
   readonly rateLimits: RateLimitState | null
   readonly error?: string | null
+  readonly statusNote?: string | null
   readonly loading?: boolean
 }
 
@@ -45,6 +54,7 @@ export type LimitsEnvironmentGroupView = {
   readonly kind: 'local' | 'remote'
   readonly cards: readonly LimitsProviderCardView[]
   readonly error?: string | null
+  readonly statusNote?: string | null
   readonly loading?: boolean
 }
 
@@ -155,22 +165,14 @@ export function collectLimitsResetTimestamps(
       if (!provider) {
         continue
       }
-      if (provider.session?.resetsAt) {
-        resets.push(provider.session.resetsAt)
-      }
-      if (provider.weekly?.resetsAt) {
-        resets.push(provider.weekly.resetsAt)
-      }
-      if (provider.fableWeekly?.resetsAt) {
-        resets.push(provider.fableWeekly.resetsAt)
-      }
-      if (provider.monthly?.resetsAt) {
-        resets.push(provider.monthly.resetsAt)
-      }
+      resets.push(
+        provider.session?.resetsAt,
+        provider.weekly?.resetsAt,
+        provider.fableWeekly?.resetsAt,
+        provider.monthly?.resetsAt
+      )
       for (const bucket of provider.buckets ?? []) {
-        if (bucket.resetsAt) {
-          resets.push(bucket.resetsAt)
-        }
+        resets.push(bucket.resetsAt)
       }
     }
   }
@@ -186,10 +188,11 @@ export function buildLimitsEnvironmentGroups(input: {
   readonly t: Translate
 }): LimitsEnvironmentGroupView[] {
   const { sources, envFilter, providerFilter, now, intlLocale, t } = input
+  const effectiveEnvFilter = resolveEffectiveEnvFilter(envFilter, sources)
   const filteredSources =
-    envFilter === 'all'
-      ? sources.filter((source) => source.kind === 'local' || source.online)
-      : sources.filter((source) => source.id === envFilter)
+    effectiveEnvFilter === 'all'
+      ? sources.filter((source) => isEnvironmentConnected(source))
+      : sources.filter((source) => source.id === effectiveEnvFilter)
 
   const groups: LimitsEnvironmentGroupView[] = []
 
@@ -242,17 +245,73 @@ export function buildLimitsEnvironmentGroups(input: {
       }
     }
 
-    if (cards.length > 0 || source.error || source.loading) {
+    if (cards.length > 0 || source.error || source.loading || source.statusNote) {
       groups.push({
         id: source.id,
         label: source.label,
         kind: source.kind,
         cards,
         error: source.error,
+        statusNote: source.statusNote,
         loading: source.loading
       })
     }
   }
 
   return groups
+}
+
+export type HostLimitsRefreshState = {
+  readonly refreshing: boolean
+  readonly error: string | null
+  readonly fallbackRateLimits?: RateLimitState | null
+}
+
+export function buildRemoteLimitsSource(args: {
+  readonly env: UsageDashboardEnvironmentDescriptor
+  readonly ownerState: OwnerAccountsState | null
+  readonly manual: HostLimitsRefreshState | undefined
+  readonly t: Translate
+}): LimitsEnvironmentSource {
+  const { env, ownerState, manual, t } = args
+  const rateLimits = ownerState?.snapshot?.rateLimits ?? manual?.fallbackRateLimits ?? null
+  const failure = ownerState?.failure ?? null
+  const streamError =
+    failure === 'unreachable'
+      ? rateLimits
+        ? t(
+            'usageDashboard.limitsHostUnreachableCached',
+            'Host unreachable; showing last known snapshot.'
+          )
+        : t('usageDashboard.limitsHostUnreachable', 'Could not reach host for live limits.')
+      : null
+  const statusNote =
+    failure === 'usage-not-published'
+      ? t(
+          'usageDashboard.limitsNotPublished',
+          'Update Orca on this host to publish live rate limits.'
+        )
+      : failure === 'accounts-managed-by-desktop'
+        ? t(
+            'usageDashboard.limitsManagedByDesktop',
+            'Accounts on this host are managed by desktop.'
+          )
+        : null
+  const manualError = manual?.error
+    ? t('usageDashboard.limitsLoadError', 'Could not refresh limits: {{detail}}', {
+        detail: manual.error
+      })
+    : null
+  return {
+    id: env.id,
+    label: env.label,
+    kind: 'remote',
+    online: env.online,
+    connectionState: env.connectionState,
+    rateLimits,
+    loading:
+      Boolean(manual?.refreshing) || (env.online && ownerState === null && rateLimits === null),
+    error: manualError ?? streamError,
+    statusNote
+  }
 }

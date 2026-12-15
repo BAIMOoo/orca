@@ -19,6 +19,14 @@ import {
   type UsageDashboardRange,
   type UsageDashboardScope
 } from './usage-dashboard-contract'
+import {
+  isEnvironmentConnected,
+  isEnvironmentConnecting,
+  resolveEffectiveEnvFilter,
+  type UsageDashboardEnvironmentDescriptor
+} from './usage-dashboard-environments'
+import { getUsageDashboardProviderMeta } from './usage-dashboard-format'
+import type { UsageDashboardEnvFilter, UsageDashboardProviderFilter } from './usage-dashboard-store'
 
 function isUsageDashboardProviderFilter(value: string): value is UsageDashboardProviderFilter {
   return (
@@ -26,9 +34,6 @@ function isUsageDashboardProviderFilter(value: string): value is UsageDashboardP
     USAGE_DASHBOARD_PROVIDER_ORDER.some((provider: UsageDashboardProviderId) => provider === value)
   )
 }
-import type { UsageDashboardEnvironmentDescriptor } from './usage-dashboard-client'
-import { getUsageDashboardProviderMeta } from './usage-dashboard-format'
-import type { UsageDashboardEnvFilter, UsageDashboardProviderFilter } from './usage-dashboard-store'
 
 export type UsageDashboardHeaderProps = {
   readonly environments: readonly UsageDashboardEnvironmentDescriptor[]
@@ -65,10 +70,12 @@ export const UsageDashboardHeader = React.memo(function UsageDashboardHeader({
 }: UsageDashboardHeaderProps): React.JSX.Element {
   const t = useTranslate()
 
+  const effectiveEnvFilter = resolveEffectiveEnvFilter(envFilter, environments)
+
   const activeEnvLabel =
-    envFilter === 'all'
+    effectiveEnvFilter === 'all'
       ? t('usageDashboard.allEnvironments', 'All environments')
-      : (environments.find((env) => env.id === envFilter)?.label ??
+      : (environments.find((env) => env.id === effectiveEnvFilter)?.label ??
         t('usageDashboard.allEnvironments', 'All environments'))
 
   const activeProviderLabel =
@@ -94,7 +101,18 @@ export const UsageDashboardHeader = React.memo(function UsageDashboardHeader({
     { value: 'limits', label: t('usageDashboard.modeLimits', 'Limits') }
   ]
 
-  const environmentItems = environments
+  const envBadgeLabel = (env: UsageDashboardEnvironmentDescriptor): string => {
+    if (env.kind === 'local') {
+      return t('usageDashboard.envBadgeLocal', 'This computer')
+    }
+    if (isEnvironmentConnected(env)) {
+      return t('usageDashboard.envBadgeOnline', 'Online')
+    }
+    if (isEnvironmentConnecting(env)) {
+      return t('usageDashboard.envBadgeConnecting', 'Connecting')
+    }
+    return t('usageDashboard.envBadgeOffline', 'Offline')
+  }
 
   return (
     <header className="orca-ud-topbar">
@@ -117,32 +135,26 @@ export const UsageDashboardHeader = React.memo(function UsageDashboardHeader({
           </DropdownMenuTrigger>
           <DropdownMenuContent align="start">
             <DropdownMenuRadioGroup
-              value={envFilter}
+              value={effectiveEnvFilter}
               onValueChange={(value) => onEnvFilterChange(value)}
             >
               <DropdownMenuRadioItem value="all" indicator="check">
                 <span className="flex w-full items-center justify-between gap-4">
                   <span>{t('usageDashboard.allEnvironments', 'All environments')}</span>
-                  {environmentItems.length > 1 ? (
+                  {environments.length > 1 ? (
                     <span className="text-2xs text-muted-foreground">
                       {t('usageDashboard.environmentCount', '{{count}} hosts', {
-                        count: environmentItems.length
+                        count: environments.length
                       })}
                     </span>
                   ) : null}
                 </span>
               </DropdownMenuRadioItem>
-              {environmentItems.map((env) => (
+              {environments.map((env) => (
                 <DropdownMenuRadioItem key={env.id} value={env.id} indicator="check">
                   <span className="flex w-full items-center justify-between gap-4">
                     <span>{env.label}</span>
-                    <span className="text-2xs text-muted-foreground">
-                      {env.kind === 'local'
-                        ? t('usageDashboard.envBadgeLocal', 'This computer')
-                        : env.online
-                          ? t('usageDashboard.envBadgeOnline', 'Online')
-                          : t('usageDashboard.envBadgeOffline', 'Offline')}
-                    </span>
+                    <span className="text-2xs text-muted-foreground">{envBadgeLabel(env)}</span>
                   </span>
                 </DropdownMenuRadioItem>
               ))}
@@ -209,15 +221,13 @@ export const UsageDashboardHeader = React.memo(function UsageDashboardHeader({
       </div>
 
       <div className="orca-ud-topbar-right">
-        <div className={mode === 'limits' ? 'orca-ud-range-dimmed' : undefined}>
-          <SettingsSegmentedControl
-            value={range}
-            onChange={onRangeChange}
-            options={rangeOptions}
-            size="sm"
-            ariaLabel={t('usageDashboard.rangeAria', 'Time range')}
-          />
-        </div>
+        <SettingsSegmentedControl
+          value={range}
+          onChange={onRangeChange}
+          options={rangeOptions}
+          size="sm"
+          ariaLabel={t('usageDashboard.rangeAria', 'Time range')}
+        />
 
         <SettingsSegmentedControl
           value={mode}

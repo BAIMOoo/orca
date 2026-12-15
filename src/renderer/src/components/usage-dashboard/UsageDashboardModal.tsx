@@ -1,30 +1,30 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Loader2 } from 'lucide-react'
 import { useShallow } from 'zustand/react/shallow'
+import { isWebClientLocation } from '@/app-shell/platform/web-client-location'
 import { useAppStore } from '@/store/index'
 import { useTranslate } from '@/i18n/use-translate'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog'
 import { useRuntimeStatusByEnvironmentId } from '@/store/slices/runtime-status/views/use-runtime-status-view'
-import { runtimeHostStatusEntry } from '@/store/slices/runtime-status/views/runtime-host-status-entry'
-import {
-  isDisconnectedRuntimeHostState,
-  runtimeHostConnectionStateForEntry
-} from '@/runtime/hosts/connections/runtime-host-connection-state'
 import { selectExecutionHostDisplayLabel } from '@/runtime/hosts/display/execution-host-display-label'
 import {
   LOCAL_EXECUTION_HOST_ID,
   toRuntimeExecutionHostId
 } from '../../../../shared/execution-host/execution-host'
-import { isUserManagedRuntimeEnvironment } from '../../../../shared/remote-runtime/host-catalog/runtime-environments'
 import {
+  buildUsageDashboardEnvironments,
+  FULL_DEGRADED_FLAGS,
   mergeUsageDashboardResponses,
   queryUsageDashboardAcrossEnvironments,
+  resolveEffectiveEnvFilter,
   type UsageDashboardClientDeps,
-  type UsageDashboardEnvironmentDescriptor,
+  type UsageDashboardDegradedFlags,
   type UsageDashboardNotice
 } from './usage-dashboard-client'
 import type { UsageDashboardQueryResponse } from './usage-dashboard-contract'
-import { useUsageDashboardStore } from './usage-dashboard-store'
+import { formatUsageDashboardNotice } from './usage-dashboard-format'
+import { restoreUsageDashboardReturnFocus, useUsageDashboardStore } from './usage-dashboard-store'
 import { UsageDashboardDetailsTable } from './UsageDashboardDetailsTable'
 import { UsageDashboardHeader } from './UsageDashboardHeader'
 import { UsageDashboardHeroSection } from './UsageDashboardHeroSection'
@@ -35,10 +35,27 @@ import './usage-dashboard.css'
 export type UsageDashboardModalProps = {
   /** Optional dependency injection for isolated unit tests. */
   readonly clientDeps?: UsageDashboardClientDeps
+  /** Optional web-client override for isolated unit tests. */
+  readonly isWebClientOverride?: boolean
+}
+
+type CommittedUsageSnapshot = {
+  readonly filterKey: string
+  readonly data: UsageDashboardQueryResponse
+  readonly notices: readonly UsageDashboardNotice[]
+  readonly degraded: UsageDashboardDegradedFlags
+  readonly pendingHostLabels: readonly string[]
+}
+
+type ManualUsageRefreshTrigger = {
+  readonly id: number
+  readonly force: boolean
+  readonly filterKey: string
 }
 
 export default function UsageDashboardModal({
-  clientDeps
+  clientDeps,
+  isWebClientOverride
 }: UsageDashboardModalProps = {}): React.JSX.Element {
   const t = useTranslate()
   const open = useUsageDashboardStore((s) => s.open)
@@ -48,7 +65,7 @@ export default function UsageDashboardModal({
   const mode = useUsageDashboardStore((s) => s.mode)
   const scope = useUsageDashboardStore((s) => s.scope)
   const detailTab = useUsageDashboardStore((s) => s.detailTab)
-  const refreshNonce = useUsageDashboardStore((s) => s.refreshNonce)
+  const refreshRequest = useUsageDashboardStore((s) => s.refreshRequest)
   const closeDashboard = useUsageDashboardStore((s) => s.closeDashboard)
   const setEnvFilter = useUsageDashboardStore((s) => s.setEnvFilter)
   const setProviderFilter = useUsageDashboardStore((s) => s.setProviderFilter)
@@ -58,7 +75,9 @@ export default function UsageDashboardModal({
   const setScope = useUsageDashboardStore((s) => s.setScope)
   const setDetailTab = useUsageDashboardStore((s) => s.setDetailTab)
   const triggerRefresh = useUsageDashboardStore((s) => s.triggerRefresh)
+  const consumeRefreshRequest = useUsageDashboardStore((s) => s.consumeRefreshRequest)
 
+  const isWebClient = isWebClientOverride ?? isWebClientLocation()
   const runtimeEnvironments = useAppStore((s) => s.runtimeEnvironments)
   const runtimeStatuses = useRuntimeStatusByEnvironmentId()
   const localLabel = useAppStore((s) =>
@@ -73,152 +92,185 @@ export default function UsageDashboardModal({
     )
   )
 
-  const environments = useMemo<readonly UsageDashboardEnvironmentDescriptor[]>(() => {
-    const list: UsageDashboardEnvironmentDescriptor[] = [
-      { id: 'local', label: localLabel, kind: 'local', online: true }
-    ]
-    runtimeEnvironments.forEach((env, index) => {
-      if (!isUserManagedRuntimeEnvironment(env)) {
-        return
-      }
-      const statusEntry = runtimeHostStatusEntry(runtimeStatuses, env.id)
-      const online = !isDisconnectedRuntimeHostState(
-        runtimeHostConnectionStateForEntry(statusEntry)
-      )
-      list.push({ id: env.id, label: remoteLabels[index] ?? env.name, kind: 'remote', online })
-    })
-    return list
-  }, [localLabel, remoteLabels, runtimeEnvironments, runtimeStatuses])
+  const environments = useMemo(
+    () =>
+      buildUsageDashboardEnvironments({
+        isWebClient,
+        localLabel,
+        runtimeEnvironments,
+        remoteLabels,
+        runtimeStatuses
+      }),
+    [isWebClient, localLabel, runtimeEnvironments, remoteLabels, runtimeStatuses]
+  )
 
-  const [data, setData] = useState<UsageDashboardQueryResponse | null>(null)
-  const [notices, setNotices] = useState<readonly UsageDashboardNotice[]>([])
-  const [isLoading, setIsLoading] = useState(false)
-  const requestSeqRef = useRef(0)
+  const effectiveEnvFilter = useMemo(
+    () => resolveEffectiveEnvFilter(envFilter, environments),
+    [envFilter, environments]
+  )
 
   useEffect(() => {
-    if (!open || mode === 'limits') {
+    if (open && envFilter !== effectiveEnvFilter) {
+      setEnvFilter(effectiveEnvFilter)
+    }
+  }, [open, envFilter, effectiveEnvFilter, setEnvFilter])
+
+  const environmentsSignature = useMemo(
+    () => environments.map((env) => `${env.id}:${env.kind}:${env.connectionState ?? ''}`).join('|'),
+    [environments]
+  )
+  const environmentsRef = useRef(environments)
+  useEffect(() => {
+    environmentsRef.current = environments
+  }, [environments])
+
+  const filterKey = `${effectiveEnvFilter}::${providerFilter}::${range}::${scope}`
+  const isUsageMode = mode !== 'limits'
+
+  const [committed, setCommitted] = useState<CommittedUsageSnapshot | null>(null)
+  const [usageLoading, setUsageLoading] = useState(false)
+  const [limitsLoading, setLimitsLoading] = useState(false)
+  const [manualUsageRefresh, setManualUsageRefresh] = useState<ManualUsageRefreshTrigger | null>(
+    null
+  )
+  const requestSeqRef = useRef(0)
+  const handledUsageRefreshIdRef = useRef(0)
+
+  useEffect(() => {
+    if (!open) {
+      setManualUsageRefresh(null)
+      setUsageLoading(false)
+      setLimitsLoading(false)
+    }
+  }, [open])
+
+  useEffect(() => {
+    if (!open || !isUsageMode || !refreshRequest || refreshRequest.mode === 'limits') {
+      return
+    }
+    consumeRefreshRequest(refreshRequest.id)
+    setManualUsageRefresh({
+      id: refreshRequest.id,
+      force: refreshRequest.force,
+      filterKey
+    })
+  }, [open, isUsageMode, refreshRequest, consumeRefreshRequest, filterKey])
+
+  useEffect(() => {
+    if (!open || !isUsageMode) {
+      setUsageLoading(false)
       return
     }
     const seq = requestSeqRef.current + 1
     requestSeqRef.current = seq
     let cancelled = false
-    setIsLoading(true)
+    setUsageLoading(true)
+
+    const shouldForceRefresh =
+      manualUsageRefresh !== null &&
+      manualUsageRefresh.filterKey === filterKey &&
+      manualUsageRefresh.id > handledUsageRefreshIdRef.current
+    const activeManualRefreshId = shouldForceRefresh ? manualUsageRefresh.id : 0
 
     const request = {
       range,
       scope,
       provider: providerFilter,
-      forceRefresh: refreshNonce > 0,
+      forceRefresh: shouldForceRefresh,
       nowMs: Date.now()
     }
 
     void queryUsageDashboardAcrossEnvironments({
-      envFilter,
-      environments,
+      envFilter: effectiveEnvFilter,
+      environments: environmentsRef.current,
       request,
-      deps: clientDeps
+      deps: clientDeps,
+      isWebClient,
+      onProgress: (partial) => {
+        if (cancelled || requestSeqRef.current !== seq) {
+          return
+        }
+        setCommitted({
+          filterKey,
+          data: partial.data,
+          notices: partial.notices,
+          degraded: partial.degraded,
+          pendingHostLabels: partial.pendingHostLabels
+        })
+      }
     })
       .then((result) => {
         if (cancelled || requestSeqRef.current !== seq) {
           return
         }
-        setData(result.data)
-        setNotices(result.notices)
+        setCommitted({
+          filterKey,
+          data: result.data,
+          notices: result.notices,
+          degraded: result.degraded,
+          pendingHostLabels: []
+        })
       })
       .catch((error: unknown) => {
         if (cancelled || requestSeqRef.current !== seq) {
           return
         }
         const detail = error instanceof Error ? error.message : String(error)
-        setData(mergeUsageDashboardResponses([], request))
-        setNotices([
-          {
-            kind: 'host-failed',
-            hostId: envFilter,
-            hostLabel: localLabel,
-            detail
-          }
-        ])
+        setCommitted({
+          filterKey,
+          data: mergeUsageDashboardResponses([], request),
+          notices: [
+            {
+              kind: 'host-failed',
+              hostId: effectiveEnvFilter,
+              hostLabel: localLabel,
+              detail
+            }
+          ],
+          degraded: FULL_DEGRADED_FLAGS,
+          pendingHostLabels: []
+        })
       })
       .finally(() => {
         if (!cancelled && requestSeqRef.current === seq) {
-          setIsLoading(false)
+          if (activeManualRefreshId > 0) {
+            handledUsageRefreshIdRef.current = Math.max(
+              handledUsageRefreshIdRef.current,
+              activeManualRefreshId
+            )
+          }
+          setUsageLoading(false)
         }
       })
 
     return () => {
       cancelled = true
+      setUsageLoading(false)
     }
   }, [
     open,
-    mode,
-    envFilter,
+    isUsageMode,
+    effectiveEnvFilter,
     providerFilter,
     range,
     scope,
-    refreshNonce,
-    environments,
+    filterKey,
+    manualUsageRefresh,
+    environmentsSignature,
     clientDeps,
+    isWebClient,
     localLabel
   ])
 
   const handleRefresh = useCallback(() => {
-    if (mode === 'limits') {
-      void useAppStore
-        .getState()
-        .refreshRateLimits()
-        .catch(() => undefined)
-    }
     triggerRefresh()
-  }, [mode, triggerRefresh])
+  }, [triggerRefresh])
 
-  const displayData = useMemo(
-    () =>
-      data ??
-      mergeUsageDashboardResponses([], {
-        range,
-        scope,
-        provider: providerFilter
-      }),
-    [data, range, scope, providerFilter]
-  )
-
-  const formatNoticeText = (notice: UsageDashboardNotice): string => {
-    switch (notice.kind) {
-      case 'legacy-24h-skipped':
-        return t(
-          'usageDashboard.noticeLegacy24hSkipped',
-          '{{host}} runs an older daemon and was skipped in the 24h view (7d+ aggregates automatically).',
-          { host: notice.hostLabel }
-        )
-      case 'legacy-degraded':
-        return t(
-          'usageDashboard.noticeLegacyDegraded',
-          '{{host}} runs an older daemon: aggregated via legacy daily stats (Antigravity and hourly buckets unavailable).',
-          { host: notice.hostLabel }
-        )
-      case 'host-unsupported':
-        return t(
-          'usageDashboard.noticeHostUnsupported',
-          'Update Orca on {{host}} to include its usage data here.',
-          { host: notice.hostLabel }
-        )
-      case 'local-backend-unavailable':
-        return t(
-          'usageDashboard.noticeLocalBackendUnavailable',
-          'Local hourly usage analytics service is not connected yet.'
-        )
-      case 'host-failed':
-        return t(
-          'usageDashboard.noticeHostFailed',
-          'Could not load usage from {{host}}: {{detail}}',
-          {
-            host: notice.hostLabel,
-            detail: notice.detail ?? t('usageDashboard.unknownError', 'Unknown error')
-          }
-        )
-    }
-  }
+  const hasMatchingSnapshot = committed !== null && committed.filterKey === filterKey
+  const activeNotices = hasMatchingSnapshot ? committed.notices : []
+  const activePendingHosts = hasMatchingSnapshot ? committed.pendingHostLabels : []
+  const activeDegraded = hasMatchingSnapshot ? committed.degraded : FULL_DEGRADED_FLAGS
+  const headerIsLoading = mode === 'limits' ? limitsLoading : usageLoading
 
   return (
     <Dialog
@@ -232,6 +284,11 @@ export default function UsageDashboardModal({
       <DialogContent
         surface="opaque-panel"
         showCloseButton={false}
+        onCloseAutoFocus={(event) => {
+          if (restoreUsageDashboardReturnFocus()) {
+            event.preventDefault()
+          }
+        }}
         className="flex max-h-[calc(100dvh-3rem)] flex-col overflow-hidden sm:max-w-[920px]"
       >
         <DialogTitle className="sr-only">
@@ -247,12 +304,12 @@ export default function UsageDashboardModal({
         <div className="orca-ud-root">
           <UsageDashboardHeader
             environments={environments}
-            envFilter={envFilter}
+            envFilter={effectiveEnvFilter}
             providerFilter={providerFilter}
             scope={scope}
             range={range}
             mode={mode}
-            isLoading={isLoading}
+            isLoading={headerIsLoading}
             onEnvFilterChange={setEnvFilter}
             onProviderFilterChange={setProviderFilter}
             onScopeChange={setScope}
@@ -263,48 +320,81 @@ export default function UsageDashboardModal({
           />
 
           <div className="orca-ud-body scrollbar-sleek">
-            {mode !== 'limits' && notices.length > 0 ? (
+            {mode !== 'limits' && (activeNotices.length > 0 || activePendingHosts.length > 0) ? (
               <div className="orca-ud-notice-list" role="status">
-                {notices.map((notice) => (
-                  <div
-                    key={`${notice.kind}::${notice.hostId}`}
-                    className={
-                      notice.kind === 'host-failed'
-                        ? 'orca-ud-notice orca-ud-notice-error'
-                        : 'orca-ud-notice'
-                    }
-                  >
-                    <span>{formatNoticeText(notice)}</span>
-                    {notice.kind === 'host-failed' ? (
-                      <Button type="button" variant="ghost-muted" size="xs" onClick={handleRefresh}>
-                        {t('usageDashboard.retryAction', 'Retry')}
-                      </Button>
-                    ) : null}
+                {activePendingHosts.length > 0 ? (
+                  <div className="orca-ud-notice" data-testid="usage-pending-hosts-notice">
+                    <span className="inline-flex items-center gap-2">
+                      <Loader2 className="size-3.5 animate-spin motion-reduce:animate-none" />
+                      <span>
+                        {t('usageDashboard.noticePendingHosts', 'Still loading {{hosts}}…', {
+                          hosts: activePendingHosts.join(', ')
+                        })}
+                      </span>
+                    </span>
                   </div>
-                ))}
+                ) : null}
+                {activeNotices.map((notice) => {
+                  const isError =
+                    notice.kind === 'host-failed' || notice.kind === 'legacy-partial-failed'
+                  return (
+                    <div
+                      key={`${notice.kind}::${notice.hostId}`}
+                      className={isError ? 'orca-ud-notice orca-ud-notice-error' : 'orca-ud-notice'}
+                    >
+                      <span>{formatUsageDashboardNotice(notice, t)}</span>
+                      {isError ? (
+                        <Button
+                          type="button"
+                          variant="ghost-muted"
+                          size="xs"
+                          onClick={handleRefresh}
+                        >
+                          {t('usageDashboard.retryAction', 'Retry')}
+                        </Button>
+                      ) : null}
+                    </div>
+                  )
+                })}
               </div>
             ) : null}
 
             {mode === 'limits' ? (
               <UsageDashboardLimitsView
                 environments={environments}
-                envFilter={envFilter}
+                envFilter={effectiveEnvFilter}
                 providerFilter={providerFilter}
-                refreshNonce={refreshNonce}
+                refreshRequest={refreshRequest}
+                onConsumeRefreshRequest={consumeRefreshRequest}
+                onLoadingChange={setLimitsLoading}
               />
+            ) : !hasMatchingSnapshot ? (
+              <div
+                className="orca-ud-loading-state"
+                role="status"
+                data-testid="usage-dashboard-loading"
+              >
+                <Loader2 className="size-4 animate-spin motion-reduce:animate-none" />
+                <span>{t('usageDashboard.loadingUsage', 'Loading usage data…')}</span>
+              </div>
             ) : (
               <>
                 <UsageDashboardHeroSection
-                  data={displayData}
+                  data={committed.data}
                   mode={mode}
                   providerFilter={providerFilter}
+                  dailyCostCoverage={activeDegraded.dailyCostCoverage}
                   onToggleProvider={toggleProviderFilter}
                 />
-                <UsageDashboardSummarySection totals={displayData.totals} />
+                <UsageDashboardSummarySection
+                  totals={committed.data.totals}
+                  degraded={activeDegraded}
+                />
                 <UsageDashboardDetailsTable
-                  data={displayData}
+                  data={committed.data}
                   mode={mode}
                   detailTab={detailTab}
+                  dailyCostCoverage={activeDegraded.dailyCostCoverage}
                   onDetailTabChange={setDetailTab}
                 />
               </>

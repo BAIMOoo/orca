@@ -1,7 +1,9 @@
+import type { Translate } from '@/i18n/use-translate'
 import type {
   UsageDashboardProviderId,
   UsageDashboardSeriesBucket
 } from './usage-dashboard-contract'
+import type { UsageDashboardNotice } from './usage-dashboard-client'
 
 export type UsageDashboardProviderMeta = {
   readonly id: UsageDashboardProviderId
@@ -84,27 +86,25 @@ export function formatCompactTokens(value: number): string {
   return Math.round(value).toString()
 }
 
-const currencyFormatters = new Map<string, Intl.NumberFormat>()
+const decimalFormatters = new Map<string, Intl.NumberFormat>()
 
-function getUsdFormatter(intlLocale: string): Intl.NumberFormat {
-  const cached = currencyFormatters.get(intlLocale)
+function getUsdDecimalFormatter(intlLocale: string): Intl.NumberFormat {
+  const cached = decimalFormatters.get(intlLocale)
   if (cached) {
     return cached
   }
   const formatter = new Intl.NumberFormat(intlLocale, {
-    style: 'currency',
-    currency: 'USD',
     minimumFractionDigits: 2,
     maximumFractionDigits: 2
   })
-  currencyFormatters.set(intlLocale, formatter)
+  decimalFormatters.set(intlLocale, formatter)
   return formatter
 }
 
-/** Formats USD using locale conventions (e.g. "US$270.68" in zh-CN, "$270.68" in en-US). */
+/** Formats USD with explicit US$ prefix across locales (e.g. "US$0.00", "US$270.68") per spec §1.4. */
 export function formatDashboardCurrency(value: number, intlLocale: string): string {
   const safe = Number.isFinite(value) && value > 0 ? value : 0
-  return getUsdFormatter(intlLocale).format(safe)
+  return `US$${getUsdDecimalFormatter(intlLocale).format(safe)}`
 }
 
 export function formatAxisTick(value: number, isCost: boolean): string {
@@ -115,7 +115,13 @@ export function formatAxisTick(value: number, isCost: boolean): string {
     if (value >= 1000) {
       return `$${(value / 1000).toFixed(value >= 10_000 ? 0 : 1)}K`
     }
-    return value >= 10 ? `$${Math.round(value)}` : `$${value.toFixed(1)}`
+    if (value >= 10) {
+      return `$${Math.round(value)}`
+    }
+    if (value >= 1) {
+      return `$${value.toFixed(1)}`
+    }
+    return value >= 0.01 ? `$${value.toFixed(2)}` : `$${value.toFixed(3)}`
   }
   if (value >= 1e9) {
     const b = value / 1e9
@@ -159,4 +165,80 @@ export function formatSeriesBucketLabel(
   const month = String(date.getMonth() + 1).padStart(2, '0')
   const day = String(date.getDate()).padStart(2, '0')
   return `${month}/${day}`
+}
+
+export function formatUsageDashboardNotice(notice: UsageDashboardNotice, t: Translate): string {
+  switch (notice.kind) {
+    case 'legacy-24h-skipped':
+      return t(
+        'usageDashboard.noticeLegacy24hSkipped',
+        '{{host}} runs an older daemon and was skipped in the 24h view (7d+ aggregates automatically).',
+        { host: notice.hostLabel }
+      )
+    case 'legacy-degraded':
+      return t(
+        'usageDashboard.noticeLegacyDegraded',
+        '{{host}} runs an older daemon: aggregated via legacy daily stats (Antigravity, hourly buckets, daily cost split, and cache savings unavailable).',
+        { host: notice.hostLabel }
+      )
+    case 'legacy-disabled':
+      return notice.detail
+        ? t(
+            'usageDashboard.noticeLegacyProvidersDisabled',
+            'Legacy usage tracking is turned off on {{host}} for {{providers}} (enable in Settings → Stats & Usage or update Orca).',
+            { host: notice.hostLabel, providers: notice.detail }
+          )
+        : t(
+            'usageDashboard.noticeLegacyDisabled',
+            'Legacy usage tracking is turned off on {{host}} (enable in Settings → Stats & Usage or update Orca).',
+            { host: notice.hostLabel }
+          )
+    case 'legacy-unavailable':
+      return t(
+        'usageDashboard.noticeLegacyUnavailable',
+        'No cached legacy usage data is available on {{host}} yet.',
+        { host: notice.hostLabel }
+      )
+    case 'legacy-partial-failed':
+      return t(
+        'usageDashboard.noticeLegacyPartialFailed',
+        'Some legacy providers on {{host}} could not be loaded: {{detail}}',
+        {
+          host: notice.hostLabel,
+          detail: notice.detail ?? t('usageDashboard.unknownError', 'Unknown error')
+        }
+      )
+    case 'legacy-antigravity-unavailable':
+      return t(
+        'usageDashboard.noticeLegacyAntigravityUnavailable',
+        '{{host}} runs an older daemon without Antigravity usage analytics.',
+        { host: notice.hostLabel }
+      )
+    case 'host-connecting':
+      return t(
+        'usageDashboard.noticeHostConnecting',
+        '{{host}} is still connecting and was not waited on.',
+        { host: notice.hostLabel }
+      )
+    case 'host-unsupported':
+      return t(
+        'usageDashboard.noticeHostUnsupported',
+        'Update Orca on {{host}} to include its usage data here.',
+        { host: notice.hostLabel }
+      )
+    case 'local-backend-unavailable':
+      return t(
+        'usageDashboard.noticeLocalBackendUnavailable',
+        'Local hourly usage analytics service is not connected yet.'
+      )
+    case 'host-failed':
+      return t(
+        'usageDashboard.noticeHostFailed',
+        'Could not load usage from {{host}}: {{detail}}',
+        {
+          host: notice.hostLabel,
+          detail: notice.detail ?? t('usageDashboard.unknownError', 'Unknown error')
+        }
+      )
+  }
 }

@@ -2,6 +2,7 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 import {
   readPersistedUsageDashboardScope,
+  resolveUsageDashboardOpenOptionsForHostScope,
   USAGE_DASHBOARD_SCOPE_STORAGE_KEY,
   useUsageDashboardStore
 } from './usage-dashboard-store'
@@ -53,5 +54,52 @@ describe('usage-dashboard-store', () => {
     expect(useUsageDashboardStore.getState().providerFilter).toBe('antigravity')
     store.toggleProviderFilter('antigravity')
     expect(useUsageDashboardStore.getState().providerFilter).toBe('all')
+  })
+
+  it('isolates loading state and consumes one-shot refresh intent', () => {
+    const store = useUsageDashboardStore.getState()
+    expect(store.refreshRequest).toBeNull()
+
+    // Triggering refresh in tokens mode creates a one-shot request bound to tokens mode.
+    store.triggerRefresh()
+    const first = useUsageDashboardStore.getState().refreshRequest
+    expect(first).toEqual({ id: 1, mode: 'tokens', force: true })
+
+    // Consuming clears the request so subsequent filter/reopen queries never inherit forceRefresh.
+    useUsageDashboardStore.getState().consumeRefreshRequest(1)
+    expect(useUsageDashboardStore.getState().refreshRequest).toBeNull()
+
+    // Switching to limits mode and triggering refresh tags mode='limits' and assigns a new id.
+    useUsageDashboardStore.getState().setMode('limits')
+    useUsageDashboardStore.getState().triggerRefresh()
+    expect(useUsageDashboardStore.getState().refreshRequest).toEqual({
+      id: 2,
+      mode: 'limits',
+      force: true
+    })
+
+    // Filter changes and close clear any unconsumed refresh intent.
+    useUsageDashboardStore.getState().setEnvFilter('local')
+    expect(useUsageDashboardStore.getState().refreshRequest).toBeNull()
+
+    useUsageDashboardStore.getState().triggerRefresh()
+    expect(useUsageDashboardStore.getState().refreshRequest?.id).toBe(3)
+    useUsageDashboardStore.getState().closeDashboard()
+    expect(useUsageDashboardStore.getState().refreshRequest).toBeNull()
+
+    // Status bar open helper explicitly sets 'local' so a previous remote filter is overwritten.
+    useUsageDashboardStore.getState().openDashboard(
+      resolveUsageDashboardOpenOptionsForHostScope({
+        kind: 'environment',
+        environmentId: 'env-remote'
+      })
+    )
+    expect(useUsageDashboardStore.getState().envFilter).toBe('env-remote')
+    useUsageDashboardStore.getState().closeDashboard()
+
+    useUsageDashboardStore
+      .getState()
+      .openDashboard(resolveUsageDashboardOpenOptionsForHostScope({ kind: 'local' }))
+    expect(useUsageDashboardStore.getState().envFilter).toBe('local')
   })
 })

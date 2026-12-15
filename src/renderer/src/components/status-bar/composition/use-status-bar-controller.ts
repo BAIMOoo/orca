@@ -30,7 +30,10 @@ import {
 import { useProviderUsageRefresh } from '../usage/UsageRefreshButton'
 import { sortUsageRosterProviders } from '../usage/usage-headline-sections'
 import { useTranslate } from '@/i18n/use-translate'
-import { useUsageDashboardStore } from '@/components/usage-dashboard/usage-dashboard-store'
+import {
+  resolveUsageDashboardOpenOptionsForHostScope,
+  useUsageDashboardStore
+} from '@/components/usage-dashboard/usage-dashboard-store'
 
 export function useStatusBarController(floatingTerminalOpen: boolean) {
   const t = useTranslate()
@@ -233,9 +236,7 @@ export function useStatusBarController(floatingTerminalOpen: boolean) {
     setUsageMenuOpen(false)
     useUsageDashboardStore
       .getState()
-      .openDashboard(
-        hostScope.kind === 'environment' ? { envFilter: hostScope.environmentId } : undefined
-      )
+      .openDashboard(resolveUsageDashboardOpenOptionsForHostScope(hostScope))
   }
   const handleOpenProviderAccounts = (provider: ProviderRateLimits['provider'] | null): void => {
     if (!hostScope) {

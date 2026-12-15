@@ -2,12 +2,14 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/ui/tooltip'
+import { MinimalSidebarFooter } from '@/components/minimal-sidebar/MinimalSidebarFooter'
 import type { UsageDashboardClientDeps } from './usage-dashboard-client'
 import type {
   UsageDashboardQueryRequest,
   UsageDashboardQueryResponse
 } from './usage-dashboard-contract'
 import { USAGE_DASHBOARD_SCOPE_STORAGE_KEY, useUsageDashboardStore } from './usage-dashboard-store'
+import { UsageDashboardDetailsTable } from './UsageDashboardDetailsTable'
 import UsageDashboardModal from './UsageDashboardModal'
 import { UsageDashboardModalHost } from './UsageDashboardModalHost'
 
@@ -185,7 +187,7 @@ describe('UsageDashboardModalHost', () => {
     useUsageDashboardStore.getState().openDashboard()
     render(
       <TooltipProvider>
-        <UsageDashboardModal clientDeps={deps} />
+        <UsageDashboardModal clientDeps={deps} isWebClientOverride={false} />
       </TooltipProvider>
     )
 
@@ -201,5 +203,63 @@ describe('UsageDashboardModalHost', () => {
     })
     expect(queriedScopes).toEqual(['orca', 'all'])
     expect(window.localStorage.getItem(USAGE_DASHBOARD_SCOPE_STORAGE_KEY)).toBe('all')
+  })
+
+  it('restores focus ignores repeat and preserves compact layout', async () => {
+    render(
+      <TooltipProvider>
+        <div>
+          <MinimalSidebarFooter
+            counts={{ urgent: 0, needsYou: 52, failed: 12, working: 38, doneUnread: 17 }}
+            onExitToClassic={() => undefined}
+          />
+          <UsageDashboardModalHost />
+          <UsageDashboardDetailsTable
+            data={makeSampleResponse({ range: '24h', scope: 'orca' })}
+            mode="tokens"
+            detailTab="model"
+            onDetailTabChange={() => undefined}
+          />
+        </div>
+      </TooltipProvider>
+    )
+
+    // B15: MinimalSidebarFooter renders a compact icon-only Usage button beside Classic (no text label).
+    const usageButton = screen.getByRole('button', { name: 'Open usage dashboard' })
+    const classicButton = screen.getByRole('button', { name: 'Classic' })
+    expect(usageButton.textContent?.trim()).toBe('')
+    expect(classicButton.textContent).toBe('Classic')
+
+    // B15: Details table sits inside its own horizontal scroll wrapper.
+    const tableWrap = screen.getByTestId('usage-details-table-wrap')
+    expect(tableWrap.className).toContain('orca-ud-table-wrap')
+    expect(tableWrap.querySelector('table.orca-ud-table')).not.toBeNull()
+
+    // B12: Holding Ctrl+Shift+U with repeat=true does not toggle repeatedly.
+    usageButton.focus()
+    expect(document.activeElement).toBe(usageButton)
+    fireEvent.keyDown(usageButton, {
+      key: 'U',
+      code: 'KeyU',
+      ctrlKey: true,
+      shiftKey: true,
+      repeat: true
+    })
+    expect(useUsageDashboardStore.getState().open).toBe(false)
+
+    // Opening from button captures opener, and closing restores focus to the button even after Host unmount.
+    fireEvent.click(usageButton)
+    expect(useUsageDashboardStore.getState().open).toBe(true)
+
+    // Simulate focus having moved inside dialog / body before close.
+    usageButton.blur()
+    expect(document.activeElement).not.toBe(usageButton)
+
+    act(() => {
+      useUsageDashboardStore.getState().closeDashboard()
+    })
+    await waitFor(() => {
+      expect(document.activeElement).toBe(usageButton)
+    })
   })
 })

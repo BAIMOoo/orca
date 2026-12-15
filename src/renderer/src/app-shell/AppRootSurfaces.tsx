@@ -180,7 +180,9 @@ export const AppRootSurfaces = memo(function AppRootSurfaces(props: {
         ) : null}
         {/* Own store, not activeModal: another modal must never evict a running move. */}
         <WslMoveDialogHost />
-        <UsageDashboardModalHost />
+        <ModalBoundary boundaryId="modal.usage-dashboard" resetKey>
+          <UsageDashboardModalHost />
+        </ModalBoundary>
         {/* Opened by toast, SSH host row and terminal pane. */}
         {activeModal === 'node-dist-mirror' ? (
           <ModalBoundary boundaryId="modal.node-dist-mirror" resetKey>

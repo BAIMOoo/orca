@@ -2,7 +2,11 @@ import type { ClaudeUsageSnapshot } from '../../../../shared/agent-usage/analyti
 import type { CodexUsageSnapshot } from '../../../../shared/agent-usage/analytics/codex-usage-types'
 import type { MuseUsageSnapshot } from '../../../../shared/agent-usage/analytics/muse-usage-types'
 import type { OpenCodeUsageSnapshot } from '../../../../shared/agent-usage/analytics/opencode-usage-types'
-import { buildEmptySeriesBuckets, normalizeLegacyModelFamily } from './usage-dashboard-buckets'
+import {
+  buildEmptySeriesBuckets,
+  normalizeLegacyModelFamily,
+  parseCalendarDayStartMs
+} from './usage-dashboard-buckets'
 import type {
   UsageDashboardModelRow,
   UsageDashboardProviderId,
@@ -13,11 +17,20 @@ import type {
 
 export { buildEmptySeriesBuckets, normalizeLegacyModelFamily }
 
+export type LegacyUsageProviderId = 'claude' | 'codex' | 'opencode' | 'muse'
+
 export type LegacyUsageSnapshots = {
   claude?: ClaudeUsageSnapshot | null
   codex?: CodexUsageSnapshot | null
   opencode?: OpenCodeUsageSnapshot | null
   muse?: MuseUsageSnapshot | null
+  errors?: Partial<Record<LegacyUsageProviderId, string>>
+}
+
+export type LegacyConversionResult = {
+  readonly response: UsageDashboardQueryResponse
+  /** True when legacy OpenCode snapshots contributed combined cache read+write tokens. */
+  readonly combinedCacheReadWrite: boolean
 }
 
 type ProviderBucketData = {
@@ -25,6 +38,7 @@ type ProviderBucketData = {
   summary: UsageDashboardProviderSummary
   daily: { day: string; tokens: number }[]
   models: UsageDashboardModelRow[]
+  combinedCacheReadWrite: boolean
 }
 
 function upsertModelRow(
@@ -95,7 +109,8 @@ function convertClaudeSnapshot(snapshot: ClaudeUsageSnapshot): ProviderBucketDat
       day: d.day,
       tokens: d.inputTokens + d.cacheReadTokens + d.cacheWriteTokens + d.outputTokens
     })),
-    models: [...modelMap.values()]
+    models: [...modelMap.values()],
+    combinedCacheReadWrite: false
   }
 }
 
@@ -103,9 +118,14 @@ function convertInclusiveInputSnapshot(
   provider: 'codex' | 'opencode' | 'muse',
   snapshot: CodexUsageSnapshot | OpenCodeUsageSnapshot | MuseUsageSnapshot
 ): ProviderBucketData | null {
+  // Legacy OpenCode reports reasoning separately from output; Codex & Muse already include it in output.
+  const reasoningSeparateFromOutput = provider === 'opencode'
   const s = snapshot.summary
   const uncached = Math.max(s.inputTokens - s.cachedInputTokens, 0)
-  const totalProcessed = uncached + s.cachedInputTokens + s.outputTokens
+  const normalizedOutput = reasoningSeparateFromOutput
+    ? s.outputTokens + s.reasoningOutputTokens
+    : s.outputTokens
+  const totalProcessed = uncached + s.cachedInputTokens + normalizedOutput
   if (totalProcessed <= 0 && s.sessions <= 0) {
     return null
   }
@@ -120,6 +140,9 @@ function convertInclusiveInputSnapshot(
   for (const row of snapshot.modelBreakdown) {
     const rawName = row.label || row.key
     const rowUncached = Math.max(row.inputTokens - row.cachedInputTokens, 0)
+    const rowOutput = reasoningSeparateFromOutput
+      ? row.outputTokens + row.reasoningOutputTokens
+      : row.outputTokens
     const rowCost = 'estimatedCostUsd' in row ? row.estimatedCostUsd : null
     upsertModelRow(modelMap, {
       provider,
@@ -128,9 +151,9 @@ function convertInclusiveInputSnapshot(
       uncachedInputTokens: rowUncached,
       cacheReadTokens: row.cachedInputTokens,
       cacheWriteTokens: 0,
-      outputTokens: row.outputTokens,
+      outputTokens: rowOutput,
       reasoningTokens: row.reasoningOutputTokens,
-      totalProcessedTokens: rowUncached + row.cachedInputTokens + row.outputTokens,
+      totalProcessedTokens: rowUncached + row.cachedInputTokens + rowOutput,
       sessionCount: row.sessions,
       costUsd: rowCost ?? 0,
       cacheSavingsUsd: 0,
@@ -145,29 +168,34 @@ function convertInclusiveInputSnapshot(
       uncachedInputTokens: uncached,
       cacheReadTokens: s.cachedInputTokens,
       cacheWriteTokens: 0,
-      outputTokens: s.outputTokens,
+      outputTokens: normalizedOutput,
       reasoningTokens: s.reasoningOutputTokens,
       totalProcessedTokens: totalProcessed,
       costUsd: summaryCost,
       cacheSavingsUsd: 0,
       hasUnpricedModels: hasUnpriced
     },
-    daily: snapshot.daily.map((d) => ({
-      day: d.day,
-      tokens:
-        Math.max(d.inputTokens - d.cachedInputTokens, 0) + d.cachedInputTokens + d.outputTokens
-    })),
-    models: [...modelMap.values()]
+    daily: snapshot.daily.map((d) => {
+      const dayOutput = reasoningSeparateFromOutput
+        ? d.outputTokens + d.reasoningOutputTokens
+        : d.outputTokens
+      return {
+        day: d.day,
+        tokens: Math.max(d.inputTokens - d.cachedInputTokens, 0) + d.cachedInputTokens + dayOutput
+      }
+    }),
+    models: [...modelMap.values()],
+    combinedCacheReadWrite: provider === 'opencode' && s.cachedInputTokens > 0
   }
 }
 
-export function convertLegacySnapshotsToDashboardResponse(
+export function convertLegacySnapshotsWithMetadata(
   snapshots: LegacyUsageSnapshots,
   request: UsageDashboardQueryRequest
-): UsageDashboardQueryResponse {
+): LegacyConversionResult {
   const nowMs = request.nowMs ?? Date.now()
-  const series = buildEmptySeriesBuckets(request.range, nowMs)
-  const bucketByKey = new Map(series.map((b) => [b.bucketKey, b]))
+  const seeded = buildEmptySeriesBuckets(request.range, nowMs)
+  const bucketByKey = new Map(seeded.map((b) => [b.bucketKey, b]))
   const providerData: ProviderBucketData[] = []
 
   const includeProvider = (id: UsageDashboardProviderId): boolean =>
@@ -201,6 +229,7 @@ export function convertLegacySnapshotsToDashboardResponse(
   let reasoningTokens = 0
   let costUsd = 0
   let hasUnpricedModels = false
+  let combinedCacheReadWrite = false
 
   for (const item of providerData) {
     providers.push(item.summary)
@@ -213,56 +242,75 @@ export function convertLegacySnapshotsToDashboardResponse(
     reasoningTokens += item.summary.reasoningTokens
     costUsd += item.summary.costUsd
     hasUnpricedModels = hasUnpricedModels || item.summary.hasUnpricedModels
+    combinedCacheReadWrite = combinedCacheReadWrite || item.combinedCacheReadWrite
 
-    const totalDailyTokens = item.daily.reduce((acc, d) => acc + d.tokens, 0)
+    // Legacy daily snapshots carry tokens only (no per-day cost); never fabricate daily cost by token share.
     for (const point of item.daily) {
-      const bucket = bucketByKey.get(point.day)
+      let bucket = bucketByKey.get(point.day)
       if (!bucket) {
-        continue
+        const dayStartMs = parseCalendarDayStartMs(point.day)
+        if (dayStartMs === null) {
+          continue
+        }
+        bucket = {
+          bucketKey: point.day,
+          bucketStartMs: dayStartMs,
+          byProvider: {},
+          totalTokens: 0,
+          totalCostUsd: 0
+        }
+        bucketByKey.set(point.day, bucket)
       }
-      const estimatedDayCost =
-        totalDailyTokens > 0 && item.summary.costUsd > 0
-          ? (point.tokens / totalDailyTokens) * item.summary.costUsd
-          : 0
       const prev = bucket.byProvider[item.provider] ?? {
         tokens: 0,
         costUsd: 0,
         cacheSavingsUsd: 0
       }
       prev.tokens += point.tokens
-      prev.costUsd += estimatedDayCost
       bucket.byProvider[item.provider] = prev
       bucket.totalTokens += point.tokens
-      bucket.totalCostUsd += estimatedDayCost
     }
   }
 
+  const series = [...bucketByKey.values()].sort((a, b) => a.bucketKey.localeCompare(b.bucketKey))
+
   return {
-    schemaVersion: 1,
-    generatedAtMs: nowMs,
-    range: request.range,
-    scope: request.scope,
-    granularity: request.range === '24h' ? 'hour' : 'day',
-    totalSessionCount,
-    totals: {
-      uncachedInputTokens,
-      cacheReadTokens,
-      cacheWriteTokens,
-      outputTokens,
-      reasoningTokens,
-      totalProcessedTokens: uncachedInputTokens + cacheReadTokens + cacheWriteTokens + outputTokens,
-      costUsd,
-      cacheSavingsUsd: 0,
-      hasUnpricedModels
-    },
-    providers,
-    series,
-    models,
-    diagnostics: {
-      zstFilesScanned: 0,
-      zstFilesSkipped: 0,
-      corruptFilesSkipped: 0,
-      scanDurationMs: 0
+    combinedCacheReadWrite,
+    response: {
+      schemaVersion: 1,
+      generatedAtMs: nowMs,
+      range: request.range,
+      scope: request.scope,
+      granularity: request.range === '24h' ? 'hour' : 'day',
+      totalSessionCount,
+      totals: {
+        uncachedInputTokens,
+        cacheReadTokens,
+        cacheWriteTokens,
+        outputTokens,
+        reasoningTokens,
+        totalProcessedTokens:
+          uncachedInputTokens + cacheReadTokens + cacheWriteTokens + outputTokens,
+        costUsd,
+        cacheSavingsUsd: 0,
+        hasUnpricedModels
+      },
+      providers,
+      series,
+      models,
+      diagnostics: {
+        zstFilesScanned: 0,
+        zstFilesSkipped: 0,
+        corruptFilesSkipped: 0,
+        scanDurationMs: 0
+      }
     }
   }
+}
+
+export function convertLegacySnapshotsToDashboardResponse(
+  snapshots: LegacyUsageSnapshots,
+  request: UsageDashboardQueryRequest
+): UsageDashboardQueryResponse {
+  return convertLegacySnapshotsWithMetadata(snapshots, request).response
 }
