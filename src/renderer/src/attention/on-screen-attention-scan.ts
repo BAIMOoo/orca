@@ -34,6 +34,10 @@ import { paneKeyTabId } from '@/store/slices/workspace-attention/workspace-live-
 import { chatPaneAddressTabId } from '../../../shared/agent-session/view/structured-agent-session-projection'
 import { isOrcaWindowForegroundFocused } from '@/attention/orca-window-foreground-focus'
 import type { ClientWorkspaceViewReporter } from './client-workspace-view-report'
+import {
+  readGlobalCanvasVisibility,
+  subscribeCanvasOpen
+} from '@/components/global-canvas/core/global-canvas-visibility-store'
 
 type ScanStore = {
   getState: () => AppState
@@ -205,7 +209,7 @@ export function startOnScreenAttentionScan(
     lastReadScreenKey = screenKey
     pendingPresenceReads = undefined
     // Only movement to another agent lapses explicit unread protection; empty views or closing the panel alone do not count.
-    if (targets.length > 0 && !floatingPanelClosed) {
+    if (targets.length > 0 && !floatingPanelClosed && !readGlobalCanvasVisibility().canvasOpen) {
       const activeSubjectKeys = new Set<string>()
       for (const target of targets) {
         const subjectKey = surfaceForAutoAckTarget(s, target).resolveViewedSubjectKey(target.tabId)
@@ -242,6 +246,10 @@ export function startOnScreenAttentionScan(
   maybeAck({ force: true })
   // Subscribe to all store changes; the ref-equality guard above skips unrelated updates.
   const unsubscribe = store.subscribe(() => maybeAck())
+  const stopCanvas = subscribeCanvasOpen(() => {
+    pendingPresenceReads = undefined
+    maybeAck({ force: true })
+  })
   const stopViews = env.subscribeStructuredViews((view) => maybeAck({ force: true, view }))
   const stopPresenceSignals = env.subscribePresenceSignals(
     () => maybeAck({ force: true }),
@@ -258,6 +266,7 @@ export function startOnScreenAttentionScan(
   return () => {
     presence.dispose()
     unsubscribe()
+    stopCanvas()
     stopViews()
     stopPresenceSignals()
     setPresenceGated(true)

@@ -1,12 +1,7 @@
-import React, { useCallback, useMemo, useRef } from 'react'
+import React, { useCallback, useEffect, useMemo, useRef } from 'react'
 import { Moon } from 'lucide-react'
 import { useTranslate } from '@/i18n/use-translate'
 import { useOptionalShortcutLabel } from '@/lib/keyboard/useShortcutLabel'
-import { LazyNewBotDialog } from '@/components/bots/lazy-bot-dialogs'
-import { BotTeamShareDialogHost } from '@/components/bots/team-share/BotTeamShareDialogHost'
-import { HostRemoveDialog } from '@/components/sidebar/host-lifecycle/HostRemoveDialog'
-import { SshManagedHostRemoveDialog } from '@/components/settings/ssh/targets/SshManagedHostRemoveDialog'
-import { toSshExecutionHostId } from '../../../../shared/execution-host/execution-host'
 import { openMinimalSidebarAttributedItem } from './minimal-sidebar-navigation'
 import { readMinimalSidebarPrefs } from './minimal-sidebar-prefs'
 import { canHandleMinimalSidebarSlashShortcut } from './minimal-sidebar-search'
@@ -14,7 +9,11 @@ import type {
   MinimalSidebarBotChatMenuHandlers,
   MinimalSidebarBotMenuHandlers
 } from './MinimalSidebarBotMenus'
-import { MinimalSidebarBotSubscriptions } from './MinimalSidebarBotSubscriptions'
+import {
+  MinimalSidebarOwner,
+  useMinimalSidebarHasOwnerProvider,
+  useMinimalSidebarSharedOwner
+} from './MinimalSidebarSharedOwnerProvider'
 import { MinimalSidebarBottomDrawer } from './MinimalSidebarBottomDrawer'
 import { MinimalSidebarBotGroupList, MinimalSidebarBotsView } from './MinimalSidebarBotsView'
 import type {
@@ -25,7 +24,7 @@ import type { MinimalSidebarDeviceMenuHandlers } from './MinimalSidebarDeviceMen
 import { MinimalSidebarDrag } from './MinimalSidebarDrag'
 import { MinimalSidebarFooter } from './MinimalSidebarFooter'
 import { MinimalSidebarHeader } from './MinimalSidebarHeader'
-import { MinimalSidebarHiddenDevicesDialog } from './MinimalSidebarHiddenDevicesDialog'
+import { MinimalSidebarOwnerDialogs } from './MinimalSidebarOwnerDialogs'
 import { MinimalSidebarHoverPeek } from './MinimalSidebarHoverPeek'
 import { MinimalSidebarProjectsView } from './MinimalSidebarProjectsView'
 import { MinimalSidebarSettledDrawer } from './MinimalSidebarSettledDrawer'
@@ -35,22 +34,38 @@ import type {
   MinimalSidebarRow,
   MinimalSidebarView
 } from './minimal-sidebar-types'
-import { useMinimalSidebarController } from './use-minimal-sidebar-controller'
 import { useMinimalSidebarViewScroll } from './use-minimal-sidebar-view-scroll'
 import './minimal-sidebar.css'
 
 export { canHandleMinimalSidebarSlashShortcut }
 
-export default function MinimalSidebar({
-  onOpenTarget
+export default function MinimalSidebar(props: { onOpenTarget: () => void }): React.JSX.Element {
+  const hasOwner = useMinimalSidebarHasOwnerProvider()
+  return hasOwner ? (
+    <OwnedMinimalSidebar {...props} />
+  ) : (
+    <MinimalSidebarOwner sidebarOpen onOpenTarget={props.onOpenTarget}>
+      <OwnedMinimalSidebar {...props} />
+    </MinimalSidebarOwner>
+  )
+}
+
+function OwnedMinimalSidebar(props: { onOpenTarget: () => void }): React.JSX.Element | null {
+  const owner = useMinimalSidebarSharedOwner()
+  return owner ? <MinimalSidebarView owner={owner} {...props} /> : null
+}
+
+function MinimalSidebarView({
+  onOpenTarget,
+  owner
 }: {
   onOpenTarget: () => void
+  owner: NonNullable<ReturnType<typeof useMinimalSidebarSharedOwner>>
 }): React.JSX.Element {
   const t = useTranslate()
   const paletteShortcut = useOptionalShortcutLabel('worktree.palette')
-  const rootRef = useRef<HTMLDivElement | null>(null)
-  const searchInputRef = useRef<HTMLInputElement | null>(null)
-  const ctrl = useMinimalSidebarController(onOpenTarget, rootRef, searchInputRef)
+  const { rootRef, searchInputRef, controller: ctrl, bindOpenTarget } = owner
+  useEffect(() => bindOpenTarget(onOpenTarget), [bindOpenTarget, onOpenTarget])
   const {
     peek,
     hidePeekImmediate,
@@ -195,7 +210,7 @@ export default function MinimalSidebar({
   const rowProps = {
     query: ctrl.query,
     now: ctrl.now,
-    onSelect: ctrl.handleSelectRow,
+    onSelect: ctrl.activateRow,
     onMarkRead: ctrl.markRowRead,
     onSettle: ctrl.handleSettleRow,
     onRestore: ctrl.handleRestoreRow,
@@ -211,8 +226,8 @@ export default function MinimalSidebar({
     query: ctrl.query,
     now: ctrl.now,
     onToggleBot: ctrl.handleToggleBot,
-    onSelectBot: ctrl.handleSelectBot,
-    onSelectRow: ctrl.handleSelectRow,
+    onSelectBot: ctrl.activateBot,
+    onSelectRow: ctrl.activateRow,
     onMarkRowRead: ctrl.markRowRead,
     onSettleRow: ctrl.handleSettleRow,
     onHoverStart: handleHoverStart,
@@ -234,13 +249,6 @@ export default function MinimalSidebar({
 
   return (
     <div ref={rootRef} className="orca-ms-root" data-minimal-sidebar="">
-      <MinimalSidebarBotSubscriptions
-        bots={ctrl.subscriptionBots}
-        itemsSubscribedBotKeys={ctrl.itemsSubscribedBotKeys}
-        chatSubscribedBotKeys={ctrl.chatSubscribedBotKeys}
-        cache={ctrl.liveCache}
-      />
-
       <MinimalSidebarHeader
         view={activeView}
         sessionDoneUnreadCount={ctrl.scopedSessionCounts.doneUnread}
@@ -322,7 +330,7 @@ export default function MinimalSidebar({
             showMachineBadge={ctrl.effectiveDevice === 'all'}
             activeDevice={ctrl.effectiveDevice}
             botGroups={ctrl.botView.groups}
-            onSelectRow={ctrl.handleSelectRow}
+            onSelectRow={ctrl.activateRow}
             onSelectBackground={ctrl.handleSelectWorkingBackground}
             onClearQuery={() => ctrl.handleQueryChange('')}
             onResetDevice={() => ctrl.handleSelectDevice('all')}
@@ -380,40 +388,7 @@ export default function MinimalSidebar({
         onFocusOut={handlePeekFocusOut}
       />
 
-      {ctrl.newBotOpen ? (
-        <LazyNewBotDialog open onOpenChange={(next) => ctrl.setNewBotOpen(next)} />
-      ) : null}
-
-      <MinimalSidebarHiddenDevicesDialog
-        open={ctrl.hiddenDevicesOpen}
-        hiddenDevices={ctrl.hiddenDevices}
-        onOpenChange={ctrl.setHiddenDevicesOpen}
-        onUnhideDevice={menuActions.handleUnhideDevice}
-        onOpenRemoteSettings={menuActions.handleOpenRemoteSettings}
-      />
-
-      {ctrl.sharingBot ? (
-        <BotTeamShareDialogHost bot={ctrl.sharingBot} onClose={() => ctrl.setSharingBot(null)} />
-      ) : null}
-
-      <SshManagedHostRemoveDialog
-        label={ctrl.managedSshRemoveLabel}
-        onClose={() => ctrl.setManagedSshRemoveLabel(null)}
-      />
-
-      {ctrl.sshRemoveTarget ? (
-        <HostRemoveDialog
-          open
-          onOpenChange={(open) => {
-            if (!open) {
-              ctrl.setSshRemoveTarget(null)
-            }
-          }}
-          hostId={toSshExecutionHostId(ctrl.sshRemoveTarget.targetId)}
-          label={ctrl.sshRemoveTarget.label}
-          target={{ kind: 'ssh', targetId: ctrl.sshRemoveTarget.targetId }}
-        />
-      ) : null}
+      <MinimalSidebarOwnerDialogs controller={ctrl} />
     </div>
   )
 }

@@ -67,6 +67,7 @@ export function useMinimalSidebarHostMeta(input: {
   readonly offlineHostIds: ReadonlySet<ExecutionHostId>
   readonly sshTargetLabels: ReadonlyMap<string, string>
   readonly sshConfigTargetIds: ReadonlySet<string>
+  readonly runtimeStatuses: ReturnType<typeof useRuntimeStatusByEnvironmentId>
 } {
   const {
     runtimeEnvironments,
@@ -184,5 +185,5 @@ export function useMinimalSidebarHostMeta(input: {
     [distinctHostIds, runtimeStatuses, sshConnectionStates]
   )
 
-  return { hostLabels, offlineHostIds, sshTargetLabels, sshConfigTargetIds }
+  return { hostLabels, offlineHostIds, sshTargetLabels, sshConfigTargetIds, runtimeStatuses }
 }

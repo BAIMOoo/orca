@@ -6,6 +6,38 @@ import {
 } from './runtime-host-resources'
 
 describe('runtime-host-resources unattributedTerminalCount', () => {
+  it('keeps native host and app measurements without inventing agent processes', async () => {
+    const result = await readRuntimeHostResources('paired-device', async () => ({
+      host: {
+        totalMemory: 16000,
+        freeMemory: 1000,
+        availableMemory: 4000,
+        usedMemory: 12000,
+        memoryUsagePercent: 75,
+        cpuCoreCount: 6,
+        loadAverage1m: 1.25
+      },
+      app: { cpu: 9, memory: 250 },
+      worktrees: [],
+      collectedAt: 30
+    }))
+    expect(result).toEqual({
+      status: 'sampled',
+      host: {
+        totalMemory: 16000,
+        freeMemory: 1000,
+        availableMemory: 4000,
+        usedMemory: 12000,
+        memoryUsagePercent: 75,
+        cpuCoreCount: 6,
+        loadAverage1m: 1.25
+      },
+      app: { cpu: 9, memory: 250 },
+      worktrees: [],
+      collectedAt: 30,
+      breakdownSupported: false
+    })
+  })
   it('preserves positive unattributedTerminalCount and treats missing or 0 as absent', async () => {
     const withUnmeasured = await readRuntimeHostResources('env-a', async () => ({
       worktrees: [],

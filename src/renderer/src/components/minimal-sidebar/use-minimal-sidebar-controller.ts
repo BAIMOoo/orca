@@ -1,5 +1,10 @@
 import { useCallback, useMemo, useState, type RefObject } from 'react'
 import { activateAndRevealWorkspace } from '@/lib/workspace/activation/worktree-activation'
+import {
+  closeCanvas,
+  readGlobalCanvasVisibility,
+  requestCanvasFocusJump
+} from '@/components/global-canvas/core/global-canvas-visibility-store'
 import { getExecutionHostIdFromWorktreeHostIdentity as hostOfIdentity } from '../../../../shared/worktree/host-qualified-identity'
 import { reorderMinimalSidebarManualOrder, useMinimalSidebarPrefs } from './minimal-sidebar-prefs'
 import {
@@ -12,7 +17,8 @@ import {
   openMinimalSidebarAttributedItem,
   openMinimalSidebarTarget
 } from './minimal-sidebar-navigation'
-import type { MinimalSidebarRow } from './minimal-sidebar-types'
+import type { MinimalSidebarBotGroup, MinimalSidebarRow } from './minimal-sidebar-types'
+import { minimalSidebarRowSettlementKey } from './minimal-sidebar-row-classification'
 import type { MinimalSidebarWorkingBackground } from './minimal-sidebar-working-view'
 import { createMinimalSidebarLiveBotCache } from './MinimalSidebarBotSubscriptions'
 import { useMinimalSidebarActions } from './use-minimal-sidebar-actions'
@@ -29,10 +35,23 @@ import { observeMinimalSidebarRows } from './minimal-sidebar-read-ledger'
 import { useMinimalSidebarReadEvidence } from './use-minimal-sidebar-read-ledger'
 import { useMinimalSidebarProjections } from './use-minimal-sidebar-projections'
 
+function requestCanvasJumpOnSingleClick(rowKey: string, clickCount: number): boolean {
+  if (!readGlobalCanvasVisibility().canvasOpen) {
+    return false
+  }
+  if (clickCount >= 2) {
+    closeCanvas()
+    return false
+  }
+  requestCanvasFocusJump(rowKey)
+  return true
+}
+
 export function useMinimalSidebarController(
   onOpenTarget: () => void,
   rootRef: RefObject<HTMLDivElement | null>,
-  searchInputRef: RefObject<HTMLInputElement | null>
+  searchInputRef: RefObject<HTMLInputElement | null>,
+  sidebarVisible = true
 ) {
   const prefs = useMinimalSidebarPrefs()
   const [query, setQuery] = useState('')
@@ -75,7 +94,8 @@ export function useMinimalSidebarController(
     unhiddenHostIds: prefs.unhiddenHostIds,
     storedClosedSessions: prefs.closedSessions,
     loadAiVaultClosed:
-      prefs.folds.archive || Boolean(prefs.folds.settledBotChats) || hasSearchQuery,
+      sidebarVisible &&
+      (prefs.folds.archive || Boolean(prefs.folds.settledBotChats) || hasSearchQuery),
     deletedSessionKeysRef,
     deletedSessionKeys
   })
@@ -187,7 +207,27 @@ export function useMinimalSidebarController(
     }
   }, [allCollapsed, canCollapseAll, collapseKeys, hidePeekImmediate, isBotsView, setAllFolds])
 
-  const { handleSettleRow } = actions
+  const { handleSelectRow, handleSelectBot, handleSettleRow } = actions
+  const activateRow = useCallback(
+    (row: MinimalSidebarRow, clickCount = 1) => {
+      if (requestCanvasJumpOnSingleClick(minimalSidebarRowSettlementKey(row), clickCount)) {
+        hidePeekImmediate()
+        return
+      }
+      handleSelectRow(row)
+    },
+    [handleSelectRow, hidePeekImmediate]
+  )
+  const activateBot = useCallback(
+    (group: MinimalSidebarBotGroup, isOpen: boolean, clickCount = 1) => {
+      if (requestCanvasJumpOnSingleClick(`bot-home:${group.bot.botKey}`, clickCount)) {
+        hidePeekImmediate()
+        return
+      }
+      handleSelectBot(group, isOpen)
+    },
+    [handleSelectBot, hidePeekImmediate]
+  )
   const handleSelectWorkingBackground = useCallback(
     ({ bot, source }: MinimalSidebarWorkingBackground) => {
       hidePeekImmediate()
@@ -229,6 +269,9 @@ export function useMinimalSidebarController(
 
   return {
     ...publicView,
+    allActiveRows: view.allActiveRows,
+    settledRows: view.allProjectTree.settledRows,
+    canvasHosts: data.canvasHosts,
     liveCache,
     prefs,
     query,
@@ -246,6 +289,8 @@ export function useMinimalSidebarController(
     peekControls,
     ...modals,
     ...actions,
+    activateRow,
+    activateBot,
     handleReorderManualOrder,
     handleDragSettleRow,
     menuActions

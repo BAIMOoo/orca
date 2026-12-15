@@ -104,6 +104,8 @@ import type {
 // Flattens contracts that share one PreloadApi key: an intersection is not type-identical to the flat shape.
 type Merged<T> = { [K in keyof T]: T[K] }
 
+import type { GlobalCanvasNotesApi } from '../shared/global-canvas/global-canvas-notes'
+
 export type PreloadApi = {
   app: AppApi
   orcaProfiles: OrcaProfileApi
@@ -185,6 +187,7 @@ export type PreloadApi = {
   aiVault: AiVaultApi
   nativeChat: NativeChatApi
   chatMargins: ChatMarginsBridgeApi
+  globalCanvasNotes: GlobalCanvasNotesApi
   fs: FilesystemApi['fs']
   git: Merged<GitInspectionApi & GitOperationApi>
   ui: Merged<

@@ -9,7 +9,6 @@ import { getIndexedAllWorktrees } from '@/store/slices/worktrees/listing/worktre
 import { useBots, useBotsEnabled, useBotHomeWorkspaces } from '@/lib/bot-catalog'
 import { useNow } from '@/lib/window-activity/use-now'
 import { isHome, sortBotsBySidebarOrder } from '../../../../shared/bots/bot-homes'
-import type { BotChatTreeChat } from '../../../../shared/bots/bot-chat-tree'
 import type { BotGroup } from '../../../../shared/bots/bot-group'
 import type { ExecutionHostId } from '../../../../shared/execution-host/execution-host'
 import { getFolderWorkspaceHostId } from '../../../../shared/folder-workspaces/folder-workspace-host-id'
@@ -19,12 +18,9 @@ import {
   getWorktreeIdFromHostIdentity
 } from '../../../../shared/worktree/host-qualified-identity'
 import { buildMinimalSidebarRepoIndex } from './minimal-sidebar-devices'
+import { buildMinimalSidebarCanvasHosts } from './minimal-sidebar-canvas-hosts'
 import { buildWorktreeLineageRefs } from './minimal-sidebar-repo-index'
-import {
-  buildProjectCatalog,
-  type MinimalSidebarBotProjectBinding,
-  type MinimalSidebarProjectDescriptor
-} from './minimal-sidebar-project-catalog'
+import { buildProjectCatalog } from './minimal-sidebar-project-catalog'
 import { assembleWorkspaceSessionRows } from './minimal-sidebar-rows'
 import { collectAllOpenSessionKeys } from './minimal-sidebar-session-rows'
 import { useMinimalSidebarBotData } from './use-minimal-sidebar-bot-data'
@@ -37,40 +33,13 @@ import { useMinimalSidebarMergedClosedSessions } from './use-minimal-sidebar-clo
 import { useMinimalSidebarWorkspaceSessions } from './use-minimal-sidebar-workspace-sessions'
 import type { MinimalSidebarLiveBotCache } from './MinimalSidebarBotSubscriptions'
 import type {
-  MinimalSidebarAttributedItem,
-  MinimalSidebarBotSummary,
   MinimalSidebarClosedSession,
-  MinimalSidebarDeviceDescriptor,
-  MinimalSidebarDeviceScope,
-  MinimalSidebarRow
+  MinimalSidebarDeviceScope
 } from './minimal-sidebar-types'
 
 const EMPTY_GROUPS: readonly BotGroup[] = []
 
-export type MinimalSidebarData = {
-  readonly bots: readonly MinimalSidebarBotSummary[]
-  readonly botRows: readonly MinimalSidebarRow[]
-  readonly unassignedItemsByBotKey: ReadonlyMap<string, readonly MinimalSidebarAttributedItem[]>
-  readonly sessionRows: readonly MinimalSidebarRow[]
-  readonly catalog: readonly MinimalSidebarProjectDescriptor[]
-  readonly boundProjectKeysByBotKey: ReadonlyMap<string, readonly string[]>
-  readonly botProjectBindingsByBotKey: ReadonlyMap<string, MinimalSidebarBotProjectBinding>
-  readonly botWorkerWorktreeIdentities: ReadonlySet<string>
-  readonly allOpenSessionKeys: ReadonlySet<string>
-  readonly loadedWorkspaceIdentities: ReadonlySet<string>
-  readonly closedSessions: readonly MinimalSidebarClosedSession[]
-  readonly effectiveDevice: MinimalSidebarDeviceScope
-  readonly liveChatsByBotKey: ReadonlyMap<string, readonly BotChatTreeChat[]>
-  readonly liveChatBotKeys: ReadonlySet<string>
-  readonly freshChatBotKeys: ReadonlySet<string>
-  readonly deviceDescriptors: readonly MinimalSidebarDeviceDescriptor[]
-  readonly allDevicesLabel: string
-  readonly allDevicesFullName: string
-  readonly hiddenDevices: readonly MinimalSidebarDeviceDescriptor[]
-  readonly hostLabels: ReadonlyMap<ExecutionHostId, string>
-  readonly localDeviceLabel: string
-  readonly now: number
-}
+export type MinimalSidebarData = Readonly<ReturnType<typeof useMinimalSidebarData>>
 
 export function useMinimalSidebarData(input: {
   readonly liveCache: MinimalSidebarLiveBotCache
@@ -82,7 +51,7 @@ export function useMinimalSidebarData(input: {
   readonly loadAiVaultClosed: boolean
   readonly deletedSessionKeysRef: React.RefObject<Set<string>>
   readonly deletedSessionKeys: ReadonlySet<string>
-}): MinimalSidebarData {
+}) {
   const t = useTranslate()
   const now = useNow(60_000)
   const botsEnabled = useBotsEnabled()
@@ -140,7 +109,7 @@ export function useMinimalSidebarData(input: {
     workspaceRefs,
     labels.untitledChat
   )
-  const { hostLabels, offlineHostIds, sshTargetLabels, sshConfigTargetIds } =
+  const { hostLabels, offlineHostIds, sshTargetLabels, sshConfigTargetIds, runtimeStatuses } =
     useMinimalSidebarHostMeta({
       runtimeEnvironments,
       repos,
@@ -290,6 +259,10 @@ export function useMinimalSidebarData(input: {
     repoIndex
   })
 
+  const canvasHosts = useMemo(
+    () => buildMinimalSidebarCanvasHosts(deviceDescriptors, runtimeEnvironments, runtimeStatuses),
+    [deviceDescriptors, runtimeEnvironments, runtimeStatuses]
+  )
   return {
     ...botData,
     sessionRows,
@@ -302,6 +275,7 @@ export function useMinimalSidebarData(input: {
     liveChatBotKeys: liveBotData.liveChatBotKeys,
     freshChatBotKeys: liveBotData.freshChatBotKeys,
     deviceDescriptors,
+    canvasHosts,
     allDevicesLabel: labels.allDevices,
     allDevicesFullName: labels.allDevicesFull,
     hiddenDevices,

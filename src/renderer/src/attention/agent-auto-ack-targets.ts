@@ -9,6 +9,7 @@ import type {
 import { collectTabGroupLayoutGroupIds } from '../../../shared/workspace-layout/tab-groups/tab-group-moves'
 import { isPresenceConfirmed } from './agent-auto-ack-presence'
 import { botGroupRoomSessions } from '@/lib/bot-group-room-sessions'
+import { readGlobalCanvasVisibility } from '@/components/global-canvas/core/global-canvas-visibility-store'
 import {
   selectFloatingWorkspacePanelVisible,
   type FloatingWorkspacePanelVisibilityState
@@ -76,7 +77,11 @@ export function resolveAutoAckTabTargets(state: AutoAckTargetState): AutoAckTabT
   const targets = selectFloatingWorkspacePanelVisible(state)
     ? resolveWorkspaceAutoAckTargets(state, FLOATING_TERMINAL_WORKTREE_ID)
     : []
-  if (state.activeView !== 'terminal' || !state.activeWorktreeId) {
+  if (
+    readGlobalCanvasVisibility().canvasOpen ||
+    state.activeView !== 'terminal' ||
+    !state.activeWorktreeId
+  ) {
     return targets
   }
   for (const target of resolveWorkspaceAutoAckTargets(state, state.activeWorktreeId)) {
@@ -91,7 +96,11 @@ export function onScreenWorkspaceIds(state: AutoAckTargetState): string[] {
   const workspaceIds = selectFloatingWorkspacePanelVisible(state)
     ? [FLOATING_TERMINAL_WORKTREE_ID]
     : []
-  if (state.activeView === 'terminal' && state.activeWorktreeId) {
+  if (
+    !readGlobalCanvasVisibility().canvasOpen &&
+    state.activeView === 'terminal' &&
+    state.activeWorktreeId
+  ) {
     workspaceIds.push(state.activeWorktreeId)
   }
   return workspaceIds

@@ -1,4 +1,8 @@
 import type { Store } from '../../persistence/loading-store/store'
+import {
+  GLOBAL_CANVAS_NOTES_LOAD,
+  GLOBAL_CANVAS_NOTES_SAVE
+} from '../../../shared/global-canvas/global-canvas-notes'
 import { registerLazyIpcHandleGroup } from '../lazy-ipc-handle-group'
 
 export const NOTEBOOK_IPC_CHANNELS = [
@@ -36,6 +40,10 @@ export const FEEDBACK_IPC_CHANNELS = ['feedback:submit'] as const
 export const LINK_PREVIEW_IPC_CHANNELS = ['linkPreview:get'] as const
 
 export function registerLazyRareIpcHandlers(store: Store): void {
+  registerLazyIpcHandleGroup([GLOBAL_CANVAS_NOTES_LOAD, GLOBAL_CANVAS_NOTES_SAVE], async (ipc) => {
+    const { registerGlobalCanvasNotesHandlers } = await import('../global-canvas-notes')
+    registerGlobalCanvasNotesHandlers(store.getProfileStorageDirectory(), ipc)
+  })
   registerLazyIpcHandleGroup(ORCA_UNINSTALL_IPC_CHANNELS, async (ipc) => {
     const { registerOrcaUninstallHandlers } = await import('../orca-uninstall')
     registerOrcaUninstallHandlers(store, ipc)
