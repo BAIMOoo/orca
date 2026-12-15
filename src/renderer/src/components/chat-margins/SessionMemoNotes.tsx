@@ -9,7 +9,6 @@ type ActiveEditSession = {
   revision: number
   inFlightRevision: number | null
   inFlightText: string | null
-  queuedCommitRevision: number | null
   lastSubmittedRevision: number | null
   lastSubmittedText: string | null
   cancelled: boolean
@@ -46,7 +45,6 @@ export function SessionMemoNotes({
       revision: 0,
       inFlightRevision: null,
       inFlightText: null,
-      queuedCommitRevision: null,
       lastSubmittedRevision: null,
       lastSubmittedText: null,
       cancelled: false
@@ -68,7 +66,6 @@ export function SessionMemoNotes({
     const committedText = trimmed
     session.inFlightRevision = committedRevision
     session.inFlightText = committedText
-    session.queuedCommitRevision = null
     session.lastSubmittedRevision = committedRevision
     session.lastSubmittedText = committedText
 
@@ -87,18 +84,6 @@ export function SessionMemoNotes({
           session.inFlightText = null
         }
         if (editSessionRef.current !== session || session.cancelled) {
-          return
-        }
-        const latestTrimmed = session.draft.trim()
-        const hasQueuedNewer =
-          session.queuedCommitRevision !== null &&
-          (session.revision > committedRevision || latestTrimmed !== committedText)
-        if (hasQueuedNewer) {
-          if (latestTrimmed) {
-            submitRevision(session)
-          } else {
-            session.queuedCommitRevision = null
-          }
           return
         }
         if (ok !== false) {
@@ -143,12 +128,9 @@ export function SessionMemoNotes({
       }
       if (trimmed === session.inFlightText) {
         session.revision = session.inFlightRevision
-        session.queuedCommitRevision = null
         return
       }
-      // Queue newer edits made during an in-flight save so Enter/blur never drops them.
-      session.queuedCommitRevision = session.revision
-      return
+      // Submit now; downstream write queue serializes this frozen text in order.
     }
     if (
       session.lastSubmittedRevision === session.revision &&
@@ -163,7 +145,6 @@ export function SessionMemoNotes({
     const session = editSessionRef.current
     if (session && session.noteId === noteId) {
       session.cancelled = true
-      session.queuedCommitRevision = null
       editSessionRef.current = null
     }
     setEditingId(null)

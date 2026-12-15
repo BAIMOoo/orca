@@ -480,4 +480,178 @@ describe('chat-margins-memo Wave 2 regressions (B1/B2/B3)', () => {
     expect(screen.getByText('周六上午十点部署')).toBeDefined()
     expect(serverMemo.notes.map((n) => n.text)).toEqual(['周六上午十点部署'])
   })
+
+  it('persists a second Enter submitted during a slow first save after switching to note B (Wave2 B6 switch)', async () => {
+    const createDeferred = <T,>() => {
+      let resolve!: (value: T) => void
+      let reject!: (reason?: unknown) => void
+      const promise = new Promise<T>((res, rej) => {
+        resolve = res
+        reject = rej
+      })
+      return { promise, resolve, reject }
+    }
+
+    const storageKey = 'runtime:paired-host:b6-switch-note-b'
+    let serverMemo: ChatMarginMemoRecord = {
+      schemaVersion: 1,
+      storageKey,
+      executionHostId: 'runtime:paired-host',
+      sessionId: 'b6-switch-note-b',
+      brief: null,
+      notes: [
+        { id: 'n-deploy', text: '周五部署', createdAt: 100, updatedAt: 100 },
+        { id: 'n-check', text: '核对清单', createdAt: 100, updatedAt: 100 }
+      ],
+      updatedAt: 100
+    }
+    const pendingSaves: {
+      notes: ChatMarginMemoRecord['notes']
+      deferred: ReturnType<typeof createDeferred<ChatMarginSaveMemoResult>>
+    }[] = []
+    let clock = 200
+
+    installMockBridge({
+      getMemo: vi.fn(async () => ({ memo: serverMemo, preClearMemo: null })),
+      saveMemo: vi.fn((req) => {
+        const deferred = createDeferred<ChatMarginSaveMemoResult>()
+        pendingSaves.push({ notes: req.notes ?? [], deferred })
+        return deferred.promise
+      })
+    })
+
+    const { container } = render(
+      <MemoHarness executionHostId="runtime:paired-host" sessionId="b6-switch-note-b" />
+    )
+    await screen.findByText('核对清单')
+
+    fireEvent.click(screen.getByText('周五部署'))
+    const editorA = container.querySelector<HTMLTextAreaElement>('textarea.orca-cm-plain-editor')!
+    fireEvent.change(editorA, { target: { value: '周六部署' } })
+    fireEvent.keyDown(editorA, { key: 'Enter' })
+    expect(pendingSaves).toHaveLength(1)
+    expect(pendingSaves[0]!.notes.map((n) => n.text)).toEqual(['周六部署', '核对清单'])
+
+    fireEvent.change(editorA, { target: { value: '周六上午部署' } })
+    fireEvent.keyDown(editorA, { key: 'Enter' })
+
+    fireEvent.click(screen.getByText('核对清单'))
+    expect(
+      container.querySelector<HTMLTextAreaElement>('textarea.orca-cm-plain-editor')?.value
+    ).toBe('核对清单')
+
+    const save1 = pendingSaves.shift()!
+    clock += 10
+    serverMemo = { ...serverMemo, notes: save1.notes, updatedAt: clock }
+    await act(async () => {
+      save1.deferred.resolve({ memo: serverMemo })
+      await save1.deferred.promise
+    })
+
+    await waitFor(() => {
+      expect(pendingSaves).toHaveLength(1)
+    })
+    expect(pendingSaves[0]!.notes.map((n) => n.text)).toEqual(['周六上午部署', '核对清单'])
+    expect(
+      container.querySelector<HTMLTextAreaElement>('textarea.orca-cm-plain-editor')?.value
+    ).toBe('核对清单')
+
+    const save2 = pendingSaves.shift()!
+    clock += 10
+    serverMemo = { ...serverMemo, notes: save2.notes, updatedAt: clock }
+    await act(async () => {
+      save2.deferred.resolve({ memo: serverMemo })
+      await save2.deferred.promise
+    })
+    expect(serverMemo.notes.map((n) => n.text)).toEqual(['周六上午部署', '核对清单'])
+    expect(screen.getByText('周六上午部署')).toBeDefined()
+    expect(
+      container.querySelector<HTMLTextAreaElement>('textarea.orca-cm-plain-editor')?.value
+    ).toBe('核对清单')
+  })
+
+  it('never persists an uncommitted draft typed after a second Enter during a slow first save and keeps it open (Wave2 B6 keep-typing)', async () => {
+    const createDeferred = <T,>() => {
+      let resolve!: (value: T) => void
+      let reject!: (reason?: unknown) => void
+      const promise = new Promise<T>((res, rej) => {
+        resolve = res
+        reject = rej
+      })
+      return { promise, resolve, reject }
+    }
+
+    const storageKey = 'runtime:paired-host:b6-keep-typing'
+    let serverMemo: ChatMarginMemoRecord = {
+      schemaVersion: 1,
+      storageKey,
+      executionHostId: 'runtime:paired-host',
+      sessionId: 'b6-keep-typing',
+      brief: null,
+      notes: [{ id: 'n-deploy', text: '周五部署', createdAt: 100, updatedAt: 100 }],
+      updatedAt: 100
+    }
+    const pendingSaves: {
+      notes: ChatMarginMemoRecord['notes']
+      deferred: ReturnType<typeof createDeferred<ChatMarginSaveMemoResult>>
+    }[] = []
+    let clock = 200
+
+    const { bridge } = installMockBridge({
+      getMemo: vi.fn(async () => ({ memo: serverMemo, preClearMemo: null })),
+      saveMemo: vi.fn((req) => {
+        const deferred = createDeferred<ChatMarginSaveMemoResult>()
+        pendingSaves.push({ notes: req.notes ?? [], deferred })
+        return deferred.promise
+      })
+    })
+
+    const { container } = render(
+      <MemoHarness executionHostId="runtime:paired-host" sessionId="b6-keep-typing" />
+    )
+    await screen.findByText('周五部署')
+
+    fireEvent.click(screen.getByText('周五部署'))
+    const editor = container.querySelector<HTMLTextAreaElement>('textarea.orca-cm-plain-editor')!
+    fireEvent.change(editor, { target: { value: '周六部署' } })
+    fireEvent.keyDown(editor, { key: 'Enter' })
+    expect(pendingSaves).toHaveLength(1)
+    expect(pendingSaves[0]!.notes.map((n) => n.text)).toEqual(['周六部署'])
+
+    fireEvent.change(editor, { target: { value: '周六上午部署' } })
+    fireEvent.keyDown(editor, { key: 'Enter' })
+
+    fireEvent.change(editor, { target: { value: '周一' } })
+
+    const save1 = pendingSaves.shift()!
+    clock += 10
+    serverMemo = { ...serverMemo, notes: save1.notes, updatedAt: clock }
+    await act(async () => {
+      save1.deferred.resolve({ memo: serverMemo })
+      await save1.deferred.promise
+    })
+
+    await waitFor(() => {
+      expect(pendingSaves).toHaveLength(1)
+    })
+    expect(pendingSaves[0]!.notes.map((n) => n.text)).toEqual(['周六上午部署'])
+    expect(
+      container.querySelector<HTMLTextAreaElement>('textarea.orca-cm-plain-editor')?.value
+    ).toBe('周一')
+
+    const save2 = pendingSaves.shift()!
+    clock += 10
+    serverMemo = { ...serverMemo, notes: save2.notes, updatedAt: clock }
+    await act(async () => {
+      save2.deferred.resolve({ memo: serverMemo })
+      await save2.deferred.promise
+    })
+    await waitFor(() => {
+      expect(
+        container.querySelector<HTMLTextAreaElement>('textarea.orca-cm-plain-editor')?.value
+      ).toBe('周一')
+    })
+    expect(vi.mocked(bridge.saveMemo)).toHaveBeenCalledTimes(2)
+    expect(serverMemo.notes.map((n) => n.text)).toEqual(['周六上午部署'])
+  })
 })
