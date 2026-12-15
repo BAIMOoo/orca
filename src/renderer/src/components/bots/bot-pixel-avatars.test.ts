@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { parseBotAvatar } from '../../../../shared/bot-avatar'
-import { ANIME_PIXEL_SPRITES as LEGACY_SPRITES } from '../minimal-sidebar/minimal-sidebar-pixel-sprites'
+import { ANIME_PIXEL_SPRITES as SIDEBAR_SPRITES } from '../minimal-sidebar/minimal-sidebar-pixel-sprites'
+import { ANIME_GALLERY_SPRITES, CLASSIC_PIXEL_SPRITES } from '../pixel-avatars/anime-pixel-gallery'
 import {
   ANIME_PIXEL_SPRITES,
   getBotPixelAvatarDataUri,
@@ -10,7 +11,7 @@ import {
   shouldUseBotPixelAvatar
 } from './bot-pixel-avatars'
 
-// Frozen copy of the legacy FNV-1a hash from MinimalSidebarPixelAvatar.tsx so existing bots never change face.
+// Frozen FNV-1a hash from the original MinimalSidebarPixelAvatar.tsx.
 function legacyHashBotId(seed: string): number {
   let hash = 2166136261
   for (let i = 0; i < seed.length; i += 1) {
@@ -21,9 +22,11 @@ function legacyHashBotId(seed: string): number {
 }
 
 describe('bot-pixel-avatars', () => {
-  it('keeps the 10 immutable sprites and delegates minimal-sidebar exports from the same source', () => {
-    expect(LEGACY_SPRITES).toBe(ANIME_PIXEL_SPRITES)
-    expect(ANIME_PIXEL_SPRITES.map((sprite) => sprite.id)).toEqual([
+  it('uses the same 20 default sprites on both surfaces and keeps the 10 classic entries', () => {
+    expect(SIDEBAR_SPRITES).toBe(ANIME_GALLERY_SPRITES)
+    expect(ANIME_PIXEL_SPRITES).toBe(ANIME_GALLERY_SPRITES)
+    expect(ANIME_PIXEL_SPRITES).toHaveLength(20)
+    expect(CLASSIC_PIXEL_SPRITES.map((sprite) => sprite.id)).toEqual([
       'cyber-twintails',
       'golden-knight',
       'red-scarf-hero',
@@ -49,10 +52,14 @@ describe('bot-pixel-avatars', () => {
       'peer:remote-bot'
     ]
     for (const id of samples) {
-      const expectedIndex = legacyHashBotId(id || 'bot') % ANIME_PIXEL_SPRITES.length
+      const expectedIndex = legacyHashBotId(id || 'bot') % 20
       expect(resolvePixelSpriteIndex(id)).toBe(expectedIndex)
       expect(resolvePixelAvatarSpec(id).spriteId).toBe(ANIME_PIXEL_SPRITES[expectedIndex]!.id)
     }
+    expect(
+      new Set(Array.from({ length: 200 }, (_, index) => resolvePixelSpriteIndex(`bot-${index}`)))
+        .size
+    ).toBe(20)
   })
 
   it('caches crisp-edges SVG data URIs per sprite and identifies only pixel URIs', () => {

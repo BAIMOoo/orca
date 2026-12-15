@@ -1,6 +1,5 @@
 import { createHash } from 'node:crypto'
 import { describe, expect, it } from 'vitest'
-import { ANIME_PIXEL_SPRITES } from '../bots/bot-pixel-avatars'
 import {
   ANIME_GALLERY_SPRITES,
   ANIME_PIXEL_CATEGORIES,
@@ -43,9 +42,14 @@ describe('anime pixel gallery', () => {
   })
 
   it('preserves the classic sprite data and excludes it from the default fallback pool', () => {
-    expect(
-      CLASSIC_PIXEL_SPRITES.map(({ id, palette, grid }) => ({ id, palette, grid: grid.join('|') }))
-    ).toEqual(ANIME_PIXEL_SPRITES)
+    const classics = CLASSIC_PIXEL_SPRITES.map(({ id, palette, grid }) => ({
+      id,
+      palette,
+      grid: grid.join('|')
+    }))
+    expect(createHash('sha256').update(JSON.stringify(classics)).digest('hex')).toBe(
+      'd32ca0016ac3e3978c55345cad8e924c4dbafe1d18e9b04659e08d9b11744cf7'
+    )
     const seed = 'bot'
     expect(resolveAnimeDefaultPixelSprite(seed).id).toBe('goku')
     expect(resolveAnimeDefaultPixelSprite('').id).toBe('goku')

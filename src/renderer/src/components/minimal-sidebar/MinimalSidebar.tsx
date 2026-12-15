@@ -1,12 +1,14 @@
-import React, { useCallback, useMemo, useRef } from 'react'
+import React, { useCallback, useMemo, useRef, useState } from 'react'
 import { Moon } from 'lucide-react'
 import { useTranslate } from '@/i18n/use-translate'
 import { useOptionalShortcutLabel } from '@/lib/keyboard/useShortcutLabel'
 import { LazyNewBotDialog } from '@/components/bots/lazy-bot-dialogs'
 import { BotTeamShareDialogHost } from '@/components/bots/team-share/BotTeamShareDialogHost'
+import { LazyPixelAvatarStudioHost } from '@/components/pixel-avatars/lazy-pixel-avatar-studio-host'
 import { HostRemoveDialog } from '@/components/sidebar/host-lifecycle/HostRemoveDialog'
 import { SshManagedHostRemoveDialog } from '@/components/settings/ssh/targets/SshManagedHostRemoveDialog'
 import { toSshExecutionHostId } from '../../../../shared/execution-host/execution-host'
+import type { Bot } from '../../../../shared/bot-types'
 import { urgentToneFromCounts } from './minimal-sidebar-model'
 import { openMinimalSidebarAttributedItem } from './minimal-sidebar-navigation'
 import { readMinimalSidebarPrefs } from './minimal-sidebar-prefs'
@@ -52,6 +54,7 @@ export default function MinimalSidebar({
   const rootRef = useRef<HTMLDivElement | null>(null)
   const searchInputRef = useRef<HTMLInputElement | null>(null)
   const ctrl = useMinimalSidebarController(onOpenTarget, rootRef, searchInputRef)
+  const [pixelAvatarBot, setPixelAvatarBot] = useState<Bot | null>(null)
   const {
     peek,
     hidePeekImmediate,
@@ -170,7 +173,8 @@ export default function MinimalSidebar({
       onMarkBotRead: menuActions.handleMarkBotRead,
       onCopyText: menuActions.handleCopyText,
       onShareBot: menuActions.handleShareBot,
-      onOpenBotSettings: menuActions.handleOpenBotSettings
+      onOpenBotSettings: menuActions.handleOpenBotSettings,
+      onOpenPixelAvatarStudio: setPixelAvatarBot
     }),
     [menuActions]
   )
@@ -383,6 +387,8 @@ export default function MinimalSidebar({
       {ctrl.newBotOpen ? (
         <LazyNewBotDialog open onOpenChange={(next) => ctrl.setNewBotOpen(next)} />
       ) : null}
+
+      <LazyPixelAvatarStudioHost bot={pixelAvatarBot} onClose={() => setPixelAvatarBot(null)} />
 
       <MinimalSidebarHiddenDevicesDialog
         open={ctrl.hiddenDevicesOpen}

@@ -1,8 +1,9 @@
 // @vitest-environment happy-dom
-import { act, cleanup, render } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { publishBots, setBotHostListing, stampBotHost } from '@/lib/bot-catalog-snapshot'
 import { botRefKey } from '@/lib/bot-hosts'
+import { ConfirmationDialogContext } from '@/components/dismiss/confirmation/confirmation-dialog-context'
 import type { Bot } from '../../../../shared/bot-types'
 import { makeTestBot } from '../../../../shared/bots/bot.test-fixture'
 import {
@@ -41,6 +42,7 @@ vi.mock('@/lib/bot-catalog', () => ({
 
 import { resolvePixelAvatarSpec as resolveSharedSpec } from '../bots/bot-pixel-avatars'
 import { MinimalSidebarBotGroupList } from './MinimalSidebarBotsView'
+import { MinimalSidebarBotContextMenu } from './MinimalSidebarBotMenus'
 import { MinimalSidebarPixelAvatar, resolvePixelAvatarSpec } from './MinimalSidebarPixelAvatar'
 import { MinimalSidebarRowItem } from './MinimalSidebarRow'
 import type { MinimalSidebarBotGroup, MinimalSidebarRow } from './minimal-sidebar-types'
@@ -146,6 +148,33 @@ afterEach(() => {
   })
   publishBots([])
 })
+
+it.each([false, true])(
+  'opens pixel avatars only when the context-menu Bot is online (%s)',
+  async (offline) => {
+    const bot = makeTestBot()
+    const onOpenPixelAvatarStudio = vi.fn()
+    render(
+      <ConfirmationDialogContext value={async () => false}>
+        <MinimalSidebarBotContextMenu
+          group={makeBotGroup(bot, offline)}
+          handlers={{ ...BOT_MENU_HANDLERS, onOpenPixelAvatarStudio }}
+        >
+          <button type="button">Bot</button>
+        </MinimalSidebarBotContextMenu>
+      </ConfirmationDialogContext>
+    )
+    fireEvent.contextMenu(screen.getByRole('button', { name: 'Bot' }))
+    const item = await screen.findByRole('menuitem', { name: 'Change pixel avatar…' })
+    expect(item.hasAttribute('data-disabled')).toBe(offline)
+    fireEvent.click(item)
+    if (offline) {
+      expect(onOpenPixelAvatarStudio).not.toHaveBeenCalled()
+    } else {
+      expect(onOpenPixelAvatarStudio).toHaveBeenCalledWith(bot)
+    }
+  }
+)
 
 describe('MinimalSidebarPixelAvatar and sidebar row wiring', () => {
   it('renders the shared pixel sprite when the bot uses a default mascot or no avatar', () => {
