@@ -103,7 +103,10 @@ function mergeHourlySeries(
       }
       let target = bucketMap.get(bucket.bucketStartMs)
       if (!target) {
-        if (!hasFilteredBucketActivity(bucket, filterProvider)) {
+        if (
+          hasFilteredBucketActivity(bucket, null) &&
+          !hasFilteredBucketActivity(bucket, filterProvider)
+        ) {
           continue
         }
         target = emptyBucket(

@@ -81,27 +81,12 @@ const LOCAL_QUERY_TIMEOUT_MS = 30_000
 const REMOTE_CAPABILITY_TIMEOUT_MS = 5_000
 const REMOTE_DASHBOARD_QUERY_TIMEOUT_MS = 30_000
 
-type PreloadUsageDashboardApi = {
-  query: (request: UsageDashboardQueryRequest) => Promise<UsageDashboardQueryResponse>
-}
-
-function getLocalPreloadDashboardApi(): PreloadUsageDashboardApi | null {
-  if (typeof window === 'undefined' || typeof window.api !== 'object' || window.api === null) {
-    return null
-  }
-  const candidate: unknown = Reflect.get(window.api, 'usageDashboard')
-  return typeof candidate === 'object' &&
-    candidate !== null &&
-    'query' in candidate &&
-    typeof Reflect.get(candidate, 'query') === 'function'
-    ? // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: Verified non-null object with callable query method above.
-      (candidate as PreloadUsageDashboardApi)
-    : null
-}
-
 export const defaultUsageDashboardClientDeps: UsageDashboardClientDeps = {
   queryLocalDashboard: async (request) => {
-    const api = getLocalPreloadDashboardApi()
+    if (typeof window === 'undefined') {
+      return null
+    }
+    const api = window.api?.usageDashboard
     return api
       ? withTimeout(api.query(request), LOCAL_QUERY_TIMEOUT_MS, 'Local usage query timed out')
       : null

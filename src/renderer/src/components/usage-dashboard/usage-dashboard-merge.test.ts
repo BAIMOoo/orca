@@ -171,6 +171,78 @@ describe('usage-dashboard-merge', () => {
     expect(mergedDst.series.find((b) => b.bucketStartMs === secondOneAmUtc)?.totalTokens).toBe(200)
   })
 
+  it('preserves true zero buckets from both phases when merging Shanghai and Kolkata hosts', () => {
+    const shanghaiZeroMs = Date.UTC(2026, 11, 15, 10, 0, 0)
+    const kolkataZeroMs = Date.UTC(2026, 11, 15, 11, 30, 0)
+    const makePhaseHost = (args: {
+      endMs: number
+      provider: 'antigravity' | 'codex'
+      zeroMs: number
+      bucketKeyFor: (startMs: number) => string
+    }): UsageDashboardQueryResponse => {
+      const base = makeHourlyHostResponse({
+        endHourUtcMs: args.endMs,
+        offsetHours: 8,
+        provider: args.provider,
+        latestHourTokens: 100,
+        latestHourCostUsd: 1
+      })
+      const series: UsageDashboardSeriesBucket[] = Array.from({ length: 24 }, (_, idx) => {
+        const startMs = args.endMs - (23 - idx) * HOUR_MS
+        const isZero = startMs === args.zeroMs
+        return {
+          bucketKey: args.bucketKeyFor(startMs),
+          bucketStartMs: startMs,
+          byProvider: isZero
+            ? {}
+            : { [args.provider]: { tokens: 100, costUsd: 1, cacheSavingsUsd: 0 } },
+          totalTokens: isZero ? 0 : 100,
+          totalCostUsd: isZero ? 0 : 1
+        }
+      })
+      return { ...base, series }
+    }
+    const shanghai = makePhaseHost({
+      endMs: Date.UTC(2026, 11, 15, 12, 0, 0),
+      provider: 'antigravity',
+      zeroMs: shanghaiZeroMs,
+      bucketKeyFor: (startMs) => formatOffsetHourKey(startMs, 8)
+    })
+    const kolkata = makePhaseHost({
+      endMs: Date.UTC(2026, 11, 15, 12, 30, 0),
+      provider: 'codex',
+      zeroMs: kolkataZeroMs,
+      bucketKeyFor: (startMs) => {
+        const shifted = new Date(startMs + 330 * 60_000)
+        const m = String(shifted.getUTCMonth() + 1).padStart(2, '0')
+        const d = String(shifted.getUTCDate()).padStart(2, '0')
+        const h = String(shifted.getUTCHours()).padStart(2, '0')
+        return `${shifted.getUTCFullYear()}-${m}-${d}T${h}`
+      }
+    })
+
+    const merged = mergeUsageDashboardResponses([shanghai, kolkata], {
+      range: '24h',
+      scope: 'orca',
+      nowMs: Date.UTC(2026, 11, 15, 12, 45, 0)
+    })
+    expect(merged.series).toHaveLength(48)
+    expect(new Set(merged.series.map((b) => b.bucketStartMs)).size).toBe(48)
+    const shanghaiZero = merged.series.find((b) => b.bucketStartMs === shanghaiZeroMs)
+    const kolkataZero = merged.series.find((b) => b.bucketStartMs === kolkataZeroMs)
+    expect(shanghaiZero).toMatchObject({ totalTokens: 0, totalCostUsd: 0 })
+    expect(kolkataZero).toMatchObject({ totalTokens: 0, totalCostUsd: 0 })
+    expect(kolkataZero?.byProvider.codex?.tokens ?? 0).toBe(0)
+    expect(merged.series.findIndex((b) => b.bucketStartMs === shanghaiZeroMs)).toBeLessThan(
+      merged.series.findIndex((b) => b.bucketStartMs === kolkataZeroMs)
+    )
+    expect(
+      merged.series.find((b) => b.bucketStartMs === Date.UTC(2026, 11, 15, 10, 30, 0))?.totalCostUsd
+    ).toBe(1)
+    expect(
+      merged.series.find((b) => b.bucketStartMs === Date.UTC(2026, 11, 15, 11, 0, 0))?.totalCostUsd
+    ).toBe(1)
+  })
   it('normalizes legacy opencode reasoning and preserves remote boundary days without fabricating daily cost', () => {
     const nowMs = new Date(2026, 11, 14, 20, 0, 0, 0).getTime()
     // Remote host is ahead by one calendar day (2026-12-15) while browser is still on 2026-12-14.
