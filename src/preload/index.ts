@@ -2,6 +2,7 @@ import { contextBridge, ipcRenderer } from 'electron'
 import { HIDDEN_WINDOW_FRAME_PUMP_STOP_CHANNEL } from '../shared/app-lifecycle/windows/hidden-window-frame-pump'
 import { installHiddenWindowFramePump } from './renderer/hidden-window-frame-pump'
 import type { PreloadApi } from './api-types'
+import type { ChatMarginMemoUpdated, ChatMarginsBridgeApi } from '../shared/chat-margins'
 import { installBrowserFindListener } from './renderer/renderer-runtime'
 import { installHistorySwipeWheel } from './history-swipe/history-swipe-wheel'
 import { exposeLayoutOwner } from './renderer/layout-owner-bridge'
@@ -207,6 +208,18 @@ const api = {
   museUsage: museUsageApi,
   aiVault: aiVaultApi,
   nativeChat: nativeChatApi,
+  chatMargins: {
+    getMemo: (request) => ipcRenderer.invoke('chatMargins:getMemo', request),
+    saveMemo: (request) => ipcRenderer.invoke('chatMargins:saveMemo', request),
+    deleteMemo: (request) => ipcRenderer.invoke('chatMargins:deleteMemo', request),
+    generateBrief: (request) => ipcRenderer.invoke('chatMargins:generateBrief', request),
+    listBriefModels: () => ipcRenderer.invoke('chatMargins:listBriefModels'),
+    onMemoUpdated: (listener) => {
+      const receive = (_event: unknown, update: ChatMarginMemoUpdated) => listener(update)
+      ipcRenderer.on('chatMargins:memoUpdated', receive)
+      return () => ipcRenderer.removeListener('chatMargins:memoUpdated', receive)
+    }
+  } satisfies ChatMarginsBridgeApi,
   runtime: runtimeApi,
   runtimeEnvironments: runtimeEnvironmentsApi,
   rateLimits: rateLimitsApi,

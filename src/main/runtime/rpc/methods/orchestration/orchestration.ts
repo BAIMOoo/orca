@@ -1,5 +1,6 @@
 import { requiringOrcadFeature } from '../../startup/orcad-readiness'
 import { ORCHESTRATION_CREW_METHODS } from './crew-methods'
+import { SESSION_LINEAGE_METHOD } from './session-lineage-method'
 import { ORCHESTRATION_WORKER_DOCK_METHODS } from './worker-dock-methods'
 import { ORCHESTRATION_RUN_METHODS } from './runs/runs'
 import { ORCHESTRATION_WORKER_METHODS } from './worker/worker-methods'
@@ -18,6 +19,7 @@ import type { OrchestrationMethodAccessDeclaration } from './access/orchestratio
 // Every orchestration method reads the authority restored at startup.
 export const ORCHESTRATION_METHODS = requiringOrcadFeature('orchestration', [
   ...ORCHESTRATION_CREW_METHODS,
+  SESSION_LINEAGE_METHOD,
   ...ORCHESTRATION_WORKER_DOCK_METHODS,
   ...ORCHESTRATION_RUN_METHODS,
   ...ORCHESTRATION_WORKER_METHODS,
