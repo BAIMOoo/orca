@@ -34194,7 +34194,7 @@
     "hostRemoteTag": "Remote",
     "hostResourceSource": "Orca Resources",
     "hostSamplingLoading": "Reading resource snapshot…",
-    "hostSamplingPaused": "Offline · sampling paused",
+    "hostSamplingPaused": "Sampling paused",
     "hostUnreachable": "Unable to connect",
     "hostUnreachableNotice": "Unable to connect to this computer right now.",
     "hostUpdateRequired": "Remote update required",

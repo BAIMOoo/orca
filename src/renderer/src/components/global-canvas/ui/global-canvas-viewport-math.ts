@@ -12,6 +12,7 @@ import {
   CANVAS_MIN_ZOOM,
   CANVAS_NOTE_DEFAULT_HEIGHT,
   CANVAS_NOTE_DEFAULT_WIDTH,
+  CANVAS_NOTE_MIN_WIDTH,
   CANVAS_OVERLAY_MARGIN,
   CANVAS_OVERVIEW_LOD_THRESHOLD,
   CANVAS_PEEK_DRAWER_WIDTH
@@ -165,7 +166,8 @@ export function computeWorldBounds(params: {
     includeRect(frame.x, frame.y, frame.width, frame.height)
   }
   for (const note of params.notes) {
-    includeRect(note.x, note.y, note.width ?? CANVAS_NOTE_DEFAULT_WIDTH, CANVAS_NOTE_DEFAULT_HEIGHT)
+    const width = Math.max(note.width ?? CANVAS_NOTE_DEFAULT_WIDTH, CANVAS_NOTE_MIN_WIDTH)
+    includeRect(note.x, note.y, width, CANVAS_NOTE_DEFAULT_HEIGHT)
   }
 
   if (!Number.isFinite(minX) || !Number.isFinite(minY)) {

@@ -11,6 +11,8 @@ export type CanvasMeasuredSizes = {
 
 const EMPTY_MEASURED_SIZES: CanvasMeasuredSizes = { cards: {}, hubs: {} }
 
+type CanvasMeasurements = { current: CanvasMeasuredSizes; detailed: CanvasMeasuredSizes }
+
 function areSizeMapsEqual(
   left: Readonly<Record<string, CanvasNodeSize>>,
   right: Readonly<Record<string, CanvasNodeSize>>
@@ -28,6 +30,21 @@ function areSizeMapsEqual(
     }
   }
   return true
+}
+
+function updateMeasurements(
+  previous: CanvasMeasurements,
+  cards: CanvasMeasuredSizes['cards'],
+  hubs: CanvasMeasuredSizes['hubs'],
+  overview: boolean
+): CanvasMeasurements {
+  const same =
+    areSizeMapsEqual(previous.current.cards, cards) && areSizeMapsEqual(previous.current.hubs, hubs)
+  const current = same ? previous.current : { cards, hubs }
+  const detailed = overview ? previous.detailed : current
+  return current === previous.current && detailed === previous.detailed
+    ? previous
+    : { current, detailed }
 }
 
 export function measureElementWorldSize(
@@ -82,9 +99,12 @@ export function useCanvasNodeSizes(params: {
   hubs: readonly CanvasHostHubModel[]
   overviewMode: boolean
   zoom: number
-}): CanvasMeasuredSizes {
+}): CanvasMeasurements {
   const { worldRef, visibleCards, hubs, overviewMode, zoom } = params
-  const [sizes, setSizes] = useState<CanvasMeasuredSizes>(EMPTY_MEASURED_SIZES)
+  const [sizes, setSizes] = useState<CanvasMeasurements>({
+    current: EMPTY_MEASURED_SIZES,
+    detailed: EMPTY_MEASURED_SIZES
+  })
   const zoomRef = useRef(zoom)
 
   useLayoutEffect(() => {
@@ -143,12 +163,7 @@ export function useCanvasNodeSizes(params: {
       }
     }
 
-    setSizes((prev) => {
-      if (areSizeMapsEqual(prev.cards, nextCards) && areSizeMapsEqual(prev.hubs, nextHubs)) {
-        return prev
-      }
-      return { cards: nextCards, hubs: nextHubs }
-    })
+    setSizes((prev) => updateMeasurements(prev, nextCards, nextHubs, overviewMode))
 
     if (typeof ResizeObserver === 'undefined') {
       return
@@ -187,12 +202,13 @@ export function useCanvasNodeSizes(params: {
       }
 
       setSizes((prev) => {
-        const mergedCards = hasCardUpdate ? { ...prev.cards, ...cardUpdates } : prev.cards
-        const mergedHubs = hasHubUpdate ? { ...prev.hubs, ...hubUpdates } : prev.hubs
-        if (areSizeMapsEqual(prev.cards, mergedCards) && areSizeMapsEqual(prev.hubs, mergedHubs)) {
-          return prev
-        }
-        return { cards: mergedCards, hubs: mergedHubs }
+        const { cards, hubs } = prev.current
+        return updateMeasurements(
+          prev,
+          hasCardUpdate ? { ...cards, ...cardUpdates } : cards,
+          hasHubUpdate ? { ...hubs, ...hubUpdates } : hubs,
+          overviewMode
+        )
       })
     })
 

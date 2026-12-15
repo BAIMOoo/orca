@@ -377,7 +377,8 @@
 /* Plain-Text Global Canvas Note */
 .orca-gc-note {
   position: absolute;
-  width: 224px;
+  width: 256px;
+  min-width: 248px;
   background: var(--gc-note-amber-bg);
   border: 1px solid var(--gc-note-amber-bd);
   border-radius: 10px;

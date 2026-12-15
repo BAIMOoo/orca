@@ -102,8 +102,11 @@ function hostUnavailableCopy(
   resources: CanvasHostResourceSummary | null,
   t: Translate
 ): string | null {
-  if (!host.isOnline || resources?.status === 'paused') {
-    return t('globalCanvas.hostSamplingPaused', 'Offline · sampling paused')
+  if (!host.isOnline) {
+    return t('globalCanvas.hostOfflinePausedNotice', 'Offline · sampling paused')
+  }
+  if (resources?.status === 'paused') {
+    return t('globalCanvas.hostSamplingPaused', 'Sampling paused')
   }
   if (!resources || resources.status === 'loading') {
     return t('globalCanvas.hostSamplingLoading', 'Reading resource snapshot…')

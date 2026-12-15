@@ -2,7 +2,8 @@ import { describe, expect, it } from 'vitest'
 import {
   getCanvasHostPosition,
   isCanvasCardInScope,
-  layoutCanvasCards
+  layoutCanvasCards,
+  layoutCanvasHostColumns
 } from './global-canvas-layout-engine'
 import { createGlobalCanvasLayoutStore } from './global-canvas-layout-store'
 import type { CanvasSessionCardModel } from './global-canvas-types'
@@ -85,5 +86,30 @@ describe('canvas layout persistence', () => {
     expect(isCanvasCardInScope(card, 'active', now)).toBe(true)
     expect(isCanvasCardInScope({ ...card, visualState: 'settled' }, '7d', now)).toBe(false)
     expect(isCanvasCardInScope({ ...card, visualState: 'settled' }, 'with_settled', now)).toBe(true)
+  })
+
+  it('packs sparse host slots by measured height while preserving manual offsets', () => {
+    const store = createGlobalCanvasLayoutStore()
+    const first = { ...card, rowKey: 'first', slotOrder: 2 }
+    const moved = { ...card, rowKey: 'moved', slotOrder: 5 }
+    const last = { ...card, rowKey: 'last', slotOrder: 9 }
+    store.registerCards([first, moved, last])
+    store.setCardPosition('host', moved.rowKey, { x: 300, y: 155 }, { x: 0, y: 0 })
+    store.setHostOffset('local', { x: 25, y: -10 })
+
+    const positions = layoutCanvasHostColumns(
+      [last, moved, first],
+      store.getSnapshot().modes.host,
+      {
+        cards: { first: { height: 175 }, moved: { height: 92 } },
+        hubs: { local: { height: 110 } }
+      }
+    )
+    expect(positions).toEqual({
+      first: { x: 25, y: 120 },
+      moved: { x: 325, y: 145 },
+      last: { x: 25, y: 427 }
+    })
+    store.flush()
   })
 })

@@ -15,6 +15,12 @@ const DAY_MS = 86_400_000
 const CARD_PITCH = 122
 const GROUP_PITCH = 320
 const HEADER_HEIGHT = 130
+const HOST_COLUMN_GAP = 20
+
+export type CanvasHostColumnSizes = {
+  cards: Readonly<Record<string, { height: number }>>
+  hubs: Readonly<Record<string, { height: number }>>
+}
 
 export function isCanvasCardInScope(
   card: CanvasSessionCardModel,
@@ -114,6 +120,33 @@ export function getCanvasGroupPosition(
   return mode === 'host'
     ? getCanvasHostPosition(layout, groupKey)
     : { x: (own(layout.groupOrders, groupKey) ?? 0) * GROUP_PITCH, y: 0 }
+}
+
+export function layoutCanvasHostColumns(
+  visibleCards: readonly CanvasSessionCardModel[],
+  layout: CanvasModeLayout,
+  sizes: CanvasHostColumnSizes
+): Record<string, CanvasPoint> {
+  const nextY = new Map<string, number>()
+  const positions = new Map<string, CanvasPoint>()
+  for (const card of [...visibleCards].sort((a, b) => a.slotOrder - b.slotOrder)) {
+    const origin = getCanvasHostPosition(layout, card.hostId)
+    const hubHeight = own(sizes.hubs, card.hostId)?.height ?? 126
+    const y = nextY.get(card.hostId) ?? origin.y + hubHeight + HOST_COLUMN_GAP
+    const height = Math.max(
+      own(sizes.cards, card.rowKey)?.height ?? 144,
+      card.customSize?.height ?? 0
+    )
+    // Keep the slot reserved when a drag overrides the card's position.
+    nextY.set(card.hostId, y + height + HOST_COLUMN_GAP)
+
+    const manual = own(layout.cardPositions, card.rowKey)
+    positions.set(
+      card.rowKey,
+      manual ? { x: origin.x + manual.x, y: origin.y + manual.y } : { x: origin.x, y }
+    )
+  }
+  return Object.fromEntries(positions)
 }
 
 export function layoutCanvasCards(input: {

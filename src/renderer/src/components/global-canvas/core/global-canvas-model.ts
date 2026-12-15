@@ -135,11 +135,7 @@ export function buildGlobalCanvasModel(input: {
       host.sessionCount++
       if (card.visualState === 'working') {
         host.workingCount++
-      } else if (
-        card.visualState === 'needs_you' ||
-        card.visualState === 'failed' ||
-        (card.visualState === 'done_unread' && !card.isProtectedViewed)
-      ) {
+      } else if (card.visualState === 'needs_you' || card.visualState === 'failed') {
         host.attentionCount++
       }
     }

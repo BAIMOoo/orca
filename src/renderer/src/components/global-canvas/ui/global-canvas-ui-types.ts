@@ -1,3 +1,5 @@
+import type { CanvasHostColumnSizes } from '../core/global-canvas-layout-engine'
+
 export type GlobalCanvasGroupingMode = 'host' | 'project'
 
 export type GlobalCanvasScopeFilter = 'active' | '7d' | 'with_settled'
@@ -164,6 +166,7 @@ export type GlobalCanvasBoardProps = {
   hosts: readonly CanvasHostHubModel[]
   cards: readonly CanvasSessionCardModel[]
   cardPositions: Readonly<Record<string, CanvasPoint>>
+  resolveHostCardPositions?: (sizes: CanvasHostColumnSizes) => Readonly<Record<string, CanvasPoint>>
   hostPositions: Readonly<Record<string, CanvasPoint>>
   projectFrames: readonly CanvasProjectFrameModel[]
   edges: readonly CanvasLineageEdgeModel[]

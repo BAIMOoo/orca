@@ -31927,7 +31927,7 @@
     "hostRemoteTag": "远端",
     "hostResourceSource": "源自 Orca 资源管理器",
     "hostSamplingLoading": "正在采样…",
-    "hostSamplingPaused": "离线 · 已暂停采样",
+    "hostSamplingPaused": "已暂停采样",
     "hostUnreachable": "暂时无法连接",
     "hostUnreachableNotice": "暂时无法连接到这台电脑。",
     "hostUpdateRequired": "远端需升级",

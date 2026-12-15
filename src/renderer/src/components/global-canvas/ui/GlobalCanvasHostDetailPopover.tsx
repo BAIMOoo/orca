@@ -26,8 +26,11 @@ function resourceStatusNotice(
   resources: CanvasHostResourceSummary | null,
   t: Translate
 ): string | null {
-  if (!host.isOnline || resources?.status === 'paused') {
+  if (!host.isOnline) {
     return t('globalCanvas.hostOfflinePausedNotice', 'Offline · sampling paused')
+  }
+  if (resources?.status === 'paused') {
+    return t('globalCanvas.hostSamplingPaused', 'Sampling paused')
   }
   if (!resources || resources.status === 'loading') {
     return t('globalCanvas.hostLoadingNotice', 'Loading resource snapshot…')

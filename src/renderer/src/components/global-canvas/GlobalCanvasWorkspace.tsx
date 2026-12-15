@@ -7,7 +7,8 @@ import {
   canvasLayoutGroupKey,
   getCanvasGroupPosition,
   getCanvasHostPosition,
-  layoutCanvasCards
+  layoutCanvasCards,
+  layoutCanvasHostColumns
 } from './core/global-canvas-layout-engine'
 import {
   createGlobalCanvasLayoutStore,
@@ -157,6 +158,16 @@ function CanvasWorkspace({ data }: { data: CanvasData }): React.JSX.Element {
           cardPositions={Object.fromEntries(
             onBoard.map(({ card, position }) => [card.rowKey, position])
           )}
+          resolveHostCardPositions={
+            groupingMode === 'host'
+              ? (sizes) =>
+                  layoutCanvasHostColumns(
+                    onBoard.map(({ card }) => card),
+                    mode,
+                    sizes
+                  )
+              : undefined
+          }
           hostPositions={
             groupingMode === 'host'
               ? Object.fromEntries(

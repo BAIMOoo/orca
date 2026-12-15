@@ -27,7 +27,8 @@ const INTERACTIVE_OVERLAY_SELECTOR =
 export function GlobalCanvasBoard({
   hosts,
   cards,
-  cardPositions,
+  cardPositions: initialCardPositions,
+  resolveHostCardPositions,
   hostPositions,
   projectFrames,
   edges,
@@ -93,13 +94,17 @@ export function GlobalCanvasBoard({
   const visibleCards = useMemo(() => cards.filter((card) => !card.tuckedInTray), [cards])
   const overviewMode = isOverviewLod(effectiveViewport.zoom)
 
-  const measuredSizes = useCanvasNodeSizes({
+  const { current: measuredSizes, detailed } = useCanvasNodeSizes({
     worldRef,
     visibleCards,
     hubs: hosts,
     overviewMode,
     zoom: effectiveViewport.zoom
   })
+  const cardPositions = useMemo(
+    () => resolveHostCardPositions?.(detailed) ?? initialCardPositions,
+    [resolveHostCardPositions, detailed, initialCardPositions]
+  )
 
   const attentionQueue = useMemo(() => {
     const needsYou: CanvasSessionCardModel[] = []
