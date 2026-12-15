@@ -15,10 +15,11 @@ import { openBotSettingsPage, type BotSettingsPlace } from '@/components/bots/bo
 import { setBotSettingsPlace } from '@/components/bots/settings-view/bot-settings-place'
 import { chatPaneKey } from '../../../../shared/agent-session/view/structured-agent-session-projection'
 import type { Bot } from '../../../../shared/bot-types'
-import type { BotChatTreeRead } from '../../../../shared/bots/bot-chat-tree'
+import type { BotChatTreeChat, BotChatTreeRead } from '../../../../shared/bots/bot-chat-tree'
 import type { BotItem } from '../../../../shared/bots/bot-items'
+import { isLocalExecutionHost } from '../../../../shared/execution-host/execution-host'
 import { botChatCompletionEvidence } from './minimal-sidebar-bot-row-activity'
-import { updateMinimalSidebarPrefs } from './minimal-sidebar-prefs-store'
+import { readMinimalSidebarPrefs, updateMinimalSidebarPrefs } from './minimal-sidebar-prefs-store'
 import { agentCompletionEvidence } from './minimal-sidebar-read-ledger'
 import { findMinimalSidebarHomeChat } from './minimal-sidebar-row-classification'
 import {
@@ -83,7 +84,35 @@ export async function openBotSettingsForEntity(
   return true
 }
 
+function flushChatRead(
+  bot: Bot,
+  botKey: string,
+  cache: MinimalSidebarLiveBotCache,
+  paneKeys: Set<string>,
+  sessionIds: Set<string>
+): void {
+  if (paneKeys.size > 0) {
+    useAppStore.getState().acknowledgeAgents([...paneKeys], undefined, 'explicit')
+  }
+  sessionIds.forEach((id) => cache.markChatSeenOptimistic(botKey, id))
+  if (sessionIds.size > 0) {
+    void callBotRpc(bot, 'bots.chats.seen', { sessionIds: [...sessionIds] }).catch(() => undefined)
+  }
+}
+
+function collectChatMarks(chat: BotChatTreeChat, force: boolean, s: Set<string>, p: Set<string>) {
+  if (!force && !chat.unread && !chat.unseen) {
+    return
+  }
+  s.add(chat.chatId)
+  const paneKey = chat.turnDone?.paneKey ?? (!chat.run ? chatPaneKey(chat.chatId) : undefined)
+  if (paneKey) {
+    p.add(paneKey)
+  }
+}
+
 async function markColdBotRead(bot: Bot, liveCache: MinimalSidebarLiveBotCache, clickedAt: number) {
+  const beforeLedger = readMinimalSidebarPrefs().readLedger ?? {}
   const tree = await callBotRpc<BotChatTreeRead>(bot, 'bots.chatTree', { botId: bot.id }).catch(
     () => undefined
   )
@@ -91,12 +120,12 @@ async function markColdBotRead(bot: Bot, liveCache: MinimalSidebarLiveBotCache, 
     return
   }
   const botKey = botRefKey(bot)
+  const localHost = isLocalExecutionHost(bot.hostId)
   const homeChat = findMinimalSidebarHomeChat(tree.chats)
   const snap = liveCache.getSnapshot()
   const liveChats = snap.liveChatBotKeys.has(botKey) ? snap.chatsByBotKey.get(botKey) : undefined
-  const store = useAppStore.getState()
-  const acks = store.acknowledgedAgentsByPaneKey ?? {}
-  const statuses = store.agentStatusByPaneKey
+  const { acknowledgedAgentsByPaneKey: acks = {}, agentStatusByPaneKey: statuses } =
+    useAppStore.getState()
   const sessionIds = new Set<string>()
   const paneKeys = new Set<string>()
   updateMinimalSidebarPrefs((prefs) => {
@@ -104,18 +133,24 @@ async function markColdBotRead(bot: Bot, liveCache: MinimalSidebarLiveBotCache, 
     let next: Record<string, (typeof current)[string]> | undefined
     for (const chat of tree.chats) {
       const rowId = chat === homeChat ? `bot-home:${botKey}` : `chat:${botKey}:${chat.chatId}`
-      const sessionId = chat.liveSessionId || chat.chatId
-      const paneKey = chat.run?.paneKey ?? (sessionId ? chatPaneKey(sessionId) : undefined)
-      const ackPaneKey = chat.turnDone?.paneKey ?? (chat.run ? undefined : paneKey)
+      const done = chat.turnDone
+      const paneKey =
+        chat.run?.paneKey ??
+        (chat.liveSessionId ? chatPaneKey(chat.liveSessionId) : done?.paneKey) ??
+        (chat.chatId ? chatPaneKey(chat.chatId) : undefined)
+      const ackPaneKey = done?.paneKey ?? (chat.run ? undefined : paneKey)
       const evidence = botChatCompletionEvidence(chat)
       const entry = (next ?? current)[rowId]
       const turn = entry?.versions.turn
       const entryPane = entry?.paneKey ?? turn?.paneKey
-      const nonSuccess = Boolean(chat.turnVerdict && chat.turnVerdict !== 'success')
-      const doneUnread = chat.turnDone
-        ? (acks[chat.turnDone.paneKey] ?? 0) < chat.turnDone.at
-        : false
-      const unread = chat.unseen || (!nonSuccess && (chat.unread || doneUnread || turn?.unread))
+      const beforePane = beforeLedger[rowId]?.paneKey ?? beforeLedger[rowId]?.versions.turn?.paneKey
+      const paneMoved = Boolean(entryPane && entryPane !== beforePane)
+      const paneReplaced = Boolean(paneKey && entryPane && entryPane !== paneKey && !paneMoved)
+      const doneUnread = Boolean(done && (acks[done.paneKey] ?? 0) < done.at)
+      const unread =
+        chat.unseen ||
+        ((!chat.turnVerdict || chat.turnVerdict === 'success') &&
+          (chat.unread || doneUnread || (!paneReplaced && turn?.unread)))
       const liveChat = liveChats?.find((c) => c.chatId === chat.chatId)
       const liveEntry = statuses?.get(ackPaneKey ?? '') ?? statuses?.get(paneKey ?? '')
       const evAt = evidence?.at ?? 0
@@ -124,11 +159,11 @@ async function markColdBotRead(bot: Bot, liveCache: MinimalSidebarLiveBotCache, 
         chat.turnVerdict === 'failure' ||
         chat.turnVerdict === 'interruption' ||
         !unread ||
-        (evidence ? evidence.at : chat.lastActiveAt) > clickedAt ||
+        (localHost && (evidence ? evidence.at : chat.lastActiveAt) > clickedAt) ||
         entry?.turnInProgress ||
-        (turn?.at ?? 0) > evAt ||
+        (!paneReplaced && (turn?.at ?? 0) > evAt) ||
         (paneKey &&
-          (entry?.retiredPaneKeys?.includes(paneKey) || (entryPane && entryPane !== paneKey))) ||
+          (entry?.retiredPaneKeys?.includes(paneKey) || (paneMoved && entryPane !== paneKey))) ||
         (liveChat &&
           (liveChat.live !== 'idle' ||
             (liveChat.liveSessionId && liveChat.liveSessionId !== chat.liveSessionId) ||
@@ -139,14 +174,30 @@ async function markColdBotRead(bot: Bot, liveCache: MinimalSidebarLiveBotCache, 
       ) {
         continue
       }
-      if (evidence && (!turn || turn.at < evidence.at || (turn.unread && !entry?.stopped))) {
+      if (
+        evidence &&
+        (paneReplaced || !turn || turn.at < evidence.at || (turn.unread && !entry?.stopped))
+      ) {
         const { stopped: _stopped, ...base } = entry ?? { versions: {} }
-        const baseTurn = turn?.at === evidence.at ? turn : { at: evidence.at }
-        const read = { ...baseTurn, unread: false, manuallyRead: true as const }
-        const versions = { ...base.versions, turn: paneKey ? { ...read, paneKey } : read }
+        const baseTurn = !paneReplaced && turn?.at === evidence.at ? turn : { at: evidence.at }
+        const read = {
+          ...baseTurn,
+          unread: false,
+          manuallyRead: true as const,
+          ...(paneKey ? { paneKey } : {})
+        }
+        const retired =
+          paneReplaced && entryPane && !base.retiredPaneKeys?.includes(entryPane)
+            ? [...(base.retiredPaneKeys ?? []), entryPane]
+            : base.retiredPaneKeys
         next ??= { ...current }
         delete next[rowId]
-        next[rowId] = paneKey ? { ...base, versions, paneKey } : { ...base, versions }
+        next[rowId] = {
+          ...base,
+          versions: { ...base.versions, turn: read },
+          ...(paneKey ? { paneKey } : {}),
+          ...(retired ? { retiredPaneKeys: retired } : {})
+        }
       }
       sessionIds.add(chat.chatId)
       if (ackPaneKey) {
@@ -155,15 +206,7 @@ async function markColdBotRead(bot: Bot, liveCache: MinimalSidebarLiveBotCache, 
     }
     return next ? { ...prefs, readLedger: next } : prefs
   })
-  if (paneKeys.size > 0) {
-    useAppStore.getState().acknowledgeAgents([...paneKeys], undefined, 'explicit')
-  }
-  for (const id of sessionIds) {
-    liveCache.markChatSeenOptimistic(botKey, id)
-  }
-  if (sessionIds.size > 0) {
-    void callBotRpc(bot, 'bots.chats.seen', { sessionIds: [...sessionIds] }).catch(() => undefined)
-  }
+  flushChatRead(bot, botKey, liveCache, paneKeys, sessionIds)
 }
 
 export function useMinimalSidebarBotActions(input: {
@@ -221,53 +264,19 @@ export function useMinimalSidebarBotActions(input: {
       ]
       for (const row of rowsToClear) {
         writeMinimalSidebarRowReadState(row, false)
-        if (row.attributedItems) {
-          for (const entry of row.attributedItems) {
-            doneItems.push(entry.item)
-          }
-        }
+        row.attributedItems?.forEach((entry) => doneItems.push(entry.item))
         if (row.target.kind === 'chat') {
-          if (row.target.chat.unread || row.target.chat.unseen || row.unread) {
-            sessionIds.add(row.target.chat.chatId)
-            const paneKey =
-              row.target.chat.turnDone?.paneKey ??
-              (!row.target.chat.run ? chatPaneKey(row.target.chat.chatId) : undefined)
-            if (paneKey) {
-              paneKeys.add(paneKey)
-            }
-          }
+          collectChatMarks(row.target.chat, row.unread, sessionIds, paneKeys)
         }
       }
-      for (const entry of group.unassignedItems ?? []) {
-        doneItems.push(entry.item)
-      }
+      group.unassignedItems?.forEach((entry) => doneItems.push(entry.item))
       const snapshot = liveCache.getSnapshot()
       const cachedChats = snapshot.chatsByBotKey.get(botKey) ?? []
-      for (const chat of cachedChats) {
-        if (chat.unread || chat.unseen) {
-          sessionIds.add(chat.chatId)
-          const paneKey =
-            chat.turnDone?.paneKey ?? (!chat.run ? chatPaneKey(chat.chatId) : undefined)
-          if (paneKey) {
-            paneKeys.add(paneKey)
-          }
-        }
-      }
-
+      cachedChats.forEach((chat) => collectChatMarks(chat, false, sessionIds, paneKeys))
       if (doneItems.length > 0) {
         markDoneBotItemsRead(bot, doneItems, liveCache)
       }
-      if (paneKeys.size > 0) {
-        useAppStore.getState().acknowledgeAgents([...paneKeys], undefined, 'explicit')
-      }
-      for (const sessionId of sessionIds) {
-        liveCache.markChatSeenOptimistic(botKey, sessionId)
-      }
-      if (sessionIds.size > 0) {
-        void callBotRpc(bot, 'bots.chats.seen', { sessionIds: [...sessionIds] }).catch(
-          () => undefined
-        )
-      }
+      flushChatRead(bot, botKey, liveCache, paneKeys, sessionIds)
       const targetRow = group.homeRow
       clearMinimalSidebarTargetUnread(targetRow?.target ?? { kind: 'bot_home', bot }, {
         status: targetRow?.status === 'done_unread' ? 'done_unread' : 'idle',
@@ -299,9 +308,7 @@ export function useMinimalSidebarBotActions(input: {
     [liveCache]
   )
 
-  const handleOpenBotSettings = useCallback((bot: Bot) => {
-    void openBotSettingsForEntity(bot)
-  }, [])
+  const handleOpenBotSettings = useCallback((bot: Bot) => void openBotSettingsForEntity(bot), [])
 
   return {
     handleRenameBot,

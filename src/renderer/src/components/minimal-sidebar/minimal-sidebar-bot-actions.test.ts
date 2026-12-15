@@ -136,7 +136,7 @@ describe('minimal-sidebar Bot action host scope', () => {
     const remoteBot = {
       id: 'shared-bot',
       name: 'Remote Bot',
-      hostId: 'runtime:mac',
+      hostId: 'local',
       folderWorkspaceId: 'home-r'
     } as unknown as Bot
     const botKey = botRefKey(remoteBot)
@@ -316,5 +316,286 @@ describe('minimal-sidebar Bot action host scope', () => {
     expect(acknowledgeAgentsSpy).not.toHaveBeenCalled()
     expect(callBotRpcSpy).not.toHaveBeenCalledWith(remoteBot, 'bots.chats.seen', expect.anything())
     expect(setWorkspaceUnreadByUserSpy).not.toHaveBeenCalled()
+  })
+
+  it('marks cold remote Bot turns read even when the remote host clock is 5s ahead of local Date.now()', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(10_000)
+    // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: minimal Bot fixture.
+    const remoteBot = {
+      id: 'shared-bot',
+      name: 'Remote Bot',
+      hostId: 'runtime:mac',
+      folderWorkspaceId: 'home-r'
+    } as unknown as Bot
+    const botKey = botRefKey(remoteBot)
+    useAppStore.setState({
+      acknowledgeAgents: acknowledgeAgentsSpy,
+      setWorkspaceUnreadByUser: setWorkspaceUnreadByUserSpy
+    })
+
+    const remoteAheadTopic = makeTopicChat({
+      chatId: 'topic-remote-ahead',
+      title: 'Remote Ahead Topic',
+      lastActiveAt: 14_500,
+      turnVerdict: 'success',
+      turnVerdictAt: 14_500,
+      turnDone: { paneKey: chatPaneKey('topic-remote-ahead'), at: 14_500 }
+    })
+
+    const liveCache = createMinimalSidebarLiveBotCache()
+    callBotRpcSpy.mockImplementation(async (_bot, method) =>
+      method === 'bots.chatTree'
+        ? ({ chats: [remoteAheadTopic], workspaceChats: {} } satisfies BotChatTreeRead)
+        : {}
+    )
+    const { result } = renderHook(() =>
+      useMinimalSidebarBotActions({
+        liveCache,
+        onShareBot: vi.fn(),
+        promptRename: vi.fn(() => Promise.resolve(null))
+      })
+    )
+    // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: minimal cold BotGroup fixture.
+    const coldGroup = {
+      bot: { botKey, bot: remoteBot, offline: false },
+      homeRow: null,
+      topicRows: [],
+      rows: []
+    } as unknown as MinimalSidebarBotGroup
+
+    await act(async () => {
+      result.current.handleMarkBotRead(coldGroup)
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    expect(callBotRpcSpy).toHaveBeenCalledWith(remoteBot, 'bots.chats.seen', {
+      sessionIds: ['topic-remote-ahead']
+    })
+    expect(acknowledgeAgentsSpy).toHaveBeenCalledWith(
+      [chatPaneKey('topic-remote-ahead')],
+      undefined,
+      'explicit'
+    )
+    const ledger = readMinimalSidebarPrefs().readLedger ?? {}
+    expect(ledger[`chat:${botKey}:topic-remote-ahead`]?.versions.turn).toMatchObject({
+      at: 14_500,
+      paneKey: chatPaneKey('topic-remote-ahead'),
+      unread: false,
+      manuallyRead: true
+    })
+    const landed = makeTopicRow(remoteBot, remoteAheadTopic, 14_500, true)
+    const afterLand = observeMinimalSidebarRows(ledger, [landed])
+    expect(projectMinimalSidebarReadState(landed, afterLand)).toMatchObject({
+      status: 'idle',
+      unread: false,
+      canMarkUnread: true
+    })
+  })
+
+  it('marks a cold-tree /clear replacement pane read and retires the pre-click pane in readLedger', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(1_000)
+    // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: minimal Bot fixture.
+    const localBot = {
+      id: 'shared-bot',
+      name: 'Local Bot',
+      hostId: 'local',
+      folderWorkspaceId: 'home-l'
+    } as unknown as Bot
+    const botKey = botRefKey(localBot)
+    useAppStore.setState({
+      acknowledgeAgents: acknowledgeAgentsSpy,
+      setWorkspaceUnreadByUser: setWorkspaceUnreadByUserSpy
+    })
+
+    const oldChat = makeTopicChat({
+      chatId: 'topic-cleared',
+      lastActiveAt: 400,
+      unread: false,
+      turnDone: { paneKey: chatPaneKey('topic-cleared'), at: 400 }
+    })
+    recordMinimalSidebarReadEvidence([makeTopicRow(localBot, oldChat, 400, false)])
+
+    const clearedTopic = makeTopicChat({
+      chatId: 'topic-cleared',
+      liveSessionId: 'topic-cleared-next',
+      lastActiveAt: 500,
+      unread: true,
+      turnDone: { paneKey: chatPaneKey('topic-cleared-next'), at: 500 }
+    })
+
+    const liveCache = createMinimalSidebarLiveBotCache()
+    callBotRpcSpy.mockImplementation(async (_bot, method) =>
+      method === 'bots.chatTree'
+        ? ({ chats: [clearedTopic], workspaceChats: {} } satisfies BotChatTreeRead)
+        : {}
+    )
+    const { result } = renderHook(() =>
+      useMinimalSidebarBotActions({
+        liveCache,
+        onShareBot: vi.fn(),
+        promptRename: vi.fn(() => Promise.resolve(null))
+      })
+    )
+    // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: minimal cold BotGroup fixture.
+    const coldGroup = {
+      bot: { botKey, bot: localBot, offline: false },
+      homeRow: null,
+      topicRows: [],
+      rows: []
+    } as unknown as MinimalSidebarBotGroup
+
+    await act(async () => {
+      result.current.handleMarkBotRead(coldGroup)
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    expect(callBotRpcSpy).toHaveBeenCalledWith(localBot, 'bots.chats.seen', {
+      sessionIds: ['topic-cleared']
+    })
+    expect(acknowledgeAgentsSpy).toHaveBeenCalledWith(
+      [chatPaneKey('topic-cleared-next')],
+      undefined,
+      'explicit'
+    )
+    const ledger = readMinimalSidebarPrefs().readLedger ?? {}
+    expect(ledger[`chat:${botKey}:topic-cleared`]).toMatchObject({
+      paneKey: chatPaneKey('topic-cleared-next'),
+      retiredPaneKeys: [chatPaneKey('topic-cleared')],
+      versions: {
+        turn: {
+          at: 500,
+          paneKey: chatPaneKey('topic-cleared-next'),
+          unread: false,
+          manuallyRead: true
+        }
+      }
+    })
+    const landedCleared: MinimalSidebarRow = {
+      ...makeTopicRow(localBot, clearedTopic, 500, true),
+      completionPaneKey: chatPaneKey('topic-cleared-next')
+    }
+    const afterLand = observeMinimalSidebarRows(ledger, [landedCleared])
+    expect(projectMinimalSidebarReadState(landedCleared, afterLand)).toMatchObject({
+      status: 'idle',
+      unread: false,
+      canMarkUnread: true
+    })
+    const staleOldPane = makeTopicRow(localBot, oldChat, 600, true)
+    expect(observeMinimalSidebarRows(afterLand, [staleOldPane])).toBe(afterLand)
+    const nextTurnOnCleared: MinimalSidebarRow = {
+      ...makeTopicRow(localBot, clearedTopic, 700, false),
+      completionPaneKey: chatPaneKey('topic-cleared-next')
+    }
+    expect(
+      projectMinimalSidebarReadState(
+        nextTurnOnCleared,
+        observeMinimalSidebarRows(afterLand, [nextTurnOnCleared])
+      ).status
+    ).toBe('done_unread')
+  })
+
+  it('skips stale cold chatTree panes when readLedger moved to a newer pane after the click while RPC was in flight', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(1_000)
+    // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: minimal Bot fixture.
+    const localBot = {
+      id: 'shared-bot',
+      name: 'Local Bot',
+      hostId: 'local',
+      folderWorkspaceId: 'home-l'
+    } as unknown as Bot
+    const botKey = botRefKey(localBot)
+    useAppStore.setState({
+      acknowledgeAgents: acknowledgeAgentsSpy,
+      setWorkspaceUnreadByUser: setWorkspaceUnreadByUserSpy
+    })
+
+    const initialTopic = makeTopicChat({
+      chatId: 'topic-inflight-pane',
+      lastActiveAt: 400,
+      unread: false,
+      turnDone: { paneKey: chatPaneKey('topic-inflight-pane'), at: 400 }
+    })
+    recordMinimalSidebarReadEvidence([makeTopicRow(localBot, initialTopic, 400, false)])
+
+    let resolveTree!: (value: BotChatTreeRead) => void
+    callBotRpcSpy.mockImplementation((_bot, method) =>
+      method === 'bots.chatTree'
+        ? new Promise<BotChatTreeRead>((resolve) => {
+            resolveTree = resolve
+          })
+        : Promise.resolve({})
+    )
+
+    const liveCache = createMinimalSidebarLiveBotCache()
+    const { result } = renderHook(() =>
+      useMinimalSidebarBotActions({
+        liveCache,
+        onShareBot: vi.fn(),
+        promptRename: vi.fn(() => Promise.resolve(null))
+      })
+    )
+    // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: minimal cold BotGroup fixture.
+    const coldGroup = {
+      bot: { botKey, bot: localBot, offline: false },
+      homeRow: null,
+      topicRows: [],
+      rows: []
+    } as unknown as MinimalSidebarBotGroup
+
+    act(() => {
+      result.current.handleMarkBotRead(coldGroup)
+    })
+
+    // While bots.chatTree is in flight, both an existing topic and a previously unseen topic land on newer panes.
+    const newerInFlightRow: MinimalSidebarRow = {
+      ...makeTopicRow(localBot, initialTopic, 500, true),
+      completionPaneKey: chatPaneKey('topic-inflight-new')
+    }
+    const coldTopic = makeTopicChat({
+      chatId: 'topic-inflight-cold',
+      lastActiveAt: 450,
+      turnDone: { paneKey: chatPaneKey('topic-inflight-cold'), at: 450 }
+    })
+    const coldNewerRow: MinimalSidebarRow = {
+      ...makeTopicRow(localBot, coldTopic, 500, true),
+      completionPaneKey: chatPaneKey('topic-inflight-cold-new')
+    }
+    recordMinimalSidebarReadEvidence([newerInFlightRow, coldNewerRow])
+
+    const staleMidTopic = makeTopicChat({
+      chatId: 'topic-inflight-pane',
+      liveSessionId: 'topic-inflight-mid',
+      lastActiveAt: 450,
+      turnDone: { paneKey: chatPaneKey('topic-inflight-mid'), at: 450 }
+    })
+
+    await act(async () => {
+      resolveTree({ chats: [staleMidTopic, coldTopic], workspaceChats: {} })
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    const ledger = readMinimalSidebarPrefs().readLedger ?? {}
+    expect(ledger[`chat:${botKey}:topic-inflight-pane`]).toMatchObject({
+      paneKey: chatPaneKey('topic-inflight-new'),
+      versions: {
+        turn: { at: 500, paneKey: chatPaneKey('topic-inflight-new'), unread: true }
+      }
+    })
+    expect(ledger[`chat:${botKey}:topic-inflight-cold`]).toMatchObject({
+      paneKey: chatPaneKey('topic-inflight-cold-new'),
+      versions: {
+        turn: { at: 500, paneKey: chatPaneKey('topic-inflight-cold-new'), unread: true }
+      }
+    })
+    expect(projectMinimalSidebarReadState(newerInFlightRow, ledger).status).toBe('done_unread')
+    expect(projectMinimalSidebarReadState(coldNewerRow, ledger).status).toBe('done_unread')
+    expect(acknowledgeAgentsSpy).not.toHaveBeenCalled()
+    expect(callBotRpcSpy).not.toHaveBeenCalledWith(localBot, 'bots.chats.seen', expect.anything())
   })
 })
