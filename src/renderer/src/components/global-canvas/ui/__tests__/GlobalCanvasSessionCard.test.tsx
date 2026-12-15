@@ -1,9 +1,22 @@
 // @vitest-environment happy-dom
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { GlobalCanvasSessionCard } from '../GlobalCanvasSessionCard'
 import type { CanvasSessionCardModel } from '../global-canvas-ui-types'
 import { makeSessionCard, TEST_NOW } from './canvas-test-data'
+
+const COMPONENTS_CSS = readFileSync(
+  resolve(import.meta.dirname, '../global-canvas-components.css'),
+  'utf8'
+)
+
+function cssBlock(css: string, selector: string): string {
+  const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const match = new RegExp(`${escaped}\\s*\\{([^}]*)\\}`).exec(css)
+  return match?.[1] ?? ''
+}
 
 afterEach(() => {
   cleanup()
@@ -158,5 +171,76 @@ describe('GlobalCanvasSessionCard', () => {
     const cardEl = view.container.querySelector<HTMLElement>('[data-session-card="s-sized"]')!
     expect(cardEl.style.width).toBe('340px')
     expect(cardEl.style.minHeight).toBe('220px')
+  })
+
+  it('isolates Enter/Space/Shift+Enter on nested settle button from card shortcuts (B10)', () => {
+    const view = renderCard({
+      rowKey: 's-kbd',
+      visualState: 'done_unread',
+      canSettle: true
+    })
+    const cardEl = view.container.querySelector<HTMLElement>('[data-session-card="s-kbd"]')!
+    const settleBtn = view.container.querySelector<HTMLButtonElement>(
+      '[data-card-settle-btn="s-kbd"]'
+    )!
+
+    settleBtn.focus()
+    const enterAllowed = fireEvent.keyDown(settleBtn, { key: 'Enter' })
+    expect(enterAllowed).toBe(true)
+    const shiftEnterAllowed = fireEvent.keyDown(settleBtn, { key: 'Enter', shiftKey: true })
+    expect(shiftEnterAllowed).toBe(true)
+    const spaceAllowed = fireEvent.keyDown(settleBtn, { key: ' ' })
+    expect(spaceAllowed).toBe(true)
+    expect(view.onOpenQuickPeek).toHaveBeenCalledTimes(0)
+    expect(view.onOpenFullConversation).toHaveBeenCalledTimes(0)
+
+    fireEvent.click(settleBtn)
+    expect(view.onSettleCard).toHaveBeenCalledWith('s-kbd')
+
+    // Card-owned focus still handles Enter, Space, and Shift+Enter directly.
+    cardEl.focus()
+    expect(fireEvent.keyDown(cardEl, { key: 'Enter' })).toBe(false)
+    expect(view.onOpenQuickPeek).toHaveBeenCalledTimes(1)
+    expect(fireEvent.keyDown(cardEl, { key: ' ' })).toBe(false)
+    expect(view.onOpenQuickPeek).toHaveBeenCalledTimes(2)
+    expect(fireEvent.keyDown(cardEl, { key: 'Enter', shiftKey: true })).toBe(false)
+    expect(view.onOpenFullConversation).toHaveBeenCalledTimes(1)
+  })
+
+  it('truncates long host aliases inside the flex tag container without occluding Ctx or actions (B15)', () => {
+    const longHost = 'workstation-remote-development-shanghai-windows'
+    const view = renderCard(
+      {
+        rowKey: 's-long-host',
+        hostLabel: longHost,
+        visualState: 'done_unread',
+        canSettle: true,
+        contextUsagePercent: 85
+      },
+      { groupingMode: 'project' }
+    )
+    const cardEl = view.container.querySelector<HTMLElement>('[data-session-card="s-long-host"]')!
+    const tags = cardEl.querySelector<HTMLElement>('.orca-gc-card-tags')!
+    const hostChip = tags.querySelector<HTMLElement>('.orca-gc-host-chip')!
+    const ctxBadge = cardEl.querySelector<HTMLElement>('[data-ctx-badge]')!
+    const actions = cardEl.querySelector<HTMLElement>('.orca-gc-card-actions')!
+
+    expect(hostChip.textContent).toBe(longHost)
+    expect(hostChip.getAttribute('title')).toBe(longHost)
+    expect(tags.contains(ctxBadge)).toBe(false)
+    expect(tags.contains(actions)).toBe(false)
+
+    const tagsCss = cssBlock(COMPONENTS_CSS, '.orca-gc-card-tags')
+    expect(tagsCss).toContain('min-width: 0')
+    expect(tagsCss).toContain('overflow: hidden')
+
+    const hostChipCss = cssBlock(COMPONENTS_CSS, '.orca-gc-host-chip')
+    expect(hostChipCss).toContain('min-width: 0')
+    expect(hostChipCss).toContain('overflow: hidden')
+    expect(hostChipCss).toContain('text-overflow: ellipsis')
+    expect(hostChipCss).not.toContain('flex-shrink: 0')
+
+    expect(cssBlock(COMPONENTS_CSS, '.orca-gc-ctx-badge')).toContain('flex-shrink: 0')
+    expect(cssBlock(COMPONENTS_CSS, '.orca-gc-card-actions')).toContain('flex-shrink: 0')
   })
 })

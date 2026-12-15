@@ -17,9 +17,19 @@ import type {
   GlobalCanvasGroupingMode,
   GlobalCanvasNoteRecord
 } from './global-canvas-ui-types'
-import { resolveCardPosition, resolveHostPosition } from './global-canvas-viewport-math'
+import {
+  resolveCardPosition,
+  resolveHostPosition,
+  type CanvasNodeSize
+} from './global-canvas-viewport-math'
+
+export type CanvasRadarPingState = {
+  rowKey: string
+  token: string
+}
 
 export type GlobalCanvasWorldLayersProps = {
+  worldRef?: React.RefObject<HTMLDivElement | null>
   hubs: readonly CanvasHostHubModel[]
   visibleCards: readonly CanvasSessionCardModel[]
   hostPositions: Readonly<Record<string, CanvasPoint>>
@@ -30,11 +40,13 @@ export type GlobalCanvasWorldLayersProps = {
   groupingMode: GlobalCanvasGroupingMode
   viewport: CanvasViewport
   overviewMode: boolean
+  isViewportAnimating?: boolean
+  measuredCardSizes?: Readonly<Record<string, CanvasNodeSize>>
+  measuredHostSizes?: Readonly<Record<string, CanvasNodeSize>>
   dragPreview: CanvasActiveDragPreview | null
   selectedRowKey: string | null
   highlightedRowKey: string | null
-  radarPingRowKey: string | null
-  focusJumpRowKey: string | null
+  radarPing: CanvasRadarPingState | null
   now: number
   shouldSuppressClick: () => boolean
   onHubPointerDown: (hostId: string, event: React.PointerEvent<HTMLDivElement>) => void
@@ -51,6 +63,7 @@ export type GlobalCanvasWorldLayersProps = {
 }
 
 export const GlobalCanvasWorldLayers = React.memo(function GlobalCanvasWorldLayers({
+  worldRef,
   hubs,
   visibleCards,
   hostPositions,
@@ -61,11 +74,13 @@ export const GlobalCanvasWorldLayers = React.memo(function GlobalCanvasWorldLaye
   groupingMode,
   viewport,
   overviewMode,
+  isViewportAnimating = false,
+  measuredCardSizes,
+  measuredHostSizes,
   dragPreview,
   selectedRowKey,
   highlightedRowKey,
-  radarPingRowKey,
-  focusJumpRowKey,
+  radarPing,
   now,
   shouldSuppressClick,
   onHubPointerDown,
@@ -103,8 +118,14 @@ export const GlobalCanvasWorldLayers = React.memo(function GlobalCanvasWorldLaye
 
   return (
     <div
-      className={cn('orca-gc-world', overviewMode && 'is-overview')}
+      ref={worldRef}
+      className={cn(
+        'orca-gc-world',
+        overviewMode && 'is-overview',
+        isViewportAnimating && 'is-viewport-animating'
+      )}
       data-canvas-world=""
+      data-viewport-animating={isViewportAnimating ? 'true' : 'false'}
       style={{
         transform: `translate3d(${viewport.panX}px, ${viewport.panY}px, 0) scale(${viewport.zoom})`
       }}
@@ -118,6 +139,8 @@ export const GlobalCanvasWorldLayers = React.memo(function GlobalCanvasWorldLaye
         groupingMode={groupingMode}
         dragPreview={dragPreview}
         highlightedRowKey={highlightedRowKey}
+        measuredCardSizes={measuredCardSizes}
+        measuredHostSizes={measuredHostSizes}
       />
 
       {groupingMode === 'project'
@@ -156,7 +179,7 @@ export const GlobalCanvasWorldLayers = React.memo(function GlobalCanvasWorldLaye
           groupingMode === 'host' && dragPreview?.kind === 'host' && dragPreview.id === card.hostId
         const offset: CanvasPoint | null =
           isCardDragging || isColumnDragging ? { x: dragPreview.dx, y: dragPreview.dy } : null
-        const isFocusPing = radarPingRowKey === card.rowKey || focusJumpRowKey === card.rowKey
+        const focusPingToken = radarPing?.rowKey === card.rowKey ? radarPing.token : null
 
         return (
           <GlobalCanvasSessionCard
@@ -167,7 +190,8 @@ export const GlobalCanvasWorldLayers = React.memo(function GlobalCanvasWorldLaye
             groupingMode={groupingMode}
             isSelected={selectedRowKey === card.rowKey}
             isDragging={isCardDragging || isColumnDragging}
-            isFocusPing={isFocusPing}
+            isFocusPing={focusPingToken !== null}
+            focusPingToken={focusPingToken}
             now={now}
             shouldSuppressClick={shouldSuppressClick}
             onPointerDownDrag={onCardPointerDown}

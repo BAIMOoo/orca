@@ -11,7 +11,9 @@ import {
   CANVAS_MIN_ZOOM,
   CANVAS_NOTE_DEFAULT_HEIGHT,
   CANVAS_NOTE_DEFAULT_WIDTH,
-  CANVAS_OVERVIEW_LOD_THRESHOLD
+  CANVAS_OVERLAY_MARGIN,
+  CANVAS_OVERVIEW_LOD_THRESHOLD,
+  CANVAS_PEEK_DRAWER_WIDTH
 } from './global-canvas-constants'
 import type {
   CanvasHostHubModel,
@@ -22,6 +24,15 @@ import type {
   CanvasViewport,
   GlobalCanvasNoteRecord
 } from './global-canvas-ui-types'
+
+export type CanvasNodeSize = {
+  width: number
+  height: number
+}
+
+export type CanvasStageInsets = {
+  right?: number
+}
 
 export type CanvasRect = {
   x: number
@@ -111,11 +122,45 @@ export function resolveCardPosition(
   }
 }
 
-export function resolveCardSize(card: CanvasSessionCardModel): { width: number; height: number } {
+export function resolveCardSize(
+  card: CanvasSessionCardModel,
+  measuredSizes?: Readonly<Record<string, CanvasNodeSize>>
+): CanvasNodeSize {
+  const measured = measuredSizes?.[card.rowKey]
+  if (measured && measured.width > 0 && measured.height > 0) {
+    return measured
+  }
   return {
     width: card.customSize?.width ?? CANVAS_CARD_DEFAULT_WIDTH,
     height: card.customSize?.height ?? CANVAS_CARD_DEFAULT_HEIGHT
   }
+}
+
+export function resolveHostSize(
+  hostId: string,
+  measuredSizes?: Readonly<Record<string, CanvasNodeSize>>
+): CanvasNodeSize {
+  const measured = measuredSizes?.[hostId]
+  if (measured && measured.width > 0 && measured.height > 0) {
+    return measured
+  }
+  return { width: CANVAS_HUB_WIDTH, height: CANVAS_HUB_HEIGHT }
+}
+
+export function resolveVisibleStageInsets(
+  stageWidth: number,
+  hasQuickPeek: boolean,
+  measuredDrawerWidth?: number
+): { right: number } {
+  if (!hasQuickPeek || stageWidth <= 0) {
+    return { right: 0 }
+  }
+  const drawerWidth =
+    measuredDrawerWidth && measuredDrawerWidth > 0
+      ? measuredDrawerWidth
+      : Math.min(CANVAS_PEEK_DRAWER_WIDTH, Math.max(0, stageWidth - CANVAS_OVERLAY_MARGIN * 2))
+  const occludedRight = drawerWidth + CANVAS_OVERLAY_MARGIN
+  return occludedRight < stageWidth ? { right: occludedRight } : { right: 0 }
 }
 
 export function computeWorldBounds(params: {
@@ -125,6 +170,8 @@ export function computeWorldBounds(params: {
   cardPositions: Readonly<Record<string, CanvasPoint>>
   projectFrames: readonly CanvasProjectFrameModel[]
   notes: readonly GlobalCanvasNoteRecord[]
+  measuredCardSizes?: Readonly<Record<string, CanvasNodeSize>>
+  measuredHostSizes?: Readonly<Record<string, CanvasNodeSize>>
 }): CanvasBounds | null {
   let minX = Number.POSITIVE_INFINITY
   let minY = Number.POSITIVE_INFINITY
@@ -140,11 +187,12 @@ export function computeWorldBounds(params: {
 
   params.hosts.forEach((hub, index) => {
     const pos = resolveHostPosition(hub.hostId, params.hostPositions, index)
-    includeRect(pos.x, pos.y, CANVAS_HUB_WIDTH, CANVAS_HUB_HEIGHT)
+    const size = resolveHostSize(hub.hostId, params.measuredHostSizes)
+    includeRect(pos.x, pos.y, size.width, size.height)
   })
   params.cards.forEach((card, index) => {
     const pos = resolveCardPosition(card, params.cardPositions, index)
-    const size = resolveCardSize(card)
+    const size = resolveCardSize(card, params.measuredCardSizes)
     includeRect(pos.x, pos.y, size.width, size.height)
   })
   for (const frame of params.projectFrames) {
@@ -163,19 +211,23 @@ export function computeWorldBounds(params: {
 export function computeFitViewport(
   bounds: CanvasBounds | null,
   containerWidth: number,
-  containerHeight: number
+  containerHeight: number,
+  insets?: CanvasStageInsets
 ): CanvasViewport {
   if (!bounds || containerWidth <= 0 || containerHeight <= 0) {
     return { panX: 24, panY: 20, zoom: 1 }
   }
+  const rightInset =
+    insets?.right && insets.right > 0 && insets.right < containerWidth ? insets.right : 0
+  const visibleWidth = containerWidth - rightInset
   const contentWidth = Math.max(1, bounds.maxX - bounds.minX + CANVAS_FIT_PADDING * 2)
   const contentHeight = Math.max(1, bounds.maxY - bounds.minY + CANVAS_FIT_PADDING * 2)
-  const rawZoom = Math.min(containerWidth / contentWidth, containerHeight / contentHeight)
+  const rawZoom = Math.min(visibleWidth / contentWidth, containerHeight / contentHeight)
   const zoom = clampZoom(Math.min(1.05, rawZoom))
   const centerX = (bounds.minX + bounds.maxX) / 2
   const centerY = (bounds.minY + bounds.maxY) / 2
   return {
-    panX: Math.round(containerWidth / 2 - centerX * zoom),
+    panX: Math.round(visibleWidth / 2 - centerX * zoom),
     panY: Math.round(containerHeight / 2 - centerY * zoom),
     zoom
   }
@@ -183,18 +235,22 @@ export function computeFitViewport(
 
 export function computeFocusCardViewport(
   position: CanvasPoint,
-  size: { width: number; height: number },
+  size: CanvasNodeSize,
   currentViewport: CanvasViewport,
   containerWidth: number,
-  containerHeight: number
+  containerHeight: number,
+  insets?: CanvasStageInsets
 ): CanvasViewport {
   const safeWidth = containerWidth > 0 ? containerWidth : 960
   const safeHeight = containerHeight > 0 ? containerHeight : 640
+  const rightInset =
+    insets?.right && insets.right > 0 && insets.right < safeWidth ? insets.right : 0
+  const visibleWidth = safeWidth - rightInset
   const zoom = clampZoom(Math.max(currentViewport.zoom, CANVAS_FOCUS_MIN_ZOOM))
   const centerX = position.x + size.width / 2
   const centerY = position.y + size.height / 2
   return {
-    panX: Math.round(safeWidth / 2 - centerX * zoom),
+    panX: Math.round(visibleWidth / 2 - centerX * zoom),
     panY: Math.round(safeHeight / 2 - centerY * zoom),
     zoom
   }

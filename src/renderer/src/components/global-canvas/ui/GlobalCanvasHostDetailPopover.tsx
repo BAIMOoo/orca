@@ -182,7 +182,7 @@ export const GlobalCanvasHostDetailPopover = React.memo(function GlobalCanvasHos
                     {formatResourcePair(agentsBreakdown.memory, agentsBreakdown.cpu)}
                   </strong>
                 </div>
-              ) : !resources?.breakdownSupported ? (
+              ) : !host.isLocal || !resources?.breakdownSupported ? (
                 <div className="orca-gc-detail-row" data-remote-agents-unreported="">
                   <span>{t('globalCanvas.detailAgents', 'Agents')}</span>
                   <span className="orca-gc-detail-muted">

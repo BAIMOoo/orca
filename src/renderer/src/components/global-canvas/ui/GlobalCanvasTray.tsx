@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react'
+import React, { useEffect, useRef, useState } from 'react'
 import { ChevronDown, ChevronRight, PanelBottom, RotateCcw } from 'lucide-react'
 import { useTranslate } from '@/i18n/use-translate'
 import { CANVAS_DRAG_THRESHOLD_PX } from './global-canvas-constants'
@@ -11,6 +11,19 @@ export type GlobalCanvasTrayProps = {
   resolveDropWorldPoint: (clientX: number, clientY: number) => CanvasPoint | null
 }
 
+function resolvePointerId(event: { pointerId?: number }): number {
+  return typeof event.pointerId === 'number' ? event.pointerId : 0
+}
+
+function isPointInsideRect(clientX: number, clientY: number, rect: DOMRect | undefined): boolean {
+  if (!rect || rect.width <= 0 || rect.height <= 0) {
+    return false
+  }
+  return (
+    clientX >= rect.left && clientX <= rect.right && clientY >= rect.top && clientY <= rect.bottom
+  )
+}
+
 export const GlobalCanvasTray = React.memo(function GlobalCanvasTray({
   trayCards,
   onRestoreFromTray,
@@ -19,7 +32,32 @@ export const GlobalCanvasTray = React.memo(function GlobalCanvasTray({
   const t = useTranslate()
   const [expanded, setExpanded] = useState(true)
   const [hoveredRowKey, setHoveredRowKey] = useState<string | null>(null)
-  const dragOriginRef = useRef<{ rowKey: string; startX: number; startY: number } | null>(null)
+  const trayRef = useRef<HTMLElement | null>(null)
+  const dragOriginRef = useRef<{
+    rowKey: string
+    pointerId: number
+    startX: number
+    startY: number
+  } | null>(null)
+  const cleanupDragRef = useRef<(() => void) | null>(null)
+  const callbacksRef = useRef({ onRestoreFromTray, resolveDropWorldPoint })
+
+  useEffect(() => {
+    callbacksRef.current = { onRestoreFromTray, resolveDropWorldPoint }
+  }, [onRestoreFromTray, resolveDropWorldPoint])
+
+  useEffect(() => {
+    if (trayCards.length === 0) {
+      cleanupDragRef.current?.()
+    }
+  }, [trayCards.length])
+
+  useEffect(
+    () => () => {
+      cleanupDragRef.current?.()
+    },
+    []
+  )
 
   if (trayCards.length === 0) {
     return null
@@ -37,33 +75,62 @@ export const GlobalCanvasTray = React.memo(function GlobalCanvasTray({
       return
     }
     event.stopPropagation()
-    dragOriginRef.current = { rowKey, startX: event.clientX, startY: event.clientY }
+    const pointerId = resolvePointerId(event)
+    if (dragOriginRef.current !== null && dragOriginRef.current.pointerId !== pointerId) {
+      return
+    }
+    cleanupDragRef.current?.()
+    dragOriginRef.current = { rowKey, pointerId, startX: event.clientX, startY: event.clientY }
+
+    const detach = (): void => {
+      window.removeEventListener('pointerup', handleUp)
+      window.removeEventListener('pointercancel', handleCancel)
+      cleanupDragRef.current = null
+      dragOriginRef.current = null
+    }
 
     const handleUp = (upEvent: PointerEvent): void => {
-      window.removeEventListener('pointerup', handleUp)
-      window.removeEventListener('pointercancel', handleCancel)
       const origin = dragOriginRef.current
-      dragOriginRef.current = null
-      if (!origin) {
+      if (!origin || resolvePointerId(upEvent) !== origin.pointerId) {
         return
       }
+      detach()
       const dist = Math.hypot(upEvent.clientX - origin.startX, upEvent.clientY - origin.startY)
-      if (dist >= CANVAS_DRAG_THRESHOLD_PX * 3) {
-        const dropPoint = resolveDropWorldPoint(upEvent.clientX, upEvent.clientY)
-        onRestoreFromTray(origin.rowKey, dropPoint ?? undefined)
+      if (dist < CANVAS_DRAG_THRESHOLD_PX * 3) {
+        return
       }
+      if (
+        isPointInsideRect(
+          upEvent.clientX,
+          upEvent.clientY,
+          trayRef.current?.getBoundingClientRect()
+        )
+      ) {
+        return
+      }
+      const dropPoint = callbacksRef.current.resolveDropWorldPoint(upEvent.clientX, upEvent.clientY)
+      if (!dropPoint) {
+        return
+      }
+      callbacksRef.current.onRestoreFromTray(origin.rowKey, dropPoint)
     }
-    const handleCancel = (): void => {
-      window.removeEventListener('pointerup', handleUp)
-      window.removeEventListener('pointercancel', handleCancel)
-      dragOriginRef.current = null
+
+    const handleCancel = (cancelEvent: PointerEvent): void => {
+      const origin = dragOriginRef.current
+      if (!origin || resolvePointerId(cancelEvent) !== origin.pointerId) {
+        return
+      }
+      detach()
     }
+
+    cleanupDragRef.current = detach
     window.addEventListener('pointerup', handleUp)
     window.addEventListener('pointercancel', handleCancel)
   }
 
   return (
     <section
+      ref={trayRef}
       className="orca-gc-tray"
       aria-label={t('globalCanvas.trayAria', 'Canvas tray')}
       data-canvas-tray=""

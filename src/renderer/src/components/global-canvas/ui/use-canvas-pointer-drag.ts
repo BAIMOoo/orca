@@ -7,33 +7,36 @@ import { screenDeltaToWorldDelta } from './global-canvas-viewport-math'
 type ActivePointerSession =
   | {
       kind: 'pan'
+      pointerId: number
       startClientX: number
       startClientY: number
       originViewport: CanvasViewport
       moved: boolean
-      latestViewport: CanvasViewport
     }
   | {
       kind: 'card' | 'host' | 'note'
       id: string
+      pointerId: number
       startClientX: number
       startClientY: number
       originPos: CanvasPoint
       zoom: number
       moved: boolean
-      dx: number
-      dy: number
     }
+
+function resolvePointerId(event: { pointerId?: number }): number {
+  return typeof event.pointerId === 'number' ? event.pointerId : 0
+}
 
 export type UseCanvasPointerDragParams = {
   effectiveViewport: CanvasViewport
   onTransientPan: (nextViewport: CanvasViewport) => void
-  onCancelPan: () => void
+  onCancelPan: (originViewport: CanvasViewport) => void
   onCommitPan: (finalViewport: CanvasViewport) => void
   onCommitCardPosition: (rowKey: string, position: CanvasPoint) => void
   onCommitHostColumnMove: (hostId: string, hostPosition: CanvasPoint, delta: CanvasPoint) => void
   onCommitNotePosition: (noteId: string, position: CanvasPoint) => void
-  onCancelPendingWheel: () => void
+  onFlushPendingWheel: () => CanvasViewport | null
 }
 
 export type UseCanvasPointerDragResult = {
@@ -57,7 +60,7 @@ export function useCanvasPointerDrag({
   onCommitCardPosition,
   onCommitHostColumnMove,
   onCommitNotePosition,
-  onCancelPendingWheel
+  onFlushPendingWheel
 }: UseCanvasPointerDragParams): UseCanvasPointerDragResult {
   const [dragPreview, setDragPreview] = useState<CanvasActiveDragPreview | null>(null)
   const [isPanning, setIsPanning] = useState(false)
@@ -119,7 +122,7 @@ export function useCanvasPointerDrag({
 
       const handleMove = (moveEvent: PointerEvent): void => {
         const current = sessionRef.current
-        if (!current) {
+        if (!current || resolvePointerId(moveEvent) !== current.pointerId) {
           return
         }
         const screenDx = moveEvent.clientX - current.startClientX
@@ -135,14 +138,11 @@ export function useCanvasPointerDrag({
             panY: Math.round(current.originViewport.panY + screenDy),
             zoom: current.originViewport.zoom
           }
-          current.latestViewport = next
           latestRef.current.onTransientPan(next)
           return
         }
 
         const worldDelta = screenDeltaToWorldDelta(screenDx, screenDy, current.zoom)
-        current.dx = worldDelta.x
-        current.dy = worldDelta.y
         setDragPreview({
           kind: current.kind,
           id: current.id,
@@ -161,24 +161,35 @@ export function useCanvasPointerDrag({
         setDragPreview(null)
       }
 
-      const handleUp = (): void => {
+      const handleUp = (upEvent: PointerEvent): void => {
         const current = sessionRef.current
+        if (!current || resolvePointerId(upEvent) !== current.pointerId) {
+          return
+        }
+        const screenDx = upEvent.clientX - current.startClientX
+        const screenDy = upEvent.clientY - current.startClientY
+        const moved = current.moved || Math.hypot(screenDx, screenDy) >= CANVAS_DRAG_THRESHOLD_PX
         detach()
-        if (!current || !current.moved) {
+        if (!moved) {
           return
         }
         markRecentDrag()
         if (current.kind === 'pan') {
-          latestRef.current.onCommitPan(current.latestViewport)
+          latestRef.current.onCommitPan({
+            panX: Math.round(current.originViewport.panX + screenDx),
+            panY: Math.round(current.originViewport.panY + screenDy),
+            zoom: current.originViewport.zoom
+          })
           return
         }
+        const worldDelta = screenDeltaToWorldDelta(screenDx, screenDy, current.zoom)
         const finalPos: CanvasPoint = {
-          x: Math.round(current.originPos.x + current.dx),
-          y: Math.round(current.originPos.y + current.dy)
+          x: Math.round(current.originPos.x + worldDelta.x),
+          y: Math.round(current.originPos.y + worldDelta.y)
         }
         const roundedDelta: CanvasPoint = {
-          x: Math.round(current.dx),
-          y: Math.round(current.dy)
+          x: Math.round(worldDelta.x),
+          y: Math.round(worldDelta.y)
         }
         if (current.kind === 'card') {
           latestRef.current.onCommitCardPosition(current.id, finalPos)
@@ -189,11 +200,14 @@ export function useCanvasPointerDrag({
         }
       }
 
-      const handleCancel = (): void => {
+      const handleCancel = (cancelEvent: PointerEvent): void => {
         const current = sessionRef.current
+        if (!current || resolvePointerId(cancelEvent) !== current.pointerId) {
+          return
+        }
         detach()
-        if (current?.kind === 'pan') {
-          latestRef.current.onCancelPan()
+        if (current.kind === 'pan') {
+          latestRef.current.onCancelPan(current.originViewport)
         }
       }
 
@@ -210,18 +224,22 @@ export function useCanvasPointerDrag({
       if (event.button !== 0) {
         return
       }
-      onCancelPendingWheel()
-      const originViewport = latestRef.current.effectiveViewport
+      const pointerId = resolvePointerId(event)
+      if (sessionRef.current !== null && sessionRef.current.pointerId !== pointerId) {
+        return
+      }
+      const flushed = onFlushPendingWheel()
+      const originViewport = flushed ?? latestRef.current.effectiveViewport
       attachSession({
         kind: 'pan',
+        pointerId,
         startClientX: event.clientX,
         startClientY: event.clientY,
         originViewport,
-        moved: false,
-        latestViewport: originViewport
+        moved: false
       })
     },
-    [attachSession, onCancelPendingWheel]
+    [attachSession, onFlushPendingWheel]
   )
 
   const startItemDrag = useCallback(
@@ -232,19 +250,27 @@ export function useCanvasPointerDrag({
       event: React.PointerEvent<HTMLDivElement>
     ) => {
       event.stopPropagation()
+      if (event.button !== 0) {
+        return
+      }
+      const pointerId = resolvePointerId(event)
+      if (sessionRef.current !== null && sessionRef.current.pointerId !== pointerId) {
+        return
+      }
+      const flushed = onFlushPendingWheel()
+      const zoom = (flushed ?? latestRef.current.effectiveViewport).zoom
       attachSession({
         kind,
         id,
+        pointerId,
         startClientX: event.clientX,
         startClientY: event.clientY,
         originPos,
-        zoom: latestRef.current.effectiveViewport.zoom,
-        moved: false,
-        dx: 0,
-        dy: 0
+        zoom,
+        moved: false
       })
     },
-    [attachSession]
+    [attachSession, onFlushPendingWheel]
   )
 
   useEffect(

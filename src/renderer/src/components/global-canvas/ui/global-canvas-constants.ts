@@ -19,6 +19,9 @@ export const CANVAS_DRAG_THRESHOLD_PX = 4
 export const CANVAS_HIGH_CONTEXT_THRESHOLD = 75
 export const CANVAS_WHEEL_COMMIT_DEBOUNCE_MS = 140
 export const CANVAS_FOCUS_MIN_ZOOM = 0.85
+export const CANVAS_VIEWPORT_TRANSITION_MS = 240
+export const CANVAS_PEEK_DRAWER_WIDTH = 320
+export const CANVAS_OVERLAY_MARGIN = 12
 
 export const CANVAS_NOTE_COLORS: readonly GlobalCanvasNoteColor[] = [
   'amber',

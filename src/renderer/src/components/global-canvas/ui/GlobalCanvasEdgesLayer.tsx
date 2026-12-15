@@ -1,6 +1,5 @@
 import React from 'react'
 import { cn } from '@/lib/class-names'
-import { CANVAS_HUB_HEIGHT, CANVAS_HUB_WIDTH } from './global-canvas-constants'
 import type {
   CanvasActiveDragPreview,
   CanvasHostHubModel,
@@ -15,6 +14,8 @@ import {
   resolveCardPosition,
   resolveCardSize,
   resolveHostPosition,
+  resolveHostSize,
+  type CanvasNodeSize,
   type CanvasRect
 } from './global-canvas-viewport-math'
 
@@ -27,6 +28,8 @@ export type GlobalCanvasEdgesLayerProps = {
   groupingMode: GlobalCanvasGroupingMode
   dragPreview: CanvasActiveDragPreview | null
   highlightedRowKey: string | null
+  measuredCardSizes?: Readonly<Record<string, CanvasNodeSize>>
+  measuredHostSizes?: Readonly<Record<string, CanvasNodeSize>>
 }
 
 function resolveDraggedCardRect(
@@ -34,10 +37,11 @@ function resolveDraggedCardRect(
   index: number,
   cardPositions: Readonly<Record<string, CanvasPoint>>,
   groupingMode: GlobalCanvasGroupingMode,
-  dragPreview: CanvasActiveDragPreview | null
+  dragPreview: CanvasActiveDragPreview | null,
+  measuredCardSizes?: Readonly<Record<string, CanvasNodeSize>>
 ): CanvasRect {
   const base = resolveCardPosition(card, cardPositions, index)
-  const size = resolveCardSize(card)
+  const size = resolveCardSize(card, measuredCardSizes)
   let dx = 0
   let dy = 0
   if (dragPreview?.kind === 'card' && dragPreview.id === card.rowKey) {
@@ -62,14 +66,23 @@ export const GlobalCanvasEdgesLayer = React.memo(function GlobalCanvasEdgesLayer
   edges,
   groupingMode,
   dragPreview,
-  highlightedRowKey
+  highlightedRowKey,
+  measuredCardSizes,
+  measuredHostSizes
 }: GlobalCanvasEdgesLayerProps): React.JSX.Element {
   const cardRects = new Map<string, CanvasRect>()
   const cardHostByRowKey = new Map<string, string>()
   visibleCards.forEach((card, index) => {
     cardRects.set(
       card.rowKey,
-      resolveDraggedCardRect(card, index, cardPositions, groupingMode, dragPreview)
+      resolveDraggedCardRect(
+        card,
+        index,
+        cardPositions,
+        groupingMode,
+        dragPreview,
+        measuredCardSizes
+      )
     )
     cardHostByRowKey.set(card.rowKey, card.hostId)
   })
@@ -77,13 +90,14 @@ export const GlobalCanvasEdgesLayer = React.memo(function GlobalCanvasEdgesLayer
   const hubRects = new Map<string, CanvasRect>()
   hubs.forEach((hub, index) => {
     const base = resolveHostPosition(hub.hostId, hostPositions, index)
+    const size = resolveHostSize(hub.hostId, measuredHostSizes)
     const dx = dragPreview?.kind === 'host' && dragPreview.id === hub.hostId ? dragPreview.dx : 0
     const dy = dragPreview?.kind === 'host' && dragPreview.id === hub.hostId ? dragPreview.dy : 0
     hubRects.set(hub.hostId, {
       x: base.x + dx,
       y: base.y + dy,
-      width: CANVAS_HUB_WIDTH,
-      height: CANVAS_HUB_HEIGHT
+      width: size.width,
+      height: size.height
     })
   })
 
@@ -121,7 +135,7 @@ export const GlobalCanvasEdgesLayer = React.memo(function GlobalCanvasEdgesLayer
     })
   }
 
-  const hostConnectors: { id: string; path: string }[] = []
+  const hubConnectors: { id: string; path: string }[] = []
   if (groupingMode === 'host') {
     for (const card of visibleCards) {
       if (sameHostChildren.has(card.rowKey)) {
@@ -132,7 +146,7 @@ export const GlobalCanvasEdgesLayer = React.memo(function GlobalCanvasEdgesLayer
       if (!hubRect || !cardRect) {
         continue
       }
-      hostConnectors.push({
+      hubConnectors.push({
         id: `${card.hostId}:${card.rowKey}`,
         path: computeHostConnectorPath(hubRect, cardRect)
       })
@@ -141,7 +155,7 @@ export const GlobalCanvasEdgesLayer = React.memo(function GlobalCanvasEdgesLayer
 
   return (
     <svg className="orca-gc-edges-layer" aria-hidden="true" data-canvas-edges="">
-      {hostConnectors.map((connector) => (
+      {hubConnectors.map((connector) => (
         <path key={connector.id} className="orca-gc-edge-host" d={connector.path} />
       ))}
 

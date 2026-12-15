@@ -2,6 +2,7 @@ import React from 'react'
 import { StickyNote, X } from 'lucide-react'
 import { useTranslate, type Translate } from '@/i18n/use-translate'
 import { cn } from '@/lib/class-names'
+import { ImeTextarea } from '@/lib/text-input/ime/ime-text-field'
 import { CANVAS_NOTE_COLORS } from './global-canvas-constants'
 import type {
   CanvasNoteUpdatePatch,
@@ -103,9 +104,9 @@ export const GlobalCanvasNoteCard = React.memo(function GlobalCanvasNoteCard({
       }}
     >
       <div className="orca-gc-note-hdr">
-        <span className="orca-gc-note-title">
+        <span className="orca-gc-note-title" title={t('globalCanvas.noteHeading', 'Canvas note')}>
           <StickyNote className="size-3 shrink-0" aria-hidden="true" />
-          <span>{t('globalCanvas.noteHeading', 'Canvas note')}</span>
+          <span className="min-w-0 truncate">{t('globalCanvas.noteHeading', 'Canvas note')}</span>
         </span>
         <div className="orca-gc-note-controls">
           {CANVAS_NOTE_COLORS.map((color) => {
@@ -114,11 +115,7 @@ export const GlobalCanvasNoteCard = React.memo(function GlobalCanvasNoteCard({
               <button
                 key={color}
                 type="button"
-                className={cn(
-                  'orca-gc-note-swatch',
-                  noteSwatchClass(color),
-                  activeColor === color && 'is-active'
-                )}
+                className={cn('orca-gc-note-swatch', activeColor === color && 'is-active')}
                 data-note-swatch={color}
                 aria-label={t('globalCanvas.noteColorAria', 'Set note color to {{color}}', {
                   color: label
@@ -126,7 +123,12 @@ export const GlobalCanvasNoteCard = React.memo(function GlobalCanvasNoteCard({
                 aria-pressed={activeColor === color}
                 onPointerDown={(event) => event.stopPropagation()}
                 onClick={() => onUpdateNote(note.id, { color })}
-              />
+              >
+                <span
+                  className={cn('orca-gc-note-swatch-dot', noteSwatchClass(color))}
+                  aria-hidden="true"
+                />
+              </button>
             )
           })}
           <button
@@ -142,7 +144,7 @@ export const GlobalCanvasNoteCard = React.memo(function GlobalCanvasNoteCard({
         </div>
       </div>
 
-      <textarea
+      <ImeTextarea
         className="orca-gc-note-textarea"
         data-note-textarea={note.id}
         aria-label={t('globalCanvas.noteTextareaAria', 'Canvas note text')}
@@ -150,6 +152,15 @@ export const GlobalCanvasNoteCard = React.memo(function GlobalCanvasNoteCard({
         value={note.text}
         onPointerDown={(event) => event.stopPropagation()}
         onChange={(event) => onUpdateNote(note.id, { text: event.target.value })}
+        onCompositionStart={(event) => {
+          event.currentTarget.dataset.imeComposing = 'true'
+        }}
+        onCompositionEnd={(event) => {
+          delete event.currentTarget.dataset.imeComposing
+        }}
+        onBlur={(event) => {
+          delete event.currentTarget.dataset.imeComposing
+        }}
         onKeyDown={(event) => {
           if (event.key === 'Escape') {
             event.preventDefault()

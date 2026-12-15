@@ -1,9 +1,12 @@
 // @vitest-environment happy-dom
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { GlobalCanvasBoard } from '../GlobalCanvasBoard'
 import { GlobalCanvasTitlebarToggle } from '../GlobalCanvasTitlebarToggle'
+import { computeWheelViewportUpdate, type WheelGestureEvent } from '../canvas-wheel-gesture'
 import {
   makeBoardProps,
   makeNoteRecord,
@@ -11,9 +14,22 @@ import {
   makeSessionCard
 } from './canvas-test-data'
 
+const THEME_CSS = readFileSync(resolve(import.meta.dirname, '../global-canvas-theme.css'), 'utf8')
+
+function cssBlock(css: string, selector: string): string {
+  const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const match = new RegExp(`${escaped}\\s*\\{([^}]*)\\}`).exec(css)
+  return match?.[1] ?? ''
+}
+
+function makeRect(left: number, top: number, width: number, height: number): DOMRect {
+  return new DOMRect(left, top, width, height)
+}
+
 afterEach(() => {
   cleanup()
   vi.useRealTimers()
+  vi.unstubAllGlobals()
 })
 
 describe('GlobalCanvasBoard', () => {
@@ -373,5 +389,353 @@ describe('GlobalCanvasBoard', () => {
       />
     )
     expect(container.querySelector('[data-peek-empty]')).toBeTruthy()
+  })
+
+  it('pans vertically on trackpad two-finger scroll and zooms only on pinch or mouse wheel notches (B1)', () => {
+    const rect = makeRect(0, 0, 800, 600)
+    const base = { panX: 0, panY: 0, zoom: 1 }
+    const makeWheel = (init: Partial<WheelGestureEvent>): WheelGestureEvent => ({
+      deltaX: 0,
+      deltaY: 0,
+      deltaMode: 0,
+      ctrlKey: false,
+      metaKey: false,
+      shiftKey: false,
+      clientX: 200,
+      clientY: 200,
+      ...init
+    })
+
+    expect(computeWheelViewportUpdate(makeWheel({ deltaX: 0, deltaY: 60 }), rect, base)).toEqual({
+      panX: 0,
+      panY: -60,
+      zoom: 1
+    })
+
+    expect(computeWheelViewportUpdate(makeWheel({ deltaX: 1, deltaY: 60 }), rect, base)).toEqual({
+      panX: -1,
+      panY: -60,
+      zoom: 1
+    })
+
+    const discreteMouse = computeWheelViewportUpdate(
+      makeWheel({ deltaX: 0, deltaY: 120 }),
+      rect,
+      base
+    )
+    expect(discreteMouse.zoom).toBeLessThan(1)
+
+    const discrete100Mouse = computeWheelViewportUpdate(
+      makeWheel({ deltaX: 0, deltaY: -100 }),
+      rect,
+      base
+    )
+    expect(discrete100Mouse.zoom).toBeGreaterThan(1)
+
+    const lineModeMouse = computeWheelViewportUpdate(
+      makeWheel({ deltaX: 0, deltaY: 3, deltaMode: 1 }),
+      rect,
+      base
+    )
+    expect(lineModeMouse.zoom).toBeLessThan(1)
+
+    const pinchZoom = computeWheelViewportUpdate(
+      makeWheel({ deltaX: 0, deltaY: -60, ctrlKey: true }),
+      rect,
+      base
+    )
+    expect(pinchZoom.zoom).toBeGreaterThan(1)
+
+    const metaZoom = computeWheelViewportUpdate(
+      makeWheel({ deltaX: 0, deltaY: 60, metaKey: true }),
+      rect,
+      base
+    )
+    expect(metaZoom.zoom).toBeLessThan(1)
+
+    // Verify end-to-end inside GlobalCanvasBoard that trackpad vertical scroll pans without zooming.
+    vi.useFakeTimers()
+    const props = makeBoardProps({ viewport: { panX: 10, panY: 20, zoom: 1 } })
+    const { container } = render(<GlobalCanvasBoard {...props} />)
+    const stage = container.querySelector<HTMLElement>('[data-canvas-stage]')!
+    fireEvent.wheel(stage, { deltaX: 0, deltaY: 60, clientX: 200, clientY: 200 })
+    act(() => {
+      vi.advanceTimersByTime(200)
+    })
+    expect(props.onCommitViewport).toHaveBeenCalledWith({ panX: 10, panY: -40, zoom: 1 })
+  })
+
+  it('preserves active pointer ownership across multi-touch and commits final pointerup coordinates (B2)', () => {
+    const props = makeBoardProps()
+    const { container } = render(<GlobalCanvasBoard {...props} />)
+
+    const stage = container.querySelector<HTMLElement>('[data-canvas-stage]')!
+    const card = container.querySelector<HTMLElement>('[data-session-card="card-need"]')!
+
+    fireEvent.pointerDown(card, { button: 0, pointerId: 1, clientX: 100, clientY: 200 })
+    fireEvent.pointerMove(window, { pointerId: 1, clientX: 160, clientY: 240 })
+    expect(card.style.transform).toContain('translate3d(100px, 220px, 0)')
+
+    // Second pointer on blank stage must not hijack card drag ownership.
+    fireEvent.pointerDown(stage, { button: 0, pointerId: 2, clientX: 300, clientY: 300 })
+    fireEvent.pointerMove(window, { pointerId: 2, clientX: 160, clientY: 240 })
+    fireEvent.pointerUp(window, { pointerId: 2, clientX: 160, clientY: 240 })
+    expect(props.onCommitViewport).toHaveBeenCalledTimes(0)
+    expect(card.style.transform).toContain('translate3d(100px, 220px, 0)')
+
+    // Final release coordinates after last move must not be dropped.
+    fireEvent.pointerUp(window, { pointerId: 1, clientX: 185, clientY: 250 })
+    expect(props.onCommitCardPosition).toHaveBeenCalledTimes(1)
+    expect(props.onCommitCardPosition).toHaveBeenCalledWith('card-need', { x: 125, y: 230 })
+  })
+
+  it('flushes pending debounced wheel viewport commits on pointerdown and unmount (B3)', () => {
+    vi.useFakeTimers()
+    const props = makeBoardProps({ viewport: { panX: 0, panY: 0, zoom: 1 } })
+    const { container, unmount } = render(<GlobalCanvasBoard {...props} />)
+    const stage = container.querySelector<HTMLElement>('[data-canvas-stage]')!
+
+    fireEvent.wheel(stage, { deltaY: 120, clientX: 100, clientY: 100 })
+    expect(props.onCommitViewport).toHaveBeenCalledTimes(0)
+
+    act(() => {
+      vi.advanceTimersByTime(50)
+    })
+    fireEvent.pointerDown(stage, { button: 0, pointerId: 1, clientX: 100, clientY: 100 })
+    fireEvent.pointerUp(window, { pointerId: 1, clientX: 100, clientY: 100 })
+
+    expect(props.onCommitViewport).toHaveBeenCalledTimes(1)
+    expect(vi.mocked(props.onCommitViewport).mock.calls[0]?.[0]?.zoom).toBeLessThan(1)
+
+    act(() => {
+      vi.advanceTimersByTime(200)
+    })
+    expect(props.onCommitViewport).toHaveBeenCalledTimes(1)
+
+    // Pending wheel commit must also flush on unmount before debounce fires.
+    fireEvent.wheel(stage, { deltaY: 120, clientX: 100, clientY: 100 })
+    act(() => {
+      vi.advanceTimersByTime(40)
+    })
+    unmount()
+    expect(props.onCommitViewport).toHaveBeenCalledTimes(2)
+  })
+
+  it('anchors same-host, cross-host, and host connector edges to real rendered node heights across LOD modes (B4)', () => {
+    const observers: {
+      observer: ResizeObserver
+      callback: ResizeObserverCallback
+      targets: Set<Element>
+    }[] = []
+    class MockResizeObserver implements ResizeObserver {
+      private record: {
+        observer: ResizeObserver
+        callback: ResizeObserverCallback
+        targets: Set<Element>
+      }
+      constructor(callback: ResizeObserverCallback) {
+        this.record = { observer: this, callback, targets: new Set() }
+        observers.push(this.record)
+      }
+      observe(target: Element): void {
+        this.record.targets.add(target)
+      }
+      unobserve(target: Element): void {
+        this.record.targets.delete(target)
+      }
+      disconnect(): void {
+        this.record.targets.clear()
+      }
+    }
+    vi.stubGlobal('ResizeObserver', MockResizeObserver)
+
+    const props = makeBoardProps({
+      cardPositions: {
+        'card-need': { x: 100, y: 200 },
+        'card-work': { x: 100, y: 360 },
+        'card-fail': { x: 420, y: 200 },
+        'card-settled': { x: 420, y: 360 }
+      },
+      hostPositions: {
+        local: { x: 100, y: 24 },
+        'runtime:mac-mini': { x: 420, y: 24 }
+      }
+    })
+    const { container, rerender } = render(<GlobalCanvasBoard {...props} />)
+
+    const emitSizes = (
+      sizesBySelector: Record<string, { width: number; height: number }>
+    ): void => {
+      const active = observers.at(-1)!
+      const entries: ResizeObserverEntry[] = []
+      for (const [selector, size] of Object.entries(sizesBySelector)) {
+        const el = container.querySelector<HTMLElement>(selector)!
+        const boxSize: ResizeObserverSize = { inlineSize: size.width, blockSize: size.height }
+        entries.push({
+          target: el,
+          borderBoxSize: [boxSize],
+          contentBoxSize: [boxSize],
+          devicePixelContentBoxSize: [boxSize],
+          contentRect: makeRect(0, 0, size.width, size.height)
+        })
+      }
+      act(() => {
+        active.callback(entries, active.observer)
+      })
+    }
+
+    emitSizes({
+      '[data-session-card="card-need"]': { width: 256, height: 92 },
+      '[data-session-card="card-work"]': { width: 256, height: 110 },
+      '[data-session-card="card-fail"]': { width: 256, height: 92 },
+      '[data-host-hub="local"]': { width: 256, height: 98 }
+    })
+
+    const samePath = container
+      .querySelector('[data-lineage-edge="edge-same"] path')
+      ?.getAttribute('d')
+    expect(samePath).toBe('M 122 292 C 122 326, 122 326, 122 360')
+
+    const crossPath = container
+      .querySelector('[data-lineage-edge="edge-cross"] path')
+      ?.getAttribute('d')
+    expect(crossPath).toContain('M 356 415 ')
+    expect(crossPath).toContain(' 420 246')
+
+    const hostPaths = [...container.querySelectorAll('.orca-gc-edge-host')].map((p) =>
+      p.getAttribute('d')
+    )
+    expect(hostPaths[0]).toContain('M 228 122 ')
+
+    // Switch to Overview LOD and emit shorter card/hub heights; edges must re-anchor immediately.
+    rerender(<GlobalCanvasBoard {...props} viewport={{ panX: 0, panY: 0, zoom: 0.5 }} />)
+    emitSizes({
+      '[data-session-card="card-need"]': { width: 256, height: 64 },
+      '[data-host-hub="local"]': { width: 256, height: 80 }
+    })
+
+    const overviewSamePath = container
+      .querySelector('[data-lineage-edge="edge-same"] path')
+      ?.getAttribute('d')
+    expect(overviewSamePath).toBe('M 122 264 C 122 312, 122 312, 122 360')
+    expect(container.querySelector('.orca-gc-edge-host')?.getAttribute('d')).toContain('M 228 104 ')
+  })
+
+  it('animates Focus Jump smoothly, avoids open Quick Peek drawer, and restarts radar ping on repeated seq within 950ms (B5)', () => {
+    vi.useFakeTimers()
+    const baseProps = makeBoardProps({
+      quickPeek: makeQuickPeekState({ rowKey: 'card-need' }),
+      viewport: { panX: 0, panY: 0, zoom: 1 }
+    })
+    const { container, rerender } = render(<GlobalCanvasBoard {...baseProps} />)
+
+    const stage = container.querySelector<HTMLElement>('[data-canvas-stage]')!
+    vi.spyOn(stage, 'getBoundingClientRect').mockReturnValue(makeRect(0, 0, 600, 500))
+    const targetCard = container.querySelector<HTMLElement>('[data-session-card="card-fail"]')!
+    Object.defineProperty(targetCard, 'offsetWidth', { configurable: true, value: 256 })
+    Object.defineProperty(targetCard, 'offsetHeight', { configurable: true, value: 92 })
+
+    rerender(
+      <GlobalCanvasBoard
+        {...baseProps}
+        focusJumpRequest={{ rowKey: 'card-fail', seq: 9 }}
+        viewport={{ panX: 0, panY: 0, zoom: 1 }}
+      />
+    )
+
+    const world = container.querySelector<HTMLElement>('[data-canvas-world]')!
+    expect(world.classList.contains('is-viewport-animating')).toBe(true)
+
+    const committed = vi.mocked(baseProps.onCommitViewport).mock.calls.at(-1)?.[0]
+    expect(committed).toEqual({ panX: -338, panY: 24, zoom: 1 })
+    // Rendered card x span [344 - 338 = 6, 262] stays completely left of Quick Peek drawer at x=268.
+    const renderedLeft = 344 + committed!.panX
+    expect(renderedLeft).toBeGreaterThanOrEqual(0)
+    expect(renderedLeft + 256).toBeLessThanOrEqual(268)
+
+    const firstRing = targetCard.querySelector('[data-focus-ping-ring]')!
+    expect(firstRing.getAttribute('data-focus-ping-ring')).toBe('focus:9')
+
+    // Manual wheel immediately turns off viewport transition for zero-lag responsiveness.
+    fireEvent.wheel(stage, { deltaY: 60, clientX: 100, clientY: 100 })
+    expect(world.classList.contains('is-viewport-animating')).toBe(false)
+
+    // Repeat Focus Jump to the same card within 950ms must remount the ping ring to restart animation.
+    act(() => {
+      vi.advanceTimersByTime(300)
+    })
+    rerender(
+      <GlobalCanvasBoard
+        {...baseProps}
+        focusJumpRequest={{ rowKey: 'card-fail', seq: 10 }}
+        viewport={{ panX: 0, panY: 0, zoom: 1 }}
+      />
+    )
+    const secondRing = targetCard.querySelector('[data-focus-ping-ring]')!
+    expect(secondRing.getAttribute('data-focus-ping-ring')).toBe('focus:10')
+    expect(secondRing).not.toBe(firstRing)
+  })
+
+  it('keeps tray hover preview unclipped, validates drop bounds, and cleans up tray window listeners on unmount (B6, B7)', () => {
+    const trayBlock = cssBlock(THEME_CSS, '.orca-gc-tray')
+    expect(trayBlock).toContain('overflow: visible')
+    expect(trayBlock).not.toContain('overflow: hidden')
+    expect(cssBlock(THEME_CSS, '.orca-gc-tray-list')).toContain('overflow-x: auto')
+
+    const tucked = makeSessionCard({
+      rowKey: 'card-tray-drag',
+      title: 'Background worker',
+      visualState: 'done_unread',
+      tuckedInTray: true
+    })
+    const props = makeBoardProps({ trayCards: [tucked], viewport: { panX: 0, panY: 0, zoom: 1 } })
+    const { container, unmount } = render(<GlobalCanvasBoard {...props} />)
+
+    const stage = container.querySelector<HTMLElement>('[data-canvas-stage]')!
+    const tray = container.querySelector<HTMLElement>('[data-canvas-tray]')!
+    const chip = tray.querySelector<HTMLElement>('[data-tray-card="card-tray-drag"]')!
+    vi.spyOn(stage, 'getBoundingClientRect').mockReturnValue(makeRect(0, 48, 800, 500))
+    vi.spyOn(tray, 'getBoundingClientRect').mockReturnValue(makeRect(12, 460, 776, 78))
+
+    // Dropping on the toolbar above the stage must not restore the card.
+    fireEvent.pointerDown(chip, { button: 0, pointerId: 1, clientX: 120, clientY: 500 })
+    fireEvent.pointerUp(window, { pointerId: 1, clientX: 120, clientY: 20 })
+    expect(props.onRestoreFromTray).toHaveBeenCalledTimes(0)
+
+    // Dropping inside the tray itself must not restore the card.
+    fireEvent.pointerDown(chip, { button: 0, pointerId: 1, clientX: 120, clientY: 500 })
+    fireEvent.pointerUp(window, { pointerId: 1, clientX: 260, clientY: 500 })
+    expect(props.onRestoreFromTray).toHaveBeenCalledTimes(0)
+
+    // Dropping on the open canvas stage restores with accurate world coordinates.
+    fireEvent.pointerDown(chip, { button: 0, pointerId: 1, clientX: 120, clientY: 500 })
+    fireEvent.pointerUp(window, { pointerId: 1, clientX: 300, clientY: 248 })
+    expect(props.onRestoreFromTray).toHaveBeenCalledTimes(1)
+    expect(props.onRestoreFromTray).toHaveBeenCalledWith('card-tray-drag', { x: 300, y: 200 })
+
+    // Unmounting mid-drag removes window listeners so late pointerup cannot write back.
+    fireEvent.pointerDown(chip, { button: 0, pointerId: 1, clientX: 120, clientY: 500 })
+    unmount()
+    fireEvent.pointerUp(window, { pointerId: 1, clientX: 300, clientY: 248 })
+    expect(props.onRestoreFromTray).toHaveBeenCalledTimes(1)
+  })
+
+  it('prevents Radix context menu portal pointer events from panning the canvas stage (B9)', async () => {
+    const props = makeBoardProps()
+    const { container } = render(<GlobalCanvasBoard {...props} />)
+
+    const stage = container.querySelector<HTMLElement>('[data-canvas-stage]')!
+    const card = container.querySelector<HTMLElement>('[data-session-card="card-fail"]')!
+
+    fireEvent.contextMenu(card)
+    const menuItem = await screen.findByRole('menuitem', { name: 'Tuck to tray' })
+    expect(stage.contains(menuItem)).toBe(false)
+
+    fireEvent.pointerDown(menuItem, { button: 0, pointerId: 1, clientX: 100, clientY: 100 })
+    fireEvent.pointerMove(window, { pointerId: 1, clientX: 100, clientY: 122 })
+    fireEvent.pointerUp(window, { pointerId: 1, clientX: 100, clientY: 122 })
+
+    expect(stage.classList.contains('is-panning')).toBe(false)
+    expect(props.onCommitViewport).toHaveBeenCalledTimes(0)
   })
 })

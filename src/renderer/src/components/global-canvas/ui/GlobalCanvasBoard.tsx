@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import React, { useCallback, useMemo, useRef, useState } from 'react'
 import { useTranslate } from '@/i18n/use-translate'
 import { cn } from '@/lib/class-names'
 import { GlobalCanvasHostDetailPopover } from './GlobalCanvasHostDetailPopover'
@@ -15,21 +15,14 @@ import {
   resolveCardSize,
   resolveHostPosition
 } from './global-canvas-viewport-math'
+import { useCanvasBoardControllers } from './use-canvas-board-controllers'
+import { measureLiveCardWorldSize, useCanvasNodeSizes } from './use-canvas-node-sizes'
 import { useCanvasViewportInteraction } from './use-canvas-viewport-interaction'
-import './global-canvas.css'
+import './global-canvas-theme.css'
+import './global-canvas-components.css'
 
 const INTERACTIVE_OVERLAY_SELECTOR =
-  '.orca-gc-card, .orca-gc-hub, .orca-gc-note, .orca-gc-popover, .orca-gc-peek, .orca-gc-tray'
-
-function isEditableElement(element: Element | null): element is HTMLElement {
-  if (!element) {
-    return false
-  }
-  if (element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement) {
-    return true
-  }
-  return element instanceof HTMLElement && element.isContentEditable
-}
+  '.orca-gc-card, .orca-gc-hub, .orca-gc-note, .orca-gc-popover, .orca-gc-peek, .orca-gc-tray, [role="menu"], [data-radix-menu-content], [data-slot="context-menu-content"], [data-radix-popper-content-wrapper]'
 
 export function GlobalCanvasBoard({
   hosts,
@@ -68,19 +61,19 @@ export function GlobalCanvasBoard({
 }: GlobalCanvasBoardProps): React.JSX.Element {
   const t = useTranslate()
   const stageRef = useRef<HTMLDivElement | null>(null)
+  const worldRef = useRef<HTMLDivElement | null>(null)
   const [detailHostId, setDetailHostId] = useState<string | null>(null)
   const [hoveredRowKey, setHoveredRowKey] = useState<string | null>(null)
-  const [radarPingRowKey, setRadarPingRowKey] = useState<string | null>(null)
   const attentionCursorRef = useRef(0)
-  const lastConsumedFocusSeqRef = useRef<number | null>(null)
-  const pingTimerRef = useRef<number | null>(null)
   const [renderTimestamp] = useState(() => Date.now())
 
   const {
     effectiveViewport,
     dragPreview,
     isPanning,
+    isViewportAnimating,
     shouldSuppressClick,
+    flushPendingWheel,
     startPanDrag,
     startItemDrag,
     zoomByDirection,
@@ -99,6 +92,14 @@ export function GlobalCanvasBoard({
 
   const visibleCards = useMemo(() => cards.filter((card) => !card.tuckedInTray), [cards])
   const overviewMode = isOverviewLod(effectiveViewport.zoom)
+
+  const measuredSizes = useCanvasNodeSizes({
+    worldRef,
+    visibleCards,
+    hubs: hosts,
+    overviewMode,
+    zoom: effectiveViewport.zoom
+  })
 
   const attentionQueue = useMemo(() => {
     const needsYou: CanvasSessionCardModel[] = []
@@ -126,98 +127,33 @@ export function GlobalCanvasBoard({
     return map
   }, [cards, trayCards])
 
+  const resolveTargetCardSize = useCallback(
+    (card: CanvasSessionCardModel) =>
+      measureLiveCardWorldSize(worldRef.current, card.rowKey, effectiveViewport.zoom) ??
+      resolveCardSize(card, measuredSizes.cards),
+    [effectiveViewport.zoom, measuredSizes.cards]
+  )
+
+  const closeDetailHost = useCallback(() => setDetailHostId(null), [])
+  const { radarPing, triggerRadarPing } = useCanvasBoardControllers({
+    visibleCards,
+    cardPositions,
+    resolveTargetCardSize,
+    focusJumpRequest,
+    hasDetailHost: detailHostId !== null,
+    hasQuickPeek: quickPeek !== null,
+    focusRect,
+    onConsumeFocusJump,
+    onCloseDetailHost: closeDetailHost,
+    onCloseQuickPeek,
+    onCloseCanvas
+  })
+
   const detailHost = detailHostId
     ? (hosts.find((entry) => entry.hostId === detailHostId) ?? null)
     : null
   const peekCard = quickPeek ? (cardByRowKey.get(quickPeek.rowKey) ?? null) : null
   const highlightedRowKey = hoveredRowKey ?? quickPeek?.rowKey ?? null
-
-  const pingKickTimerRef = useRef<number | null>(null)
-  const triggerRadarPing = useCallback((rowKey: string) => {
-    setRadarPingRowKey(rowKey)
-    if (pingTimerRef.current !== null) {
-      window.clearTimeout(pingTimerRef.current)
-    }
-    pingTimerRef.current = window.setTimeout(() => {
-      setRadarPingRowKey((cur) => (cur === rowKey ? null : cur))
-      pingTimerRef.current = null
-    }, 950)
-  }, [])
-
-  useEffect(
-    () => () => {
-      if (pingKickTimerRef.current !== null) {
-        window.clearTimeout(pingKickTimerRef.current)
-      }
-      if (pingTimerRef.current !== null) {
-        window.clearTimeout(pingTimerRef.current)
-      }
-    },
-    []
-  )
-
-  useEffect(() => {
-    if (!focusJumpRequest || focusJumpRequest.seq === lastConsumedFocusSeqRef.current) {
-      return
-    }
-    lastConsumedFocusSeqRef.current = focusJumpRequest.seq
-    const targetRowKey = focusJumpRequest.rowKey
-    const cardIndex = visibleCards.findIndex((entry) => entry.rowKey === targetRowKey)
-    if (cardIndex !== -1) {
-      const targetCard = visibleCards[cardIndex]!
-      focusRect(
-        resolveCardPosition(targetCard, cardPositions, cardIndex),
-        resolveCardSize(targetCard)
-      )
-      if (pingKickTimerRef.current !== null) {
-        window.clearTimeout(pingKickTimerRef.current)
-      }
-      pingKickTimerRef.current = window.setTimeout(() => {
-        pingKickTimerRef.current = null
-        triggerRadarPing(targetRowKey)
-      }, 0)
-    }
-    onConsumeFocusJump(focusJumpRequest.seq)
-  }, [
-    focusJumpRequest,
-    visibleCards,
-    cardPositions,
-    focusRect,
-    triggerRadarPing,
-    onConsumeFocusJump
-  ])
-
-  useEffect(() => {
-    const handleKeyDown = (event: KeyboardEvent): void => {
-      if (event.key !== 'Escape' || event.defaultPrevented) {
-        return
-      }
-      if (isEditableElement(document.activeElement)) {
-        event.preventDefault()
-        document.activeElement.blur()
-        return
-      }
-      if (document.querySelector('[data-slot="context-menu-content"][data-state="open"]')) {
-        return
-      }
-      if (detailHostId !== null) {
-        event.preventDefault()
-        setDetailHostId(null)
-        return
-      }
-      if (quickPeek !== null) {
-        event.preventDefault()
-        onCloseQuickPeek()
-        return
-      }
-      event.preventDefault()
-      onCloseCanvas()
-    }
-    window.addEventListener('keydown', handleKeyDown)
-    return () => {
-      window.removeEventListener('keydown', handleKeyDown)
-    }
-  }, [detailHostId, quickPeek, onCloseQuickPeek, onCloseCanvas])
 
   const handleJumpNextAttention = useCallback(() => {
     if (attentionQueue.length === 0) {
@@ -227,11 +163,23 @@ export function GlobalCanvasBoard({
     attentionCursorRef.current += 1
     const cardIndex = visibleCards.findIndex((entry) => entry.rowKey === target.rowKey)
     if (cardIndex !== -1) {
-      focusRect(resolveCardPosition(target, cardPositions, cardIndex), resolveCardSize(target))
+      focusRect(
+        resolveCardPosition(target, cardPositions, cardIndex),
+        resolveTargetCardSize(target),
+        { avoidQuickPeek: true }
+      )
     }
     triggerRadarPing(target.rowKey)
     onOpenQuickPeek(target.rowKey)
-  }, [attentionQueue, visibleCards, cardPositions, focusRect, triggerRadarPing, onOpenQuickPeek])
+  }, [
+    attentionQueue,
+    visibleCards,
+    cardPositions,
+    resolveTargetCardSize,
+    focusRect,
+    triggerRadarPing,
+    onOpenQuickPeek
+  ])
 
   const handleFitView = useCallback(() => {
     const bounds = computeWorldBounds({
@@ -240,9 +188,11 @@ export function GlobalCanvasBoard({
       hostPositions,
       cardPositions,
       projectFrames: groupingMode === 'project' ? projectFrames : [],
-      notes
+      notes,
+      measuredCardSizes: measuredSizes.cards,
+      measuredHostSizes: measuredSizes.hubs
     })
-    fitBounds(bounds)
+    fitBounds(bounds, { avoidQuickPeek: quickPeek !== null })
   }, [
     hosts,
     visibleCards,
@@ -251,6 +201,9 @@ export function GlobalCanvasBoard({
     groupingMode,
     projectFrames,
     notes,
+    measuredSizes.cards,
+    measuredSizes.hubs,
+    quickPeek,
     fitBounds
   ])
 
@@ -303,6 +256,22 @@ export function GlobalCanvasBoard({
     [notes, startItemDrag]
   )
 
+  const handleStagePointerDown = useCallback(
+    (event: React.PointerEvent<HTMLDivElement>) => {
+      const target = event.target
+      // Reject portaled overlays (e.g. Radix context menu in document.body) and stage overlays.
+      if (!(target instanceof Node) || !stageRef.current?.contains(target)) {
+        return
+      }
+      if (target instanceof Element && target.closest(INTERACTIVE_OVERLAY_SELECTOR)) {
+        flushPendingWheel()
+        return
+      }
+      startPanDrag(event)
+    },
+    [flushPendingWheel, startPanDrag]
+  )
+
   const hasTray = trayCards.length > 0
 
   return (
@@ -337,17 +306,10 @@ export function GlobalCanvasBoard({
         ref={stageRef}
         className={cn('orca-gc-stage', isPanning && 'is-panning')}
         data-canvas-stage=""
-        onPointerDown={(event) => {
-          if (
-            event.target instanceof Element &&
-            event.target.closest(INTERACTIVE_OVERLAY_SELECTOR)
-          ) {
-            return
-          }
-          startPanDrag(event)
-        }}
+        onPointerDown={handleStagePointerDown}
       >
         <GlobalCanvasWorldLayers
+          worldRef={worldRef}
           hubs={hosts}
           visibleCards={visibleCards}
           hostPositions={hostPositions}
@@ -358,11 +320,13 @@ export function GlobalCanvasBoard({
           groupingMode={groupingMode}
           viewport={effectiveViewport}
           overviewMode={overviewMode}
+          isViewportAnimating={isViewportAnimating}
+          measuredCardSizes={measuredSizes.cards}
+          measuredHostSizes={measuredSizes.hubs}
           dragPreview={dragPreview}
           selectedRowKey={quickPeek?.rowKey ?? null}
           highlightedRowKey={highlightedRowKey}
-          radarPingRowKey={radarPingRowKey}
-          focusJumpRowKey={focusJumpRequest?.rowKey ?? null}
+          radarPing={radarPing}
           now={renderTimestamp}
           shouldSuppressClick={shouldSuppressClick}
           onHubPointerDown={handleHubPointerDown}
@@ -400,7 +364,7 @@ export function GlobalCanvasBoard({
         </div>
 
         {detailHost ? (
-          <GlobalCanvasHostDetailPopover host={detailHost} onClose={() => setDetailHostId(null)} />
+          <GlobalCanvasHostDetailPopover host={detailHost} onClose={closeDetailHost} />
         ) : null}
 
         {quickPeek ? (

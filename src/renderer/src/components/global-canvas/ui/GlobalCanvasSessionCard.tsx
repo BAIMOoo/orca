@@ -9,6 +9,7 @@ import {
 } from '@/components/ui/context-menu'
 import { useTranslate } from '@/i18n/use-translate'
 import { cn } from '@/lib/class-names'
+import { isImeOwnedKeyboardEvent } from '@/lib/text-input/ime/ime-composition-keyboard-event'
 import { formatCompactCardTime, shouldShowContextBadge } from './global-canvas-formatters'
 import {
   GlobalCanvasStatusSymbol,
@@ -29,6 +30,7 @@ export type GlobalCanvasSessionCardProps = {
   isSelected: boolean
   isDragging: boolean
   isFocusPing: boolean
+  focusPingToken?: string | null
   now: number
   shouldSuppressClick: () => boolean
   onPointerDownDrag: (rowKey: string, event: React.PointerEvent<HTMLDivElement>) => void
@@ -47,6 +49,7 @@ export const GlobalCanvasSessionCard = React.memo(function GlobalCanvasSessionCa
   isSelected,
   isDragging,
   isFocusPing,
+  focusPingToken = null,
   now,
   shouldSuppressClick,
   onPointerDownDrag,
@@ -67,6 +70,8 @@ export const GlobalCanvasSessionCard = React.memo(function GlobalCanvasSessionCa
   const translateX = position.x + (dragOffset?.x ?? 0)
   const translateY = position.y + (dragOffset?.y ?? 0)
   const previewText = card.summaryPreview || card.subtitle || ''
+  const activePingToken = focusPingToken ?? (isFocusPing ? 'static' : null)
+  const hasFocusPing = activePingToken !== null
 
   const cardStyle: React.CSSProperties = {
     transform: `translate3d(${translateX}px, ${translateY}px, 0)`,
@@ -86,11 +91,12 @@ export const GlobalCanvasSessionCard = React.memo(function GlobalCanvasSessionCa
             stateClass,
             isSelected && 'is-selected',
             isDragging && 'is-dragging',
-            isFocusPing && 'is-ping'
+            hasFocusPing && 'is-ping'
           )}
           data-session-card={card.rowKey}
           data-card-state={card.visualState}
-          data-focus-ping={isFocusPing ? 'true' : undefined}
+          data-focus-ping={hasFocusPing ? 'true' : undefined}
+          data-focus-ping-token={activePingToken ?? undefined}
           aria-label={t('globalCanvas.cardAria', '{{title}}, {{state}}, {{host}}', {
             title: card.title,
             state: stateText,
@@ -124,20 +130,32 @@ export const GlobalCanvasSessionCard = React.memo(function GlobalCanvasSessionCa
             onOpenFullConversation(card.rowKey)
           }}
           onKeyDown={(event) => {
-            if (event.key !== 'Enter') {
+            if (event.target !== event.currentTarget) {
               return
             }
-            if (event.nativeEvent.isComposing || event.keyCode === 229) {
+            if (event.key !== 'Enter' && event.key !== ' ') {
+              return
+            }
+            if (isImeOwnedKeyboardEvent(event)) {
               return
             }
             event.preventDefault()
-            if (event.shiftKey) {
+            if (event.key === 'Enter' && event.shiftKey) {
               onOpenFullConversation(card.rowKey)
               return
             }
             onOpenQuickPeek(card.rowKey)
           }}
         >
+          {activePingToken ? (
+            <span
+              key={activePingToken}
+              className="orca-gc-card-ping-ring"
+              data-focus-ping-ring={activePingToken}
+              aria-hidden="true"
+            />
+          ) : null}
+
           <div className="orca-gc-card-top">
             <span className={cn('orca-gc-state-pill', stateClass)}>
               <GlobalCanvasStatusSymbol state={card.visualState} />
@@ -161,20 +179,23 @@ export const GlobalCanvasSessionCard = React.memo(function GlobalCanvasSessionCa
                 <span className="min-w-0 truncate">{card.groupLabel}</span>
               </span>
               {groupingMode === 'project' ? (
-                <span className="orca-gc-host-chip">{card.hostLabel}</span>
-              ) : null}
-              {highContextPercent !== null ? (
-                <span
-                  className="orca-gc-ctx-badge"
-                  data-ctx-badge=""
-                  title={t('globalCanvas.highContextHint', 'High context usage')}
-                >
-                  {t('globalCanvas.contextUsage', 'Ctx {{percent}}%', {
-                    percent: highContextPercent
-                  })}
+                <span className="orca-gc-host-chip" title={card.hostLabel}>
+                  {card.hostLabel}
                 </span>
               ) : null}
             </div>
+
+            {highContextPercent !== null ? (
+              <span
+                className="orca-gc-ctx-badge"
+                data-ctx-badge=""
+                title={t('globalCanvas.highContextHint', 'High context usage')}
+              >
+                {t('globalCanvas.contextUsage', 'Ctx {{percent}}%', {
+                  percent: highContextPercent
+                })}
+              </span>
+            ) : null}
 
             <div className="orca-gc-card-actions">
               <button
