@@ -1,0 +1,83 @@
+import type { OpenCodeUsageRow } from '../opencode-usage/opencode-usage-row-queries'
+import { parseOpenCodeUsageRow } from '../opencode-usage/opencode-usage-row-parsing'
+import { columnExists, tableExists } from '../opencode-usage/schema-helpers'
+import Database from '../sqlite/sync-database'
+import type { ParsedUsageFile } from './dashboard-source'
+import { countTokens, toUsageEvent } from './usage-dashboard-event'
+
+function column(db: Database, table: string, alias: string, name: string): string {
+  return columnExists(db, table, name) ? `${alias}.${name}` : 'NULL'
+}
+
+function collectMessages(
+  db: Database,
+  table: 'session_message' | 'message',
+  sessions: 'session_v2' | 'session',
+  parsed: ParsedUsageFile
+): void {
+  const sessionMetadata = (name: string) => column(db, sessions, 's', name)
+  const data = 'CASE WHEN json_valid(m.data) THEN m.data END'
+  const assistant = columnExists(db, table, 'type')
+    ? "m.type = 'assistant'"
+    : `json_extract(${data}, '$.role') = 'assistant'`
+  const project =
+    tableExists(db, 'project') &&
+    columnExists(db, 'project', 'worktree') &&
+    columnExists(db, sessions, 'project_id')
+  const projectJoin = project ? 'LEFT JOIN project p ON s.project_id = p.id' : ''
+  const fields = ['tokens', 'time', 'modelID', 'providerID', 'modelId', 'providerId', 'model']
+  const projected = fields.map((field) => `'${field}', json_extract(${data}, '$.${field}')`)
+  projected.push(`'path', json_object('cwd', json_extract(${data}, '$.path.cwd'))`)
+  const query = db.prepare(
+    `SELECT m.id, m.session_id, m.time_created, ${column(db, table, 'm', 'time_updated')} AS time_updated,
+      ${sessionMetadata('directory')} AS directory, ${sessionMetadata('model')} AS session_model,
+      NULL AS title, ${project ? 'p.worktree' : 'NULL'} AS worktree,
+      CASE WHEN ${data} IS NOT NULL THEN json_object(${projected.join(', ')}) END AS data
+    FROM ${table} m LEFT JOIN ${sessions} s ON m.session_id = s.id ${projectJoin}
+    WHERE ${assistant}`
+  )
+  for (const row of query.iterate()) {
+    if (typeof row.data !== 'string') {
+      parsed.corrupt = true
+      continue
+    }
+    try {
+      // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: SELECT projects the existing usage row contract.
+      const usage = parseOpenCodeUsageRow(row as OpenCodeUsageRow)
+      if (usage) {
+        const cacheWrite = countTokens(usage.cacheWriteInputTokens)
+        const event = toUsageEvent(usage, JSON.stringify([row.session_id, row.id]), {
+          uncachedInputTokens: usage.inputTokens - usage.cachedInputTokens,
+          cacheReadTokens: usage.cachedInputTokens - cacheWrite,
+          cacheWriteTokens: cacheWrite,
+          // OpenCode records reasoning separately from visible output.
+          outputTokens: usage.outputTokens + usage.reasoningOutputTokens,
+          reasoningTokens: usage.reasoningOutputTokens
+        })
+        if (event) {
+          parsed.events.push(event)
+        }
+      }
+    } catch {
+      parsed.corrupt = true
+    }
+  }
+}
+
+export function parseOpenCodeUsageEvents(path: string) {
+  const db = new Database(path, { readonly: true, timeout: 250 })
+  const parsed: ParsedUsageFile = { events: [], corrupt: false }
+  try {
+    if (tableExists(db, 'session_message') && tableExists(db, 'session_v2')) {
+      collectMessages(db, 'session_message', 'session_v2', parsed)
+    } else if (tableExists(db, 'session_message') && tableExists(db, 'session')) {
+      collectMessages(db, 'session_message', 'session', parsed)
+    }
+    if (tableExists(db, 'message') && tableExists(db, 'session')) {
+      collectMessages(db, 'message', 'session', parsed)
+    }
+    return parsed
+  } finally {
+    db.close()
+  }
+}

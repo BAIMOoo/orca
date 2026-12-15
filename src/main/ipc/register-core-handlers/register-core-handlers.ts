@@ -20,6 +20,7 @@ import { registerLazyCrashReportingHandlers } from '../crash-reporting/lazy-cras
 import { registerStatsHandlers } from '../stats'
 import { registerLazyRateLimitHandlers } from '../lazy-rate-limits-handlers'
 import { registerRuntimeHandlers } from '../runtime'
+import { registerUsageDashboardHandler } from '../../usage-dashboard/usage-dashboard-ipc'
 import { registerRuntimeHostHandlers } from './runtime-host-handler-registration'
 import { registerLazyEphemeralVmHandlers } from '../ephemeral-vm/lazy-ephemeral-vm-handlers'
 import { registerLazyAiVaultHandlers } from '../ai-vault/lazy-ai-vault-handlers'
@@ -169,6 +170,7 @@ export async function registerCoreHandlers(
     registerFilesystemHandlers(store, commitMessageAgentEnv)
     registerFilesystemWatcherHandlers()
     registerRuntimeHandlers(runtime)
+    registerUsageDashboardHandler()
     const hostsReady = registerRuntimeHostHandlers(
       store,
       () => runtime.getConnectorCloud()?.knownAccount() ?? null,

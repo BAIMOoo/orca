@@ -3,6 +3,7 @@ import type { CodexUsageDailyAggregate, CodexUsageSession } from '../../codex-us
 import type { OpenCodeUsageDailyAggregate, OpenCodeUsageSession } from '../../opencode-usage/types'
 import type { MuseUsageDailyAggregate, MuseUsageSession } from '../../muse-usage/types'
 import type { UsageScanWorktreeRef } from '../provider-lifecycle/usage-provider-contract'
+import type { ParsedUsageFile } from '../../usage-dashboard/dashboard-source'
 import type {
   UsageCacheSplitRequest,
   UsageCacheSplitResult,
@@ -46,6 +47,7 @@ export type UsageScanWorkerScanBody =
 export type UsageScanWorkerRequestBody =
   | UsageScanWorkerScanBody
   | ({ operation: 'splitCacheFile' } & UsageCacheSplitRequest)
+  | { operation: 'dashboardOpenCode'; providerId: 'opencode'; path: string }
 
 export type UsageScanWorkerRequest = UsageScanWorkerRequestBody & { id: number }
 
@@ -79,6 +81,7 @@ export type UsageScanWorkerScanValue =
 export type UsageScanWorkerValue =
   | UsageScanWorkerScanValue
   | ({ operation: 'splitCacheFile' } & UsageCacheSplitResult)
+  | { operation: 'dashboardOpenCode'; parsed: ParsedUsageFile }
 
 export type UsageScanWorkerResponse =
   | { id: number; ok: true; value: UsageScanWorkerValue }

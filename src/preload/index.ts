@@ -82,6 +82,7 @@ import { uiApi } from './api/window-ui/ui-bridge'
 import { statsApi } from './api/diagnostics/stats-bridge'
 import { memoryApi } from './api/diagnostics/memory-bridge'
 import { claudeUsageApi } from './api/agent-usage/claude-usage-bridge'
+import { usageDashboardApi } from './api/agent-usage/usage-dashboard-bridge'
 import { codexUsageApi } from './api/agent-usage/codex-usage-bridge'
 import { openCodeUsageApi } from './api/agent-usage/open-code-usage-bridge'
 import { museUsageApi } from './api/agent-usage/muse-usage-bridge'
@@ -202,6 +203,7 @@ const api = {
   stats: statsApi,
   memory: memoryApi,
   claudeUsage: claudeUsageApi,
+  usageDashboard: usageDashboardApi,
   codexUsage: codexUsageApi,
   openCodeUsage: openCodeUsageApi,
   museUsage: museUsageApi,

@@ -76,6 +76,18 @@ export class UsageScanWorkerClient {
     }
   }
 
+  async readDashboardOpenCode(path: string) {
+    const value = await this.dispatch({
+      operation: 'dashboardOpenCode',
+      providerId: 'opencode',
+      path
+    })
+    if (value.operation !== 'dashboardOpenCode') {
+      throw new Error(`Usage scan worker answered ${value.operation}, expected dashboardOpenCode`)
+    }
+    return value.parsed
+  }
+
   private async dispatch(body: UsageScanWorkerRequestBody): Promise<UsageScanWorkerValue> {
     const response = await this.queue.dispatch(body, USAGE_SCAN_NO_PROGRESS_TIMEOUT_MS)
     if (!response.ok) {

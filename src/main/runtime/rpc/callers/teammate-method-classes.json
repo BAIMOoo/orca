@@ -1289,6 +1289,7 @@
     "updater.install",
     "updater.restartImpact",
     "usage.call",
+    "usageDashboard.query",
     "webhooks.call",
     "workspaceCleanup.codexHistoryDiskUsage",
     "workspaceCleanup.getCachedScan",
