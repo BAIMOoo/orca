@@ -67,7 +67,7 @@ type MinimalSidebarBotGroupListProps = {
   query: string
   now: number
   onToggleBot: (botKey: string, currentlyOpen: boolean) => void
-  onSelectBot: (group: MinimalSidebarBotGroup, currentlyOpen: boolean) => void
+  onSelectBot: (group: MinimalSidebarBotGroup, currentlyOpen: boolean, clickCount?: number) => void
   onSelectRow: (row: MinimalSidebarRow) => void
   onMarkRowRead?: (row: MinimalSidebarRow) => void
   onSettleRow?: (row: MinimalSidebarRow) => void
@@ -169,7 +169,7 @@ export const MinimalSidebarBotGroupList = React.memo(function MinimalSidebarBotG
               type="button"
               className="orca-ms-bot-main"
               aria-current={bot.active ? 'page' : undefined}
-              onClick={() => onSelectBot(group, isOpen)}
+              onClick={(event) => onSelectBot(group, isOpen, event.detail)}
               onFocus={(event) =>
                 triggerHover(
                   event.currentTarget.closest<HTMLElement>('.orca-ms-row') ?? event.currentTarget

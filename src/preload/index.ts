@@ -2,6 +2,10 @@ import { contextBridge, ipcRenderer } from 'electron'
 import { HIDDEN_WINDOW_FRAME_PUMP_STOP_CHANNEL } from '../shared/app-lifecycle/windows/hidden-window-frame-pump'
 import { installHiddenWindowFramePump } from './renderer/hidden-window-frame-pump'
 import type { PreloadApi } from './api-types'
+import {
+  GLOBAL_CANVAS_NOTES_LOAD,
+  GLOBAL_CANVAS_NOTES_SAVE
+} from '../shared/global-canvas/global-canvas-notes'
 import type { ChatMarginMemoUpdated, ChatMarginsBridgeApi } from '../shared/chat-margins'
 import { installBrowserFindListener } from './renderer/renderer-runtime'
 import { installHistorySwipeWheel } from './history-swipe/history-swipe-wheel'
@@ -208,6 +212,10 @@ const api = {
   museUsage: museUsageApi,
   aiVault: aiVaultApi,
   nativeChat: nativeChatApi,
+  globalCanvasNotes: {
+    load: () => ipcRenderer.invoke(GLOBAL_CANVAS_NOTES_LOAD),
+    save: (request) => ipcRenderer.invoke(GLOBAL_CANVAS_NOTES_SAVE, request)
+  },
   chatMargins: {
     getMemo: (request) => ipcRenderer.invoke('chatMargins:getMemo', request),
     saveMemo: (request) => ipcRenderer.invoke('chatMargins:saveMemo', request),

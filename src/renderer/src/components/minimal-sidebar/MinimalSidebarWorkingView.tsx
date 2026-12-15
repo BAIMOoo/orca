@@ -12,7 +12,6 @@ import type {
 import type {
   MinimalSidebarWorkingBackground,
   MinimalSidebarWorkingEntry,
-  MinimalSidebarWorkingStatus,
   MinimalSidebarWorkingView
 } from './minimal-sidebar-working-view'
 import {
@@ -33,28 +32,7 @@ import {
   minimalSidebarStatusAccessibleLabel,
   statusDotClassName
 } from './MinimalSidebarRow'
-
-function workingSectionMeta(
-  status: MinimalSidebarWorkingStatus,
-  t: Translate
-): { readonly label: string; readonly toneClass: string } {
-  if (status === 'needs_you') {
-    return {
-      label: t('minimalSidebar.workingSectionNeedsYou', 'Needs you'),
-      toneClass: 'is-yellow'
-    }
-  }
-  if (status === 'failed') {
-    return {
-      label: t('minimalSidebar.workingSectionFailed', 'Failed'),
-      toneClass: 'is-red'
-    }
-  }
-  return {
-    label: t('minimalSidebar.workingSectionWorking', 'Working'),
-    toneClass: 'is-blue'
-  }
-}
+import { workingSectionMeta } from './minimal-sidebar-working-section'
 
 function conversationProvenance(row: MinimalSidebarRow, t: Translate): string {
   if (row.target.kind === 'chat' || row.target.kind === 'bot_home') {
@@ -147,7 +125,7 @@ type WorkingEntryRowProps = {
   now: number
   showMachineBadge: boolean
   botGroupsByKey: ReadonlyMap<string, MinimalSidebarBotGroup>
-  onSelectRow: (row: MinimalSidebarRow) => void
+  onSelectRow: (row: MinimalSidebarRow, clickCount?: number) => void
   onSelectBackground: (entry: MinimalSidebarWorkingBackground) => void
   onHoverStart: (row: MinimalSidebarRow, element: HTMLElement) => void
   onHoverEnd: () => void
@@ -211,7 +189,9 @@ function WorkingEntryRow({
       aria-current={convRow?.selected ? 'page' : undefined}
       data-working-entry-kind={entry.kind}
       data-working-bg-source={bgEntry ? bgEntry.source.kind : undefined}
-      onClick={() => (convRow ? onSelectRow(convRow) : onSelectBackground(bgEntry!))}
+      onClick={(event) =>
+        convRow ? onSelectRow(convRow, event.detail) : onSelectBackground(bgEntry!)
+      }
       onMouseEnter={(event) => triggerHover(event.currentTarget)}
       onMouseLeave={onHoverEnd}
       onFocus={(event) => triggerHover(event.currentTarget)}
@@ -305,7 +285,7 @@ export const MinimalSidebarWorkingViewList = React.memo(function MinimalSidebarW
   showMachineBadge: boolean
   activeDevice: MinimalSidebarDeviceScope
   botGroups?: readonly MinimalSidebarBotGroup[]
-  onSelectRow: (row: MinimalSidebarRow) => void
+  onSelectRow: (row: MinimalSidebarRow, clickCount?: number) => void
   onSelectBackground: (entry: MinimalSidebarWorkingBackground) => void
   onClearQuery: () => void
   onResetDevice?: () => void

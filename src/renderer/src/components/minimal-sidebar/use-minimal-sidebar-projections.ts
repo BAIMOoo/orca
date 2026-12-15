@@ -273,6 +273,8 @@ export function useMinimalSidebarProjections(input: {
 
   return {
     effectiveDevice,
+    allBotView,
+    allProjectTree,
     allActiveRows: allProjectTree.allScopedActiveRows,
     allSettledTopicChats: allBotView.settledTopicChats,
     botsInDeviceScope,

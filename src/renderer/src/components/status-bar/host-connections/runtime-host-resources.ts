@@ -5,13 +5,32 @@ import {
   toRuntimeExecutionHostId
 } from '../../../../../shared/execution-host/execution-host'
 import type {
+  HostMemory,
   SessionMemory,
+  UsageValues,
   WorktreeMemory
 } from '../../../../../shared/diagnostics/process-stats-types'
 import type { RuntimeHostResourceSample } from '../resources/workspace-attribution/resource-usage-merge-types'
 
+type RuntimeHostMemory = Partial<HostMemory>
+
+type RuntimeHostResourceMetrics = {
+  host?: RuntimeHostMemory
+  app?: UsageValues
+  agentProcesses?: UsageValues
+  browserProcesses?: UsageValues
+  totalCpu?: number
+  totalMemory?: number
+  collectedAt?: number
+  breakdownSupported?: boolean
+}
+
 export type RuntimeHostResourceResult =
-  | { status: 'sampled'; worktrees: WorktreeMemory[]; unattributedTerminalCount?: number }
+  | ({
+      status: 'sampled'
+      worktrees: WorktreeMemory[]
+      unattributedTerminalCount?: number
+    } & RuntimeHostResourceMetrics)
   // An unanswered server is unverifiable, not idle.
   | { status: 'unreachable' }
   | { status: 'update-required' }
@@ -67,11 +86,11 @@ export async function readRuntimeHostResources(
     if (!worktrees) {
       return { status: 'update-required' }
     }
-    const unattributedTerminalCount = parseUnattributedTerminalCount(reply)
-    return unattributedTerminalCount > 0
-      ? { status: 'sampled', worktrees, unattributedTerminalCount }
-      : { status: 'sampled', worktrees }
+    return { status: 'sampled', worktrees, ...parseSnapshotMetrics(reply) }
   } catch (error) {
+    if (!isWanted()) {
+      return null
+    }
     return hasErrorCode(error, 'method_not_found')
       ? { status: 'update-required' }
       : { status: 'unreachable' }
@@ -151,12 +170,60 @@ function finiteNumber(value: unknown): number | null {
   return typeof value === 'number' && Number.isFinite(value) ? value : null
 }
 
-function parseUnattributedTerminalCount(value: unknown): number {
-  if (!isRecord(value)) {
-    return 0
+function metrics<K extends string>(value: unknown, keys: readonly K[]): Partial<Record<K, number>> {
+  const result: Partial<Record<K, number>> = {}
+  if (isRecord(value)) {
+    for (const key of keys) {
+      const metric = finiteNumber(value[key])
+      if (metric !== null && metric >= 0) {
+        result[key] = metric
+      }
+    }
   }
+  return result
+}
+
+function parseUsage(value: unknown): UsageValues | undefined {
+  const { cpu, memory, privateMemory } = metrics(value, ['cpu', 'memory', 'privateMemory'])
+  return cpu !== undefined && memory !== undefined
+    ? { cpu, memory, ...(privateMemory !== undefined ? { privateMemory } : {}) }
+    : undefined
+}
+
+function parseSnapshotMetrics(
+  value: unknown
+): RuntimeHostResourceMetrics & { unattributedTerminalCount?: number } {
+  if (!isRecord(value)) {
+    return {}
+  }
+  const host: RuntimeHostMemory = metrics(value.host, [
+    'totalMemory',
+    'freeMemory',
+    'availableMemory',
+    'usedMemory',
+    'memoryUsagePercent',
+    'cpuCoreCount',
+    'loadAverage1m'
+  ])
+  const source = isRecord(value.host) ? value.host.availableMemorySource : undefined
+  if (source === 'memory-pressure' || source === 'proc-meminfo' || source === 'free-memory') {
+    host.availableMemorySource = source
+  }
+  const app = parseUsage(value.app)
+  const agentProcesses = parseUsage(value.agentProcesses)
+  const browserProcesses = parseUsage(value.browserProcesses)
   const count = finiteNumber(value.unattributedTerminalCount)
-  return count !== null && count > 0 ? Math.floor(count) : 0
+  return {
+    ...metrics(value, ['totalCpu', 'totalMemory', 'collectedAt']),
+    ...(Object.keys(host).length ? { host } : {}),
+    ...(app ? { app } : {}),
+    ...(agentProcesses ? { agentProcesses } : {}),
+    ...(browserProcesses ? { browserProcesses } : {}),
+    ...(app || agentProcesses || browserProcesses || Object.keys(host).length
+      ? { breakdownSupported: agentProcesses !== undefined }
+      : {}),
+    ...(count !== null && count >= 1 ? { unattributedTerminalCount: Math.floor(count) } : {})
+  }
 }
 
 // Independently updated servers may send mixed shapes; keep valid rows and reject malformed data.

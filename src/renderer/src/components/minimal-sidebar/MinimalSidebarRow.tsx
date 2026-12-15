@@ -141,7 +141,7 @@ export const MinimalSidebarRowItem = React.memo(function MinimalSidebarRowItem({
   dragHandle?: React.ReactNode
   action?: 'settle' | 'restore'
   pinnedPeekRowId?: string | null
-  onSelect: (row: MinimalSidebarRow) => void
+  onSelect: (row: MinimalSidebarRow, clickCount?: number) => void
   onMarkRead?: (row: MinimalSidebarRow) => void
   onSettle?: (row: MinimalSidebarRow) => void
   onRestore?: (row: MinimalSidebarRow) => void
@@ -235,7 +235,7 @@ export const MinimalSidebarRowItem = React.memo(function MinimalSidebarRowItem({
         type="button"
         className={rowClassName}
         aria-current={row.selected ? 'page' : undefined}
-        onClick={() => onSelect(row)}
+        onClick={(event) => onSelect(row, event.detail)}
         onMouseEnter={(event) => onHoverStart(row, event.currentTarget)}
         onMouseLeave={onHoverEnd}
         onFocus={(event) => onHoverStart(row, event.currentTarget)}
@@ -264,7 +264,7 @@ export const MinimalSidebarRowItem = React.memo(function MinimalSidebarRowItem({
         type="button"
         className="orca-ms-row-main"
         aria-current={row.selected ? 'page' : undefined}
-        onClick={() => onSelect(row)}
+        onClick={(event) => onSelect(row, event.detail)}
         onFocus={(event) =>
           onHoverStart(
             row,
