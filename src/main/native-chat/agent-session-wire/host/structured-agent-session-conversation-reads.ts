@@ -34,6 +34,7 @@ import {
 } from '../termination/structured-agent-session-quit-keeps-agent'
 import { agentSessionRecordShownName } from '../../../runtime/agent-session/records/agent-session-record-shown-name'
 import type { RemoteServerUpdateStoppedChat } from '../../../../shared/remote-runtime/host-catalog/remote-server-update'
+import { readFreshJournalNamingInput } from '../../agent-session-journal/journal-sql-reads'
 
 type ReadContext = {
   deps: StructuredAgentSessionHostDeps
@@ -99,8 +100,19 @@ export function createStructuredAgentSessionConversationReads(context: () => Rea
       const { deps, sessions } = context()
       return hostStructuredAgentSessionCurrentWork({ store: deps.store, sessions }, sessionId)
     },
-    namingPrompt: async (sessionId: string, hostStartedAt?: number) =>
-      (await journalOf(sessionId)).reads.namingPrompt(hostStartedAt),
+    namingPrompt: Object.assign(
+      async (sessionId: string, hostStartedAt?: number) =>
+        (await journalOf(sessionId)).reads.namingPrompt(hostStartedAt),
+      {
+        owner: (sessionId: string) => context().sessions.get(sessionId),
+        fresh: (sessionId: string, hostStartedAt: number) =>
+          readFreshJournalNamingInput(
+            context().deps.journalDatabase.readers,
+            sessionId,
+            hostStartedAt
+          )
+      }
+    ),
     approvalPrompt: async (sessionId: string, itemId: string) =>
       (await journalOf(sessionId)).reads.item(itemId),
     automationRun: async (sessionId: string, messageId: string, inputIds: readonly string[]) =>

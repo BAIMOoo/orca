@@ -10,6 +10,7 @@ import type { GlobalSettings } from '../../../../shared/settings/global-settings
 import type { AgentLaunchProfileSettings } from '../../../../shared/agent-launch/choices/tui-agent-launch-defaults'
 import { chatNamingFailure } from '../../../../shared/text-generation/chat-naming-failure-copy'
 import {
+  isNativeLocalLocation,
   LOCAL_EXECUTION_HOST_ID,
   type ExecutionHostId
 } from '../../../../shared/execution-host/execution-host'
@@ -53,8 +54,10 @@ export function structuredChatNamingDeps(
     getSettings: () => getStore().getSettings(),
     readFirstPrompt: async (sessionId, hostStartedAt) => {
       const host = getStructuredAgentSessionHost()
-      return host ? host.namingPrompt(sessionId, hostStartedAt) : ''
+      return host ? host.namingPrompt.fresh(sessionId, hostStartedAt) : { kind: 'ineligible' }
     },
+    automaticSessionOwner: (sessionId) =>
+      getStructuredAgentSessionHost()?.namingPrompt.owner(sessionId),
     readJournalFirstPrompt: async (sessionId) => {
       const host = getStructuredAgentSessionHost()
       return host ? host.namingPrompt(sessionId) : ''
@@ -75,7 +78,7 @@ export function structuredChatNamingDeps(
         return null
       }
       // Unsupported execution contexts keep the seed regardless of native naming settings.
-      if (record.location.wslDistro !== null) {
+      if (!isNativeLocalLocation(record.location)) {
         return rejectLaunch()
       }
       const workspace = await runtime.resolveWorkspace(record.location.workspaceId)
@@ -140,18 +143,20 @@ export function structuredChatNamingDeps(
           return failure
         }
         try {
+          let launchCancelled = false
           const output = await generateText({
             agent: record.provider,
             accountHome: record.accountHome,
             prompt: renderConversationNamePrompt({ firstPrompt }, recipe),
-            // Turning it off stops a run that hasn't sent its prompt yet.
-            shouldExecute:
-              record.provider === 'antigravity'
-                ? () => agyNamingAllowed() && shouldExecute?.() !== false
-                : shouldExecute
+            shouldExecute: () => {
+              launchCancelled ||=
+                (record.provider === 'antigravity' && !agyNamingAllowed()) ||
+                shouldExecute?.() === false
+              return !launchCancelled
+            }
           })
           if (output === null) {
-            if (shouldExecute?.() === false) {
+            if (launchCancelled || shouldExecute?.() === false) {
               recordStructuredChatNamingStage(record.provider, 'cancelled')
               return null
             }
@@ -238,7 +243,12 @@ export function structuredChatNamingDeps(
         result.error === 'Generated chat name was empty after sanitization.' ||
         / returned an empty chat name\.(?: CLI output: |$)/u.test(result.error)
       recordStructuredChatNamingStage(record.provider, empty ? 'emptyOrSanitized' : 'failed')
-      return { error: result.error, failureOutput: result.failureOutput }
+      return {
+        error: result.error,
+        errorCode:
+          'errorCode' in result && result.errorCode === 'timedOut' ? 'timedOut' : undefined,
+        failureOutput: result.failureOutput
+      }
     },
     onNamed: (workspaceId, sessionId) => {
       try {

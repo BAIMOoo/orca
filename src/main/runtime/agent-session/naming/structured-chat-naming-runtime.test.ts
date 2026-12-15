@@ -40,7 +40,7 @@ describe('Antigravity chat naming consent', () => {
       sessionId: 'chat-1',
       provider: 'antigravity',
       accountHome: { variable: 'GEMINI_HOME', path: '/home/me/.gemini' },
-      location: { workspaceId: 'ws-1', wslDistro: null }
+      location: { workspaceId: 'ws-1', executionHostId: LOCAL_EXECUTION_HOST_ID, wslDistro: null }
     } as never
 
     expect(await deps.generate(record, 'the login button does nothing')).toBeNull()
@@ -64,12 +64,18 @@ describe('Antigravity chat naming consent', () => {
     generateText.mockResolvedValueOnce(null).mockResolvedValueOnce(null)
     expect(await deps.generate(record, 'the login button does nothing')).toBeNull()
     expect(await deps.generate(record, 'the login button does nothing', () => false)).toBeNull()
+    settings.antigravityChatNaming = true
+    generateText.mockImplementationOnce(async ({ shouldExecute: beforePrompt }) => {
+      settings.antigravityChatNaming = false
+      return beforePrompt?.() ? 'Late title' : null
+    })
+    expect(await deps.generate(record, 'the login button does nothing')).toBeNull()
     expect(readStructuredChatNamingTelemetry().antigravity).toMatchObject({
       launchRejected: 2,
       generated: 1,
       emptyOrSanitized: 1,
       failed: 0,
-      cancelled: 1
+      cancelled: 2
     })
     resetStructuredChatNamingTelemetryForTests()
   })

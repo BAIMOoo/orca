@@ -3,6 +3,13 @@ import type { GlobalSettings } from '../../../shared/settings/global-settings-ty
 import type { AgentSessionRecordStore } from '../../runtime/agent-session/records/agent-session-record-store'
 import type { AgentGenerationFailureOutput } from '../../text-generation/failures/agent-failure-output'
 import type { StructuredAgentSessionLogger } from '../agent-session-wire/host/structured-agent-session-logger'
+import type { StructuredChatNamingInput } from '../../../shared/native-chat/transcript/structured-chat-naming-eligibility'
+import type { StructuredAgentSessionStatusObserverOptions } from '../agent-session-wire/observations/structured-agent-session-status-observation'
+
+export type StructuredChatNamingObservation = StructuredAgentSessionStatusObserverOptions & {
+  acceptedSendKey?: string
+  acceptedSendChanged?: boolean
+}
 
 /** null means unavailable/canceled: no failure to display or retry. */
 export type StructuredChatNameGeneration =
@@ -19,7 +26,11 @@ export type StructuredChatNamingDeps = {
     GlobalSettings,
     'nativeChatAutoName' | 'sourceControlAi' | 'antigravityChatNaming'
   >
-  readFirstPrompt: (sessionId: string, hostStartedAt: number) => Promise<string>
+  readFirstPrompt: (
+    sessionId: string,
+    hostStartedAt: number
+  ) => Promise<StructuredChatNamingInput | string>
+  automaticSessionOwner?: (sessionId: string) => object | undefined
   /** The current context's first prompt, for a name the user asked for again. */
   readJournalFirstPrompt: (sessionId: string) => Promise<string>
   now?: () => number

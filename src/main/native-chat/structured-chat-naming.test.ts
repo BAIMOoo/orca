@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest'
+import { join } from 'node:path'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createStructuredChatNamingHandler } from './structured-chat-naming'
 import { conversationNameSeed } from '../../shared/source-control/ai/generation/conversation-name-generation'
 import { createStructuredAgentSessionLogger } from './agent-session-wire/host/structured-agent-session-logger'
@@ -11,14 +12,326 @@ import { prepareAiVaultSessionContinuation } from '../../shared/ai-vault/resume/
 import { firstStructuredAgentSessionPrompt } from '../../shared/agent-session/requests/structured-agent-session-first-prompt'
 import type {
   StructuredChatNameGeneration,
-  StructuredChatNamingDeps
+  StructuredChatNamingDeps,
+  StructuredChatNamingObservation
 } from './conversation-naming/structured-chat-naming-types'
 import {
   readStructuredChatNamingTelemetry,
   resetStructuredChatNamingTelemetryForTests
 } from './conversation-naming/structured-chat-naming-telemetry'
+import {
+  createRestTestRig,
+  restTestSend,
+  REST_TEST_CALLER,
+  type RestTestRig
+} from './agent-session-wire/host/testing/structured-agent-session-rest-test-rig.test-fixture'
+import {
+  HOST_TEST_NOW,
+  HOST_TEST_SESSION,
+  HOST_TEST_THREAD,
+  hostTestAttachParams
+} from './agent-session-wire/host/testing/structured-agent-session-host-test-data.test-fixture'
+import { computeAgentSessionPayloadFingerprint } from '../../shared/agent-session/lifecycle/operations/agent-session-mutation-envelope'
+import { normalizeSourceControlAiSettings } from '../../shared/source-control/ai/settings/source-control-ai-settings'
+import {
+  agentJournalSubmissionKey,
+  parseAgentJournalItemKey
+} from '../../shared/agent-session/journal/agent-session-journal-item-key'
 
 const SESSION = 'session-1'
+afterEach(() => vi.useRealTimers())
+
+async function namingRig(
+  generate: StructuredChatNamingDeps['generate'],
+  observe?: (options: StructuredChatNamingObservation) => void
+) {
+  const startedAt = HOST_TEST_NOW
+  vi.useFakeTimers({ toFake: ['Date'], now: startedAt })
+  let rig: RestTestRig
+  let naming: ReturnType<typeof createStructuredChatNamingHandler>
+  const settings = normalizeSourceControlAiSettings(undefined, undefined)
+  settings.modelOverridesByOperation = {
+    conversationName: { selectedModelByAgent: { codex: 'gpt-5' } }
+  }
+  const boot = (overrides: Partial<StructuredChatNamingDeps> = {}) => {
+    naming = createStructuredChatNamingHandler({
+      getStore: () => rig.store,
+      getSettings: () => ({ sourceControlAi: settings }),
+      readFirstPrompt: (id, startedAt) => rig.host.namingPrompt.fresh(id, startedAt),
+      automaticSessionOwner: (id) => rig.host.namingPrompt.owner(id),
+      readJournalFirstPrompt: (id) => rig.host.namingPrompt(id),
+      workerTaskTitle: () => null,
+      generate,
+      now: () => startedAt,
+      onNamed: () => {},
+      logger: createStructuredAgentSessionLogger(),
+      ...overrides
+    })
+    return naming
+  }
+  rig = await createRestTestRig({
+    onSessionStatusChanged: (summary, options) => {
+      naming?.(summary, options)
+      observe?.(options)
+    }
+  })
+  const attach = async () => {
+    const reply = await rig.host.attach(REST_TEST_CALLER, hostTestAttachParams(null))
+    if (!reply.ok) {
+      throw new Error(`attach refused: ${reply.refusal.code}`)
+    }
+    await rig.store.setSessionTabVisibility(HOST_TEST_SESSION, true)
+    return reply.fence
+  }
+  const send = async (fence: number, text?: string) => {
+    const { envelope, body } = restTestSend(text ?? '', fence)
+    if (text === undefined) {
+      body.blocks = [{ type: 'image-ref', path: join(rig.root, 'fixture.png') }]
+      envelope.payloadFingerprint = computeAgentSessionPayloadFingerprint({
+        method: 'agentSession.send',
+        sessionId: HOST_TEST_SESSION,
+        fields: { body }
+      })
+    }
+    const reply = await rig.host.send(REST_TEST_CALLER, { envelope, body })
+    expect(reply.ok).toBe(true)
+    return envelope.clientOperationId
+  }
+  const settle = async (fence: number, id: string) => {
+    const { sessions, clientDelivery } = rig.host.collaboratorsForTests()
+    const journal = sessions.get(HOST_TEST_SESSION)!.journal
+    const { identity, submittedAt } = await vi.waitFor(async () => {
+      const submission = await journal.reads.submission(id)
+      if (submission?.dispatchState !== 'accepted') {
+        throw new Error(`Submission ${id} has not been accepted`)
+      }
+      const identity = parseAgentJournalItemKey(submission.providerItemId ?? '')
+      if (identity?.provider !== 'codex') {
+        throw new Error(`No Codex item for ${id}`)
+      }
+      return { identity, submittedAt: submission.submittedAt }
+    })
+    const { turnId } = identity
+    await journal.appendItem(
+      { provider: 'codex', threadId: HOST_TEST_THREAD, turnId, ordinal: 0 },
+      {
+        kind: 'turn',
+        turnId,
+        userItemId: agentJournalSubmissionKey(id),
+        state: 'completed',
+        outcome: 'success',
+        completedAt: rig.clock.now
+      },
+      { fence, turnScope: { kind: 'thread' } }
+    )
+    clientDelivery.publishJournal(HOST_TEST_SESSION, journal)
+    await clientDelivery.drainStatusWrites()
+    return submittedAt
+  }
+  return {
+    rig,
+    boot,
+    attach,
+    send,
+    settle,
+    startedAt,
+    record: () => rig.store.getRecord(HOST_TEST_SESSION)
+  }
+}
+
+it('wakes once for the first text after an image in the same live chat', async () => {
+  const generatedFrom: string[] = []
+  const signals = new Set<string>()
+  const firstRead = Promise.withResolvers<void>()
+  const finishRead = Promise.withResolvers<void>()
+  const { rig, boot, attach, send, settle, startedAt, record } = await namingRig(
+    async (_record, prompt) => {
+      generatedFrom.push(prompt)
+      return { name: 'Release plan' }
+    },
+    (options) => {
+      if (!options.replay && options.acceptedSendKey) {
+        signals.add(options.acceptedSendKey)
+      }
+    }
+  )
+  try {
+    const naming = boot({
+      readFirstPrompt: async (id, at) => {
+        const input = await rig.host.namingPrompt.fresh(id, at)
+        if (input.kind === 'waiting') {
+          firstRead.resolve()
+          await finishRead.promise
+        }
+        return input
+      }
+    })
+    const fence = await attach()
+    const image = await send(fence)
+    await vi.waitFor(async () =>
+      expect(await rig.host.namingPrompt.fresh(HOST_TEST_SESSION, startedAt)).toEqual({
+        kind: 'waiting'
+      })
+    )
+    await firstRead.promise
+    expect(record()?.conversationName).toBeUndefined()
+    await settle(fence, image)
+    await settle(fence, await send(fence, '1️⃣'))
+    const sent = await send(fence, 'Plan the release')
+    await vi.waitFor(() =>
+      expect([...signals].map((signal) => signal.slice(signal.indexOf(':') + 1))).toContain(sent)
+    )
+    finishRead.resolve()
+    await vi.waitFor(() => expect(record()?.conversationName).toBe('Release plan'))
+    await send(fence, 'Check the release notes too')
+    await rig.host.flushAllStreamedEvents()
+    expect(record()?.conversationNameSource).toBeUndefined()
+    expect(generatedFrom).toEqual(['Plan the release'])
+    expect(naming.activeSessionIds()).toEqual([])
+  } finally {
+    finishRead.resolve()
+    await rig.dispose()
+  }
+})
+
+it('rejects new automatic work after restart for an older image chat and allows explicit regeneration', async () => {
+  const generatedFrom: string[] = []
+  const { rig, boot, attach, send, settle, startedAt, record } = await namingRig(
+    async (_record, prompt) => {
+      generatedFrom.push(prompt)
+      return { name: 'Release plan' }
+    }
+  )
+  try {
+    const fence = await attach()
+    expect(await settle(fence, await send(fence))).toBe(startedAt)
+    expect(await rig.host.namingPrompt.fresh(HOST_TEST_SESSION, startedAt)).toEqual({
+      kind: 'waiting'
+    })
+    const restartedAt = HOST_TEST_NOW + 1
+    vi.setSystemTime(restartedAt)
+    rig.clock.now = restartedAt
+    const read = Promise.withResolvers<void>()
+    const naming = boot({
+      now: () => restartedAt,
+      readFirstPrompt: async (id, startedAt) => {
+        const input = await rig.host.namingPrompt.fresh(id, startedAt)
+        read.resolve()
+        return input
+      }
+    })
+    expect(await settle(fence, await send(fence, 'Plan the release'))).toBe(restartedAt)
+    await read.promise
+    expect(await rig.host.namingPrompt.fresh(HOST_TEST_SESSION, restartedAt)).toEqual({
+      kind: 'ineligible'
+    })
+    expect(record()?.conversationName).toBeUndefined()
+    expect(generatedFrom).toEqual([])
+    expect(naming.regenerate(HOST_TEST_SESSION)).toBe(true)
+    await vi.waitFor(() => expect(record()?.conversationName).toBe('Release plan'))
+    expect(generatedFrom).toEqual(['Plan the release'])
+  } finally {
+    await rig.dispose()
+  }
+})
+
+it('protects Home, Worker and user titles and preserves an unlocked title after a failed regeneration', async () => {
+  const generatedFrom: string[] = []
+  const { rig, boot, attach, send, record } = await namingRig(async (_record, prompt) => {
+    generatedFrom.push(prompt)
+    return { error: 'Generation timed out', errorCode: 'timedOut' }
+  })
+  try {
+    const fence = await attach()
+    await send(fence, 'Plan the release')
+    await rig.store.setConversationName(HOST_TEST_SESSION, 'Previous title')
+    const home = boot({ isBotHomeChat: () => true })
+    expect(home.regenerate(HOST_TEST_SESSION)).toBe(false)
+    const worker = boot({ isWorkerChat: () => true })
+    expect(worker.regenerate(HOST_TEST_SESSION)).toBe(false)
+    expect(record()?.conversationName).toBe('Previous title')
+
+    const ordinary = boot()
+    expect(ordinary.regenerate(HOST_TEST_SESSION)).toBe(true)
+    await vi.waitFor(() =>
+      expect(ordinary.failure(HOST_TEST_SESSION)?.message).toBe('Generation timed out')
+    )
+    expect(ordinary.activeSessionIds()).toEqual([])
+    expect(record()?.conversationName).toBe('Previous title')
+    expect(generatedFrom).toEqual(['Plan the release'])
+    await ordinary.setUserName(HOST_TEST_SESSION, 'Previous title', 'rename')
+    expect(ordinary.regenerate(HOST_TEST_SESSION)).toBe(false)
+    expect(record()?.conversationNameSource).toBe('user')
+  } finally {
+    await rig.dispose()
+  }
+})
+
+it.each(['user rename', 'provider push', 'explicit regeneration', 'clear'] as const)(
+  'keeps a delayed automatic result from overwriting a %s',
+  async (change) => {
+    const launched = Promise.withResolvers<void>()
+    const result = Promise.withResolvers<StructuredChatNameGeneration>()
+    let runs = 0
+    const { rig, boot, attach, send, settle, startedAt, record } = await namingRig(async () => {
+      if (++runs === 1) {
+        launched.resolve()
+        return result.promise
+      }
+      return { name: 'Requested title' }
+    })
+    const naming = boot()
+    try {
+      const fence = await attach()
+      const sent = await send(fence, 'Plan the release')
+      await launched.promise
+      expect(record()?.conversationName).toBe('Plan the release')
+      if (change === 'user rename') {
+        await naming.setUserName(HOST_TEST_SESSION, 'Plan the release', 'rename')
+      } else if (change === 'provider push') {
+        expect(await naming.setProviderName(HOST_TEST_SESSION, 'Plan the release')).toBe(true)
+      } else if (change === 'explicit regeneration') {
+        expect(naming.regenerate(HOST_TEST_SESSION)).toBe(true)
+      } else {
+        await settle(fence, sent)
+        const { envelope } = restTestSend('', fence)
+        const command = 'clear'
+        envelope.payloadFingerprint = computeAgentSessionPayloadFingerprint({
+          method: 'agentSession.conversationCommand',
+          sessionId: HOST_TEST_SESSION,
+          fields: { command }
+        })
+        expect(
+          await rig.host.conversationCommand(REST_TEST_CALLER, { envelope, command })
+        ).toMatchObject({ ok: true })
+        expect(record()?.providerContextBoundary).toBeDefined()
+        expect(record()?.conversationCommand?.operationId).toBe(envelope.clientOperationId)
+        expect(await rig.host.namingPrompt.fresh(HOST_TEST_SESSION, startedAt)).toEqual({
+          kind: 'unready'
+        })
+      }
+      const superseded = readStructuredChatNamingTelemetry().codex.casSuperseded
+      result.resolve({ name: 'Late title' })
+      await vi.waitFor(() =>
+        expect(readStructuredChatNamingTelemetry().codex.casSuperseded).toBe(superseded + 1)
+      )
+      if (change === 'explicit regeneration') {
+        await vi.waitFor(() => expect(record()?.conversationName).toBe('Requested title'))
+      }
+      expect(record()?.conversationName).toBe(
+        change === 'clear'
+          ? undefined
+          : change === 'explicit regeneration'
+            ? 'Requested title'
+            : 'Plan the release'
+      )
+      expect(runs).toBe(change === 'explicit regeneration' ? 2 : 1)
+    } finally {
+      result.resolve(null)
+      await rig.dispose()
+    }
+  }
+)
 
 function handOff(source: Partial<AgentSessionContinuationSource>, withNextMessage = false): string {
   return buildAgentSessionContinuationPrompt(
@@ -166,7 +479,7 @@ describe('automatic naming of a hand-off chat', () => {
     expect((await autoName(lookalike)).name).toMatch(/^Continue work from the prior/)
   })
 
-  it('keeps the seed when regeneration overtakes automatic preparation', async () => {
+  it('runs just the explicit generation when regeneration overtakes automatic preparation', async () => {
     const submitted = 'Plan the release'
     const firstPrompt = firstStructuredAgentSessionPrompt([
       {
@@ -229,7 +542,7 @@ describe('automatic naming of a hand-off chat', () => {
     await new Promise((resolve) => setTimeout(resolve, 0))
     await new Promise((resolve) => setTimeout(resolve, 0))
 
-    expect(record.conversationName).toBe(submitted)
+    expect(record.conversationName).toBeUndefined()
     expect(generatedFrom).toEqual([submitted])
   })
 
