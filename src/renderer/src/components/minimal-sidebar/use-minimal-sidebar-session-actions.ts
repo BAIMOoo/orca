@@ -132,7 +132,11 @@ export function useMinimalSidebarSessionActions(input: {
       )
       if (
         !resolved ||
-        isStructuredSessionBlockedFromRegenerate(resolved.target, resolved.sessionId)
+        isStructuredSessionBlockedFromRegenerate(
+          resolved.target,
+          resolved.sessionId,
+          resolved.sharedViewer
+        )
       ) {
         return false
       }

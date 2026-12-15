@@ -203,7 +203,7 @@ export function SortableTabContextMenu({
       ) : null}
       {regenerateTitle.visible ? (
         <ContextMenuItem
-          disabled={regenerateTitle.regenerating}
+          disabled={regenerateTitle.disabled}
           onSelect={() => void regenerateTitle.regenerate()}
         >
           <RefreshCw className="size-3.5" />

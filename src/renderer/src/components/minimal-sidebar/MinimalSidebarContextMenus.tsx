@@ -198,7 +198,7 @@ function SessionMenuBody({
 
       {regenerateTitle.visible ? (
         <ContextMenuItem
-          disabled={regenerateTitle.regenerating}
+          disabled={regenerateTitle.disabled}
           onSelect={() =>
             void (handlers.onRegenerateSessionTitle
               ? handlers.onRegenerateSessionTitle(row)
