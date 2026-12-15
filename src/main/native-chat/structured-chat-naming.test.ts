@@ -13,6 +13,10 @@ import type {
   StructuredChatNameGeneration,
   StructuredChatNamingDeps
 } from './conversation-naming/structured-chat-naming-types'
+import {
+  readStructuredChatNamingTelemetry,
+  resetStructuredChatNamingTelemetryForTests
+} from './conversation-naming/structured-chat-naming-telemetry'
 
 const SESSION = 'session-1'
 
@@ -35,7 +39,8 @@ async function autoName(
   submitted: string,
   generation: StructuredChatNameGeneration = null,
   regenerate = false,
-  settings: ReturnType<StructuredChatNamingDeps['getSettings']> = {}
+  settings: ReturnType<StructuredChatNamingDeps['getSettings']> = {},
+  userRenameBeforeCas?: string
 ) {
   // The journal reader clamps the prompt it hands to naming.
   const firstPrompt = firstStructuredAgentSessionPrompt([
@@ -53,6 +58,14 @@ async function autoName(
     getStore: () => ({
       getRecord: (id) => (id === SESSION ? record : null),
       compareAndSetConversationName: async (id, name, expected) => {
+        if (expected !== null && userRenameBeforeCas) {
+          record = {
+            ...record,
+            conversationName: userRenameBeforeCas,
+            conversationNameSource: 'user'
+          }
+          return null
+        }
         if (id !== SESSION || (record.conversationName ?? null) !== expected) {
           return null
         }
@@ -232,6 +245,7 @@ describe('automatic naming of a hand-off chat', () => {
   })
 
   it('keeps automatic generation for a configured conversation-name recipe', async () => {
+    const before = readStructuredChatNamingTelemetry().other
     expect(
       await autoName('Plan the release', { name: 'Generated' }, false, {
         sourceControlAi: {
@@ -245,6 +259,30 @@ describe('automatic naming of a hand-off chat', () => {
         }
       })
     ).toMatchObject({ name: 'Generated', generatedFrom: ['Plan the release'] })
+    expect(readStructuredChatNamingTelemetry().other).toMatchObject({
+      freshEligible: before.freshEligible + 1,
+      seedWritten: before.seedWritten + 1,
+      gateAllowed: before.gateAllowed + 1,
+      casApplied: before.casApplied + 1
+    })
+  })
+
+  it('counts a superseded title CAS while preserving a user rename that beats the write', async () => {
+    resetStructuredChatNamingTelemetryForTests()
+    try {
+      expect(
+        await autoName('Plan the release', { name: 'Generated' }, true, {}, 'My release name')
+      ).toEqual({ name: 'My release name', generatedFrom: ['Plan the release'] })
+      expect(readStructuredChatNamingTelemetry().other).toMatchObject({
+        freshEligible: 1,
+        seedWritten: 1,
+        gateBlocked: 1,
+        casApplied: 0,
+        casSuperseded: 1
+      })
+    } finally {
+      resetStructuredChatNamingTelemetryForTests()
+    }
   })
 
   it('keeps the default recipe default when its agent or arguments are reset', async () => {
