@@ -68,6 +68,45 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals())
 
 describe('custom avatar library', () => {
+  it('persists only avatar fields from a create draft with extra properties', () => {
+    const avatar = { ...draft('New avatar'), sourcePresetId: 'rei' }
+    const draftWithExtras = { ...avatar, preview: true }
+
+    expect(createCustomAvatar(draftWithExtras)).toStrictEqual({
+      ok: true,
+      value: { ...avatar, id: expect.any(String), updatedAt: expect.any(Number) }
+    })
+  })
+
+  it('keeps the saved name and preset when overwriting with an undefined name', () => {
+    const saved = { ...item('saved'), sourcePresetId: 'rei' }
+    storageWindow.data.set(PIXEL_AVATAR_LIBRARY_KEY, JSON.stringify([saved]))
+    const replacement = { ...draft('Unused', '#123456'), name: undefined }
+
+    expect(overwriteCustomAvatar('saved', replacement)).toStrictEqual({
+      ok: true,
+      value: { ...saved, pixels: replacement.pixels, updatedAt: expect.any(Number) }
+    })
+  })
+
+  it('updates the name and preset on overwrite while ignoring extra properties', () => {
+    storageWindow.data.set(PIXEL_AVATAR_LIBRARY_KEY, JSON.stringify([item('saved')]))
+    const replacement = { ...draft('Edited', '#123456'), sourcePresetId: 'luffy' }
+    const draftWithExtras = { ...replacement, preview: true }
+    const edited = { ...replacement, id: 'saved', updatedAt: expect.any(Number) }
+
+    expect(overwriteCustomAvatar('saved', draftWithExtras)).toStrictEqual({
+      ok: true,
+      value: edited
+    })
+    expect(
+      overwriteCustomAvatar('saved', { ...replacement, sourcePresetId: undefined })
+    ).toStrictEqual({
+      ok: true,
+      value: { ...draft('Edited', '#123456'), id: 'saved', updatedAt: expect.any(Number) }
+    })
+  })
+
   it.each([
     ['QuotaExceededError', 'quota_exceeded'],
     ['SecurityError', 'storage_unavailable']
@@ -166,6 +205,16 @@ describe('custom avatar library', () => {
 })
 
 describe('bot pixel avatar source tracking', () => {
+  it('persists only source fields from a record with extra properties', () => {
+    const sourceWithExtras = { ...source, preview: true }
+
+    expect(recordBotPixelAvatarSource('local', 'bot', sourceWithExtras)).toEqual({
+      ok: true,
+      value: undefined
+    })
+    expect(getBotPixelAvatarSource('local', 'bot')).toStrictEqual(source)
+  })
+
   it('invalidates-on-version-or-host-change and only clears the addressed bot', () => {
     expect(recordBotPixelAvatarSource('local', 'bot', source)).toEqual({
       ok: true,

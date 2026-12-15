@@ -186,16 +186,17 @@ export function useCustomAvatarLibrary(): Library {
   return useSyncExternalStore(library.subscribe, library.read, () => EMPTY_LIBRARY)
 }
 
+function readCustomAvatarDraft(id: string, { name, gridSize, pixels, sourcePresetId }: Draft) {
+  const updatedAt = Date.now()
+  return readCustomPixelAvatarItem({ id, name, gridSize, pixels, sourcePresetId, updatedAt })
+}
+
 export function createCustomAvatar(draft: Draft): PixelLibraryWriteResult<CustomPixelAvatarItem> {
   return library.update((items) => {
     if (items.length >= MAX_CUSTOM_PIXEL_AVATARS) {
       return failure('validation_failed', 'The custom avatar library is full.')
     }
-    const item = readCustomPixelAvatarItem({
-      ...draft,
-      id: createNonSecureContextUuid(),
-      updatedAt: Date.now()
-    })
+    const item = readCustomAvatarDraft(createNonSecureContextUuid(), draft)
     if (!item) {
       return failure('validation_failed', 'The avatar name or pixel grid is invalid.')
     }
@@ -205,14 +206,14 @@ export function createCustomAvatar(draft: Draft): PixelLibraryWriteResult<Custom
 
 function editCustomAvatar(
   id: string,
-  edit: (item: CustomPixelAvatarItem) => CustomPixelAvatarItem | null
+  edit: (item: CustomPixelAvatarItem) => Draft
 ): PixelLibraryWriteResult<CustomPixelAvatarItem> {
   return library.update((items) => {
     const existing = items.find((item) => item.id === id)
     if (!existing) {
       return failure('validation_failed', 'The custom avatar no longer exists.')
     }
-    const item = edit(existing)
+    const item = readCustomAvatarDraft(id, edit(existing))
     if (!item) {
       return failure('validation_failed', 'The avatar name or pixel grid is invalid.')
     }
@@ -225,18 +226,19 @@ export function overwriteCustomAvatar(
   id: string,
   draft: Replacement
 ): PixelLibraryWriteResult<CustomPixelAvatarItem> {
-  return editCustomAvatar(id, (item) =>
-    readCustomPixelAvatarItem({ ...item, ...draft, id, updatedAt: Date.now() })
-  )
+  return editCustomAvatar(id, (item) => ({
+    name: draft.name ?? item.name,
+    gridSize: draft.gridSize,
+    pixels: draft.pixels,
+    sourcePresetId: 'sourcePresetId' in draft ? draft.sourcePresetId : item.sourcePresetId
+  }))
 }
 
 export function renameCustomAvatar(
   id: string,
   name: string
 ): PixelLibraryWriteResult<CustomPixelAvatarItem> {
-  return editCustomAvatar(id, (item) =>
-    readCustomPixelAvatarItem({ ...item, name, updatedAt: Date.now() })
-  )
+  return editCustomAvatar(id, (item) => ({ ...item, name }))
 }
 
 export function deleteCustomAvatar(id: string): PixelLibraryWriteResult {
@@ -271,7 +273,8 @@ export function recordBotPixelAvatarSource(
   botId: string,
   source: BotPixelAvatarSource
 ): PixelLibraryWriteResult {
-  const normalized = readSource(source)
+  const { kind, sourceId, gridSize, avatarVersion, updatedAt } = source ?? {}
+  const normalized = readSource({ kind, sourceId, gridSize, avatarVersion, updatedAt })
   if (!isPixelAvatarId(hostId) || !isPixelAvatarId(botId) || !normalized) {
     return failure('validation_failed', 'The bot pixel avatar source is invalid.')
   }

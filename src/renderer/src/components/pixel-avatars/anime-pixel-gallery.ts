@@ -1,11 +1,10 @@
-import { ANIME_PIXEL_SPRITES } from '../bots/bot-pixel-avatars'
 import { spriteToPixelMatrix } from './pixel-avatar-codec'
 import type { AnimePixelCategory, PixelSpriteEntry } from './pixel-avatar-types'
 
 export const ANIME_PIXEL_CATEGORIES = {
   shonen: { name: '热血少年', nameEn: 'Shonen' },
   hero: { name: '人气主角', nameEn: 'Popular Leads' },
-  heroine: { name: '经典女主', nameEn: 'Heroines' },
+  heroine: { name: '经典女神', nameEn: 'Heroines' },
   mascot: { name: '萌宠经典', nameEn: 'Mascots' },
   classic: { name: '经典', nameEn: 'Classic' }
 } as const satisfies Record<AnimePixelCategory, { name: string; nameEn: string }>
@@ -213,7 +212,7 @@ export const ANIME_GALLERY_SPRITES = defineSprites([
     seriesEn: 'Kirby',
     category: 'mascot',
     palette: '.#e5f1fa P#f895bc L#ffb2d0 E#414366 B#e9689b M#b95a82 R#df4e78',
-    grid: '............|....PPPP....|...PLLLPP...|..PLLLPPPP..|.PPPPPPPPPP.|.PPPEPPEPPP.|.PPBPPPPBPP.|..PPPMMPPP..|..RPPPPPPR..|.RRRPPPRRRR.|..RR....RR..|............'
+    grid: '............|....PPPP....|...PLLLPP...|..PLLLPPPP..|.PPPPPPPPPP.|.PPPEPPEPPP.|.PPBPPPPBPP.|..PPPMMPPP..|..RPPPPPPR..|.RRRPPPPRRR.|..RR....RR..|............'
   },
   {
     id: 'zero-two',
@@ -227,7 +226,8 @@ export const ANIME_GALLERY_SPRITES = defineSprites([
   }
 ])
 
-const CLASSIC_NAMES: Readonly<Record<string, readonly [string, string]>> = {
+// Keep the classic library independent of the bot fallback pool.
+const CLASSIC_NAMES = {
   'cyber-twintails': ['赛博双马尾', 'Cyber Twintails'],
   'golden-knight': ['金发骑士', 'Golden Knight'],
   'red-scarf-hero': ['红围巾英雄', 'Red Scarf Hero'],
@@ -238,23 +238,46 @@ const CLASSIC_NAMES: Readonly<Record<string, readonly [string, string]>> = {
   'star-witch': ['星星魔女', 'Star Witch'],
   'violet-tactician': ['紫发军师', 'Violet Tactician'],
   'kitsune-miko': ['狐耳巫女', 'Kitsune Miko']
-}
+} as const
 
-export const CLASSIC_PIXEL_SPRITES: readonly PixelSpriteEntry[] = ANIME_PIXEL_SPRITES.map(
-  ({ id, palette, grid }) => {
-    const [name, nameEn] = CLASSIC_NAMES[id] ?? [id, id]
-    return {
-      id,
-      name,
-      nameEn,
-      series: 'Orca',
-      seriesEn: 'Orca',
-      category: 'classic',
-      gridSize: 12,
-      palette,
-      grid: grid.split('|')
-    }
-  }
+const CLASSIC_PALETTES: Record<string, string> = {
+  'cyber-twintails': '.#e4f4f2 H#3ec2b2 S#fde2cc E#1d5d59 A#df5c76 C#384052',
+  'golden-knight': '.#eef3fb H#edb93e S#fde2cc E#2a7558 A#3d66a8 C#3d66a8',
+  'red-scarf-hero': '.#f6ecee H#303647 S#fde2cc E#b86a24 A#d44c59 C#2b3040',
+  'silver-sensei': '.#edf0f6 H#ced5e3 S#fce4d2 E#a84052 A#3b4254 C#2f3545',
+  'pink-neko': '.#f9edf3 H#eb8fae S#fde4d2 E#3a7eb5 A#f07196 C#4e455c',
+  'aqua-bob': '.#e6f3fa H#63bce3 S#fde4d2 E#28629e A#f0829c C#354052',
+  'goggles-hero': '.#faf0e6 H#e3813b S#fde2cc E#357d4f A#5b9bd5 C#3d5a80',
+  'star-witch': '.#eceef8 H#4a4f8c S#fde4d2 E#d49d2a A#343866 C#343866',
+  'violet-tactician': '.#f0ecf8 H#8d75c2 S#fde4d2 E#4a3875 A#2d3247 C#33364a',
+  'kitsune-miko': '.#f9eeee H#63413d S#fde4d2 E#b8424d A#ffffff C#d44c59'
+} satisfies Record<keyof typeof CLASSIC_NAMES, string>
+
+// oxfmt-ignore
+const CLASSIC_GRIDS: Record<string, string> = {
+  'cyber-twintails': '...HHHHHH...|..HAHHHHAH..|.H.HHHHHH.H.|.H.HSSSSH.H.|.H.SSSSSS.H.|.H.SESSES.H.|.H.SESSES.H.|.H..SSSS..H.|.H.ACCCCA.H.|...CCCCCC...|............|............',
+  'golden-knight': '.....H......|...HHHHHH...|..HHHHHHHH..|..HHSSSSHH..|..HSSSSSSH..|..HSESSESH..|..HSESSESH..|...SSSSSS...|..CCCCCCCC..|..CCCCCCCC..|............|............',
+  'red-scarf-hero': '...H..H.....|..HHHHHHHH..|..HHHHHHHH..|..HHSSSSHH..|..HSSSSSSH..|..HSESSESH..|..HSESSESH..|...SSSSSS...|..AAAAAAAA..|..CCAAAACC..|............|............',
+  'silver-sensei': '...HHHHHH...|..HHHHHHHH..|..HHHHHHHH..|..HHSSSSHH..|..HSSSSSSH..|..HSESSESH..|..HSESSESH..|...SSSSSS...|..CCCCCCCC..|..CCCCCCCC..|............|............',
+  'pink-neko': '..H......H..|..HH....HH..|..HHHHHHHH..|..HHSSSSHH..|..HSSSSSSH..|..HSESSESH..|..HSESSESH..|...SSSSSS...|..CCCAACCC..|..CCCCCCCC..|............|............',
+  'aqua-bob': '...HHHHHH...|..HHAHHHHH..|..HHHHHHHH..|..HSSSSSSH..|..HSESSESH..|..HSESSESH..|..HSSSSSSH..|...SSSSSS...|..CCCCCCCC..|..CCCCCCCC..|............|............',
+  'goggles-hero': '...HHHHHH...|..HAAHHAAH..|..HHHHHHHH..|..HSSSSSSH..|..HSESSESH..|..HSESSESH..|...SSSSSS...|...SSSSSS...|..CCCCCCCC..|..CCCCCCCC..|............|............',
+  'star-witch': '.....AA.....|....AAAA....|..AAAAAAAA..|..HHSSSSHH..|..HSSSSSSH..|..HSESSESH..|..HSESSESH..|...SSSSSS...|..CCCCCCCC..|..CCCCCCCC..|............|............',
+  'violet-tactician': '...HHHHHH...|..HHHHHHHH..|..HHHHHHHH..|..HHSSSSHH..|..HSSSSSSH..|..HAASSAAH..|..HAEAAEAH..|...SSSSSS...|..CCCCCCCC..|..CCCCCCCC..|............|............',
+  'kitsune-miko': '..A......A..|..AC....CA..|..HHHHHHHH..|..HHSSSSHH..|..HSSSSSSH..|..HSESSESH..|..HSESSESH..|...SSSSSS...|..AACCCCAA..|..CCCCCCCC..|............|............'
+} satisfies Record<keyof typeof CLASSIC_NAMES, string>
+
+export const CLASSIC_PIXEL_SPRITES: readonly PixelSpriteEntry[] = defineSprites(
+  Object.entries(CLASSIC_NAMES).map(([id, [name, nameEn]]) => ({
+    id,
+    name,
+    nameEn,
+    series: 'Orca',
+    seriesEn: 'Orca',
+    category: 'classic',
+    palette: CLASSIC_PALETTES[id]!,
+    grid: CLASSIC_GRIDS[id]!
+  }))
 )
 
 export function resolveAnimeDefaultPixelSprite(botId: string): PixelSpriteEntry {
