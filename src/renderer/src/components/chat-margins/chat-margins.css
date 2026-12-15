@@ -1,0 +1,804 @@
+/* Architectural Ink & Editorial Marginalia palette scoped strictly to .orca-cm-layer. */
+.orca-cm-layer {
+  --k-canvas: var(--chat-canvas, #18181b);
+  --k-elevated: rgba(27, 27, 31, 0.94);
+  --k-lifted: rgba(27, 27, 32, 0.9);
+  --k-subtle: #222227;
+  --k-line: rgba(255, 255, 255, 0.09);
+  --k-line-strong: rgba(255, 255, 255, 0.16);
+  --k-ink: #f0eee9;
+  --k-ink-2: #b8b6af;
+  --k-ink-3: #94928a;
+  --k-pencil: rgba(240, 238, 233, 0.22);
+  --k-accent: #d4b483;
+  --k-green: #69cf9a;
+  --k-amber: #e6bd67;
+  --k-red: #e88484;
+  --k-purple: #baa2ed;
+  --k-idle: #94928a;
+  --k-shadow: 0 20px 48px rgba(0, 0, 0, 0.45);
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  overflow: hidden;
+  font-variant-numeric: tabular-nums;
+}
+
+.orca-cm-layer.is-light {
+  --k-canvas: var(--chat-canvas, #fcfbf8);
+  --k-elevated: rgba(255, 254, 251, 0.96);
+  --k-lifted: rgba(255, 254, 251, 0.92);
+  --k-subtle: #efece4;
+  --k-line: rgba(24, 26, 32, 0.09);
+  --k-line-strong: rgba(24, 26, 32, 0.17);
+  --k-ink: #1a1c20;
+  --k-ink-2: #454850;
+  --k-ink-3: #60636c;
+  --k-pencil: rgba(24, 26, 32, 0.2);
+  --k-accent: #2c5e63;
+  --k-green: #2c8f5e;
+  --k-amber: #8a5600;
+  --k-red: #b52b38;
+  --k-purple: #7c52bd;
+  --k-idle: #60636c;
+  --k-shadow: 0 18px 40px rgba(15, 23, 42, 0.12);
+}
+
+/* LEFT: Architectural Ink Session Tree */
+.orca-cm-tree-zone {
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  z-index: 10;
+  pointer-events: auto;
+  overflow: visible;
+  cursor: grab;
+  user-select: none;
+}
+
+.orca-cm-tree-zone.is-panning {
+  cursor: grabbing;
+}
+
+.orca-cm-tree-svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+  overflow: visible;
+}
+
+.orca-cm-node {
+  cursor: pointer;
+  outline: none;
+}
+
+.orca-cm-node-focus-ring {
+  stroke: var(--k-accent);
+  stroke-width: 2;
+  opacity: 0;
+  transition: opacity 120ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.orca-cm-node:focus-visible .orca-cm-node-focus-ring {
+  opacity: 1;
+}
+
+.orca-cm-node.is-active:focus-visible .orca-cm-node-focus-ring {
+  stroke: var(--k-ink);
+  stroke-width: 2.25;
+  opacity: 1;
+}
+
+.orca-cm-node-label {
+  font-size: 12px;
+  fill: var(--k-ink-2);
+  paint-order: stroke;
+  stroke: var(--k-canvas);
+  stroke-width: 4px;
+  stroke-linejoin: round;
+  transition: fill 150ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.orca-cm-node.is-dim .orca-cm-node-label {
+  fill: var(--k-ink-3);
+  opacity: 1;
+}
+
+.orca-cm-node:hover .orca-cm-node-label,
+.orca-cm-node:focus-visible .orca-cm-node-label,
+.orca-cm-node.is-active .orca-cm-node-label {
+  fill: var(--k-ink);
+  opacity: 1;
+}
+
+.orca-cm-node.is-active .orca-cm-node-label {
+  font-weight: 600;
+}
+
+.orca-cm-node-count {
+  font-size: 12px;
+  fill: var(--k-accent);
+  font-weight: 500;
+  cursor: pointer;
+  paint-order: stroke;
+  stroke: var(--k-canvas);
+  stroke-width: 4px;
+  stroke-linejoin: round;
+}
+
+.orca-cm-spin-ring {
+  transform-origin: 0 0;
+  animation: orca-cm-spin 950ms linear infinite;
+}
+
+@keyframes orca-cm-spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* Quiet bottom-left drafting controls (AA-compliant ink-3 at rest, lifts on hover/focus) */
+.orca-cm-draft-bar {
+  position: absolute;
+  left: 14px;
+  bottom: 12px;
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  opacity: 1;
+  z-index: 12;
+  max-width: calc(100% - 20px);
+}
+
+.orca-cm-draft-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.orca-cm-draft-sep {
+  width: 1px;
+  height: 11px;
+  background: var(--k-line-strong);
+  flex-shrink: 0;
+}
+
+.orca-cm-draft-btn {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: var(--k-ink-3);
+  font-size: 12px;
+  line-height: 1.4;
+  padding: 1px 0;
+  cursor: pointer;
+  white-space: nowrap;
+  border-radius: 3px;
+  transition: color 150ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.orca-cm-tree-zone:hover .orca-cm-draft-btn:not(.is-on),
+.orca-cm-draft-bar:focus-within .orca-cm-draft-btn:not(.is-on) {
+  color: var(--k-ink-2);
+}
+
+.orca-cm-draft-btn:hover {
+  color: var(--k-ink);
+}
+
+.orca-cm-draft-btn:focus-visible {
+  outline: 2px solid var(--k-accent);
+  outline-offset: 2px;
+}
+
+.orca-cm-draft-btn.is-on {
+  color: var(--k-accent);
+  font-weight: 600;
+}
+
+/* Full-title hover node detail card (mounted on full-stage layer to avoid left-band clipping) */
+.orca-cm-tip {
+  position: absolute;
+  max-width: min(300px, calc(100% - 16px));
+  padding: 8px 11px;
+  border-radius: 8px;
+  background: var(--k-elevated);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border: 1px solid var(--k-line-strong);
+  box-shadow: var(--k-shadow);
+  pointer-events: none;
+  z-index: 25;
+}
+
+.orca-cm-tip-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--k-ink);
+  margin-bottom: 2px;
+  line-height: 1.38;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.orca-cm-tip-meta {
+  font-size: 12px;
+  color: var(--k-ink-3);
+  line-height: 1.35;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+/* Edge trigger pills (narrow retreat / collapsed state) */
+.orca-cm-edge-pill {
+  position: absolute;
+  z-index: 14;
+  pointer-events: auto;
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: var(--k-elevated);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border: 1px solid var(--k-line-strong);
+  color: var(--k-ink-2);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.35;
+  cursor: pointer;
+  transition:
+    color 150ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 150ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.orca-cm-edge-pill.is-header {
+  z-index: 21;
+  box-sizing: border-box;
+  height: 24px;
+  padding: 0 9px;
+  gap: 5px;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.orca-cm-edge-pill.is-compact {
+  z-index: 21;
+  box-sizing: border-box;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  gap: 0;
+  justify-content: center;
+}
+
+.orca-cm-edge-pill:hover {
+  color: var(--k-ink);
+  border-color: var(--k-accent);
+}
+
+.orca-cm-edge-pill:focus-visible {
+  outline: 2px solid var(--k-accent);
+  outline-offset: 2px;
+}
+
+.orca-cm-edge-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--k-accent);
+  flex-shrink: 0;
+}
+
+/* Tree Panorama Overview overlay (strictly below Subagent Sheet z-40) */
+.orca-cm-overview-backdrop {
+  position: absolute;
+  inset: 0;
+  z-index: 35;
+  pointer-events: auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: clamp(8px, 3vw, 24px);
+  background: color-mix(in srgb, var(--k-canvas) 62%, transparent);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+}
+
+.orca-cm-overview-card {
+  position: relative;
+  width: min(860px, 100%);
+  height: min(560px, 100%);
+  display: flex;
+  flex-direction: column;
+  border-radius: 12px;
+  background: var(--k-elevated);
+  border: 1px solid var(--k-line-strong);
+  box-shadow: var(--k-shadow);
+  overflow: hidden;
+  outline: none;
+}
+
+.orca-cm-overview-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  row-gap: 8px;
+  column-gap: 10px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--k-line);
+}
+
+.orca-cm-overview-title-group,
+.orca-cm-overview-actions {
+  flex-wrap: wrap;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.orca-cm-overview-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--k-ink);
+  overflow-wrap: break-word;
+}
+
+.orca-cm-overview-hint {
+  font-size: 12px;
+  color: var(--k-ink-3);
+  overflow-wrap: break-word;
+}
+
+.orca-cm-overview-body {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  cursor: grab;
+  user-select: none;
+}
+
+.orca-cm-overview-body.is-panning {
+  cursor: grabbing;
+}
+
+/* RIGHT: Borderless Editorial Marginalia Memo (Option A) */
+.orca-cm-memo {
+  position: absolute;
+  padding: 8px 12px 12px 15px;
+  border-radius: 10px;
+  background: transparent;
+  border: 1px solid transparent;
+  color: var(--k-ink);
+  pointer-events: auto;
+  z-index: 10;
+  display: flex;
+  flex-direction: column;
+  transition:
+    background-color 180ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 180ms cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.orca-cm-memo::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 10px;
+  bottom: 12px;
+  width: 1.5px;
+  border-radius: 2px;
+  background: linear-gradient(to bottom, var(--k-accent), var(--k-line) 76%, transparent);
+  opacity: 0.72;
+  transition: opacity 160ms cubic-bezier(0.22, 1, 0.36, 1);
+  pointer-events: none;
+}
+
+.orca-cm-memo:hover {
+  background: color-mix(in srgb, var(--k-subtle) 42%, transparent);
+}
+
+.orca-cm-memo.is-lifted,
+.orca-cm-memo.is-dragging {
+  z-index: 30;
+  background: var(--k-lifted);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  border-color: var(--k-line-strong);
+  box-shadow: var(--k-shadow);
+}
+
+.orca-cm-memo.is-lifted::before,
+.orca-cm-memo.is-dragging::before {
+  opacity: 0;
+}
+
+.orca-cm-memo.is-dragging {
+  border-color: var(--k-accent);
+  user-select: none;
+}
+
+.orca-cm-memo.is-collapsed {
+  width: auto;
+  padding: 5px 11px;
+  border-radius: 999px;
+  background: var(--k-elevated);
+  border-color: var(--k-line-strong);
+  box-shadow: var(--k-shadow);
+}
+
+.orca-cm-memo.is-collapsed::before {
+  opacity: 0;
+}
+
+.orca-cm-memo-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+  cursor: grab;
+  user-select: none;
+  flex-shrink: 0;
+}
+
+.orca-cm-memo-head:active {
+  cursor: grabbing;
+}
+
+.orca-cm-memo.is-collapsed .orca-cm-memo-head {
+  margin-bottom: 0;
+}
+
+.orca-cm-memo-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--k-ink);
+  white-space: nowrap;
+}
+
+.orca-cm-memo-ops {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  opacity: 1;
+}
+
+.orca-cm-op-btn {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: var(--k-ink-3);
+  font-size: 12px;
+  line-height: 1.35;
+  padding: 0;
+  cursor: pointer;
+  white-space: nowrap;
+  border-radius: 3px;
+  transition: color 150ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.orca-cm-memo:hover .orca-cm-op-btn:not(.is-accent):not(:disabled),
+.orca-cm-memo:focus-within .orca-cm-op-btn:not(.is-accent):not(:disabled),
+.orca-cm-memo.is-lifted .orca-cm-op-btn:not(.is-accent):not(:disabled) {
+  color: var(--k-ink-2);
+}
+
+.orca-cm-op-btn:hover:not(:disabled) {
+  color: var(--k-ink);
+}
+
+.orca-cm-op-btn:disabled {
+  color: var(--k-ink-3);
+  opacity: 0.72;
+  cursor: default;
+}
+
+.orca-cm-op-btn:focus-visible {
+  outline: 2px solid var(--k-accent);
+  outline-offset: 2px;
+}
+
+.orca-cm-op-btn.is-accent {
+  color: var(--k-accent);
+  font-weight: 500;
+}
+
+.orca-cm-model-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.orca-cm-model-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  min-width: 172px;
+  max-width: 230px;
+  max-height: 220px;
+  overflow-y: auto;
+  padding: 4px;
+  border-radius: 8px;
+  background: var(--k-elevated);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  border: 1px solid var(--k-line-strong);
+  box-shadow: var(--k-shadow);
+  z-index: 34;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.orca-cm-model-menu.is-align-left {
+  left: 0;
+  right: auto;
+}
+
+.orca-cm-model-menu.is-open-up {
+  top: auto;
+  bottom: calc(100% + 6px);
+}
+
+.orca-cm-model-item {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: var(--k-ink-2);
+  font-size: 12px;
+  text-align: left;
+  padding: 5px 8px;
+  border-radius: 5px;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.orca-cm-model-item:hover {
+  background: var(--k-subtle);
+  color: var(--k-ink);
+}
+
+.orca-cm-model-item:focus-visible {
+  outline: 2px solid var(--k-accent);
+  outline-offset: -1px;
+}
+
+.orca-cm-model-item.is-selected {
+  color: var(--k-accent);
+  font-weight: 600;
+}
+
+.orca-cm-model-warn {
+  font-size: 10.5px;
+  color: var(--k-ink-3);
+  font-weight: 400;
+}
+
+.orca-cm-memo-body {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+/* Pre-/clear carryover banner (wraps cleanly inside narrow docked widths) */
+.orca-cm-preclear {
+  margin-bottom: 8px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--k-subtle) 65%, transparent);
+  border: 1px solid var(--k-line);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.orca-cm-preclear-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  row-gap: 4px;
+  column-gap: 8px;
+  min-width: 0;
+}
+
+.orca-cm-preclear-row .orca-cm-op-btn {
+  white-space: normal;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+
+.orca-cm-preclear-preview {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--k-ink-2);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.orca-cm-summary-prose {
+  font-size: 13px;
+  color: var(--k-ink-2);
+  line-height: 1.58;
+  margin: 0;
+  word-break: break-word;
+  transition: color 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.orca-cm-summary-prose.is-loading {
+  color: var(--k-ink-3);
+  opacity: 1;
+}
+
+.orca-cm-summary-prose.is-empty {
+  font-size: 12px;
+  color: var(--k-ink-3);
+}
+
+.orca-cm-error-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+
+.orca-cm-error-row .orca-cm-brief-error {
+  margin: 0;
+}
+
+.orca-cm-brief-error {
+  margin: 6px 0 0;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--k-amber);
+  overflow-wrap: break-word;
+}
+
+.orca-cm-sep {
+  height: 1px;
+  background: var(--k-line);
+  border: none;
+  margin: 10px 0;
+  flex-shrink: 0;
+}
+
+/* Option A plain-text notes (zero checkboxes) */
+.orca-cm-plain-notes {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.orca-cm-plain-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  font-size: 13px;
+  line-height: 1.48;
+  color: var(--k-ink);
+}
+
+.orca-cm-bullet {
+  color: var(--k-ink-3);
+  font-size: 13px;
+  line-height: 1.48;
+  flex-shrink: 0;
+  user-select: none;
+}
+
+.orca-cm-plain-text {
+  flex: 1;
+  min-width: 0;
+  cursor: text;
+  word-break: break-word;
+  border-radius: 3px;
+}
+
+.orca-cm-plain-text:focus-visible {
+  outline: 2px solid var(--k-accent);
+  outline-offset: 1px;
+}
+
+.orca-cm-plain-editor {
+  flex: 1;
+  min-width: 0;
+  width: 100%;
+  border: none;
+  border-bottom: 1px solid var(--k-accent);
+  background: transparent;
+  color: var(--k-ink);
+  font-family: inherit;
+  font-size: 13px;
+  line-height: 1.48;
+  padding: 0;
+  margin: 0;
+  outline: none;
+  resize: none;
+}
+
+.orca-cm-note-del {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: var(--k-ink-3);
+  font-size: 13px;
+  line-height: 1.3;
+  padding: 0 2px;
+  cursor: pointer;
+  opacity: 0;
+  flex-shrink: 0;
+  transition:
+    opacity 140ms cubic-bezier(0.22, 1, 0.36, 1),
+    color 140ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.orca-cm-plain-row:hover .orca-cm-note-del,
+.orca-cm-plain-row:focus-within .orca-cm-note-del,
+.orca-cm-note-del:focus-visible {
+  opacity: 1;
+}
+
+.orca-cm-note-del:hover {
+  color: var(--k-ink);
+}
+
+.orca-cm-add-input {
+  width: 100%;
+  border: none;
+  background: transparent;
+  color: var(--k-ink);
+  font-family: inherit;
+  font-size: 13px;
+  line-height: 1.48;
+  padding: 6px 0 0;
+  outline: none;
+  opacity: 1;
+}
+
+.orca-cm-add-input:disabled {
+  cursor: default;
+}
+
+.orca-cm-add-input::placeholder {
+  color: var(--k-ink-3);
+  opacity: 1;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .orca-cm-spin-ring {
+    animation: none;
+    stroke-dasharray: 28 4;
+  }
+
+  .orca-cm-node-label,
+  .orca-cm-node-focus-ring,
+  .orca-cm-draft-btn,
+  .orca-cm-edge-pill,
+  .orca-cm-memo,
+  .orca-cm-op-btn,
+  .orca-cm-summary-prose,
+  .orca-cm-note-del {
+    transition: none;
+  }
+}
