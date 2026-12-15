@@ -3,6 +3,7 @@ import { cn } from '@/lib/class-names'
 import type { ChatMarginSpanPreset, ChatMarginTreeModel } from './chat-margins-contracts'
 import type { ChatMarginGeometry } from './chat-margins-geometry'
 import type { ChatMarginsCopy } from './chat-margins-i18n'
+import { formatTreeNodeHoverMeta } from './chat-margins-lineage'
 import type { ChatMarginNodeOpenOutcome } from './chat-margins-navigation'
 import {
   TREE_VIEWPORT_MIN_SCALE,
@@ -298,8 +299,7 @@ export function SessionTreePanel({
             >
               <div className="orca-cm-tip-title">{hovered.item.node.label}</div>
               <div className="orca-cm-tip-meta">
-                {hovered.item.node.meta ||
-                  `${copy.statusLabels[hovered.item.node.status]} · ${copy.kindLabels[hovered.item.node.kind]}`}
+                {formatTreeNodeHoverMeta(hovered.item.node, copy)}
               </div>
             </div>
           ) : null}
@@ -308,9 +308,13 @@ export function SessionTreePanel({
         <button
           type="button"
           data-session-tree-trigger="true"
+          data-pill-placement={geometry.leftPillPlacement}
           data-native-chat-typing-redirect-ignore="true"
-          className="orca-cm-edge-pill"
-          style={{ left: 12, top: geometry.memoDockedTopPx }}
+          className={cn(
+            'orca-cm-edge-pill',
+            geometry.leftPillPlacement === 'header' && 'is-header'
+          )}
+          style={{ left: geometry.leftPillLeftPx, top: geometry.leftPillTopPx }}
           aria-label={copy.treeRegionLabel}
           onClick={() => {
             if (geometry.canDockLeft) {

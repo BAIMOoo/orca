@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { cn } from '@/lib/class-names'
 import type { ChatMarginSpanPreset, ChatMarginTreeModel } from './chat-margins-contracts'
 import type { ChatMarginsCopy } from './chat-margins-i18n'
+import { formatTreeNodeHoverMeta } from './chat-margins-lineage'
 import {
   isChatMarginTreeNodeNavigable,
   isNavigableTreeOpenOutcome,
@@ -342,8 +343,7 @@ export function SessionTreeOverview({
             <div className="orca-cm-tip" style={{ left: hovered.x, top: hovered.y }}>
               <div className="orca-cm-tip-title">{hovered.item.node.label}</div>
               <div className="orca-cm-tip-meta">
-                {hovered.item.node.meta ||
-                  `${copy.statusLabels[hovered.item.node.status]} · ${copy.kindLabels[hovered.item.node.kind]}`}
+                {formatTreeNodeHoverMeta(hovered.item.node, copy)}
               </div>
             </div>
           ) : null}

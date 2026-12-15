@@ -6,16 +6,21 @@ import {
 import {
   buildTreeAdjacency,
   collectActiveTreePath,
-  estimateShortLabelWidthPx,
+  computeTreeNodeBoxes,
   formatShortTreeLabel
 } from './chat-margins-tree-viewport'
+import { layoutMultiLeafTreeCoords, type TreeNodeVisualMeta } from './chat-margins-tree-metrics'
 
 export {
   TREE_VIEWPORT_MIN_SCALE,
   computeCenteredTreePan,
   computePanToRevealNode,
+  computeTreeNodeBoxes,
+  estimateTreeLabelTextWidthPx,
   formatShortTreeLabel,
-  type SessionTreeViewportPan
+  type SessionTreeViewportPan,
+  type TreeNodeBoxes,
+  type TreeRect
 } from './chat-margins-tree-viewport'
 
 export const TREE_LAYOUT_BASE_ROOT_Y = 46
@@ -24,8 +29,6 @@ export const TREE_LAYOUT_MIN_COL_STEP = 68
 export const TREE_LAYOUT_MAX_COL_STEP = 96
 export const TREE_LAYOUT_PAD_X = 36
 const SINGLE_CHAIN_STEP_DX = 24
-const SINGLE_BRANCH_OFFSET_DX = 14
-const ODD_SIBLING_NUDGE_DX = 8
 
 export type PositionedTreeNode = {
   node: ChatMarginTreeNode
@@ -123,17 +126,44 @@ export function computeSessionTreeLayout(input: {
     .filter(([, kids]) => kids.length > 0)
     .map(([id]) => id)
 
-  let maxLeafLabelWidthPx = TREE_LAYOUT_MIN_COL_STEP
+  const visualMetaById = new Map<string, TreeNodeVisualMeta>()
+  const getVisualMeta = (id: string): TreeNodeVisualMeta => {
+    const cached = visualMetaById.get(id)
+    if (cached) {
+      return cached
+    }
+    const node = byId.get(id)
+    const hasChildren = (childrenById.get(id)?.length ?? 0) > 0
+    const isCollapsed = collapsedIds.has(id) && hasChildren
+    const hasVisibleChildren = hasChildren && !isCollapsed
+    const labelPlacement: 'right' | 'below' = hasVisibleChildren ? 'right' : 'below'
+    const shortLabel = formatShortTreeLabel(node?.label ?? '')
+    const hiddenDescendantCount = isCollapsed ? (descendantCounts.get(id) ?? 0) : 0
+    const boxes = computeTreeNodeBoxes({
+      x: 0,
+      y: 0,
+      shortLabel,
+      labelPlacement,
+      isCollapsed,
+      hiddenDescendantCount
+    })
+    const meta: TreeNodeVisualMeta = {
+      shortLabel,
+      labelPlacement,
+      hasChildren,
+      isCollapsed,
+      hasVisibleChildren,
+      hiddenDescendantCount,
+      leftExtent: boxes.leftExtent,
+      rightExtent: boxes.rightExtent
+    }
+    visualMetaById.set(id, meta)
+    return meta
+  }
+
   const countVisibleLeaves = (id: string): number => {
     const kids = childrenById.get(id) ?? []
     if (kids.length === 0 || collapsedIds.has(id)) {
-      const node = byId.get(id)
-      if (node) {
-        maxLeafLabelWidthPx = Math.max(
-          maxLeafLabelWidthPx,
-          estimateShortLabelWidthPx(formatShortTreeLabel(node.label))
-        )
-      }
       return 1
     }
     return Math.max(
@@ -143,32 +173,22 @@ export function computeSessionTreeLayout(input: {
   }
   const totalLeaves = countVisibleLeaves(rootId)
   const usableWidth = Math.max(120, viewportWidth - TREE_LAYOUT_PAD_X * 2)
-  const labelAwareMinStep = Math.max(
-    TREE_LAYOUT_MIN_COL_STEP,
-    Math.min(TREE_LAYOUT_MAX_COL_STEP, maxLeafLabelWidthPx)
-  )
-  const colStep =
+  const preferredLeafStep =
     totalLeaves <= 1
-      ? labelAwareMinStep
+      ? TREE_LAYOUT_MIN_COL_STEP
       : Math.max(
-          labelAwareMinStep,
+          TREE_LAYOUT_MIN_COL_STEP,
           Math.min(TREE_LAYOUT_MAX_COL_STEP, usableWidth / (totalLeaves - 1))
         )
-  const treeWidth = totalLeaves <= 1 ? 0 : (totalLeaves - 1) * colStep
-  const startX =
-    totalLeaves <= 1
-      ? Math.round(
-          Math.min(Math.max(TREE_LAYOUT_PAD_X + 12, viewportWidth * 0.26), viewportWidth - 76)
-        )
-      : treeWidth <= usableWidth
-        ? Math.round((viewportWidth - treeWidth) / 2)
-        : TREE_LAYOUT_PAD_X
 
   const activePath = collectActiveTreePath(currentNodeId, parentById)
   const coords = new Map<string, { x: number; y: number; depth: number }>()
 
   if (totalLeaves <= 1) {
     // Pure single-child chain: gently step diagonally within safe margins so every edge is a drafting diagonal.
+    const startX = Math.round(
+      Math.min(Math.max(TREE_LAYOUT_PAD_X + 12, viewportWidth * 0.26), viewportWidth - 76)
+    )
     const minSafeX = TREE_LAYOUT_PAD_X
     const maxSafeX = Math.max(minSafeX + SINGLE_CHAIN_STEP_DX * 2, viewportWidth - 74)
     let cursor: string | null = rootId
@@ -193,47 +213,21 @@ export function computeSessionTreeLayout(input: {
       depth += 1
     }
   } else {
-    let nextLeafIndex = 0
-    const placeNode = (
-      id: string,
-      depth: number,
-      siblingIndex: number,
-      siblingCount: number
-    ): number => {
-      const kids = childrenById.get(id) ?? []
-      const stagger =
-        depth > 0 && siblingCount >= 3 && siblingIndex > 0 && siblingIndex < siblingCount - 1
-          ? 10
-          : 0
-      const y = Math.round(rootY + (depth * TREE_LAYOUT_BASE_LEVEL_DY + stagger) * scaleY)
-      if (kids.length === 0 || collapsedIds.has(id)) {
-        const x = Math.round(startX + nextLeafIndex * colStep)
-        nextLeafIndex += 1
-        coords.set(id, { x, y, depth })
-        return x
-      }
-      const childXs = kids.map((childId, index) =>
-        placeNode(childId, depth + 1, index, kids.length)
-      )
-      let x = Math.round(((childXs[0] ?? startX) + (childXs.at(-1) ?? startX)) / 2)
-      if (kids.length === 1) {
-        const onlyChildX = childXs[0] ?? startX
-        const dir =
-          siblingCount > 1 && siblingIndex === 0
-            ? 1
-            : siblingCount > 1 && siblingIndex === siblingCount - 1
-              ? -1
-              : depth % 2 === 0
-                ? -1
-                : 1
-        x = Math.round(onlyChildX + dir * SINGLE_BRANCH_OFFSET_DX)
-      } else if (childXs.includes(x)) {
-        x = Math.round(x + (depth % 2 === 0 ? -ODD_SIBLING_NUDGE_DX : ODD_SIBLING_NUDGE_DX))
-      }
-      coords.set(id, { x, y, depth })
-      return x
+    const multiCoords = layoutMultiLeafTreeCoords({
+      rootId,
+      childrenById,
+      collapsedIds,
+      getVisualMeta,
+      rootY,
+      levelDy: TREE_LAYOUT_BASE_LEVEL_DY,
+      scaleY,
+      preferredLeafStep,
+      viewportWidth,
+      padX: TREE_LAYOUT_PAD_X
+    })
+    for (const [id, point] of multiCoords) {
+      coords.set(id, point)
     }
-    placeNode(rootId, 0, 0, 1)
   }
 
   const positionedNodes: PositionedTreeNode[] = []
@@ -248,17 +242,9 @@ export function computeSessionTreeLayout(input: {
     if (!node) {
       continue
     }
-    const hasChildren = (childrenById.get(id)?.length ?? 0) > 0
-    const isCollapsed = collapsedIds.has(id) && hasChildren
-    const hasVisibleChildren = hasChildren && !isCollapsed
-    const labelPlacement = hasVisibleChildren ? 'right' : 'below'
-    const shortLabel = formatShortTreeLabel(node.label)
-    const labelWidth = estimateShortLabelWidthPx(shortLabel)
-    minX = Math.min(minX, point.x - (labelPlacement === 'below' ? Math.ceil(labelWidth / 2) : 24))
-    maxX = Math.max(
-      maxX,
-      point.x + (labelPlacement === 'right' ? labelWidth + 16 : Math.ceil(labelWidth / 2))
-    )
+    const meta = getVisualMeta(id)
+    minX = Math.min(minX, point.x - meta.leftExtent)
+    maxX = Math.max(maxX, point.x + meta.rightExtent)
     minY = Math.min(minY, point.y - 20)
     maxY = Math.max(maxY, point.y + 42)
     positionedNodes.push({
@@ -266,14 +252,14 @@ export function computeSessionTreeLayout(input: {
       x: point.x,
       y: point.y,
       depth: point.depth,
-      shortLabel,
-      labelPlacement,
-      hasChildren,
-      hasVisibleChildren,
-      hiddenDescendantCount: isCollapsed ? (descendantCounts.get(id) ?? 0) : 0,
+      shortLabel: meta.shortLabel,
+      labelPlacement: meta.labelPlacement,
+      hasChildren: meta.hasChildren,
+      hasVisibleChildren: meta.hasVisibleChildren,
+      hiddenDescendantCount: meta.hiddenDescendantCount,
       isActive: id === currentNodeId,
       isOnActivePath: activePath.has(id),
-      isCollapsed
+      isCollapsed: meta.isCollapsed
     })
     const parentId = parentById.get(id)
     const parentPoint = parentId ? coords.get(parentId) : undefined

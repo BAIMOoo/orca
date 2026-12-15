@@ -4,7 +4,10 @@ import { callRuntimeEnvironment } from '../ipc/runtime-environments/requests/run
 import { migrateJournalDomainSchema } from '../native-chat/agent-session-journal/database/journal-domain-migrations'
 import { readJournalDomainHistoryPage } from '../native-chat/agent-session-journal/journal-domain-history-page'
 import SyncDatabase from '../sqlite/sync-database'
-import { readRemoteBriefTranscript } from './chat-margins-remote-history'
+import {
+  readRemoteBriefTranscript,
+  readRemoteChatClearBoundary
+} from './chat-margins-remote-history'
 
 vi.mock('../ipc/runtime-environments/requests/runtime-environment-transport-routing', () => ({
   callRuntimeEnvironment: vi.fn()
@@ -111,4 +114,36 @@ it('retains the original prompt and recent messages when remote history has no c
 it('rejects a tail page with ok false even when it includes messages', async () => {
   serveHistory(4, [], true)
   await expect(read()).resolves.toBeNull()
+})
+
+it('reads latest remote clear boundary with stable boundaryId and stops early with afterSequence', async () => {
+  serveHistory(280, [250])
+  const found = await readRemoteChatClearBoundary('local', 'paired', sessionId)
+  expect(found).toEqual({
+    ok: true,
+    boundary: { clearAt: 2500, boundaryId: 'saved:250:clear-250' },
+    epoch: 'saved',
+    tailSequence: 280
+  })
+
+  vi.mocked(callRuntimeEnvironment).mockClear()
+  serveHistory(600, [20, 200])
+  const noNewClearAfter550 = await readRemoteChatClearBoundary(
+    'local',
+    'paired',
+    sessionId,
+    undefined,
+    {
+      afterSequence: 550,
+      expectedEpoch: 'saved',
+      maxPages: 4
+    }
+  )
+  expect(noNewClearAfter550).toEqual({
+    ok: true,
+    boundary: null,
+    epoch: 'saved',
+    tailSequence: 600
+  })
+  expect(callRuntimeEnvironment).toHaveBeenCalledTimes(1)
 })

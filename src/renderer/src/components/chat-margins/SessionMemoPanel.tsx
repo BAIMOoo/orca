@@ -157,13 +157,15 @@ export function SessionMemoPanel(props: SessionMemoPanelProps): React.JSX.Elemen
     ((preClearMemo?.brief?.text.trim().length ?? 0) > 0 || (preClearMemo?.notes.length ?? 0) > 0)
 
   if (shouldRetreatToPill) {
+    const isHeaderPill = geometry.rightPillPlacement === 'header'
     return (
       <button
         type="button"
         data-session-memo-trigger="true"
+        data-pill-placement={geometry.rightPillPlacement}
         data-native-chat-typing-redirect-ignore="true"
-        className="orca-cm-edge-pill"
-        style={{ right: geometry.rightRailOffsetPx, top: geometry.memoDockedTopPx }}
+        className={cn('orca-cm-edge-pill', isHeaderPill && 'is-header')}
+        style={{ right: geometry.rightPillRightPx, top: geometry.rightPillTopPx }}
         aria-label={copy.memoRegionLabel}
         onClick={() => {
           void onLoadModels()

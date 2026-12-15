@@ -61,7 +61,16 @@ export function messageFromJournalItem(value: unknown): NativeChatMessage | null
   return transcriptMessage(itemId, body.role, parts.join('\n'), observedAt)
 }
 
+export type ChatClearBoundary = {
+  clearAt: number
+  boundaryId: string
+}
+
 export type BriefTranscript = { messages: NativeChatMessage[]; clearAt: number | null }
+
+export type BriefTranscriptState = BriefTranscript & {
+  boundary: ChatClearBoundary | null
+}
 
 export type LocalBriefJournal = Pick<
   AgentSessionJournalReads,
@@ -85,11 +94,11 @@ async function openLocalJournal(sessionId: string): Promise<LocalBriefJournal | 
   }
 }
 
-async function clearAt(
+async function clearBoundary(
   journal: LocalBriefJournal,
   sessionId: string,
   floor: AgentJournalCursor | null
-): Promise<number | null> {
+): Promise<ChatClearBoundary | null> {
   if (!floor) {
     return null
   }
@@ -106,25 +115,36 @@ async function clearAt(
   if (!item || item.body.kind !== 'status') {
     return null
   }
-  return isAgentSessionProviderContextBoundary(item.body.contextClear)
-    ? item.body.contextClear.clearedAt
-    : null
+  if (!isAgentSessionProviderContextBoundary(item.body.contextClear)) {
+    return null
+  }
+  return {
+    clearAt: item.body.contextClear.clearedAt,
+    boundaryId: `${floor.epoch}:${floor.sequence}:${item.body.contextClear.operationId}`
+  }
 }
 
-export async function readLocalChatClearAt(sessionId: string): Promise<number | null> {
+export async function readLocalChatClearBoundary(
+  sessionId: string,
+  open = openLocalJournal
+): Promise<ChatClearBoundary | null> {
   try {
-    const journal = await openLocalJournal(sessionId)
-    return journal ? await clearAt(journal, sessionId, await journal.contextFloor()) : null
+    const journal = await open(sessionId)
+    return journal ? await clearBoundary(journal, sessionId, await journal.contextFloor()) : null
   } catch {
     return null
   }
 }
 
-export async function readLocalBriefTranscript(
+export async function readLocalChatClearAt(sessionId: string): Promise<number | null> {
+  return (await readLocalChatClearBoundary(sessionId))?.clearAt ?? null
+}
+
+export async function readLocalBriefTranscriptState(
   sessionId: string,
   signal: AbortSignal,
   open = openLocalJournal
-): Promise<BriefTranscript | null> {
+): Promise<BriefTranscriptState | null> {
   try {
     const journal = await open(sessionId)
     if (!journal) {
@@ -132,7 +152,7 @@ export async function readLocalBriefTranscript(
     }
     signal.throwIfAborted()
     const floor = await journal.contextFloor()
-    const [context, opening, timestamp] = await Promise.all([
+    const [context, opening, boundary] = await Promise.all([
       journal.continuationContext(
         {
           beforeFence: Number.MAX_SAFE_INTEGER,
@@ -144,7 +164,7 @@ export async function readLocalBriefTranscript(
         signal
       ),
       journal.openingPrompt(),
-      clearAt(journal, sessionId, floor)
+      clearBoundary(journal, sessionId, floor)
     ])
     const confirmed = await journal.contextFloor()
     if (
@@ -152,7 +172,7 @@ export async function readLocalBriefTranscript(
       confirmed?.sequence !== floor?.sequence ||
       (floor && context.cursor.epoch !== floor.epoch)
     ) {
-      return { messages: [], clearAt: timestamp }
+      return { messages: [], clearAt: boundary?.clearAt ?? null, boundary }
     }
     const messages = context.items.flatMap((item) => messageFromJournalItem(item) ?? [])
     const first = transcriptMessage('opening-prompt', 'user', opening, null)
@@ -167,8 +187,17 @@ export async function readLocalBriefTranscript(
     ) {
       messages.unshift(first)
     }
-    return { messages, clearAt: timestamp }
+    return { messages, clearAt: boundary?.clearAt ?? null, boundary }
   } catch {
     return null
   }
+}
+
+export async function readLocalBriefTranscript(
+  sessionId: string,
+  signal: AbortSignal,
+  open = openLocalJournal
+): Promise<BriefTranscript | null> {
+  const state = await readLocalBriefTranscriptState(sessionId, signal, open)
+  return state ? { messages: state.messages, clearAt: state.clearAt } : null
 }

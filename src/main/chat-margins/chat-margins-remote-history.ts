@@ -3,10 +3,16 @@ import { z } from 'zod'
 import { lazyZodSchema } from '../../shared/schema/lazy-zod-schema'
 import { callRuntimeEnvironment } from '../ipc/runtime-environments/requests/runtime-environment-transport-routing'
 import { isAgentSessionProviderContextBoundary } from '../../shared/agent-session/conversation-context/agent-session-provider-context'
-import { messageFromJournalItem, type BriefTranscript } from './chat-margins-local-journal'
+import {
+  messageFromJournalItem,
+  type BriefTranscript,
+  type BriefTranscriptState,
+  type ChatClearBoundary
+} from './chat-margins-local-journal'
 
 const RECENT_PAGE_LIMIT = 90
 const RECENT_PAGE_COUNT = 3
+const DEFAULT_REMOTE_CLEAR_SCAN_PAGES = 6
 
 const cursorSchema = lazyZodSchema(() =>
   z.object({ epoch: z.string(), sequence: z.number().int().nonnegative() })
@@ -32,45 +38,181 @@ const historyResult = lazyZodSchema(() =>
   })
 )
 
-export async function readRemoteBriefTranscript(
+type HistoryRow = z.infer<typeof historyRow>
+
+export type RemoteBriefTranscriptState = BriefTranscriptState & {
+  epoch: string
+  tailSequence: number
+}
+
+export type RemoteClearBoundaryCheck =
+  | {
+      ok: true
+      boundary: ChatClearBoundary | null
+      epoch: string
+      tailSequence: number
+    }
+  | { ok: false; reset?: boolean }
+
+function findLatestClearInPage(
+  epoch: string,
+  items: readonly HistoryRow[]
+): {
+  row: HistoryRow
+  boundary: ChatClearBoundary
+} | null {
+  const row = items.findLast(
+    (item) =>
+      item.body.kind === 'status' && isAgentSessionProviderContextBoundary(item.body.contextClear)
+  )
+  if (!row || !isAgentSessionProviderContextBoundary(row.body.contextClear)) {
+    return null
+  }
+  return {
+    row,
+    boundary: {
+      clearAt: row.body.contextClear.clearedAt,
+      boundaryId: `${epoch}:${row.sequence}:${row.body.contextClear.operationId}`
+    }
+  }
+}
+
+async function fetchRemoteHistoryPage(
+  directory: string,
+  environmentId: string,
+  sessionId: string,
+  input: Omit<AgentSessionHistoryRequest, 'sessionId'>,
+  timeoutMs: number,
+  signal?: AbortSignal
+) {
+  signal?.throwIfAborted()
+  const response = await callRuntimeEnvironment(
+    directory,
+    environmentId,
+    'agentSession.history',
+    { ...input, sessionId },
+    timeoutMs,
+    undefined,
+    undefined,
+    { signal, background: true }
+  )
+  const result = response.ok ? historyResult.safeParse(response.result) : null
+  return result?.success ? result.data : null
+}
+
+export async function readRemoteChatClearBoundary(
+  directory: string,
+  environmentId: string,
+  sessionId: string,
+  signal?: AbortSignal,
+  options?: {
+    afterSequence?: number
+    expectedEpoch?: string
+    maxPages?: number
+    timeoutMs?: number
+  }
+): Promise<RemoteClearBoundaryCheck> {
+  const maxPages = Math.max(1, options?.maxPages ?? DEFAULT_REMOTE_CLEAR_SCAN_PAGES)
+  const timeoutMs = options?.timeoutMs ?? 5_000
+  try {
+    const tail = await fetchRemoteHistoryPage(
+      directory,
+      environmentId,
+      sessionId,
+      { direction: 'tail', limit: RECENT_PAGE_LIMIT },
+      timeoutMs,
+      signal
+    )
+    if (!tail) {
+      return { ok: false }
+    }
+    if (!tail.ok) {
+      return { ok: false, reset: true }
+    }
+    let page = tail.page
+    const tailSequence = page.items.at(-1)?.sequence ?? 0
+
+    for (let index = 0; index < maxPages; index++) {
+      const found = findLatestClearInPage(page.epoch, page.items)
+      if (found) {
+        return {
+          ok: true,
+          boundary: found.boundary,
+          epoch: tail.page.epoch,
+          tailSequence
+        }
+      }
+      if (
+        options?.afterSequence !== undefined &&
+        options.expectedEpoch === tail.page.epoch &&
+        (page.items[0]?.sequence ?? 0) <= options.afterSequence
+      ) {
+        return {
+          ok: true,
+          boundary: null,
+          epoch: tail.page.epoch,
+          tailSequence
+        }
+      }
+      if (!page.hasOlder || index + 1 >= maxPages) {
+        break
+      }
+      const cursor = page.window.nextCursor
+      const earlier = await fetchRemoteHistoryPage(
+        directory,
+        environmentId,
+        sessionId,
+        { direction: 'before', cursor, limit: 150 },
+        timeoutMs,
+        signal
+      )
+      if (
+        !earlier?.ok ||
+        earlier.page.epoch !== tail.page.epoch ||
+        earlier.page.window.nextCursor.sequence >= cursor.sequence
+      ) {
+        break
+      }
+      page = earlier.page
+    }
+
+    return {
+      ok: true,
+      boundary: null,
+      epoch: tail.page.epoch,
+      tailSequence
+    }
+  } catch {
+    return { ok: false }
+  }
+}
+
+export async function readRemoteBriefTranscriptState(
   directory: string,
   environmentId: string,
   sessionId: string,
   signal: AbortSignal
-): Promise<BriefTranscript | null> {
-  async function history(input: Omit<AgentSessionHistoryRequest, 'sessionId'>) {
-    signal.throwIfAborted()
-    const response = await callRuntimeEnvironment(
+): Promise<RemoteBriefTranscriptState | null> {
+  try {
+    const tail = await fetchRemoteHistoryPage(
       directory,
       environmentId,
-      'agentSession.history',
-      { ...input, sessionId },
+      sessionId,
+      { direction: 'tail', limit: RECENT_PAGE_LIMIT },
       5_000,
-      undefined,
-      undefined,
-      { signal, background: true }
+      signal
     )
-    const result = response.ok ? historyResult.safeParse(response.result) : null
-    return result?.success ? result.data : null
-  }
-
-  try {
-    const tail = await history({ direction: 'tail', limit: RECENT_PAGE_LIMIT })
     if (!tail?.ok) {
       return null
     }
     let page = tail.page
-    type Row = (typeof page.items)[number]
-    const rows = new Map<string, Row>()
-    let clear: Row | undefined
-    let opening: Row | undefined
+    const tailSequence = page.items.at(-1)?.sequence ?? 0
+    const rows = new Map<string, HistoryRow>()
+    let clear: { row: HistoryRow; boundary: ChatClearBoundary } | null = null
+    let opening: HistoryRow | undefined
 
     for (let index = 0; ; index++) {
-      clear = page.items.findLast(
-        (item) =>
-          item.body.kind === 'status' &&
-          isAgentSessionProviderContextBoundary(item.body.contextClear)
-      )
+      clear = findLatestClearInPage(page.epoch, page.items)
       if (index < RECENT_PAGE_COUNT) {
         for (const item of page.items) {
           rows.set(item.itemId, item)
@@ -79,7 +221,7 @@ export async function readRemoteBriefTranscript(
         opening =
           page.items.find(
             (item) =>
-              item.sequence > (clear?.sequence ?? 0) &&
+              item.sequence > (clear?.row.sequence ?? 0) &&
               item.body.role === 'user' &&
               messageFromJournalItem(item) !== null
           ) ?? opening
@@ -90,11 +232,18 @@ export async function readRemoteBriefTranscript(
 
       // Same-session clears leave the epoch unchanged, so the opening search must scan each page.
       const cursor = page.window.nextCursor
-      const earlier = await history({
-        direction: 'before',
-        cursor,
-        limit: index + 1 < RECENT_PAGE_COUNT ? RECENT_PAGE_LIMIT : 150
-      })
+      const earlier = await fetchRemoteHistoryPage(
+        directory,
+        environmentId,
+        sessionId,
+        {
+          direction: 'before',
+          cursor,
+          limit: index + 1 < RECENT_PAGE_COUNT ? RECENT_PAGE_LIMIT : 150
+        },
+        5_000,
+        signal
+      )
       if (
         !earlier?.ok ||
         earlier.page.epoch !== tail.page.epoch ||
@@ -108,15 +257,27 @@ export async function readRemoteBriefTranscript(
     if (opening && !rows.has(opening.itemId)) {
       rows.set(opening.itemId, opening)
     }
-    const boundary = clear?.body.contextClear
     return {
-      clearAt: isAgentSessionProviderContextBoundary(boundary) ? boundary.clearedAt : null,
+      clearAt: clear?.boundary.clearAt ?? null,
+      boundary: clear?.boundary ?? null,
+      epoch: tail.page.epoch,
+      tailSequence,
       messages: [...rows.values()]
-        .filter((item) => !clear || item.sequence > clear.sequence)
+        .filter((item) => !clear || item.sequence > clear.row.sequence)
         .sort((a, b) => a.sequence - b.sequence)
         .flatMap((item) => messageFromJournalItem(item) ?? [])
     }
   } catch {
     return null
   }
+}
+
+export async function readRemoteBriefTranscript(
+  directory: string,
+  environmentId: string,
+  sessionId: string,
+  signal: AbortSignal
+): Promise<BriefTranscript | null> {
+  const state = await readRemoteBriefTranscriptState(directory, environmentId, sessionId, signal)
+  return state ? { clearAt: state.clearAt, messages: state.messages } : null
 }

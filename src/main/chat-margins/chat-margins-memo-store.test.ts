@@ -265,3 +265,66 @@ it('retains the original prompt across compaction and cuts history at the last j
     db.close()
   }
 })
+
+it('persists paired remote /clear segment boundaries across remount, restart, and clock skew', () => {
+  const { directory, store } = openSidecar()
+  const remote = { executionHostId: 'runtime:paired-host', sessionId: 'paired-clear-session' }
+  const preBrief: ChatMarginBriefState = {
+    text: '远端旧段简介',
+    generatedAt: 50_000,
+    agentId: 'codex',
+    model: 'gpt-5.4-mini',
+    sourceMessageCount: 6
+  }
+  const preNotes: ChatMarginManualNote[] = [
+    { id: 'rn-1', text: '远端手写短句', createdAt: 50_000, updatedAt: 50_000 }
+  ]
+  const savedBefore = store.save({ ...remote, brief: preBrief, notes: preNotes })
+
+  // Remote host clock is behind local clock (40_000 < 50_000), yet boundaryId still isolates the segment.
+  const boundary1 = { clearAt: 40_000, clearBoundaryId: 'saved:12:clear-1' }
+  expect(store.get(remote, boundary1)).toMatchObject({
+    memo: { brief: null, notes: preNotes },
+    preClearMemo: savedBefore,
+    clearedInSession: true
+  })
+
+  // Remounting and restarting desktop (even before remote responds) stays isolated with preClearMemo intact.
+  store.close()
+  const reopened = openSidecar(directory).store
+  expect(reopened.get(remote)).toMatchObject({
+    memo: { brief: null, notes: preNotes },
+    preClearMemo: savedBefore,
+    clearedInSession: true
+  })
+  expect(reopened.get(remote, boundary1)).toMatchObject({
+    memo: { brief: null, notes: preNotes },
+    preClearMemo: savedBefore,
+    clearedInSession: true
+  })
+
+  // Post-clear brief bound to boundary1 is returned after another restart without being re-cleared.
+  const postBrief: ChatMarginBriefState = {
+    text: '远端新段简介',
+    generatedAt: 50_001,
+    agentId: 'codex',
+    model: 'gpt-5.4-mini',
+    sourceMessageCount: 2
+  }
+  reopened.save({ ...remote, brief: postBrief }, boundary1)
+  reopened.close()
+  const reopenedAfterPost = openSidecar(directory).store
+  expect(reopenedAfterPost.get(remote, boundary1)).toMatchObject({
+    memo: { brief: postBrief, notes: preNotes },
+    preClearMemo: savedBefore,
+    clearedInSession: false
+  })
+
+  // A second remote /clear boundary isolates the post-clear brief as well.
+  const boundary2 = { clearAt: 41_000, clearBoundaryId: 'saved:20:clear-2' }
+  expect(reopenedAfterPost.get(remote, boundary2)).toMatchObject({
+    memo: { brief: null, notes: preNotes },
+    preClearMemo: { brief: postBrief, notes: preNotes },
+    clearedInSession: true
+  })
+})

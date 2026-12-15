@@ -3,7 +3,10 @@ import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import {
+  CHAT_MARGIN_HEADER_PILL_HEIGHT_PX,
+  CHAT_MARGIN_LEFT_PILL_WIDTH_PX,
   CHAT_MARGIN_MIN_SIDE_WIDTH_PX,
+  CHAT_MARGIN_RIGHT_PILL_WIDTH_PX,
   CHAT_MARGIN_RIGHT_RAIL_CLEARANCE_PX,
   clampFloatingMemoPosition,
   computeChatMarginLayout,
@@ -230,5 +233,136 @@ describe('chat-margins-geometry', () => {
     expect(css).toMatch(/\.orca-cm-preclear-row\s*\{[^}]*flex-wrap:\s*wrap;/)
     expect(css).toMatch(/\.orca-cm-preclear-row\s+\.orca-cm-op-btn\s*\{[^}]*white-space:\s*normal;/)
     expect(css).toMatch(/\.orca-cm-overview-head\s*\{[^}]*flex-wrap:\s*wrap;/)
+  })
+
+  it('moves retreated pills into header band with zero overlap against transcript, header icons, or centered Bot banner across 850, 600, 900, and full widths (Wave2 B3)', () => {
+    type Rect = { left: number; right: number; top: number; bottom: number }
+    const intersects = (a: Rect, b: Rect): boolean =>
+      a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top
+
+    const scenarios: {
+      name: string
+      containerWidth: number
+      containerHeight: number
+      contentMaxWidthCss: string
+    }[] = [
+      {
+        name: '850x760 card-inset',
+        containerWidth: 836,
+        containerHeight: 760,
+        contentMaxWidthCss: '46rem'
+      },
+      {
+        name: '850x760 raw',
+        containerWidth: 850,
+        containerHeight: 760,
+        contentMaxWidthCss: '46rem'
+      },
+      {
+        name: '600x760 split',
+        containerWidth: 600,
+        containerHeight: 760,
+        contentMaxWidthCss: '46rem'
+      },
+      {
+        name: '900x760 card-inset',
+        containerWidth: 886,
+        containerHeight: 760,
+        contentMaxWidthCss: '46rem'
+      },
+      {
+        name: '1440x900 full',
+        containerWidth: 1440,
+        containerHeight: 900,
+        contentMaxWidthCss: 'none'
+      }
+    ]
+
+    for (const scenario of scenarios) {
+      const geo = computeChatMarginLayout({
+        containerWidth: scenario.containerWidth,
+        containerHeight: scenario.containerHeight,
+        contentMaxWidthCss: scenario.contentMaxWidthCss,
+        headerHeightPx: 36,
+        hasMessageRail: true
+      })
+
+      expect(geo.canDockLeft, scenario.name).toBe(false)
+      expect(geo.canDockRight, scenario.name).toBe(false)
+      expect(geo.leftPillPlacement, scenario.name).toBe('header')
+      expect(geo.rightPillPlacement, scenario.name).toBe('header')
+
+      const leftPillRect: Rect = {
+        left: geo.leftPillLeftPx,
+        right: geo.leftPillLeftPx + CHAT_MARGIN_LEFT_PILL_WIDTH_PX,
+        top: geo.leftPillTopPx,
+        bottom: geo.leftPillTopPx + CHAT_MARGIN_HEADER_PILL_HEIGHT_PX
+      }
+      const rightPillRect: Rect = {
+        left: scenario.containerWidth - geo.rightPillRightPx - CHAT_MARGIN_RIGHT_PILL_WIDTH_PX,
+        right: scenario.containerWidth - geo.rightPillRightPx,
+        top: geo.rightPillTopPx,
+        bottom: geo.rightPillTopPx + CHAT_MARGIN_HEADER_PILL_HEIGHT_PX
+      }
+      // First chat message row starts at pt-10 (40px) >= paneHeaderHeight (36px).
+      const transcriptRect: Rect = {
+        left: geo.leftMarginPx,
+        right: scenario.containerWidth - geo.rightMarginPx,
+        top: 36,
+        bottom: scenario.containerHeight
+      }
+      // NativeChatPaneHeader right action icons (~3-4 icons, <= 96px from right edge).
+      const rightHeaderIconsRect: Rect = {
+        left: scenario.containerWidth - 96,
+        right: scenario.containerWidth,
+        top: 0,
+        bottom: 24
+      }
+      // Centered BotHomeBanner (e.g. AlphaBot ~160px wide centered at top=8..40).
+      const alphaBotBannerRect: Rect = {
+        left: Math.round(scenario.containerWidth / 2 - 80),
+        right: Math.round(scenario.containerWidth / 2 + 80),
+        top: 8,
+        bottom: 40
+      }
+
+      expect(leftPillRect.bottom, `${scenario.name} left pill above header floor`).toBeLessThan(36)
+      expect(rightPillRect.bottom, `${scenario.name} right pill above header floor`).toBeLessThan(
+        36
+      )
+      expect(intersects(leftPillRect, transcriptRect), `${scenario.name} left vs transcript`).toBe(
+        false
+      )
+      expect(
+        intersects(rightPillRect, transcriptRect),
+        `${scenario.name} right vs transcript`
+      ).toBe(false)
+      expect(
+        intersects(rightPillRect, rightHeaderIconsRect),
+        `${scenario.name} right vs icons`
+      ).toBe(false)
+      expect(intersects(leftPillRect, alphaBotBannerRect), `${scenario.name} left vs banner`).toBe(
+        false
+      )
+      expect(
+        intersects(rightPillRect, alphaBotBannerRect),
+        `${scenario.name} right vs banner`
+      ).toBe(false)
+      expect(intersects(leftPillRect, rightPillRect), `${scenario.name} left vs right`).toBe(false)
+    }
+
+    // Opposite path: wide screen (1440px, 46rem) docks both margins and keeps collapsed pills cleanly in side margins.
+    const wide = computeChatMarginLayout({
+      containerWidth: 1440,
+      containerHeight: 900,
+      contentMaxWidthCss: '46rem',
+      headerHeightPx: 36,
+      hasMessageRail: true
+    })
+    expect(wide.canDockLeft).toBe(true)
+    expect(wide.canDockRight).toBe(true)
+    expect(wide.leftPillPlacement).toBe('margin')
+    expect(wide.rightPillPlacement).toBe('margin')
+    expect(wide.leftPillLeftPx + CHAT_MARGIN_LEFT_PILL_WIDTH_PX).toBeLessThan(wide.leftMarginPx)
   })
 })

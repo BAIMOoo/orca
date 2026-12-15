@@ -67,6 +67,57 @@ function mapSubagentState(state: NativeChatSubagentState): SessionLineageNodeSta
   }
 }
 
+export function applyLiveCurrentSessionStatus(
+  result: SessionLineageResult,
+  currentStatus: SessionLineageNodeStatus
+): SessionLineageResult {
+  if (currentStatus === 'idle') {
+    return result
+  }
+  let changed = false
+  const nodes = result.nodes.map((node) => {
+    if (!node.isCurrent || node.dispatchId !== null || node.status !== 'idle') {
+      return node
+    }
+    changed = true
+    return { ...node, status: currentStatus }
+  })
+  return changed ? { ...result, nodes } : result
+}
+
+export function formatTreeNodeHoverMeta(
+  node: Pick<ChatMarginTreeNode, 'meta' | 'status' | 'kind'>,
+  copy: ChatMarginsCopy
+): string {
+  const statusLabel = copy.statusLabels[node.status]
+  const rawMeta = node.meta.trim()
+  if (!rawMeta) {
+    return `${statusLabel} · ${copy.kindLabels[node.kind]}`
+  }
+  if (
+    rawMeta === statusLabel ||
+    rawMeta.startsWith(`${statusLabel} ·`) ||
+    rawMeta.startsWith(`${statusLabel}·`)
+  ) {
+    return rawMeta
+  }
+  for (const label of Object.values(copy.statusLabels)) {
+    if (rawMeta === label) {
+      return statusLabel
+    }
+    if (rawMeta.startsWith(`${label} · `)) {
+      return `${statusLabel} · ${rawMeta.slice(label.length + 3)}`
+    }
+    if (rawMeta.startsWith(`${label} ·`)) {
+      return `${statusLabel} · ${rawMeta.slice(label.length + 2).trimStart()}`
+    }
+    if (rawMeta.startsWith(`${label}·`)) {
+      return `${statusLabel} · ${rawMeta.slice(label.length + 1).trimStart()}`
+    }
+  }
+  return `${statusLabel} · ${rawMeta}`
+}
+
 export function mergeSubagentRosterIntoLineage(
   result: SessionLineageResult | ChatMarginTreeModel,
   subagentRoster: StructuredAgentSubagentRoster,
@@ -169,6 +220,7 @@ export async function fetchSessionLineageWithFallback(args: {
   worktreeId: string | null
   currentTitle: string | null
   currentIsWorking: boolean
+  currentStatus?: SessionLineageNodeStatus
   namingSnapshot: AgentSessionConversationNames
   workers: readonly OrchestrationSessionWorker[]
   workersBySession?: ReadonlyMap<string, readonly OrchestrationSessionWorker[]>
@@ -183,12 +235,15 @@ export async function fetchSessionLineageWithFallback(args: {
     worktreeId,
     currentTitle,
     currentIsWorking,
+    currentStatus,
     namingSnapshot,
     workers,
     workersBySession,
     botChats,
     copy
   } = args
+  const liveCurrentStatus: SessionLineageNodeStatus =
+    currentStatus ?? (currentIsWorking ? 'working' : 'idle')
   const rpc: SessionLineageRpcCaller =
     args.callRpc ?? ((t, m, p, o) => callRuntimeRpc<SessionLineageResult>(t, m, p, o))
   const hostKey = executionHostIdForStructuredTarget(target)
@@ -207,7 +262,10 @@ export async function fetchSessionLineageWithFallback(args: {
         }
       )
       if (result && Array.isArray(result.nodes) && result.nodes.length > 0) {
-        return { result, degraded: false }
+        return {
+          result: applyLiveCurrentSessionStatus(result, liveCurrentStatus),
+          degraded: false
+        }
       }
     } catch (error) {
       if (args.signal?.aborted) {
@@ -226,6 +284,7 @@ export async function fetchSessionLineageWithFallback(args: {
       environmentId,
       currentTitle,
       currentIsWorking,
+      currentStatus: liveCurrentStatus,
       namingSnapshot,
       workers,
       workersBySession,

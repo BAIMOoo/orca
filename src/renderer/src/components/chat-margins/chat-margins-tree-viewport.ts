@@ -1,5 +1,19 @@
 import type { ChatMarginTreeNode } from './chat-margins-contracts'
 import type { PositionedTreeNode, SessionTreeLayoutResult } from './chat-margins-tree-layout'
+import { computeTreeNodeBoxes } from './chat-margins-tree-metrics'
+
+export {
+  TREE_COUNT_RIGHT_OFFSET_PX,
+  TREE_LABEL_RIGHT_OFFSET_PX,
+  TREE_LABEL_STROKE_PAD_PX,
+  TREE_NODE_HIT_RADIUS_PX,
+  computeTreeNodeBoxes,
+  estimateShortLabelWidthPx,
+  estimateTreeLabelTextWidthPx,
+  formatShortTreeLabel,
+  type TreeNodeBoxes,
+  type TreeRect
+} from './chat-margins-tree-metrics'
 
 export type SessionTreeViewportPan = {
   x: number
@@ -10,32 +24,6 @@ export type SessionTreeViewportPan = {
 const DEFAULT_ROOT_Y = 46
 export const TREE_VIEWPORT_MIN_SCALE = 0.35
 const TREE_VIEWPORT_PRIORITY_MIN_SCALE = 0.02
-
-export function formatShortTreeLabel(label: string, maxUnits = 12): string {
-  const normalized = label.replace(/\s+/g, ' ').trim()
-  if (!normalized) {
-    return '…'
-  }
-  let units = 0
-  let result = ''
-  for (const char of normalized) {
-    const charUnits = (char.codePointAt(0) ?? 0) > 0x2e7f ? 2 : 1
-    if (units + charUnits > maxUnits) {
-      return `${result.trimEnd()}…`
-    }
-    result += char
-    units += charUnits
-  }
-  return result
-}
-
-export function estimateShortLabelWidthPx(shortLabel: string): number {
-  let units = 0
-  for (const char of shortLabel) {
-    units += (char.codePointAt(0) ?? 0) > 0x2e7f ? 2 : 1
-  }
-  return Math.round(units * 6.5 + 14)
-}
 
 export function buildTreeAdjacency(
   nodes: readonly ChatMarginTreeNode[],
@@ -133,8 +121,9 @@ export function computeCenteredTreePan(
   let allMinY = Number.POSITIVE_INFINITY
   let allMaxY = Number.NEGATIVE_INFINITY
   for (const item of layout.nodes) {
-    allMinX = Math.min(allMinX, item.x - 24)
-    allMaxX = Math.max(allMaxX, item.x + (item.labelPlacement === 'right' ? 76 : 36))
+    const boxes = computeTreeNodeBoxes(item)
+    allMinX = Math.min(allMinX, item.x - boxes.leftExtent - 4)
+    allMaxX = Math.max(allMaxX, item.x + boxes.rightExtent + 4)
     allMinY = Math.min(allMinY, item.y - 20)
     allMaxY = Math.max(allMaxY, item.y + (item.labelPlacement === 'below' ? 30 : 18))
   }

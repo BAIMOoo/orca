@@ -11,6 +11,7 @@ import type { NativeChatStructuredViewProps } from '@/components/native-chat/nat
 import type { NativeChatAppearanceStyle } from '@/components/native-chat/appearance/native-chat-appearance-style'
 import type { StructuredAgentSubagentRoster } from '../../../../shared/agent-session/view/structured-agent-session-subagent-roster'
 import type { NativeChatMessage } from '../../../../shared/native-chat/native-chat-types'
+import type { SessionLineageNodeStatus } from './chat-margins-contracts'
 import { useChatMarginsCopy } from './chat-margins-i18n'
 import {
   resetChatMarginMemoDock,
@@ -35,6 +36,8 @@ export type ChatMarginsLayerProps = {
     subagentRoster: StructuredAgentSubagentRoster
     messages: readonly NativeChatMessage[]
     contextClear?: { clears: number }
+    prompts?: readonly unknown[]
+    status?: string
   }
   surface: {
     rootRef: RefObject<HTMLDivElement | null>
@@ -74,6 +77,15 @@ function ChatMarginsLayer({
     contentMaxWidthToken: surface.appearance['--chat-content-max-width']
   })
 
+  const currentLiveStatus: SessionLineageNodeStatus =
+    (controller.prompts?.length ?? 0) > 0
+      ? 'needs'
+      : controller.status === 'error'
+        ? 'failed'
+        : controller.isWorking
+          ? 'working'
+          : 'idle'
+
   const { tree, clearedFromSessionId } = useChatMarginLineage({
     target: pane.target,
     sessionId: pane.sessionId,
@@ -83,6 +95,7 @@ function ChatMarginsLayer({
     isVisible: pane.isVisible,
     currentTitle: currentTabTitle,
     currentIsWorking: controller.isWorking,
+    currentStatus: currentLiveStatus,
     copy
   })
 

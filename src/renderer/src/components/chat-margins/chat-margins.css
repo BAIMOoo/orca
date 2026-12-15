@@ -260,6 +260,15 @@
     border-color 150ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
+.orca-cm-edge-pill.is-header {
+  z-index: 21;
+  box-sizing: border-box;
+  height: 24px;
+  padding: 0 9px;
+  gap: 5px;
+  line-height: 1;
+}
+
 .orca-cm-edge-pill:hover {
   color: var(--k-ink);
   border-color: var(--k-accent);

@@ -5,11 +5,17 @@ export const CHAT_MARGIN_BOTTOM_TRIGGER_CLEARANCE_PX = 64
 export const CHAT_MARGIN_TRANSCRIPT_GAP_PX = 12
 export const CHAT_MARGIN_DEFAULT_HEADER_HEIGHT_PX = 38
 export const CHAT_MARGIN_FALLBACK_CONTENT_MAX_WIDTH_REM = 46
+export const CHAT_MARGIN_PILL_EDGE_OFFSET_PX = 12
+export const CHAT_MARGIN_LEFT_PILL_WIDTH_PX = 76
+export const CHAT_MARGIN_RIGHT_PILL_WIDTH_PX = 64
+export const CHAT_MARGIN_HEADER_PILL_TOP_PX = 6
+export const CHAT_MARGIN_HEADER_PILL_HEIGHT_PX = 24
+export const CHAT_MARGIN_HEADER_LEFT_DEFAULT_INSET_PX = 12
+export const CHAT_MARGIN_HEADER_RIGHT_DEFAULT_RESERVE_PX = 104
 
-export type ChatMarginMeasuredColumnBounds = {
-  left: number
-  right: number
-}
+export type ChatMarginPillPlacement = 'margin' | 'header'
+
+export type ChatMarginMeasuredColumnBounds = { left: number; right: number }
 
 export type ChatMarginGeometryInput = {
   containerWidth: number
@@ -18,6 +24,8 @@ export type ChatMarginGeometryInput = {
   rootFontSizePx?: number
   measuredColumnBounds?: ChatMarginMeasuredColumnBounds | null
   headerHeightPx?: number
+  headerLeftInsetPx?: number
+  headerRightInsetPx?: number
   findBarHeightPx?: number
   hasMessageRail?: boolean
 }
@@ -35,12 +43,15 @@ export type ChatMarginGeometry = {
   topInsetPx: number
   memoDockedTopPx: number
   memoMaxDockedHeightPx: number
+  leftPillPlacement: ChatMarginPillPlacement
+  leftPillLeftPx: number
+  leftPillTopPx: number
+  rightPillPlacement: ChatMarginPillPlacement
+  rightPillRightPx: number
+  rightPillTopPx: number
 }
 
-export type ChatMarginRectSize = {
-  width: number
-  height: number
-}
+export type ChatMarginRectSize = { width: number; height: number }
 
 export const EMPTY_CHAT_MARGIN_GEOMETRY: ChatMarginGeometry = {
   containerWidth: 0,
@@ -54,7 +65,13 @@ export const EMPTY_CHAT_MARGIN_GEOMETRY: ChatMarginGeometry = {
   rightMemoWidth: 212,
   topInsetPx: CHAT_MARGIN_DEFAULT_HEADER_HEIGHT_PX,
   memoDockedTopPx: CHAT_MARGIN_DEFAULT_HEADER_HEIGHT_PX + 8,
-  memoMaxDockedHeightPx: 320
+  memoMaxDockedHeightPx: 320,
+  leftPillPlacement: 'header',
+  leftPillLeftPx: CHAT_MARGIN_HEADER_LEFT_DEFAULT_INSET_PX,
+  leftPillTopPx: CHAT_MARGIN_HEADER_PILL_TOP_PX,
+  rightPillPlacement: 'header',
+  rightPillRightPx: CHAT_MARGIN_HEADER_RIGHT_DEFAULT_RESERVE_PX,
+  rightPillTopPx: CHAT_MARGIN_HEADER_PILL_TOP_PX
 }
 
 /** Returns null when chat width is set to `full` (`none`), otherwise pixels. */
@@ -68,20 +85,16 @@ export function parseChatContentMaxWidthPx(
     return null
   }
   const fallback = CHAT_MARGIN_FALLBACK_CONTENT_MAX_WIDTH_REM * safeRootFont
-  if (!value) {
+  const match = /^([0-9]+(?:\.[0-9]+)?)(rem|px)$/.exec(value)
+  if (!match) {
     return fallback
   }
-  const remMatch = /^([0-9]+(?:\.[0-9]+)?)rem$/.exec(value)
-  if (remMatch) {
-    const parsed = Number.parseFloat(remMatch[1] ?? '')
-    return Number.isFinite(parsed) && parsed > 0 ? parsed * safeRootFont : fallback
-  }
-  const pxMatch = /^([0-9]+(?:\.[0-9]+)?)px$/.exec(value)
-  if (pxMatch) {
-    const parsed = Number.parseFloat(pxMatch[1] ?? '')
-    return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback
-  }
-  return fallback
+  const parsed = Number.parseFloat(match[1] ?? '')
+  return Number.isFinite(parsed) && parsed > 0
+    ? match[2] === 'rem'
+      ? parsed * safeRootFont
+      : parsed
+    : fallback
 }
 
 export function computeChatMarginLayout(input: ChatMarginGeometryInput): ChatMarginGeometry {
@@ -104,57 +117,76 @@ export function computeChatMarginLayout(input: ChatMarginGeometryInput): ChatMar
     140,
     Math.floor(containerHeight - memoDockedTopPx - CHAT_MARGIN_BOTTOM_TRIGGER_CLEARANCE_PX)
   )
-  const hasRail = input.hasMessageRail ?? containerWidth >= 512
-  const rightRailOffsetPx = hasRail
-    ? CHAT_MARGIN_RIGHT_RAIL_CLEARANCE_PX
-    : CHAT_MARGIN_NO_RAIL_OFFSET_PX
+  const rightRailOffsetPx =
+    (input.hasMessageRail ?? containerWidth >= 512)
+      ? CHAT_MARGIN_RIGHT_RAIL_CLEARANCE_PX
+      : CHAT_MARGIN_NO_RAIL_OFFSET_PX
+
+  const headerRightReservePx = Math.max(
+    CHAT_MARGIN_HEADER_RIGHT_DEFAULT_RESERVE_PX,
+    Math.ceil(Math.max(0, input.headerRightInsetPx ?? 0))
+  )
+  const maxHeaderLeftPx = Math.max(
+    CHAT_MARGIN_HEADER_LEFT_DEFAULT_INSET_PX,
+    Math.floor(
+      containerWidth -
+        headerRightReservePx -
+        CHAT_MARGIN_RIGHT_PILL_WIDTH_PX -
+        CHAT_MARGIN_LEFT_PILL_WIDTH_PX -
+        16
+    )
+  )
+  const headerLeftPx = Math.min(
+    Math.max(
+      CHAT_MARGIN_HEADER_LEFT_DEFAULT_INSET_PX,
+      Math.ceil(Math.max(0, input.headerLeftInsetPx ?? 0))
+    ),
+    maxHeaderLeftPx
+  )
 
   const maxWidthPx = parseChatContentMaxWidthPx(input.contentMaxWidthCss, input.rootFontSizePx)
-  if (maxWidthPx === null) {
-    return {
-      containerWidth,
-      containerHeight,
-      leftMarginPx: 0,
-      rightMarginPx: 0,
-      canDockLeft: false,
-      canDockRight: false,
-      leftZoneWidth: 0,
-      rightRailOffsetPx,
-      rightMemoWidth: 220,
-      topInsetPx,
-      memoDockedTopPx,
-      memoMaxDockedHeightPx
+  let leftMarginPx = 0
+  let rightMarginPx = 0
+  if (maxWidthPx !== null) {
+    const nominalSide = Math.max(0, (containerWidth - Math.min(containerWidth, maxWidthPx)) / 2)
+    leftMarginPx = nominalSide
+    rightMarginPx = nominalSide
+    const measured = input.measuredColumnBounds
+    if (measured && measured.right - measured.left >= 240) {
+      leftMarginPx = Math.min(leftMarginPx, Math.max(0, measured.left))
+      rightMarginPx = Math.min(rightMarginPx, Math.max(0, containerWidth - measured.right))
     }
   }
 
-  const nominalColumnWidth = Math.min(containerWidth, maxWidthPx)
-  const nominalSide = Math.max(0, (containerWidth - nominalColumnWidth) / 2)
-  let leftMarginPx = nominalSide
-  let rightMarginPx = nominalSide
-
-  const measured = input.measuredColumnBounds
-  if (measured && measured.right - measured.left >= 240) {
-    leftMarginPx = Math.min(leftMarginPx, Math.max(0, measured.left))
-    rightMarginPx = Math.min(rightMarginPx, Math.max(0, containerWidth - measured.right))
-  }
-
-  const canDockLeft = leftMarginPx >= CHAT_MARGIN_MIN_SIDE_WIDTH_PX
-  const canDockRight = rightMarginPx >= CHAT_MARGIN_MIN_SIDE_WIDTH_PX
+  const canDockLeft = maxWidthPx !== null && leftMarginPx >= CHAT_MARGIN_MIN_SIDE_WIDTH_PX
+  const canDockRight = maxWidthPx !== null && rightMarginPx >= CHAT_MARGIN_MIN_SIDE_WIDTH_PX
   const leftZoneWidth = canDockLeft
     ? Math.floor(Math.max(194, Math.min(380, leftMarginPx - CHAT_MARGIN_TRANSCRIPT_GAP_PX)))
     : 0
   const availableRightWidth = Math.floor(
     rightMarginPx - rightRailOffsetPx - CHAT_MARGIN_TRANSCRIPT_GAP_PX
   )
-  const rightMemoWidth = canDockRight
-    ? Math.min(236, Math.max(152, availableRightWidth))
-    : Math.min(236, Math.max(196, Math.floor(containerWidth - 24)))
+  const rightMemoWidth =
+    maxWidthPx === null
+      ? 220
+      : canDockRight
+        ? Math.min(236, Math.max(152, availableRightWidth))
+        : Math.min(236, Math.max(196, Math.floor(containerWidth - 24)))
+
+  const flooredLeftMargin = Math.floor(leftMarginPx)
+  const flooredRightMargin = Math.floor(rightMarginPx)
+  const leftInMargin =
+    flooredLeftMargin >=
+    CHAT_MARGIN_PILL_EDGE_OFFSET_PX + CHAT_MARGIN_LEFT_PILL_WIDTH_PX + CHAT_MARGIN_TRANSCRIPT_GAP_PX
+  const rightInMargin =
+    flooredRightMargin >=
+    rightRailOffsetPx + CHAT_MARGIN_RIGHT_PILL_WIDTH_PX + CHAT_MARGIN_TRANSCRIPT_GAP_PX
 
   return {
     containerWidth,
     containerHeight,
-    leftMarginPx: Math.floor(leftMarginPx),
-    rightMarginPx: Math.floor(rightMarginPx),
+    leftMarginPx: flooredLeftMargin,
+    rightMarginPx: flooredRightMargin,
     canDockLeft,
     canDockRight,
     leftZoneWidth,
@@ -162,7 +194,13 @@ export function computeChatMarginLayout(input: ChatMarginGeometryInput): ChatMar
     rightMemoWidth,
     topInsetPx,
     memoDockedTopPx,
-    memoMaxDockedHeightPx
+    memoMaxDockedHeightPx,
+    leftPillPlacement: leftInMargin ? 'margin' : 'header',
+    leftPillLeftPx: leftInMargin ? CHAT_MARGIN_PILL_EDGE_OFFSET_PX : headerLeftPx,
+    leftPillTopPx: leftInMargin ? memoDockedTopPx : CHAT_MARGIN_HEADER_PILL_TOP_PX,
+    rightPillPlacement: rightInMargin ? 'margin' : 'header',
+    rightPillRightPx: rightInMargin ? rightRailOffsetPx : headerRightReservePx,
+    rightPillTopPx: rightInMargin ? memoDockedTopPx : CHAT_MARGIN_HEADER_PILL_TOP_PX
   }
 }
 
@@ -198,14 +236,14 @@ export function resolveFloatingMemoBox(args: {
   containerHeight: number
   topInsetPx: number
 }): { left: number; top: number; width: number; maxHeight: number | undefined } {
-  const marginX = 8
   const bottomMargin = CHAT_MARGIN_FLOATING_BOTTOM_MARGIN_PX
   const safeContainerW = Math.max(0, Math.floor(args.containerWidth))
   const safeContainerH = Math.max(0, Math.floor(args.containerHeight))
   const minTop = Math.max(8, Math.floor(args.topInsetPx))
+  const maxInnerW = Math.max(0, safeContainerW - 16)
   const width = Math.max(
-    Math.min(args.collapsed ? 96 : 152, Math.max(0, safeContainerW - marginX * 2)),
-    Math.min(Math.round(args.cardWidth), Math.max(0, safeContainerW - marginX * 2))
+    Math.min(args.collapsed ? 96 : 152, maxInnerW),
+    Math.min(Math.round(args.cardWidth), maxInnerW)
   )
   const fullAvailableH = Math.max(0, safeContainerH - minTop - bottomMargin)
   const minUsableHeight = args.collapsed
@@ -214,12 +252,11 @@ export function resolveFloatingMemoBox(args: {
   const rawMeasured =
     args.measuredHeight !== null && Number.isFinite(args.measuredHeight) && args.measuredHeight > 0
       ? Math.round(args.measuredHeight)
-      : args.collapsed
-        ? 36
-        : minUsableHeight
-  const effectiveHeight = args.collapsed
-    ? Math.max(36, Math.min(rawMeasured, Math.max(36, fullAvailableH)))
-    : Math.max(minUsableHeight, Math.min(rawMeasured, Math.max(minUsableHeight, fullAvailableH)))
+      : minUsableHeight
+  const effectiveHeight = Math.max(
+    minUsableHeight,
+    Math.min(rawMeasured, Math.max(minUsableHeight, fullAvailableH))
+  )
   const clamped = clampFloatingMemoPosition(
     args.position,
     { width, height: effectiveHeight },
@@ -230,19 +267,13 @@ export function resolveFloatingMemoBox(args: {
   const maxHeight = args.collapsed
     ? undefined
     : Math.max(minUsableHeight, Math.floor(safeContainerH - clamped.top - bottomMargin))
-  return {
-    left: clamped.left,
-    top: clamped.top,
-    width,
-    maxHeight
-  }
+  return { left: clamped.left, top: clamped.top, width, maxHeight }
 }
 
 export function escapeCssAttributeValue(value: string): string {
-  if (typeof CSS !== 'undefined' && typeof CSS.escape === 'function') {
-    return CSS.escape(value)
-  }
-  return value.replaceAll('\\', '\\\\').replaceAll('"', '\\"')
+  return typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
+    ? CSS.escape(value)
+    : value.replaceAll('\\', '\\\\').replaceAll('"', '\\"')
 }
 
 export function measureActiveTabAnchorX(
@@ -255,10 +286,11 @@ export function measureActiveTabAnchorX(
     return fallbackX
   }
   const escapedTab = escapeCssAttributeValue(tabId)
-  const stripSelector = groupId
-    ? `[data-tab-group-strip-id="${escapeCssAttributeValue(groupId)}"]`
+  const stripElement = groupId
+    ? document.querySelector<HTMLElement>(
+        `[data-tab-group-strip-id="${escapeCssAttributeValue(groupId)}"]`
+      )
     : null
-  const stripElement = stripSelector ? document.querySelector<HTMLElement>(stripSelector) : null
   const tabElement =
     stripElement?.querySelector<HTMLElement>(`[data-tab-id="${escapedTab}"]`) ??
     document.querySelector<HTMLElement>(`[data-tab-id="${escapedTab}"]`)
@@ -271,14 +303,15 @@ export function measureActiveTabAnchorX(
     return fallbackX
   }
   let centerClientX = tabRect.left + tabRect.width / 2
-  const scroller = tabElement.closest<HTMLElement>('[data-tab-strip-scroller]')
-  if (scroller) {
-    const scrollerRect = scroller.getBoundingClientRect()
-    if (scrollerRect.width > 0) {
-      const minX = scrollerRect.left + Math.min(8, scrollerRect.width / 2)
-      const maxX = scrollerRect.right - Math.min(8, scrollerRect.width / 2)
-      centerClientX = Math.max(minX, Math.min(maxX, centerClientX))
-    }
+  const scrollerRect = tabElement
+    .closest<HTMLElement>('[data-tab-strip-scroller]')
+    ?.getBoundingClientRect()
+  if (scrollerRect && scrollerRect.width > 0) {
+    const pad = Math.min(8, scrollerRect.width / 2)
+    centerClientX = Math.max(
+      scrollerRect.left + pad,
+      Math.min(scrollerRect.right - pad, centerClientX)
+    )
   }
   const relativeX = Math.round(centerClientX - rootRect.left)
   return Math.max(8, Math.min(Math.max(8, Math.round(rootRect.width) - 8), relativeX))

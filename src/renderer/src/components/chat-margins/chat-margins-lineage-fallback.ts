@@ -48,6 +48,7 @@ export function buildClientFallbackLineage(input: {
   environmentId: string | null
   currentTitle: string | null
   currentIsWorking: boolean
+  currentStatus?: SessionLineageNodeStatus
   namingSnapshot: AgentSessionConversationNames
   workers: readonly OrchestrationSessionWorker[]
   workersBySession?: ReadonlyMap<string, readonly OrchestrationSessionWorker[]>
@@ -60,12 +61,15 @@ export function buildClientFallbackLineage(input: {
     environmentId,
     currentTitle,
     currentIsWorking,
+    currentStatus,
     namingSnapshot,
     workers,
     workersBySession,
     botChats = [],
     copy
   } = input
+  const liveCurrentStatus: SessionLineageNodeStatus =
+    currentStatus ?? (currentIsWorking ? 'working' : 'idle')
 
   const visitedAncestors = new Set<string>([sessionId])
   let rootSessionId = sessionId
@@ -115,7 +119,7 @@ export function buildClientFallbackLineage(input: {
     const isRoot = next.sid === rootSessionId
     const label =
       note?.conversationName?.trim() || (isCurrent && currentTitle?.trim()) || copy.untitledSession
-    const status: SessionLineageNodeStatus = isCurrent && currentIsWorking ? 'working' : 'idle'
+    const status: SessionLineageNodeStatus = isCurrent ? liveCurrentStatus : 'idle'
     const kind = isRoot ? 'root' : 'fork'
     const nodeId = `session:${next.sid}`
     nodeIdBySession.set(next.sid, nodeId)
@@ -146,7 +150,7 @@ export function buildClientFallbackLineage(input: {
     seenSessions.add(sessionId)
     nodeIdBySession.set(sessionId, currentNodeId)
     const note = namingSnapshot.get(sessionId)
-    const status: SessionLineageNodeStatus = currentIsWorking ? 'working' : 'idle'
+    const status: SessionLineageNodeStatus = liveCurrentStatus
     nodes.push({
       id: currentNodeId,
       parentId: `session:${rootSessionId}`,

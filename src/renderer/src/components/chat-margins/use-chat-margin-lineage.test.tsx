@@ -3,7 +3,10 @@ import { act, cleanup, render } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { SessionLineageResult } from './chat-margins-contracts'
 import { getChatMarginsCopy } from './chat-margins-i18n'
-import { resetUnsupportedLineageHostsForTest } from './chat-margins-lineage'
+import {
+  formatTreeNodeHoverMeta,
+  resetUnsupportedLineageHostsForTest
+} from './chat-margins-lineage'
 
 const callRuntimeRpcMock = vi.fn()
 const openBotAutomationMock = vi.fn()
@@ -396,5 +399,162 @@ describe('use-chat-margin-lineage live grandchild refresh (B17)', () => {
     })
     expect(paneOutcome).toBe('opened-pane')
     expect(revealWorkerPaneMock).toHaveBeenCalledWith('wt-handed', 'tab-9:leaf-3', 'runtime:env-2')
+  })
+
+  it('overlays live working status onto current non-dispatch fork after normal RPC success and formats hover meta without duplication (Wave2 B5)', async () => {
+    const forkLineage: SessionLineageResult = {
+      rootId: 'root-sid',
+      currentNodeId: 'fork-sid',
+      clearedFromSessionId: null,
+      truncated: false,
+      nodes: [
+        {
+          id: 'root-sid',
+          parentId: null,
+          kind: 'root',
+          sessionId: 'root-sid',
+          dispatchId: null,
+          botItemId: null,
+          workspaceId: 'wt-1',
+          environmentId: null,
+          label: '主聊天',
+          meta: 'claude',
+          status: 'idle',
+          createdAt: 100,
+          isCurrent: false
+        },
+        {
+          id: 'fork-sid',
+          parentId: 'root-sid',
+          kind: 'fork',
+          sessionId: 'fork-sid',
+          dispatchId: null,
+          botItemId: null,
+          workspaceId: 'wt-1',
+          environmentId: null,
+          label: '普通 Fork 会话',
+          meta: 'claude',
+          status: 'idle',
+          createdAt: 200,
+          isCurrent: true
+        }
+      ]
+    }
+    callRuntimeRpcMock.mockResolvedValue(forkLineage)
+
+    function WorkingForkProbe({ isWorking }: { isWorking: boolean }) {
+      const { tree, degraded } = useChatMarginLineage({
+        target: localTarget,
+        sessionId: 'fork-sid',
+        worktreeId: 'wt-1',
+        bot: null,
+        subagentRoster: emptyRoster,
+        isVisible: true,
+        currentTitle: '普通 Fork 会话',
+        currentIsWorking: isWorking,
+        copy
+      })
+      const current = tree.nodes.find((n) => n.id === 'fork-sid')
+      return (
+        <div
+          data-degraded={String(degraded)}
+          data-current-status={current?.status ?? ''}
+          data-hover-meta={current ? formatTreeNodeHoverMeta(current, copy) : ''}
+        />
+      )
+    }
+
+    const { container, rerender } = render(<WorkingForkProbe isWorking={true} />)
+    await act(async () => {
+      await Promise.resolve()
+    })
+
+    const el = container.querySelector<HTMLElement>('[data-current-status]')!
+    expect(el.dataset.degraded).toBe('false')
+    expect(el.dataset.currentStatus).toBe('working')
+    expect(el.dataset.hoverMeta).toBe('进行中 · claude')
+
+    // When live turn finishes, current fork returns immediately to idle without losing provider meta.
+    rerender(<WorkingForkProbe isWorking={false} />)
+    expect(el.dataset.currentStatus).toBe('idle')
+    expect(el.dataset.hoverMeta).toBe('空闲 · claude')
+
+    // Opposite path: hover meta helper never duplicates an already-localized prefix and refreshes stale prefixes.
+    expect(
+      formatTreeNodeHoverMeta({ kind: 'fork', status: 'working', meta: '进行中 · claude' }, copy)
+    ).toBe('进行中 · claude')
+    expect(
+      formatTreeNodeHoverMeta({ kind: 'fork', status: 'working', meta: '空闲 · claude' }, copy)
+    ).toBe('进行中 · claude')
+    expect(
+      formatTreeNodeHoverMeta(
+        { kind: 'fork', status: 'working', meta: 'claude' },
+        getChatMarginsCopy('en')
+      )
+    ).toBe('Working · claude')
+
+    // Opposite path: dispatched worker keeps its authoritative dispatch status even when currentIsWorking is true.
+    callRuntimeRpcMock.mockResolvedValueOnce({
+      rootId: 'root-sid',
+      currentNodeId: 'worker-sid',
+      clearedFromSessionId: null,
+      truncated: false,
+      nodes: [
+        {
+          id: 'root-sid',
+          parentId: null,
+          kind: 'root',
+          sessionId: 'root-sid',
+          dispatchId: null,
+          botItemId: null,
+          workspaceId: 'wt-1',
+          environmentId: null,
+          label: '主聊天',
+          meta: 'claude',
+          status: 'idle',
+          createdAt: 100,
+          isCurrent: false
+        },
+        {
+          id: 'worker-sid',
+          parentId: 'root-sid',
+          kind: 'worker',
+          sessionId: 'worker-sid',
+          dispatchId: 'disp-1',
+          botItemId: null,
+          workspaceId: 'wt-1',
+          environmentId: null,
+          label: '已派单 Worker',
+          meta: 'codex',
+          status: 'done',
+          createdAt: 200,
+          isCurrent: true
+        }
+      ]
+    })
+
+    function DispatchedWorkerProbe() {
+      const { tree } = useChatMarginLineage({
+        target: localTarget,
+        sessionId: 'worker-sid',
+        worktreeId: 'wt-1',
+        bot: null,
+        subagentRoster: emptyRoster,
+        isVisible: true,
+        currentTitle: '已派单 Worker',
+        currentIsWorking: true,
+        copy
+      })
+      const worker = tree.nodes.find((n) => n.id === 'worker-sid')
+      return <div data-worker-status={worker?.status ?? ''} />
+    }
+
+    const dispatched = render(<DispatchedWorkerProbe />)
+    await act(async () => {
+      await Promise.resolve()
+    })
+    expect(
+      dispatched.container.querySelector<HTMLElement>('[data-worker-status]')?.dataset.workerStatus
+    ).toBe('done')
   })
 })

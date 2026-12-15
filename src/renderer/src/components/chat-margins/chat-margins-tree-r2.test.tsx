@@ -7,7 +7,12 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ChatMarginTreeModel } from './chat-margins-contracts'
 import { computeChatMarginLayout } from './chat-margins-geometry'
 import { getChatMarginsCopy } from './chat-margins-i18n'
-import { computeCenteredTreePan, computeSessionTreeLayout } from './chat-margins-tree-layout'
+import {
+  computeCenteredTreePan,
+  computeSessionTreeLayout,
+  computeTreeNodeBoxes,
+  type TreeRect
+} from './chat-margins-tree-layout'
 import { SessionTreePanel } from './SessionTreePanel'
 import { TREE_BRANCH_SINGLE_CLICK_DELAY_MS } from './SessionTreeSvg'
 
@@ -475,5 +480,258 @@ describe('chat-margins-tree R2 regressions', () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+
+  it('prevents label and glyph collisions across sibling non-leaf Items with Workers in 333x838 left band, overview, and collapsed states (Wave2 B4)', () => {
+    const rectsOverlap = (a: TreeRect, b: TreeRect): boolean =>
+      a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top
+
+    const twoItemsTree: ChatMarginTreeModel = {
+      rootId: 'root',
+      currentNodeId: 'root',
+      clearedFromSessionId: null,
+      truncated: false,
+      nodes: [
+        {
+          id: 'root',
+          parentId: null,
+          kind: 'root',
+          sessionId: 's-root',
+          dispatchId: null,
+          botItemId: null,
+          workspaceId: 'wt-1',
+          environmentId: null,
+          label: 'Orca Dev CTO · 主聊天',
+          meta: 'claude',
+          status: 'idle',
+          createdAt: 100,
+          isCurrent: true
+        },
+        {
+          id: 'item-40',
+          parentId: 'root',
+          kind: 'item',
+          sessionId: null,
+          dispatchId: null,
+          botItemId: '40',
+          workspaceId: 'wt-1',
+          environmentId: null,
+          label: '#40 会话留白区增强',
+          meta: '',
+          status: 'idle',
+          createdAt: 200,
+          isCurrent: false
+        },
+        {
+          id: 'w-40',
+          parentId: 'item-40',
+          kind: 'worker',
+          sessionId: 's-w40',
+          dispatchId: 'd-w40',
+          botItemId: '40',
+          workspaceId: 'wt-1',
+          environmentId: null,
+          label: '留白区后端实现',
+          meta: 'codex',
+          status: 'done',
+          createdAt: 210,
+          isCurrent: false
+        },
+        {
+          id: 'item-41',
+          parentId: 'root',
+          kind: 'item',
+          sessionId: null,
+          dispatchId: null,
+          botItemId: '41',
+          workspaceId: 'wt-1',
+          environmentId: null,
+          label: '#41 样式调整与整理',
+          meta: '',
+          status: 'idle',
+          createdAt: 300,
+          isCurrent: false
+        },
+        {
+          id: 'w-41',
+          parentId: 'item-41',
+          kind: 'worker',
+          sessionId: 's-w41',
+          dispatchId: 'd-w41',
+          botItemId: '41',
+          workspaceId: 'wt-1',
+          environmentId: null,
+          label: '样式细节修复',
+          meta: 'claude',
+          status: 'working',
+          createdAt: 310,
+          isCurrent: false
+        }
+      ]
+    }
+
+    const assertZeroPairwiseOverlap = (
+      viewportWidth: number,
+      viewHeight: number,
+      collapsedIds: ReadonlySet<string>,
+      label: string
+    ) => {
+      const layout = computeSessionTreeLayout({
+        nodes: twoItemsTree.nodes,
+        rootId: twoItemsTree.rootId,
+        currentNodeId: twoItemsTree.currentNodeId,
+        spanPreset: 'normal',
+        collapsedIds,
+        viewportWidth,
+        rootY: 46
+      })
+      const pan = computeCenteredTreePan(layout, viewportWidth, viewHeight, { targetRootY: 46 })
+      expect(pan.scale, `${label} scale`).toBeGreaterThan(0)
+
+      for (let i = 0; i < layout.nodes.length; i += 1) {
+        const a = layout.nodes[i]!
+        const aBoxes = computeTreeNodeBoxes(a)
+        const aRects = [
+          aBoxes.glyphBox,
+          aBoxes.labelBox,
+          ...(aBoxes.countBox ? [aBoxes.countBox] : [])
+        ]
+        for (let j = i + 1; j < layout.nodes.length; j += 1) {
+          const b = layout.nodes[j]!
+          const bBoxes = computeTreeNodeBoxes(b)
+          const bRects = [
+            bBoxes.glyphBox,
+            bBoxes.labelBox,
+            ...(bBoxes.countBox ? [bBoxes.countBox] : [])
+          ]
+          for (const ra of aRects) {
+            for (const rb of bRects) {
+              expect(
+                rectsOverlap(ra, rb),
+                `${label}: ${a.node.id} (${JSON.stringify(ra)}) overlapped ${b.node.id} (${JSON.stringify(rb)})`
+              ).toBe(false)
+            }
+          }
+        }
+      }
+      return { layout, pan }
+    }
+
+    // Repro: 333x838 docked left band (expanded), overview 820x480, and collapsed +1 states.
+    const docked = assertZeroPairwiseOverlap(333, 838, new Set(), '333x838 docked expanded')
+    expect(docked.pan.scale).toBe(1)
+    const item40 = docked.layout.nodes.find((n) => n.node.id === 'item-40')!
+    const item41 = docked.layout.nodes.find((n) => n.node.id === 'item-41')!
+    expect(item41.x - item40.x).toBeGreaterThanOrEqual(110)
+
+    assertZeroPairwiseOverlap(820, 480, new Set(), '820x480 overview expanded')
+    assertZeroPairwiseOverlap(333, 838, new Set(['item-40']), '333x838 item-40 collapsed +1')
+    assertZeroPairwiseOverlap(
+      333,
+      838,
+      new Set(['item-40', 'item-41']),
+      '333x838 both items collapsed +1'
+    )
+  })
+
+  it('renders spinning ring and localized hover status for working current fork in docked and overview views without duplicating status prefix (Wave2 B5)', () => {
+    const workingForkTree: ChatMarginTreeModel = {
+      rootId: 'root',
+      currentNodeId: 'fork-cur',
+      clearedFromSessionId: null,
+      truncated: false,
+      nodes: [
+        {
+          id: 'root',
+          parentId: null,
+          kind: 'root',
+          sessionId: 's-root',
+          dispatchId: null,
+          botItemId: null,
+          workspaceId: 'wt-1',
+          environmentId: null,
+          label: '主聊天',
+          meta: 'claude',
+          status: 'idle',
+          createdAt: 100,
+          isCurrent: false
+        },
+        {
+          id: 'fork-cur',
+          parentId: 'root',
+          kind: 'fork',
+          sessionId: 's-fork',
+          dispatchId: null,
+          botItemId: null,
+          workspaceId: 'wt-1',
+          environmentId: null,
+          label: '当前普通 Fork',
+          meta: 'claude',
+          status: 'working',
+          createdAt: 200,
+          isCurrent: true
+        },
+        {
+          id: 'worker-dup',
+          parentId: 'root',
+          kind: 'worker',
+          sessionId: 's-w',
+          dispatchId: 'd-w',
+          botItemId: null,
+          workspaceId: 'wt-1',
+          environmentId: null,
+          label: '已有前缀 Worker',
+          meta: '进行中 · Gemini',
+          status: 'working',
+          createdAt: 300,
+          isCurrent: false
+        }
+      ]
+    }
+    const geometry = computeChatMarginLayout({
+      containerWidth: 1440,
+      containerHeight: 820,
+      contentMaxWidthCss: '46rem'
+    })
+    const { container } = render(
+      <SessionTreePanel
+        tree={workingForkTree}
+        geometry={geometry}
+        tabAnchorX={120}
+        spanPreset="normal"
+        panelCollapsed={false}
+        copy={copy}
+        onChangeSpanPreset={() => undefined}
+        onChangePanelCollapsed={() => undefined}
+        onSelectNode={() => undefined}
+      />
+    )
+
+    // Docked view: spinning ring + aria-label + hover card shows "进行中 · claude".
+    const forkNode = container.querySelector<SVGGElement>('[data-tree-node-id="fork-cur"]')!
+    expect(forkNode.dataset.treeNodeStatus).toBe('working')
+    expect(forkNode.getAttribute('aria-label')).toContain(copy.statusLabels.working)
+    expect(forkNode.querySelector('.orca-cm-spin-ring')).not.toBeNull()
+
+    fireEvent.mouseEnter(forkNode, { clientX: 160, clientY: 160 })
+    const dockedTipMeta = container.querySelector(
+      '[data-session-tree-tooltip="true"] .orca-cm-tip-meta'
+    )
+    expect(dockedTipMeta?.textContent).toBe('进行中 · claude')
+
+    // Existing localized prefix must NOT be duplicated.
+    const dupNode = container.querySelector<SVGGElement>('[data-tree-node-id="worker-dup"]')!
+    fireEvent.mouseEnter(dupNode, { clientX: 160, clientY: 220 })
+    expect(
+      container.querySelector('[data-session-tree-tooltip="true"] .orca-cm-tip-meta')?.textContent
+    ).toBe('进行中 · Gemini')
+
+    // Overview modal: same spinning ring and localized hover meta.
+    fireEvent.click(container.querySelector('[data-tree-overview-btn="true"]')!)
+    const overview = container.querySelector<HTMLElement>('[data-session-tree-overview="true"]')!
+    const overviewFork = overview.querySelector<SVGGElement>('[data-tree-node-id="fork-cur"]')!
+    expect(overviewFork.querySelector('.orca-cm-spin-ring')).not.toBeNull()
+    fireEvent.mouseEnter(overviewFork, { clientX: 200, clientY: 200 })
+    expect(overview.querySelector('.orca-cm-tip-meta')?.textContent).toBe('进行中 · claude')
   })
 })

@@ -219,8 +219,10 @@ export function SessionMemoModelPicker({
 }): React.JSX.Element {
   const wrapRef = useRef<HTMLDivElement | null>(null)
   const pickerBtnRef = useRef<HTMLButtonElement | null>(null)
+  const hasOptInOnlyModel = models.some((option) => option.leavesCliHistory && !option.isDefault)
   const showPicker =
     models.length > 1 ||
+    hasOptInOnlyModel ||
     (preferredModelId !== null && !models.some((option) => option.id === preferredModelId))
 
   useEffect(() => {

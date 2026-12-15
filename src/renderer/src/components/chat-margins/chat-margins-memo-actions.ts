@@ -207,6 +207,7 @@ export function runMemoSegmentHydration({
         rt.confirmedNotes = result.memo?.notes ?? []
       }
       const hydratedBrief =
+        !result.clearedInSession &&
         result.memo?.brief &&
         (rt.clearedAt === null || result.memo.brief.generatedAt >= rt.clearedAt)
           ? result.memo.brief

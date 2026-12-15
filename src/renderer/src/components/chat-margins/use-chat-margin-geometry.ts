@@ -24,6 +24,8 @@ function readMeasuredGeometry(rootElement: HTMLElement): ChatMarginGeometry {
   const contentMaxWidthCss = computed.getPropertyValue('--chat-content-max-width')
   const rootFontSizePx = Number.parseFloat(getComputedStyle(document.documentElement).fontSize)
   const headerEl = rootElement.querySelector<HTMLElement>('.pane-title-bar')
+  const headerActionsEl = headerEl?.querySelector<HTMLElement>('.pane-title-actions') ?? null
+  const headerTopicBadgeEl = headerEl?.querySelector<HTMLElement>('[data-bot-topic-badge]') ?? null
   const findBarEl = rootElement.querySelector<HTMLElement>(
     '[data-native-chat-find-bar], [role="search"]'
   )
@@ -39,6 +41,20 @@ function readMeasuredGeometry(rootElement: HTMLElement): ChatMarginGeometry {
       }
     }
   }
+  let headerLeftInsetPx = 0
+  if (headerTopicBadgeEl && rootRect.width > 0) {
+    const badgeRect = headerTopicBadgeEl.getBoundingClientRect()
+    if (badgeRect.width > 0) {
+      headerLeftInsetPx = Math.max(0, badgeRect.right - rootRect.left) + 8
+    }
+  }
+  let headerRightInsetPx = 0
+  if (headerActionsEl && rootRect.width > 0) {
+    const actionsRect = headerActionsEl.getBoundingClientRect()
+    if (actionsRect.width > 0) {
+      headerRightInsetPx = Math.max(0, rootRect.right - actionsRect.left) + 8
+    }
+  }
   return computeChatMarginLayout({
     containerWidth: rootRect.width,
     containerHeight: rootRect.height,
@@ -46,6 +62,8 @@ function readMeasuredGeometry(rootElement: HTMLElement): ChatMarginGeometry {
     rootFontSizePx: Number.isFinite(rootFontSizePx) ? rootFontSizePx : 16,
     measuredColumnBounds,
     headerHeightPx: headerEl ? headerEl.getBoundingClientRect().height : 0,
+    headerLeftInsetPx,
+    headerRightInsetPx,
     findBarHeightPx: findBarEl ? findBarEl.getBoundingClientRect().height : 0,
     hasMessageRail: railEl !== null || rootRect.width >= 512
   })
@@ -64,7 +82,13 @@ function sameGeometry(a: ChatMarginGeometry, b: ChatMarginGeometry): boolean {
     a.rightMemoWidth === b.rightMemoWidth &&
     a.topInsetPx === b.topInsetPx &&
     a.memoDockedTopPx === b.memoDockedTopPx &&
-    a.memoMaxDockedHeightPx === b.memoMaxDockedHeightPx
+    a.memoMaxDockedHeightPx === b.memoMaxDockedHeightPx &&
+    a.leftPillPlacement === b.leftPillPlacement &&
+    a.leftPillLeftPx === b.leftPillLeftPx &&
+    a.leftPillTopPx === b.leftPillTopPx &&
+    a.rightPillPlacement === b.rightPillPlacement &&
+    a.rightPillRightPx === b.rightPillRightPx &&
+    a.rightPillTopPx === b.rightPillTopPx
   )
 }
 
@@ -125,6 +149,10 @@ export function useChatMarginGeometry(args: {
     const columnEl = findTranscriptColumnElement(rootElement)
     if (columnEl) {
       resizeObserver?.observe(columnEl)
+    }
+    const headerEl = rootElement.querySelector<HTMLElement>('.pane-title-bar')
+    if (headerEl) {
+      resizeObserver?.observe(headerEl)
     }
 
     if (stripElement) {

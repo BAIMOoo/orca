@@ -16,10 +16,12 @@ import type { OrchestrationSessionWorker } from '../../../../shared/orchestratio
 import {
   SESSION_LINEAGE_RPC_METHOD,
   type ChatMarginTreeModel,
+  type SessionLineageNodeStatus,
   type SessionLineageResult
 } from './chat-margins-contracts'
 import type { ChatMarginsCopy } from './chat-margins-i18n'
 import {
+  applyLiveCurrentSessionStatus,
   buildClientFallbackLineage,
   collectDegradedExtraSessionIds,
   isLineageHostUnsupported,
@@ -41,17 +43,8 @@ function useStatusFeedNamingRevision(feed: StructuredAgentSessionStatusFeedOwner
   return useSyncExternalStore(subscribe, read, read)
 }
 
-function sameStringList(a: readonly string[], b: readonly string[]): boolean {
-  if (a.length !== b.length) {
-    return false
-  }
-  for (let index = 0; index < a.length; index += 1) {
-    if (a[index] !== b[index]) {
-      return false
-    }
-  }
-  return true
-}
+const sameStringList = (a: readonly string[], b: readonly string[]): boolean =>
+  a.length === b.length && a.every((value, index) => value === b[index])
 
 export function useChatMarginLineage(args: {
   target: RuntimeClientTarget
@@ -62,6 +55,7 @@ export function useChatMarginLineage(args: {
   isVisible: boolean
   currentTitle: string | null
   currentIsWorking: boolean
+  currentStatus?: SessionLineageNodeStatus
   copy: ChatMarginsCopy
 }): {
   tree: ChatMarginTreeModel
@@ -77,8 +71,11 @@ export function useChatMarginLineage(args: {
     isVisible,
     currentTitle,
     currentIsWorking,
+    currentStatus,
     copy
   } = args
+  const liveCurrentStatus: SessionLineageNodeStatus =
+    currentStatus ?? (currentIsWorking ? 'working' : 'idle')
 
   const feed = useMemo(() => getStructuredAgentSessionStatusFeed(target), [target])
   const namingRevision = useStatusFeedNamingRevision(feed)
@@ -279,7 +276,7 @@ export function useChatMarginLineage(args: {
 
   const baseLineage = useMemo(() => {
     if (activeRpcResult) {
-      return activeRpcResult
+      return applyLiveCurrentSessionStatus(activeRpcResult, liveCurrentStatus)
     }
     const environmentId = target.kind === 'environment' ? target.environmentId : null
     return recomputeOn([namingRevision], () =>
@@ -289,6 +286,7 @@ export function useChatMarginLineage(args: {
         environmentId,
         currentTitle,
         currentIsWorking,
+        currentStatus: liveCurrentStatus,
         namingSnapshot: feed.getNamingSnapshot(),
         workers,
         workersBySession,
@@ -303,6 +301,7 @@ export function useChatMarginLineage(args: {
     currentIsWorking,
     currentTitle,
     feed,
+    liveCurrentStatus,
     namingRevision,
     sessionId,
     target,

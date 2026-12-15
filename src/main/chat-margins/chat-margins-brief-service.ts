@@ -19,11 +19,14 @@ import { SOURCE_CONTROL_GENERATION_TIMEOUT_MS } from '../text-generation/executi
 import { listBriefModels, selectBriefModel } from './chat-margins-brief-models'
 import { buildBriefPrompt, sanitizeSessionBrief } from './chat-margins-brief-prompt'
 import {
-  readLocalBriefTranscript,
-  readLocalChatClearAt,
+  readLocalBriefTranscriptState,
+  readLocalChatClearBoundary,
   transcriptMessage
 } from './chat-margins-local-journal'
-import { readRemoteBriefTranscript } from './chat-margins-remote-history'
+import {
+  readRemoteBriefTranscriptState,
+  readRemoteChatClearBoundary
+} from './chat-margins-remote-history'
 import type { ChatMarginsMemoStore } from './chat-margins-memo-store'
 import { addressOf, generateBriefRequest } from './chat-margins-validation'
 
@@ -100,19 +103,31 @@ export class ChatMarginsBriefService {
     }
 
     try {
+      const requestStartedAt = Date.now()
+      const initialStoreClear = memos.getClearState(address)
       const host = parseRoutableExecutionHostId(executionHostId)
-      const transcript =
+      const localState =
         executionHostId === 'local'
-          ? await waitForPromiseWithSignal(readLocalBriefTranscript(sessionId, signal), signal)
-          : host?.kind === 'runtime'
-            ? await readRemoteBriefTranscript(
-                runtimeDirectory,
-                host.environmentId,
-                sessionId,
-                signal
-              )
-            : null
+          ? await waitForPromiseWithSignal(readLocalBriefTranscriptState(sessionId, signal), signal)
+          : null
+      const remoteState =
+        executionHostId !== 'local' && host?.kind === 'runtime'
+          ? await readRemoteBriefTranscriptState(
+              runtimeDirectory,
+              host.environmentId,
+              sessionId,
+              signal
+            )
+          : null
+      const transcript = localState ?? remoteState
       signal.throwIfAborted()
+      const initialLiveBoundary = transcript?.boundary ?? null
+      const startBoundary = initialLiveBoundary
+        ? { clearAt: initialLiveBoundary.clearAt, clearBoundaryId: initialLiveBoundary.boundaryId }
+        : {
+            clearAt: initialStoreClear.clearAt,
+            clearBoundaryId: initialStoreClear.clearBoundaryId
+          }
       const messages = transcript?.messages ?? fallbackMessages(input.fallbackTranscript)
       const context = buildAgentSessionHandoffContext(messages)
       if (!context) {
@@ -157,14 +172,60 @@ export class ChatMarginsBriefService {
         shouldExecute: () => !signal.aborted
       })
       signal.throwIfAborted()
-      const clearAt = transcript?.clearAt ?? null
-      if (
-        executionHostId === 'local' &&
-        (await waitForPromiseWithSignal(readLocalChatClearAt(sessionId), signal)) !== clearAt
-      ) {
-        return failure('CANCELLED', 'The chat context was cleared during brief generation.')
+      let clearedInFlight = false
+      if (executionHostId === 'local') {
+        const latestLocal = await waitForPromiseWithSignal(
+          readLocalChatClearBoundary(sessionId),
+          signal
+        )
+        if (
+          latestLocal?.boundaryId !== initialLiveBoundary?.boundaryId ||
+          latestLocal?.clearAt !== initialLiveBoundary?.clearAt ||
+          (latestLocal !== null && latestLocal.clearAt > requestStartedAt)
+        ) {
+          clearedInFlight = true
+        }
+      } else if (host?.kind === 'runtime') {
+        const remoteRecheck = await readRemoteChatClearBoundary(
+          runtimeDirectory,
+          host.environmentId,
+          sessionId,
+          signal,
+          remoteState
+            ? {
+                afterSequence: remoteState.tailSequence,
+                expectedEpoch: remoteState.epoch,
+                maxPages: 4
+              }
+            : { maxPages: 1 }
+        )
+        if (!remoteRecheck.ok && remoteRecheck.reset) {
+          clearedInFlight = true
+        } else if (remoteRecheck.ok) {
+          if (
+            (remoteState !== null && remoteRecheck.epoch !== remoteState.epoch) ||
+            (remoteRecheck.boundary !== null &&
+              (remoteRecheck.boundary.boundaryId !== initialLiveBoundary?.boundaryId ||
+                remoteRecheck.boundary.clearAt !== initialLiveBoundary?.clearAt))
+          ) {
+            clearedInFlight = true
+          }
+        }
       }
       signal.throwIfAborted()
+      const latestStoreClear = memos.getClearState(address)
+      if (
+        (latestStoreClear.clearBoundaryId !== null &&
+          latestStoreClear.clearBoundaryId !== startBoundary.clearBoundaryId) ||
+        (latestStoreClear.clearAt !== null &&
+          latestStoreClear.clearAt !== startBoundary.clearAt &&
+          (startBoundary.clearAt === null || latestStoreClear.clearAt > startBoundary.clearAt))
+      ) {
+        clearedInFlight = true
+      }
+      if (clearedInFlight) {
+        return failure('CANCELLED', 'The chat context was cleared during brief generation.')
+      }
       if (!result.success) {
         return result.errorCode === 'timedOut'
           ? failure('TIMEOUT', 'Session brief generation timed out.')
@@ -176,14 +237,21 @@ export class ChatMarginsBriefService {
       if (!text) {
         return failure('GENERATION_FAILED', 'The selected agent returned an empty session brief.')
       }
+      const isPostClear = startBoundary.clearAt !== null || startBoundary.clearBoundaryId !== null
       const brief = {
         text,
-        generatedAt: Date.now(),
+        generatedAt: isPostClear
+          ? Math.max(
+              Date.now(),
+              startBoundary.clearAt ?? 0,
+              (latestStoreClear.preClearBriefAt ?? 0) + 1
+            )
+          : Date.now(),
         agentId: selected.agentId,
         model: selected.model,
         sourceMessageCount: messages.length
       }
-      const memo = memos.save({ ...address, brief }, clearAt)
+      const memo = memos.save({ ...address, brief }, isPostClear ? startBoundary : null)
       return { ok: true, brief, memo }
     } catch {
       return (
