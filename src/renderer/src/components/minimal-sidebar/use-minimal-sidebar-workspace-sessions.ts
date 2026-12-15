@@ -5,7 +5,11 @@ import { isAgentSubjectUnread } from '@/attention/agent-attention-acknowledgemen
 import type { DashboardAgentRow } from '@/components/dashboard/rows/dashboard-agent-row'
 import { getSharedWorktreeAgentRowsSelector } from '@/components/sidebar/workspace-card/activity/worktree-agent-rows-projection'
 import { readStructuredChatTabName } from '@/runtime/native-chat/naming/structured-chat-tab-name'
-import { structuredAgentSessionOwnerForTab } from '@/runtime/native-chat/session-ownership/structured-agent-session-owner'
+import {
+  structuredAgentSessionOwnerForTab,
+  structuredAgentSessionTargetForHost
+} from '@/runtime/native-chat/session-ownership/structured-agent-session-owner'
+import { getStructuredAgentSessionStatusFeed } from '@/runtime/native-chat/status/structured-agent-session-status-feed'
 import { isExecutionHostForWorktree } from '@/lib/workspace/ownership/qualified-worktree-execution-owner'
 import { chatPaneKey } from '../../../../shared/agent-session/view/structured-agent-session-projection'
 import { agentVerdictDisplayMark } from '../../../../shared/agent-status/lifecycle/agent-main-agent-verdict'
@@ -122,9 +126,7 @@ export function readWorkspaceOpenSessions(
         Boolean(state.manuallyUnreadTurnsByPaneKey?.[paneKey]) ||
         isAgentSubjectUnread(turnRecords, paneKey)
       const status = mapAgentEntryToMinimalStatus(entry, isUnread, now)
-      const resolvedName = readStructuredChatTabName(tab, state)
-      const title =
-        tab.customLabel?.trim() || resolvedName?.trim() || tab.label.trim() || untitledChatLabel
+      const title = readStructuredChatTabName(tab, state).trim() || untitledChatLabel
       const agentRow = agentRowsByTabId.get(tab.entityId)?.[0] ?? agentRowsByTabId.get(tab.id)?.[0]
       const agent = entry?.agentType ?? agentRow?.entry?.agentType
       result.push({
@@ -212,6 +214,21 @@ export function readWorkspaceOpenSessions(
   return result
 }
 
+function readNamingHostsKey(state: AppState, refs: readonly LineageChildRef[]): string {
+  const owners = refs.flatMap((ref) =>
+    (state.unifiedTabsByWorktree?.[ref.id] ?? []).flatMap((tab) => {
+      const owner =
+        tab.contentType === 'agent-session' ? structuredAgentSessionOwnerForTab(state, tab) : null
+      return owner &&
+        isExecutionHostForWorktree(state, ref.id, ref.hostId, owner) &&
+        structuredAgentSessionTargetForHost(owner)
+        ? [owner]
+        : []
+    })
+  )
+  return [...new Set(owners)].sort().join('\0')
+}
+
 function createWorkspaceSessionsSelector(
   refs: readonly LineageChildRef[],
   untitledChatLabel: string
@@ -262,9 +279,35 @@ export function useMinimalSidebarWorkspaceSessions(
     () => (select ? select(getAppStoreState()) : EMPTY_TABS_MAP),
     [select]
   )
-  return useSyncExternalStore(
-    active ? subscribeAppStore : subscribeToNothing,
-    getSnapshot,
-    getEmptyTabsMap
+  const getNamingHostsKey = useCallback(
+    () => (active ? readNamingHostsKey(getAppStoreState(), refs) : ''),
+    [active, refs]
   )
+  const namingHostsKey = useSyncExternalStore(subscribeAppStore, getNamingHostsKey, () => '')
+  const subscribe = useCallback(
+    // Naming pushes arrive outside AppStore; wake on a visible chat's host feed change.
+    (listener: () => void) => {
+      const unsubscribeAppStore = subscribeAppStore(listener)
+      const feeds = [
+        ...new Set(
+          (namingHostsKey ? namingHostsKey.split('\0') : []).flatMap((hostId) => {
+            const target = structuredAgentSessionTargetForHost(hostId)
+            return target ? [getStructuredAgentSessionStatusFeed(target)] : []
+          })
+        )
+      ]
+      const subscriptions = feeds.map(
+        (feed) => [feed.subscribe(() => listener()), feed.activate()] as const
+      )
+      return () => {
+        unsubscribeAppStore()
+        for (const [unsubscribeFeed, releaseFeed] of subscriptions) {
+          unsubscribeFeed()
+          releaseFeed()
+        }
+      }
+    },
+    [namingHostsKey]
+  )
+  return useSyncExternalStore(active ? subscribe : subscribeToNothing, getSnapshot, getEmptyTabsMap)
 }
