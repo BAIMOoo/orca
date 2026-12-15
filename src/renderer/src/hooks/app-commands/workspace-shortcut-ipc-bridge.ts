@@ -15,6 +15,8 @@ import { selectWorktreeCreationSurfaceShown } from '@/lib/workspace/creation/wor
 import { isMac } from '../../app-shell/chrome/app-window-chrome'
 import { canNavigateWorktreeHistory } from '../../app-shell/chrome/titlebar-worktree-history-controls'
 import { isModalBackdropShown } from '@/lib/overlay-interaction/visible-overlay'
+import { readGlobalCanvasVisibility } from '@/components/global-canvas/core/global-canvas-visibility-store'
+import { isFloatingWorkspacePanelFocused } from '@/components/floating-terminal/workspace/floating-workspace-terminal-actions'
 
 export function registerWorkspaceShortcutIpcBridge(unsubs: (() => void)[]): void {
   unsubs.push(
@@ -28,6 +30,9 @@ export function registerWorkspaceShortcutIpcBridge(unsubs: (() => void)[]): void
 
   unsubs.push(
     window.api.ui.onToggleQuickCommandsMenu(() => {
+      if (readGlobalCanvasVisibility().canvasOpen && !isFloatingWorkspacePanelFocused()) {
+        return
+      }
       window.dispatchEvent(new CustomEvent(TOGGLE_QUICK_COMMANDS_MENU_EVENT))
     })
   )
@@ -107,7 +112,11 @@ export function registerWorkspaceShortcutIpcBridge(unsubs: (() => void)[]): void
   unsubs.push(
     window.api.ui.onJumpToTabIndex((index) => {
       // Why: main already consumed the key, so drop it while Cmd+J or any modal covers the tabs.
-      if (useAppStore.getState().activeModal === 'worktree-palette' || isModalBackdropShown()) {
+      if (
+        readGlobalCanvasVisibility().canvasOpen ||
+        useAppStore.getState().activeModal === 'worktree-palette' ||
+        isModalBackdropShown()
+      ) {
         return
       }
       activateTabNumberShortcut(index)

@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { isImeOwnedKeyboardEvent } from '@/lib/text-input/ime/ime-composition-keyboard-event'
+import { hasVisibleOverlay } from '@/lib/overlay-interaction/visible-overlay'
+import { isFloatingWorkspaceKeyTarget } from '@/components/floating-terminal/workspace/floating-workspace-terminal-actions'
 import type { CanvasRadarPingState } from './GlobalCanvasWorldLayers'
 import type {
   CanvasFocusJumpRequest,
@@ -110,7 +112,17 @@ export function useCanvasBoardControllers({
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent): void => {
-      if (event.key !== 'Escape' || event.defaultPrevented || isImeOwnedKeyboardEvent(event)) {
+      if (
+        event.key !== 'Escape' ||
+        event.defaultPrevented ||
+        isImeOwnedKeyboardEvent(event) ||
+        isFloatingWorkspaceKeyTarget(event.target)
+      ) {
+        return
+      }
+      if (
+        hasVisibleOverlay({ ignoreMatches: '[data-host-detail-popover]', ignoreDismissed: true })
+      ) {
         return
       }
       const active = document.activeElement

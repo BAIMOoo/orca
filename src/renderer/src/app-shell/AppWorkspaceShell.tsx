@@ -9,6 +9,13 @@ import { DiscordSetupMount } from '@/components/bots/discord/DiscordSetupMount'
 import { SlackSetupMount } from '@/components/bots/slack/SlackSetupMount'
 import { pendingCreationOpensNativeChat } from '@/lib/workspace/creation/pending-worktree-creation'
 import { showsFloatingRightSidebarToggle } from '@/components/right-sidebar/visibility/right-sidebar-visibility'
+import { GlobalCanvasOverlaySlot } from '@/components/global-canvas/GlobalCanvasOverlaySlot'
+import {
+  closeCanvas,
+  useCanvasOpen
+} from '@/components/global-canvas/core/global-canvas-visibility-store'
+import { MinimalSidebarSharedOwnerProvider } from '@/components/minimal-sidebar/MinimalSidebarSharedOwnerProvider'
+import { useMinimalSidebarEnabled } from '@/components/minimal-sidebar/minimal-sidebar-prefs'
 import Sidebar from '../components/sidebar/index'
 import { AppRail } from '../components/app-rail/AppRail'
 import RightSidebar from '../components/right-sidebar/RightSidebar'
@@ -180,6 +187,8 @@ export function AppWorkspaceShell(props: {
 }): React.JSX.Element {
   const t = useTranslate()
   const { layout, floatingWorkspace } = props
+  const minimalSidebarEnabled = useMinimalSidebarEnabled()
+  const canvasOpen = useCanvasOpen(minimalSidebarEnabled)
   const titlebarLeftControls = <TitlebarLeftControls layout={layout} />
   const pageColumnRef = useRef<HTMLDivElement | null>(null)
   useRailPageFocusRecovery(pageColumnRef)
@@ -207,7 +216,7 @@ export function AppWorkspaceShell(props: {
   // Keep the workspace panel flush against the open right sidebar's 1px seam instead of separating them.
   const connectedToRightSidebar = layout.showRightSidebarControls && layout.rightSidebarOpen
 
-  return (
+  const shell = (
     // Avoid active-worktree reset keys that remount whole surfaces during wake.
     <RecoverableRenderErrorBoundary
       boundaryId="app.workspace-shell"
@@ -302,7 +311,9 @@ export function AppWorkspaceShell(props: {
                   }
                 >
                   {layout.shouldMountTerminalWorkbench ? (
-                    <TerminalWorkbenchContainer isVisible={layout.terminalWorkbenchVisible}>
+                    <TerminalWorkbenchContainer
+                      isVisible={layout.terminalWorkbenchVisible && !canvasOpen}
+                    >
                       <Suspense fallback={null}>
                         <RecoverableRenderErrorBoundary
                           boundaryId="terminal.workbench"
@@ -334,6 +345,11 @@ export function AppWorkspaceShell(props: {
                     </RecoverableRenderErrorBoundary>
                   </Suspense>
                   <SharedBotPendingPage />
+                  <GlobalCanvasOverlaySlot
+                    canvasOpen={canvasOpen}
+                    available={minimalSidebarEnabled && layout.activeView === 'terminal'}
+                    belowHeader={layout.leftTitlebarChromeLayout.isFloating}
+                  />
                 </div>
               </div>
             </div>
@@ -367,5 +383,14 @@ export function AppWorkspaceShell(props: {
         ) : null}
       </div>
     </RecoverableRenderErrorBoundary>
+  )
+  return (
+    <MinimalSidebarSharedOwnerProvider
+      minimalSidebarEnabled={minimalSidebarEnabled}
+      sidebarOpen={layout.showSidebar && layout.sidebarOpen}
+      onOpenTarget={closeCanvas}
+    >
+      {shell}
+    </MinimalSidebarSharedOwnerProvider>
   )
 }

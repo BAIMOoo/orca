@@ -31,6 +31,12 @@ import {
 } from './titlebar-sidebar-toggle-ref'
 import { useLatchedOpen } from '../root-surfaces/use-latched-open'
 import { MinimalSidebarTitlebarToggle } from '@/components/minimal-sidebar/MinimalSidebarTitlebarToggle'
+import { useMinimalSidebarEnabled } from '@/components/minimal-sidebar/minimal-sidebar-prefs'
+import { GlobalCanvasTitlebarToggle } from '@/components/global-canvas/ui/GlobalCanvasTitlebarToggle'
+import {
+  toggleCanvas,
+  useCanvasOpen
+} from '@/components/global-canvas/core/global-canvas-visibility-store'
 
 type TitlebarControlRole = 'menu' | 'toggle' | 'back' | 'forward'
 type TitlebarControls = Record<TitlebarControlRole, HTMLButtonElement | null>
@@ -90,7 +96,13 @@ function useTitlebarControlFocusHandoff(controlsRef: React.RefObject<TitlebarCon
 }
 
 /** Reuse left chrome across full-width and sidebar-width headers so controls/popovers stay consistent. */
+function CanvasTitlebarControl(): React.JSX.Element {
+  const canvasOpen = useCanvasOpen()
+  return <GlobalCanvasTitlebarToggle active={canvasOpen} onToggle={toggleCanvas} />
+}
+
 export function TitlebarLeftControls({ layout }: { layout: AppChromeLayout }): React.JSX.Element {
+  const minimalSidebarEnabled = useMinimalSidebarEnabled()
   const t = useTranslate()
   const toggleSidebar = useAppStore((s) => s.toggleSidebar)
   const updateSettings = useAppStore((s) => s.updateSettings)
@@ -231,6 +243,7 @@ export function TitlebarLeftControls({ layout }: { layout: AppChromeLayout }): R
             }}
           />
         )}
+        {minimalSidebarEnabled && activeView === 'terminal' && <CanvasTitlebarControl />}
       </div>
       {/* Show shared workspace/page history wherever its shortcut is available. */}
       {shouldShowWorktreeHistoryControls(activeView) && (

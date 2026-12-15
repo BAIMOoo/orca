@@ -123,12 +123,13 @@ export function layoutCanvasCards(input: {
   scope: GlobalCanvasScopeFilter
   tray: readonly string[]
   now: number
+  focusRowKey?: string
 }): { card: CanvasSessionCardModel; position: CanvasPoint }[] {
   const { cards, groupingMode, layout, scope, now } = input
   const tray = new Set(input.tray)
   const result: { card: CanvasSessionCardModel; position: CanvasPoint }[] = []
   for (const card of cards) {
-    if (!isCanvasCardInScope(card, scope, now)) {
+    if (card.rowKey !== input.focusRowKey && !isCanvasCardInScope(card, scope, now)) {
       continue
     }
     const slot = own(layout.slots, card.rowKey)

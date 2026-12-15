@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo } from 'react'
+import React, { useCallback, useEffect, useMemo } from 'react'
 import {
   DndContext,
   MouseSensor,
@@ -10,6 +10,7 @@ import {
 } from '@dnd-kit/core'
 import { useAppStore } from '@/store/index'
 import { TooltipProvider } from '@/components/ui/tooltip'
+import { closeCanvas } from '@/components/global-canvas/core/global-canvas-visibility-store'
 import { useSidebarResize } from '@/hooks/useSidebarResize'
 import SidebarHeader from './chrome/SidebarHeader'
 import SidebarNav from './chrome/SidebarNav'
@@ -170,6 +171,10 @@ function Sidebar({
     solidifyWorkspaceBoardFromDrag,
     cancelWorkspaceBoardDragPreview
   } = useWorkspaceBoardPanel()
+  const onMinimalSidebarOpenTarget = useCallback(() => {
+    closeCanvas()
+    closeWorkspaceBoard()
+  }, [closeWorkspaceBoard])
 
   const repoCount = repos.length
   const previousRepoCountRef = React.useRef(repoCount)
@@ -327,7 +332,7 @@ function Sidebar({
         >
           {rowsMounted && minimalSidebarEnabled ? (
             <React.Suspense fallback={null}>
-              <MinimalSidebar onOpenTarget={closeWorkspaceBoard} />
+              <MinimalSidebar onOpenTarget={onMinimalSidebarOpenTarget} />
             </React.Suspense>
           ) : null}
           {rowsMounted && !minimalSidebarEnabled && (

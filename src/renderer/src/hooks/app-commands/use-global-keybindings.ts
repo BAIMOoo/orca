@@ -40,6 +40,12 @@ import { textInputOwnsComposition } from '../../../../shared/keybindings/text-in
 import { selectFloatingWorkspaceShortcutsActive } from '@/store/slices/keybindings/floating-workspace-shortcuts-selector'
 import { isAgentTerminalPreviewTarget } from '../../components/dashboard/terminal-preview/agent-terminal-preview-target'
 import { isModalBackdropShown } from '@/lib/overlay-interaction/visible-overlay'
+import {
+  claimCoveredWorkbenchKey,
+  canvasCoversWorkbenchAction,
+  dispatchCanvasAwareShortcut
+} from '@/components/global-canvas/canvas-workbench-keybindings'
+import { readGlobalCanvasVisibility } from '@/components/global-canvas/core/global-canvas-visibility-store'
 
 /** Register window listeners once; each key event reads the latest committed shortcut state through a ref. */
 export function useGlobalKeybindings(args: {
@@ -81,15 +87,17 @@ export function useGlobalKeybindings(args: {
       ...shortcutStateRef.current,
       activeWorktreeId: useAppStore.getState().activeWorktreeId
     })
-    const unregisterAppCommandDispatcher = registerAppCommandDispatcher((actionId, source) =>
-      (
-        createAppCommandHandlers(
-          readShortcutState(),
-          undefined,
-          'app',
-          source === 'plugin-host'
-        ).get(actionId) ?? (() => false)
-      )()
+    const unregisterAppCommandDispatcher = registerAppCommandDispatcher(
+      (actionId, source) =>
+        !canvasCoversWorkbenchAction(actionId) &&
+        (
+          createAppCommandHandlers(
+            readShortcutState(),
+            undefined,
+            'app',
+            source === 'plugin-host'
+          ).get(actionId) ?? (() => false)
+        )()
     )
 
     const dispatchShortcutInput = (input: ShortcutDispatchInput): void => {
@@ -230,6 +238,13 @@ export function useGlobalKeybindings(args: {
 
       const handlers = createAppCommandHandlers(state, input, context)
       if (
+        readGlobalCanvasVisibility().canvasOpen &&
+        matchAppShortcut('sidebar.left.toggle') &&
+        handlers.get('sidebar.left.toggle')?.()
+      ) {
+        return
+      }
+      if (
         matchAppShortcut('sidebar.childWorkspaces.toggle') &&
         handlers.get('sidebar.childWorkspaces.toggle')?.()
       ) {
@@ -276,36 +291,17 @@ export function useGlobalKeybindings(args: {
         Date.now()
       )
     }
+    const stopCoveredKey = (e: KeyboardEvent): void => {
+      claimCoveredWorkbenchKey(e, shortcutPlatform, shortcutStateRef.current.keybindings)
+    }
     const onKeyDown = (e: KeyboardEvent & { doubleTapModifier?: PhysicalModifierToken }): void => {
-      const detected = detectDoubleTap(e, 'keyDown')
-      if (e.repeat) {
-        return
-      }
-      if (detected || e.doubleTapModifier) {
-        // No key/modifier flags: synthetic input matches only DoubleTap bindings.
-        dispatchShortcutInput({
-          isComposing: e.isComposing,
-          altGraph: e.getModifierState('AltGraph'),
-          doubleTapModifier: detected?.modifier ?? e.doubleTapModifier,
-          target: e.target,
-          defaultPrevented: e.defaultPrevented,
-          preventDefault: () => e.preventDefault()
-        })
-        return
-      }
-      dispatchShortcutInput({
-        isComposing: e.isComposing,
-        altGraph: e.getModifierState('AltGraph'),
-        key: e.key,
-        code: e.code,
-        altKey: e.altKey,
-        metaKey: e.metaKey,
-        ctrlKey: e.ctrlKey,
-        shiftKey: e.shiftKey,
-        target: e.target,
-        defaultPrevented: e.defaultPrevented,
-        preventDefault: () => e.preventDefault()
-      })
+      dispatchCanvasAwareShortcut(
+        e,
+        detectDoubleTap(e, 'keyDown')?.modifier,
+        shortcutPlatform,
+        shortcutStateRef.current.keybindings,
+        dispatchShortcutInput
+      )
     }
 
     const onKeyUp = (e: KeyboardEvent): void => {
@@ -315,11 +311,13 @@ export function useGlobalKeybindings(args: {
     // Blur must disarm an unfinished gesture.
     const onBlur = (): void => doubleTapDetector.reset()
 
+    addAppKeyListener('keydown', stopCoveredKey, { first: true })
     addAppKeyListener('keydown', onKeyDown)
     addAppKeyListener('keyup', onKeyUp)
     window.addEventListener('blur', onBlur)
     return () => {
       unregisterAppCommandDispatcher()
+      removeAppKeyListener('keydown', stopCoveredKey)
       removeAppKeyListener('keydown', onKeyDown)
       removeAppKeyListener('keyup', onKeyUp)
       window.removeEventListener('blur', onBlur)

@@ -1,9 +1,13 @@
 import { useSyncExternalStore } from 'react'
 
 type CanvasFocusJump = { rowKey: string }
-type GlobalCanvasVisibility = { canvasOpen: boolean; pendingFocusJump: CanvasFocusJump | null }
+type GlobalCanvasVisibility = {
+  canvasOpen: boolean
+  pendingFocusJump: CanvasFocusJump | null
+  focusJumpSeq: number
+}
 
-let state: GlobalCanvasVisibility = { canvasOpen: false, pendingFocusJump: null }
+let state: GlobalCanvasVisibility = { canvasOpen: false, pendingFocusJump: null, focusJumpSeq: 0 }
 const listeners = new Set<() => void>()
 
 export function readGlobalCanvasVisibility(): GlobalCanvasVisibility {
@@ -29,8 +33,16 @@ export function subscribeCanvasOpen(listener: () => void): () => void {
   })
 }
 
-export function useCanvasOpen(): boolean {
-  return useSyncExternalStore(subscribeCanvasOpen, readCanvasOpen, readCanvasOpen)
+const skipSubscription = (): (() => void) => () => {}
+const readClosed = (): boolean => false
+
+export function useCanvasOpen(enabled = true): boolean {
+  const getSnapshot = enabled ? readCanvasOpen : readClosed
+  return useSyncExternalStore(
+    enabled ? subscribeCanvasOpen : skipSubscription,
+    getSnapshot,
+    getSnapshot
+  )
 }
 
 export function useGlobalCanvasVisibility(): GlobalCanvasVisibility {
@@ -50,7 +62,7 @@ function publish(next: GlobalCanvasVisibility): void {
 
 export function setCanvasOpen(canvasOpen: boolean): void {
   if (canvasOpen !== state.canvasOpen) {
-    publish({ canvasOpen, pendingFocusJump: null })
+    publish({ ...state, canvasOpen, pendingFocusJump: null })
   }
 }
 
@@ -64,12 +76,12 @@ export function closeCanvas(): void {
 
 export function requestCanvasFocusJump(rowKey: string): void {
   if (state.canvasOpen) {
-    publish({ ...state, pendingFocusJump: { rowKey } })
+    publish({ ...state, pendingFocusJump: { rowKey }, focusJumpSeq: state.focusJumpSeq + 1 })
   }
 }
 
-export function clearCanvasFocusJump(request = state.pendingFocusJump): void {
-  if (request && state.pendingFocusJump === request) {
+export function clearCanvasFocusJump(seq: number): void {
+  if (state.pendingFocusJump && state.focusJumpSeq === seq) {
     publish({ ...state, pendingFocusJump: null })
   }
 }
