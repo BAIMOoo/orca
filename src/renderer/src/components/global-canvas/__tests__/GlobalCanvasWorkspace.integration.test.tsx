@@ -331,3 +331,27 @@ it('B1_covered_workbench_shortcuts_still_blocked_while_canvas_open', async () =>
   const note = required(board, '[data-note-textarea]')
   expect(fireEvent.keyDown(note, { key: 'w', code: 'KeyW', ...mod })).toBe(false)
 })
+
+it('B2_Ctrl_R_and_Alt_Left_prevented_on_non_editable_canvas_target', async () => {
+  setupApi()
+  const { container } = await renderShell()
+  await openCanvas()
+  expect(readGlobalCanvasVisibility().canvasOpen).toBe(true)
+  const board = required(container, '[data-global-canvas-board]')
+  const mod = shortcutPlatform === 'darwin' ? { metaKey: true } : { ctrlKey: true }
+  const back = new KeyboardEvent('keydown', {
+    bubbles: true,
+    cancelable: true,
+    ...(shortcutPlatform === 'darwin'
+      ? { key: '[', code: 'BracketLeft', ...mod }
+      : { key: 'ArrowLeft', code: 'ArrowLeft', altKey: true })
+  })
+  // Happy DOM reports ordinary Alt as AltGraph.
+  const getModifierState = back.getModifierState.bind(back)
+  vi.spyOn(back, 'getModifierState').mockImplementation(
+    (modifier) => modifier !== 'AltGraph' && getModifierState(modifier)
+  )
+  expect.soft(fireEvent.keyDown(board, { key: 'r', code: 'KeyR', ...mod })).toBe(false)
+  expect.soft(fireEvent(board, back)).toBe(false)
+  expect.soft(fireEvent.keyDown(board, { key: 'c', code: 'KeyC', ...mod })).toBe(false)
+})

@@ -32,6 +32,7 @@ const coveredActions = new Set<KeybindingActionId>(
       scope === 'tabs' ||
       scope === 'editor' ||
       scope === 'chat' ||
+      scope === 'browser' ||
       (id.startsWith('terminal.') &&
         ![
           'terminal.copySelection',
