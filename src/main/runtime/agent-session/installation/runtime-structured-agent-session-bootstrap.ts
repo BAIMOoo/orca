@@ -158,9 +158,9 @@ export async function ensureRuntimeStructuredAgentSessionHost(
               context.requireStore().getSettings()
             ),
           workerTaskTitle: (record) =>
-            structuredWorkerOpenTaskTitle(context.getOrchestrationDbIfAvailable(), record),
+            structuredWorkerOpenTaskTitle(context.getExistingOrchestrationDb(), record),
           isWorkerChat: (record) =>
-            isStructuredWorkerChat(context.getOrchestrationDbIfAvailable(), record),
+            isStructuredWorkerChat(context.getExistingOrchestrationDb(), record),
           retitleOpenTab: (workspaceId, sessionId) =>
             context.refreshStructuredConversationTabTitle(workspaceId, sessionId)
         },
