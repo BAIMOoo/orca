@@ -182,10 +182,8 @@ export const MinimalSidebarRowItem = React.memo(function MinimalSidebarRowItem({
     isMuted && 'is-muted',
     indented && 'is-indent'
   )
-  const dotClass = cn(
-    'orca-ms-dot',
-    settledState === 'settled' ? 'is-settled' : statusDotClassName(status)
-  )
+  const isSettled = settledState === 'settled'
+  const dotClass = cn('orca-ms-dot', isSettled ? 'is-settled' : statusDotClassName(status))
   const attributedItemsLabel = t('minimalSidebar.attributedItemsCount', '{{count}} linked items', {
     count: attributedItems.length
   })
@@ -196,7 +194,26 @@ export const MinimalSidebarRowItem = React.memo(function MinimalSidebarRowItem({
 
   const rowLeadAndMeta = (
     <>
-      <span aria-hidden="true" className={dotClass} />
+      <span
+        aria-hidden="true"
+        className={dotClass}
+        data-minimal-settled-symbol={isSettled ? 'check' : undefined}
+      >
+        {isSettled ? (
+          <svg
+            className="orca-ms-settled-check"
+            viewBox="0 0 12 12"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.9"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M2.2 6.3 4.8 8.9 9.8 3.3" />
+          </svg>
+        ) : null}
+      </span>
       <span className="sr-only">{statusAccessibleLabel}: </span>
       {row.isFusedBot && row.botId ? (
         <span className="orca-ms-fused-avatar" data-fused-bot-avatar={row.botId}>

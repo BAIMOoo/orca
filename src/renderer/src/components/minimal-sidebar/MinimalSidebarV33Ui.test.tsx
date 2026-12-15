@@ -302,7 +302,10 @@ describe('MinimalSidebar v3.3 6-state UI wiring', () => {
 
     // 2. Clicking a green session row navigates without clearing green or decrementing unread count.
     const doneRowBefore = rowElementByTitle(container, 'Done Session')
-    expect(doneRowBefore.querySelector('.orca-ms-dot.is-done-unread')).toBeTruthy()
+    const doneDotBefore = doneRowBefore.querySelector('.orca-ms-dot.is-done-unread')
+    expect(doneDotBefore).toBeTruthy()
+    expect(doneDotBefore?.getAttribute('data-minimal-settled-symbol')).toBeNull()
+    expect(doneDotBefore?.querySelector('svg.orca-ms-settled-check')).toBeNull()
     expect(doneRowBefore.textContent).toContain('Done · unread')
     expect(doneRowBefore.querySelector('button[data-minimal-mark-read]')).toBeTruthy()
     expect(doneRowBefore.querySelector('button[data-minimal-settle]')).toBeTruthy()
@@ -327,7 +330,10 @@ describe('MinimalSidebar v3.3 6-state UI wiring', () => {
     expect(onOpenTarget).not.toHaveBeenCalled()
 
     const doneRowGray = rowElementByTitle(container, 'Done Session')
-    expect(doneRowGray.querySelector('.orca-ms-dot.is-idle')).toBeTruthy()
+    const doneDotGray = doneRowGray.querySelector('.orca-ms-dot.is-idle')
+    expect(doneDotGray).toBeTruthy()
+    expect(doneDotGray?.getAttribute('data-minimal-settled-symbol')).toBeNull()
+    expect(doneDotGray?.querySelector('svg.orca-ms-settled-check')).toBeNull()
     expect(doneRowGray.querySelector('button[data-minimal-mark-read]')).toBeNull()
     expect(doneRowGray.querySelector('button[data-minimal-settle]')).toBeTruthy()
     expect(sessionsTab().querySelector('.orca-ms-view-cnt.is-green')?.textContent).toBe('1')
@@ -403,11 +409,19 @@ describe('MinimalSidebar v3.3 6-state UI wiring', () => {
       await Promise.resolve()
     })
 
-    // Open Settled drawer and verify Done Session sits there with purple .is-settled dot and restore button.
+    // Open Settled drawer and verify Done Session sits there with purple check .is-settled symbol and restore button.
     fireEvent.click(screen.getByRole('button', { name: /Settled/ }))
     const drawer = screen.getByRole('region', { name: 'Settled' })
     const settledRow = rowElementByTitle(drawer, 'Done Session')
-    expect(settledRow.querySelector('.orca-ms-dot.is-settled')).toBeTruthy()
+    const settledDot = settledRow.querySelector('.orca-ms-dot.is-settled')
+    expect(settledDot).toBeTruthy()
+    expect(settledDot?.getAttribute('data-minimal-settled-symbol')).toBe('check')
+    const settledCheckSvg = settledDot?.querySelector('svg.orca-ms-settled-check')
+    expect(settledCheckSvg).toBeTruthy()
+    expect(settledCheckSvg?.getAttribute('aria-hidden')).toBe('true')
+    expect(settledCheckSvg?.querySelector('path')?.getAttribute('d')).toBe(
+      'M2.2 6.3 4.8 8.9 9.8 3.3'
+    )
     expect(settledRow.querySelector('button[data-minimal-restore]')).toBeTruthy()
     expect(settledRow.querySelector('button[data-minimal-mark-read]')).toBeNull()
     expect(settledRow.querySelector('button[data-minimal-settle]')).toBeNull()
@@ -474,7 +488,10 @@ describe('MinimalSidebar v3.3 6-state UI wiring', () => {
     fireEvent.click(screen.getByRole('button', { name: /Settled/ }))
     const drawer = screen.getByRole('region', { name: 'Settled' })
     const settledTopic = rowElementByTitle(drawer, 'CTO Bot · Finished Investigation')
-    expect(settledTopic.querySelector('.orca-ms-dot.is-settled')).toBeTruthy()
+    const settledTopicDot = settledTopic.querySelector('.orca-ms-dot.is-settled')
+    expect(settledTopicDot).toBeTruthy()
+    expect(settledTopicDot?.getAttribute('data-minimal-settled-symbol')).toBe('check')
+    expect(settledTopicDot?.querySelector('svg.orca-ms-settled-check')).toBeTruthy()
     expect(settledTopic.textContent).toContain('Settled')
 
     // Hover settled row -> peek shows Settled status.
@@ -482,7 +499,7 @@ describe('MinimalSidebar v3.3 6-state UI wiring', () => {
     expect(document.querySelector('.orca-ms-peek-top')?.textContent).toContain('Settled')
     fireEvent.mouseLeave(settledTopic)
 
-    // Clicking settled row opens history while keeping it purple inside Settled drawer.
+    // Clicking settled row opens history while keeping it purple check inside Settled drawer.
     await act(async () => {
       fireEvent.click(settledTopic.querySelector<HTMLButtonElement>('.orca-ms-row-main')!)
       await Promise.resolve()
@@ -490,7 +507,7 @@ describe('MinimalSidebar v3.3 6-state UI wiring', () => {
     expect(mockOpenBotChatTab).toHaveBeenCalledTimes(1)
     expect(
       rowElementByTitle(drawer, 'CTO Bot · Finished Investigation').querySelector(
-        '.orca-ms-dot.is-settled'
+        '.orca-ms-dot.is-settled[data-minimal-settled-symbol="check"] svg.orca-ms-settled-check'
       )
     ).toBeTruthy()
 
@@ -509,11 +526,16 @@ describe('MinimalSidebar v3.3 6-state UI wiring', () => {
       container.querySelector<HTMLElement>('[data-bot-conversations]')!,
       'Finished Investigation'
     )
-    expect(restoredTopic.querySelector('.orca-ms-dot.is-idle')).toBeTruthy()
+    const restoredDot = restoredTopic.querySelector('.orca-ms-dot.is-idle')
+    expect(restoredDot).toBeTruthy()
+    expect(restoredDot?.getAttribute('data-minimal-settled-symbol')).toBeNull()
+    expect(restoredDot?.querySelector('svg.orca-ms-settled-check')).toBeNull()
     expect(restoredTopic.querySelector('button[data-minimal-settle]')).toBeTruthy()
 
     // Hover live Home Chat child row -> peek shows Home chat and .orca-ms-peek-source worker note.
     const homeRow = container.querySelector<HTMLElement>('[data-bot-home-row] .orca-ms-row')!
+    expect(homeRow.querySelector('.orca-ms-dot.is-working')).toBeTruthy()
+    expect(homeRow.querySelector('svg.orca-ms-settled-check')).toBeNull()
     fireEvent.mouseEnter(homeRow)
     expect(document.querySelector('.orca-ms-peek')?.getAttribute('data-peek-kind')).toBe(
       'home_chat'
@@ -552,11 +574,16 @@ describe('MinimalSidebar v3.3 6-state UI wiring', () => {
         true
       )
     })
-    fireEvent.mouseEnter(container.querySelector<HTMLElement>('[data-bot-home-row] .orca-ms-row')!)
+    const homeNeedsYouRow = container.querySelector<HTMLElement>(
+      '[data-bot-home-row] .orca-ms-row'
+    )!
+    expect(homeNeedsYouRow.querySelector('.orca-ms-dot.is-needs-you')).toBeTruthy()
+    expect(homeNeedsYouRow.querySelector('svg.orca-ms-settled-check')).toBeNull()
+    fireEvent.mouseEnter(homeNeedsYouRow)
     expect(document.querySelector('.orca-ms-peek .orca-ms-peek-source')?.textContent).toBe(
       '1 worker(s) awaiting your approval'
     )
-    fireEvent.mouseLeave(container.querySelector<HTMLElement>('[data-bot-home-row] .orca-ms-row')!)
+    fireEvent.mouseLeave(homeNeedsYouRow)
 
     act(() => {
       cacheRef.current?.setChats(
@@ -583,7 +610,10 @@ describe('MinimalSidebar v3.3 6-state UI wiring', () => {
         true
       )
     })
-    fireEvent.mouseEnter(container.querySelector<HTMLElement>('[data-bot-home-row] .orca-ms-row')!)
+    const homeFailedRow = container.querySelector<HTMLElement>('[data-bot-home-row] .orca-ms-row')!
+    expect(homeFailedRow.querySelector('.orca-ms-dot.is-failed')).toBeTruthy()
+    expect(homeFailedRow.querySelector('svg.orca-ms-settled-check')).toBeNull()
+    fireEvent.mouseEnter(homeFailedRow)
     expect(document.querySelector('.orca-ms-peek .orca-ms-peek-source')?.textContent).toBe(
       '1 worker(s) failed'
     )

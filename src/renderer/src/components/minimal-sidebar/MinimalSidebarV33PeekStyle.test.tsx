@@ -663,7 +663,7 @@ describe('MinimalSidebar v3.3 CSS tokens, contrast, and i18n parity', () => {
   const enPath = path.resolve(__dirname, '../../i18n/locales/en.json')
   const zhPath = path.resolve(__dirname, '../../i18n/locales/zh.json')
 
-  it('defines settled dot, high-contrast idle ring meeting WCAG 1.4.11 >= 3.0:1 across all light/dark surfaces, and dual-action layout CSS', () => {
+  it('defines settled lavender check, high-contrast idle ring meeting WCAG 1.4.11 >= 3.0:1 across all light/dark surfaces, and dual-action layout CSS', () => {
     const css = readFileSync(cssPath, 'utf8')
     const lightRootMatch = /\.orca-ms-root\s*\{([\s\S]*?)\n\}/.exec(css)
     const darkRootMatch = /\.dark\s+\.orca-ms-root\s*\{([\s\S]*?)\n\}/.exec(css)
@@ -672,12 +672,27 @@ describe('MinimalSidebar v3.3 CSS tokens, contrast, and i18n parity', () => {
     const lightRoot = lightRootMatch![1]!
     const darkRoot = darkRootMatch![1]!
 
-    // 1. Settled lavender dot tokens and CSS rule without altering .is-idle or .is-muted.
+    // 1. Settled lavender check tokens and CSS rule without altering .is-idle or .is-muted.
     const lightSettledHex = /--ms-settled-dot:\s*(#[0-9a-fA-F]{6})/.exec(lightRoot)?.[1]
     const darkSettledHex = /--ms-settled-dot:\s*(#[0-9a-fA-F]{6})/.exec(darkRoot)?.[1]
     expect(lightSettledHex?.toLowerCase()).toBe('#7c52bd')
     expect(darkSettledHex?.toLowerCase()).toBe('#b79ced')
-    expect(css).toMatch(/\.orca-ms-dot\.is-settled\s*\{\s*background:\s*var\(--ms-settled-dot\);/)
+    const settledRule = /\.orca-ms-dot\.is-settled\s*\{([\s\S]*?)\n\}/.exec(css)?.[1]
+    expect(settledRule).toBeTruthy()
+    expect(settledRule).toMatch(/background:\s*transparent;/)
+    expect(settledRule).not.toMatch(/background:\s*var\(--ms-settled-dot\);/)
+    expect(settledRule).toMatch(/border-radius:\s*0;/)
+    expect(settledRule).toMatch(/width:\s*11px;/)
+    expect(settledRule).toMatch(/height:\s*11px;/)
+    expect(settledRule).toMatch(/flex:\s*0 0 11px;/)
+    expect(settledRule).toMatch(/margin-inline:\s*-2px;/)
+    expect(settledRule).toMatch(/display:\s*inline-flex;/)
+    expect(settledRule).toMatch(/align-items:\s*center;/)
+    expect(settledRule).toMatch(/justify-content:\s*center;/)
+    expect(settledRule).toMatch(/color:\s*var\(--ms-settled-dot\);/)
+    expect(css).toMatch(
+      /\.orca-ms-settled-check\s*\{\s*width:\s*11px;\s*height:\s*11px;\s*display:\s*block;\s*\}/
+    )
     expect(css).toMatch(
       /\.orca-ms-dot\.is-idle\s*\{\s*background:\s*transparent;\s*border:\s*1\.5px solid var\(--ms-idle-ring\);/
     )
