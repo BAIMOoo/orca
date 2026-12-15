@@ -158,14 +158,18 @@ export function resolveCustomApplyDecision(
   }
   const editingCustomId = editorState.origin.customId
   const latestLibraryItem = customLibrary.find((item) => item.id === editingCustomId) ?? null
-  const divergesFromLibrary =
+  const { savedBaseline } = editorState
+  const changedExternally =
     latestLibraryItem === null ||
-    latestLibraryItem.gridSize !== editorState.gridSize ||
-    !matricesEqual(latestLibraryItem.pixels, editorState.pixels)
-  if (hasUnsavedDraft || divergesFromLibrary) {
-    return { kind: 'save_then_apply', mode: latestLibraryItem === null ? 'create' : 'overwrite' }
+    latestLibraryItem.gridSize !== savedBaseline.gridSize ||
+    !matricesEqual(latestLibraryItem.pixels, savedBaseline.pixels) ||
+    latestLibraryItem.name.trim() !== savedBaseline.artworkName.trim()
+  if (changedExternally) {
+    return { kind: 'save_then_apply', mode: 'create' }
   }
-  return { kind: 'apply_existing', item: latestLibraryItem }
+  return hasUnsavedDraft
+    ? { kind: 'save_then_apply', mode: 'overwrite' }
+    : { kind: 'apply_existing', item: latestLibraryItem }
 }
 
 function createDraftBackupId(blockedIds: ReadonlySet<string>): string {

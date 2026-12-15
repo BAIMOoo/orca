@@ -408,6 +408,125 @@ it('ignores second pointers and terminates an active drag stroke on mid-drag Ctr
   expect(screen.getByTestId('pixel-cell-0-0').getAttribute('data-color')).toBe('#eef3fb')
 })
 
+it('avoids removing DOM nodes on canvas blur so Radix FocusScope never hijacks Tab (B3)', () => {
+  const { container } = render(<EditorHarness />)
+  const canvas = screen.getByRole('grid', { name: EN_PIXEL_AVATAR_STUDIO_LABELS.editorCanvasAria })
+  const removedOnBlur: Node[] = []
+  const observer = new MutationObserver(() => {})
+  observer.observe(container, { childList: true, subtree: true })
+
+  try {
+    // Two pointer clicks focus canvas and populate live status without showing keyboard cell ring
+    fireEvent.pointerDown(screen.getByTestId('pixel-cell-0-0'), { button: 0, buttons: 1 })
+    fireEvent.pointerUp(window)
+    fireEvent.pointerDown(screen.getByTestId('pixel-cell-2-3'), { button: 0, buttons: 1 })
+    fireEvent.pointerUp(window)
+    observer.takeRecords()
+
+    // First blur (pointer-focused state) must emit zero removedNodes
+    fireEvent.blur(canvas)
+    for (const record of observer.takeRecords()) {
+      removedOnBlur.push(...record.removedNodes)
+    }
+    expect(removedOnBlur).toHaveLength(0)
+
+    // Keyboard re-focus shows dual-tone ring on (2,3); second blur must also emit zero removedNodes
+    canvas.focus()
+    fireEvent.focus(canvas)
+    expect(screen.getByTestId('pixel-cell-focus-ring')).toBeTruthy()
+    expect(screen.getByTestId('pixel-cell-2-3').getAttribute('data-keyboard-focused')).toBe('true')
+    observer.takeRecords()
+
+    fireEvent.blur(canvas)
+    for (const record of observer.takeRecords()) {
+      removedOnBlur.push(...record.removedNodes)
+    }
+    expect(removedOnBlur).toHaveLength(0)
+    expect(screen.queryByTestId('pixel-cell-focus-ring')).toBeNull()
+  } finally {
+    observer.disconnect()
+  }
+})
+
+it('deregisters cancelled pointer stroke on Ctrl+Z so keyboard paint does not resurrect held drag (B16)', () => {
+  render(<EditorHarness />)
+
+  const canvas = screen.getByRole('grid', { name: EN_PIXEL_AVATAR_STUDIO_LABELS.editorCanvasAria })
+  const captured = new Set<number>()
+  const releaseSpy = vi.fn((id: number) => {
+    captured.delete(id)
+  })
+  Object.defineProperty(canvas, 'setPointerCapture', {
+    value: (id: number) => captured.add(id),
+    configurable: true
+  })
+  Object.defineProperty(canvas, 'hasPointerCapture', {
+    value: (id: number) => captured.has(id),
+    configurable: true
+  })
+  Object.defineProperty(canvas, 'releasePointerCapture', { value: releaseSpy, configurable: true })
+  Object.defineProperty(canvas, 'getBoundingClientRect', {
+    value: () => ({
+      left: 0,
+      top: 0,
+      width: 240,
+      height: 240,
+      right: 240,
+      bottom: 240,
+      x: 0,
+      y: 0,
+      toJSON: () => ({})
+    }),
+    configurable: true
+  })
+
+  // Hold mouse pointerId=1 from (0,0) to (2,0), then undo mid-drag without releasing pointer
+  fireEvent.pointerDown(screen.getByTestId('pixel-cell-0-0'), {
+    button: 0,
+    buttons: 1,
+    pointerId: 1,
+    clientX: 10,
+    clientY: 10
+  })
+  fireEvent.pointerMove(canvas, { buttons: 1, pointerId: 1, clientX: 50, clientY: 10 })
+  expect(screen.getByTestId('pixel-cell-2-0').getAttribute('data-color')).toBe('#2b3040')
+
+  fireEvent.keyDown(canvas, { key: 'z', ctrlKey: true })
+  expect(releaseSpy).toHaveBeenCalledWith(1)
+  expect(screen.getByTestId('pixel-cell-0-0').getAttribute('data-color')).toBe('#eef3fb')
+  expect(screen.getByTestId('pixel-cell-2-0').getAttribute('data-color')).toBe('#eef3fb')
+
+  // Paint (0,1) via keyboard Space, then move still-held pointerId=1 to (4,0) -> must not resurrect stroke
+  fireEvent.keyDown(canvas, { key: 'ArrowDown' })
+  fireEvent.keyDown(canvas, { key: ' ' })
+  expect(screen.getByTestId('pixel-cell-0-1').getAttribute('data-color')).toBe('#2b3040')
+
+  fireEvent.pointerMove(canvas, { buttons: 1, pointerId: 1, clientX: 90, clientY: 10 })
+  expect(screen.getByTestId('pixel-cell-2-0').getAttribute('data-color')).toBe('#eef3fb')
+  expect(screen.getByTestId('pixel-cell-3-0').getAttribute('data-color')).toBe('#eef3fb')
+  expect(screen.getByTestId('pixel-cell-4-0').getAttribute('data-color')).toBe('#eef3fb')
+
+  // Erase (0,1) via Delete, then move still-held pointerId=1 to (5,0) -> still ignored
+  fireEvent.keyDown(canvas, { key: 'Delete' })
+  expect(screen.getByTestId('pixel-cell-0-1').getAttribute('data-color')).toBe('')
+  fireEvent.pointerMove(canvas, { buttons: 1, pointerId: 1, clientX: 110, clientY: 10 })
+  expect(screen.getByTestId('pixel-cell-5-0').getAttribute('data-color')).toBe('#eef3fb')
+
+  // After pointerUp, a fresh pointerDown with pointerId=1 starts a normal stroke
+  fireEvent.pointerUp(window, { pointerId: 1 })
+  fireEvent.pointerDown(screen.getByTestId('pixel-cell-5-5'), {
+    button: 0,
+    buttons: 1,
+    pointerId: 1,
+    clientX: 110,
+    clientY: 110
+  })
+  fireEvent.pointerMove(canvas, { buttons: 1, pointerId: 1, clientX: 130, clientY: 110 })
+  fireEvent.pointerUp(window, { pointerId: 1 })
+  expect(screen.getByTestId('pixel-cell-5-5').getAttribute('data-color')).toBe('#2b3040')
+  expect(screen.getByTestId('pixel-cell-6-5').getAttribute('data-color')).toBe('#2b3040')
+})
+
 it('does not overwrite a newly clicked swatch when focusing/blurring Hex after slider edits (B17)', () => {
   render(<EditorHarness />)
 

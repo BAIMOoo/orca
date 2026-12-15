@@ -69,6 +69,7 @@ export function usePixelAvatarStudioController({
     null
   )
   const discardReturnFocusRef = useRef<HTMLElement | null>(null)
+  const loadedUpdatedAtRef = useRef<number | null>(initialCustomItem?.updatedAt ?? null)
   const [galleryError, setGalleryError] = useState<string | null>(null)
   const [libraryApplyError, setLibraryApplyError] = useState<string | null>(null)
   const [editorApplyError, setEditorApplyError] = useState<string | null>(null)
@@ -90,10 +91,8 @@ export function usePixelAvatarStudioController({
         ) ?? null)
       : null
 
-  const resolveArtworkName = (): string => {
-    const trimmed = editorState.artworkName.trim()
-    return trimmed.length > 0 ? trimmed : labels.editorDefaultArtworkName
-  }
+  const resolveArtworkName = (): string =>
+    editorState.artworkName.trim() || labels.editorDefaultArtworkName
 
   const clearEditorNotices = (): void => {
     setEditorWriteError(null)
@@ -115,6 +114,7 @@ export function usePixelAvatarStudioController({
     }
     setEditorWriteError(null)
     setEditorStatus(labels.savedToLibraryNotice)
+    loadedUpdatedAtRef.current = result.value.updatedAt
     dispatchEditor({ type: 'mark_saved_custom', item: result.value })
     return result
   }
@@ -176,6 +176,7 @@ export function usePixelAvatarStudioController({
       case 'remix_preset':
       case 'edit_custom':
         clearEditorNotices()
+        loadedUpdatedAtRef.current = action.kind === 'edit_custom' ? action.item.updatedAt : null
         dispatchEditor(createEditorLoadActionForDiscard(action, labels, activeLocale))
         if (action.kind === 'reset_blank' || action.kind === 'remix_preset') {
           action.onExecuted?.()
@@ -219,18 +220,17 @@ export function usePixelAvatarStudioController({
   }
 
   const handleApplyCurrentCustom = async (): Promise<void> => {
-    if (isReadOnlyOrOffline || isBusy) {
+    if (isReadOnlyOrOffline || isBusy || editorState.origin.kind !== 'custom') {
       return
     }
-    const decision = resolveCustomApplyDecision(editorState, adapter.customLibrary, hasUnsavedDraft)
-    if (!decision) {
-      return
-    }
-    if (decision.kind === 'save_then_apply') {
-      await saveAndApplyWithMode(decision.mode)
-      return
-    }
-    await runApply(createCustomApplyPayload(decision.item), setEditorApplyError)
+    const { customId } = editorState.origin
+    const lib = adapter.customLibrary
+    const base = loadedUpdatedAtRef.current
+    const stale = base !== null && lib.find((i) => i.id === customId)?.updatedAt !== base
+    const d = stale ? null : resolveCustomApplyDecision(editorState, lib, hasUnsavedDraft)
+    await (stale || d?.kind === 'save_then_apply'
+      ? saveAndApplyWithMode(d?.kind === 'save_then_apply' ? d.mode : 'create')
+      : d && runApply(createCustomApplyPayload(d.item), setEditorApplyError))
   }
 
   const handleExportFailedDraftJson = (): Promise<void> | void =>

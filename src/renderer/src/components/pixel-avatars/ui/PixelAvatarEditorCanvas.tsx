@@ -92,23 +92,37 @@ export function PixelAvatarEditorCanvas({
   }
 
   useEffect(() => {
-    const handleWindowPointerEnd = (event: PointerEvent): void => {
+    const handleWindowPointerEnd = (event?: PointerEvent): void => {
       const current = strokeRef.current
       if (
         !current.active ||
-        (current.pointerId !== null && event.pointerId !== current.pointerId)
+        (event && current.pointerId !== null && event.pointerId !== current.pointerId)
       ) {
         return
       }
       pointerFocusRef.current = false
+      if (current.pointerId !== null) {
+        tryReleasePointerCapture(boardRef.current, current.pointerId)
+      }
       strokeRef.current = { active: false, pointerId: null, erase: false, lastX: -1, lastY: -1 }
       onEndStroke?.()
     }
+    const handleWindowKeyDown = (event: KeyboardEvent): void => {
+      const k = event.key.toLowerCase()
+      if (
+        !event.altKey &&
+        (event.ctrlKey || event.metaKey ? k === 'z' || k === 'y' : /^[begi]$/.test(k))
+      ) {
+        handleWindowPointerEnd()
+      }
+    }
     window.addEventListener('pointerup', handleWindowPointerEnd)
     window.addEventListener('pointercancel', handleWindowPointerEnd)
+    window.addEventListener('keydown', handleWindowKeyDown)
     return () => {
       window.removeEventListener('pointerup', handleWindowPointerEnd)
       window.removeEventListener('pointercancel', handleWindowPointerEnd)
+      window.removeEventListener('keydown', handleWindowKeyDown)
     }
   }, [onEndStroke])
 
@@ -201,15 +215,18 @@ export function PixelAvatarEditorCanvas({
     }
     if (event.key === 'Backspace' || event.key === 'Delete') {
       event.preventDefault()
+      finishStroke()
       setKeyboardCursorVisible(true)
       setPickedNotice(null)
       onPaint({ x: clampedFocusX, y: clampedFocusY, erase: true, pushHistory: true })
+      onEndStroke?.()
       return
     }
     if (event.key !== ' ' && event.key !== 'Enter') {
       return
     }
     event.preventDefault()
+    finishStroke()
     setKeyboardCursorVisible(true)
     if (tool === 'eyedropper') {
       const picked = pixels[clampedFocusY]?.[clampedFocusX] ?? null
@@ -226,6 +243,7 @@ export function PixelAvatarEditorCanvas({
       onFill(clampedFocusX, clampedFocusY)
     } else {
       onPaint({ x: clampedFocusX, y: clampedFocusY, erase: tool === 'eraser', pushHistory: true })
+      onEndStroke?.()
     }
   }
 
@@ -297,6 +315,7 @@ export function PixelAvatarEditorCanvas({
           pointerFocusRef.current = false
         }}
         onBlur={() => {
+          finishStroke()
           pointerFocusRef.current = false
           setBoardFocused(false)
           setKeyboardCursorVisible(false)
@@ -358,12 +377,12 @@ export function PixelAvatarEditorCanvas({
                   )}
                   style={color ? { backgroundColor: color } : undefined}
                 >
-                  {isKeyboardFocused ? (
+                  {isActiveCell ? (
                     <span
                       aria-hidden="true"
-                      data-slot="pixel-cell-focus-ring"
-                      data-testid="pixel-cell-focus-ring"
-                      className="pointer-events-none absolute inset-0 z-20 ring-2 ring-brand-mark-foreground ring-inset after:pointer-events-none after:absolute after:inset-[2px] after:ring-2 after:ring-brand-mark after:ring-inset"
+                      data-slot={isKeyboardFocused ? 'pixel-cell-focus-ring' : undefined}
+                      data-testid={isKeyboardFocused ? 'pixel-cell-focus-ring' : undefined}
+                      className={`pointer-events-none absolute inset-0 z-20 ring-2 ring-brand-mark-foreground ring-inset after:pointer-events-none after:absolute after:inset-[2px] after:ring-2 after:ring-brand-mark after:ring-inset${isKeyboardFocused ? '' : ' hidden'}`}
                     />
                   ) : null}
                 </div>
@@ -387,7 +406,7 @@ export function PixelAvatarEditorCanvas({
         data-testid="pixel-canvas-live-status"
         className="sr-only"
       >
-        {liveAnnouncement}
+        {liveAnnouncement || ' '}
       </div>
 
       <p className="text-center text-2xs text-muted-foreground">{labels.editorRightClickHint}</p>

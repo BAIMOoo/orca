@@ -553,7 +553,19 @@ it('preserves loaded image crop panel when Keep draft cancels Blank canvas on a 
   }
 })
 
-it('re-saves via create or overwrite before applying when library item was deleted or replaced (B12)', async () => {
+function renderEditCatDialog(overrides: Partial<PixelAvatarStudioAdapter>): React.JSX.Element {
+  return (
+    <PixelAvatarStudioDialog
+      open
+      onOpenChange={() => {}}
+      adapter={createAdapter(overrides)}
+      initialEditCustomId="cat"
+      locale="en"
+    />
+  )
+}
+
+it('re-saves via create before applying when library item was deleted or replaced (B12)', async () => {
   const cat = makeCustomItem('cat', 'Cat')
   const saveDeletedSpy = vi.fn<PixelAvatarStudioAdapter['onSaveCustomAvatar']>((item) => ({
     ok: true,
@@ -570,32 +582,20 @@ it('re-saves via create or overwrite before applying when library item was delet
   }))
 
   const { rerender } = render(
-    <PixelAvatarStudioDialog
-      open
-      onOpenChange={() => {}}
-      adapter={createAdapter({
-        customLibrary: [cat],
-        onSaveCustomAvatar: saveDeletedSpy,
-        onApplyPixelAvatar: applyDeletedSpy
-      })}
-      initialEditCustomId="cat"
-      locale="en"
-    />
+    renderEditCatDialog({
+      customLibrary: [cat],
+      onSaveCustomAvatar: saveDeletedSpy,
+      onApplyPixelAvatar: applyDeletedSpy
+    })
   )
 
   // Delete Cat from library while editor remains clean, then apply
   rerender(
-    <PixelAvatarStudioDialog
-      open
-      onOpenChange={() => {}}
-      adapter={createAdapter({
-        customLibrary: [],
-        onSaveCustomAvatar: saveDeletedSpy,
-        onApplyPixelAvatar: applyDeletedSpy
-      })}
-      initialEditCustomId="cat"
-      locale="en"
-    />
+    renderEditCatDialog({
+      customLibrary: [],
+      onSaveCustomAvatar: saveDeletedSpy,
+      onApplyPixelAvatar: applyDeletedSpy
+    })
   )
 
   fireEvent.click(screen.getByTestId('editor-primary-apply-button'))
@@ -607,12 +607,12 @@ it('re-saves via create or overwrite before applying when library item was delet
     expect.objectContaining({ sourceKind: 'custom', sourceId: 'cat-recreated' })
   )
 
-  // Replace Cat in library with different pixels while editor stays clean -> must overwrite before applying
+  // Replace Cat in library with different pixels while editor stays clean -> must create a new copy (never overwrite)
   cleanup()
   const saveReplacedSpy = vi.fn<PixelAvatarStudioAdapter['onSaveCustomAvatar']>((item) => ({
     ok: true,
     value: {
-      id: item.id ?? 'cat',
+      id: item.id ?? 'cat-copy-1',
       name: item.name,
       gridSize: item.gridSize,
       pixels: item.pixels,
@@ -624,39 +624,27 @@ it('re-saves via create or overwrite before applying when library item was delet
   }))
 
   const replaced = render(
-    <PixelAvatarStudioDialog
-      open
-      onOpenChange={() => {}}
-      adapter={createAdapter({
-        customLibrary: [cat],
-        onSaveCustomAvatar: saveReplacedSpy,
-        onApplyPixelAvatar: applyReplacedSpy
-      })}
-      initialEditCustomId="cat"
-      locale="en"
-    />
+    renderEditCatDialog({
+      customLibrary: [cat],
+      onSaveCustomAvatar: saveReplacedSpy,
+      onApplyPixelAvatar: applyReplacedSpy
+    })
   )
   replaced.rerender(
-    <PixelAvatarStudioDialog
-      open
-      onOpenChange={() => {}}
-      adapter={createAdapter({
-        customLibrary: [{ ...cat, pixels: createBlankMatrix(12, '#ff0000') }],
-        onSaveCustomAvatar: saveReplacedSpy,
-        onApplyPixelAvatar: applyReplacedSpy
-      })}
-      initialEditCustomId="cat"
-      locale="en"
-    />
+    renderEditCatDialog({
+      customLibrary: [{ ...cat, pixels: createBlankMatrix(12, '#ff0000') }],
+      onSaveCustomAvatar: saveReplacedSpy,
+      onApplyPixelAvatar: applyReplacedSpy
+    })
   )
 
   fireEvent.click(screen.getByTestId('editor-primary-apply-button'))
   await waitFor(() => expect(applyReplacedSpy).toHaveBeenCalledTimes(1))
   expect(saveReplacedSpy).toHaveBeenCalledWith(
-    expect.objectContaining({ id: 'cat', mode: 'overwrite' })
+    expect.objectContaining({ id: undefined, mode: 'create' })
   )
   expect(applyReplacedSpy).toHaveBeenCalledWith(
-    expect.objectContaining({ sourceKind: 'custom', sourceId: 'cat' })
+    expect.objectContaining({ sourceKind: 'custom', sourceId: 'cat-copy-1' })
   )
   expect(applyReplacedSpy.mock.calls[0]?.[0]?.pixels[0]?.[0]).toBe('#e4f4f2')
 
@@ -665,43 +653,148 @@ it('re-saves via create or overwrite before applying when library item was delet
   const applyAbortedSpy = vi.fn<PixelAvatarStudioAdapter['onApplyPixelAvatar']>(async () => ({
     ok: true
   }))
+  const failSave = vi.fn<PixelAvatarStudioAdapter['onSaveCustomAvatar']>(() => ({
+    ok: false,
+    error: 'quota_exceeded',
+    message: 'Quota exceeded.'
+  }))
   const failDeleted = render(
-    <PixelAvatarStudioDialog
-      open
-      onOpenChange={() => {}}
-      adapter={createAdapter({
-        customLibrary: [cat],
-        onSaveCustomAvatar: vi.fn<PixelAvatarStudioAdapter['onSaveCustomAvatar']>(() => ({
-          ok: false,
-          error: 'quota_exceeded',
-          message: 'Quota exceeded.'
-        })),
-        onApplyPixelAvatar: applyAbortedSpy
-      })}
-      initialEditCustomId="cat"
-      locale="en"
-    />
+    renderEditCatDialog({
+      customLibrary: [cat],
+      onSaveCustomAvatar: failSave,
+      onApplyPixelAvatar: applyAbortedSpy
+    })
   )
   failDeleted.rerender(
-    <PixelAvatarStudioDialog
-      open
-      onOpenChange={() => {}}
-      adapter={createAdapter({
-        customLibrary: [],
-        onSaveCustomAvatar: vi.fn<PixelAvatarStudioAdapter['onSaveCustomAvatar']>(() => ({
-          ok: false,
-          error: 'quota_exceeded',
-          message: 'Quota exceeded.'
-        })),
-        onApplyPixelAvatar: applyAbortedSpy
-      })}
-      initialEditCustomId="cat"
-      locale="en"
-    />
+    renderEditCatDialog({
+      customLibrary: [],
+      onSaveCustomAvatar: failSave,
+      onApplyPixelAvatar: applyAbortedSpy
+    })
   )
   fireEvent.click(screen.getByTestId('editor-primary-apply-button'))
   expect(applyAbortedSpy).not.toHaveBeenCalled()
   expect(screen.getByTestId('pixel-write-failure-banner')).toBeTruthy()
+})
+
+it('preserves newer cross-window library edits by creating an independent copy instead of overwriting (B12)', async () => {
+  const originalCat = makeCustomItem('cat', 'Star Cat')
+  const newerCat: CustomPixelAvatarItem = {
+    id: 'cat',
+    name: 'Star Cat',
+    gridSize: 16,
+    pixels: createBlankMatrix(16, '#d44c59'),
+    updatedAt: originalCat.updatedAt + 5_000
+  }
+
+  // Case 1: clean old 12x12 editor sees newer 16x16 version -> creates new item, preserves 16x16 cat
+  const libraryStore: CustomPixelAvatarItem[] = [originalCat]
+  const saveSpy = vi.fn<PixelAvatarStudioAdapter['onSaveCustomAvatar']>((item) => {
+    const saved: CustomPixelAvatarItem = {
+      id: item.mode === 'overwrite' && item.id ? item.id : 'cat-independent-1',
+      name: item.name,
+      gridSize: item.gridSize,
+      pixels: item.pixels,
+      updatedAt: originalCat.updatedAt + 10_000
+    }
+    if (item.mode === 'overwrite') {
+      const idx = libraryStore.findIndex((entry) => entry.id === saved.id)
+      if (idx !== -1) {
+        libraryStore[idx] = saved
+      }
+    } else {
+      libraryStore.unshift(saved)
+    }
+    return { ok: true, value: saved }
+  })
+  const applySpy = vi.fn<PixelAvatarStudioAdapter['onApplyPixelAvatar']>(async () => ({ ok: true }))
+  const view = render(
+    renderEditCatDialog({
+      customLibrary: [...libraryStore],
+      onSaveCustomAvatar: saveSpy,
+      onApplyPixelAvatar: applySpy
+    })
+  )
+  libraryStore[0] = newerCat
+  view.rerender(
+    renderEditCatDialog({
+      customLibrary: [...libraryStore],
+      onSaveCustomAvatar: saveSpy,
+      onApplyPixelAvatar: applySpy
+    })
+  )
+  fireEvent.click(screen.getByTestId('editor-primary-apply-button'))
+  await waitFor(() => expect(applySpy).toHaveBeenCalledTimes(1))
+  expect(saveSpy).toHaveBeenCalledWith(
+    expect.objectContaining({ id: undefined, mode: 'create', gridSize: 12 })
+  )
+  expect(applySpy).toHaveBeenCalledWith(
+    expect.objectContaining({ sourceKind: 'custom', sourceId: 'cat-independent-1', gridSize: 12 })
+  )
+  expect(applySpy.mock.calls[0]?.[0]?.pixels[0]?.[0]).toBe('#e4f4f2')
+  const preservedCat = libraryStore.find((entry) => entry.id === 'cat')
+  expect(preservedCat?.gridSize).toBe(16)
+  expect(preservedCat?.pixels[0]?.[0]).toBe('#d44c59')
+
+  // Case 2: dirty editor + external updatedAt bump -> creates new copy, never overwrites liveItem
+  cleanup()
+  const saveBumpedSpy = vi.fn<PixelAvatarStudioAdapter['onSaveCustomAvatar']>((item) => ({
+    ok: true,
+    value: {
+      id: item.id ?? 'cat-independent-2',
+      name: item.name,
+      gridSize: item.gridSize,
+      pixels: item.pixels,
+      updatedAt: originalCat.updatedAt + 20_000
+    }
+  }))
+  const applyBumpedSpy = vi.fn<PixelAvatarStudioAdapter['onApplyPixelAvatar']>(async () => ({
+    ok: true
+  }))
+  const dirtyView = render(
+    renderEditCatDialog({
+      customLibrary: [originalCat],
+      onSaveCustomAvatar: saveBumpedSpy,
+      onApplyPixelAvatar: applyBumpedSpy
+    })
+  )
+  fireEvent.pointerDown(screen.getByTestId('pixel-cell-0-0'), { button: 0, buttons: 1 })
+  fireEvent.pointerUp(window)
+  dirtyView.rerender(
+    renderEditCatDialog({
+      customLibrary: [{ ...originalCat, updatedAt: originalCat.updatedAt + 1_000 }],
+      onSaveCustomAvatar: saveBumpedSpy,
+      onApplyPixelAvatar: applyBumpedSpy
+    })
+  )
+  fireEvent.click(screen.getByTestId('editor-primary-apply-button'))
+  await waitFor(() => expect(applyBumpedSpy).toHaveBeenCalledTimes(1))
+  expect(saveBumpedSpy).toHaveBeenCalledWith(
+    expect.objectContaining({ id: undefined, mode: 'create' })
+  )
+  expect(applyBumpedSpy).toHaveBeenCalledWith(
+    expect.objectContaining({ sourceKind: 'custom', sourceId: 'cat-independent-2' })
+  )
+
+  // Case 3: clean editor + unchanged library item -> applies existing directly without saving
+  cleanup()
+  const saveCleanSpy = vi.fn<PixelAvatarStudioAdapter['onSaveCustomAvatar']>()
+  const applyCleanSpy = vi.fn<PixelAvatarStudioAdapter['onApplyPixelAvatar']>(async () => ({
+    ok: true
+  }))
+  render(
+    renderEditCatDialog({
+      customLibrary: [originalCat],
+      onSaveCustomAvatar: saveCleanSpy,
+      onApplyPixelAvatar: applyCleanSpy
+    })
+  )
+  fireEvent.click(screen.getByTestId('editor-primary-apply-button'))
+  await waitFor(() => expect(applyCleanSpy).toHaveBeenCalledTimes(1))
+  expect(saveCleanSpy).not.toHaveBeenCalled()
+  expect(applyCleanSpy).toHaveBeenCalledWith(
+    expect.objectContaining({ sourceKind: 'custom', sourceId: 'cat', gridSize: 12 })
+  )
 })
 
 it('assigns a fresh independent recovery ID when exporting a failed overwrite draft (B13)', () => {
