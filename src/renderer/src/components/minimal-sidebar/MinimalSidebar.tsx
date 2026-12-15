@@ -9,7 +9,6 @@ import { HostRemoveDialog } from '@/components/sidebar/host-lifecycle/HostRemove
 import { SshManagedHostRemoveDialog } from '@/components/settings/ssh/targets/SshManagedHostRemoveDialog'
 import { toSshExecutionHostId } from '../../../../shared/execution-host/execution-host'
 import type { Bot } from '../../../../shared/bot-types'
-import { urgentToneFromCounts } from './minimal-sidebar-model'
 import { openMinimalSidebarAttributedItem } from './minimal-sidebar-navigation'
 import { readMinimalSidebarPrefs } from './minimal-sidebar-prefs'
 import { canHandleMinimalSidebarSlashShortcut } from './minimal-sidebar-search'
@@ -155,6 +154,8 @@ export default function MinimalSidebar({
   const sessionMenuHandlers = useMemo<MinimalSidebarSessionMenuHandlers>(
     () => ({
       onRenameSession: menuActions.handleRenameSession,
+      onMarkRowRead: ctrl.markRowRead,
+      onMarkRowUnread: ctrl.markRowUnread,
       onSettleRow: ctrl.handleSettleRow,
       onRestoreRow: ctrl.handleRestoreRow,
       onTogglePinSession: menuActions.handleTogglePinSession,
@@ -163,7 +164,7 @@ export default function MinimalSidebar({
       onDeleteSession: menuActions.handleDeleteSession,
       onDeleteSessionBranch: menuActions.handleDeleteSessionBranch
     }),
-    [ctrl.handleRestoreRow, ctrl.handleSettleRow, menuActions]
+    [ctrl.handleRestoreRow, ctrl.handleSettleRow, ctrl.markRowRead, ctrl.markRowUnread, menuActions]
   )
 
   const botMenuHandlers = useMemo<MinimalSidebarBotMenuHandlers>(
@@ -182,17 +183,15 @@ export default function MinimalSidebar({
   const botChatMenuHandlers = useMemo<MinimalSidebarBotChatMenuHandlers>(
     () => ({
       onRenameSession: menuActions.handleRenameSession,
+      onMarkRowRead: ctrl.markRowRead,
+      onMarkRowUnread: ctrl.markRowUnread,
       onSettleRow: ctrl.handleSettleRow,
       onRestoreRow: ctrl.handleRestoreRow,
       onCopyText: menuActions.handleCopyText,
-      onDeleteSession: menuActions.handleDeleteSession,
-      onMarkHomeChatRead: menuActions.handleMarkHomeChatRead
+      onDeleteSession: menuActions.handleDeleteSession
     }),
-    [ctrl.handleRestoreRow, ctrl.handleSettleRow, menuActions]
+    [ctrl.handleRestoreRow, ctrl.handleSettleRow, ctrl.markRowRead, ctrl.markRowUnread, menuActions]
   )
-
-  const sessionUrgentTone = urgentToneFromCounts(ctrl.scopedSessionCounts)
-  const botUrgentTone = urgentToneFromCounts(ctrl.scopedBotCounts)
 
   const sessionsView = activeView === 'status'
   const botsView = activeView === 'bots'
@@ -201,6 +200,7 @@ export default function MinimalSidebar({
     query: ctrl.query,
     now: ctrl.now,
     onSelect: ctrl.handleSelectRow,
+    onMarkRead: ctrl.markRowRead,
     onSettle: ctrl.handleSettleRow,
     onRestore: ctrl.handleRestoreRow,
     onHoverStart: handleHoverStart,
@@ -217,6 +217,7 @@ export default function MinimalSidebar({
     onToggleBot: ctrl.handleToggleBot,
     onSelectBot: ctrl.handleSelectBot,
     onSelectRow: ctrl.handleSelectRow,
+    onMarkRowRead: ctrl.markRowRead,
     onSettleRow: ctrl.handleSettleRow,
     onHoverStart: handleHoverStart,
     onHoverEnd: handleHoverEnd,
@@ -246,13 +247,12 @@ export default function MinimalSidebar({
 
       <MinimalSidebarHeader
         view={activeView}
+        sessionDoneUnreadCount={ctrl.scopedSessionCounts.doneUnread}
         sessionUrgentCount={ctrl.scopedSessionCounts.urgent}
         sessionWorkingCount={ctrl.scopedSessionCounts.working}
-        sessionUrgentTone={sessionUrgentTone}
-        botCount={ctrl.botsInDeviceScope.length}
+        botDoneUnreadCount={ctrl.scopedBotCounts.doneUnread}
         botUrgentCount={ctrl.scopedBotCounts.urgent}
         botWorkingCount={ctrl.scopedBotCounts.working}
-        botUrgentTone={botUrgentTone}
         workingCount={ctrl.workingView.totalCount}
         workingBadgeStatus={ctrl.workingView.badgeStatus}
         canCollapseAll={ctrl.canCollapseAll}

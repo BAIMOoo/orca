@@ -50,16 +50,23 @@ function readInheritedOrShellEnvVar(
 ): string | undefined {
   // Prefer saved overlay source, then chat login-shell base, over inherited Orca values.
   return (
-    (sourceName ? process.env[sourceName] : undefined) ??
-    base?.[name] ??
-    process.env[name] ??
+    readInheritedEnvVar(name, sourceName, base) ??
     readShellStartupEnvVar(name, process.env.HOME, process.env.SHELL)
   )
 }
 
-function prepareShellConfigDirEnv(
-  agentId: string,
+function readInheritedEnvVar(
+  name: string,
+  sourceName: string | undefined,
   base: Record<string, string> | undefined
+): string | undefined {
+  return (sourceName ? process.env[sourceName] : undefined) ?? base?.[name] ?? process.env[name]
+}
+
+function prepareShellConfigDirEnvUsing(
+  agentId: string,
+  base: Record<string, string> | undefined,
+  readEnvironment: typeof readInheritedEnvVar
 ): { ok: true; env?: NodeJS.ProcessEnv } | null {
   const configVar =
     agentId === 'opencode' || agentId === 'opencode2'
@@ -82,13 +89,17 @@ function prepareShellConfigDirEnv(
           ? 'ORCA_OMP_SOURCE_AGENT_DIR'
           : undefined
 
-  const value = readInheritedOrShellEnvVar(configVar, sourceVar, base)
+  const value = readEnvironment(configVar, sourceVar, base)
   if (!value) {
     return base ? { ok: true, env: base } : { ok: true }
   }
 
   // Recover GUI-missing auth/config exports while preferring original sources over nested PTY overlays.
   return { ok: true, env: { ...(base ?? cloneProcessEnv()), [configVar]: value } }
+}
+
+function prepareShellConfigDirEnv(agentId: string, base: Record<string, string> | undefined) {
+  return prepareShellConfigDirEnvUsing(agentId, base, readInheritedOrShellEnvVar)
 }
 
 async function resolveHostBaseEnv(
@@ -115,9 +126,26 @@ export async function prepareLocalCommitMessageAgentEnv(
   // Shell-config agents short-circuit below; never put a Codex/Claude-style resolver agent on this path.
   const shellConfigEnv =
     target?.runtime === 'wsl' ? null : prepareShellConfigDirEnv(agentId, hostBase)
-  if (shellConfigEnv) {
-    return shellConfigEnv
-  }
+  return shellConfigEnv ?? prepareAccountEnvironment(agentId, resolvers, hostBase, target)
+}
+
+export async function prepareBackgroundTextTaskAgentEnv(
+  agentId: string,
+  resolvers: CommitMessageAgentEnvironmentResolvers | undefined
+): Promise<{ ok: true; env?: NodeJS.ProcessEnv } | { ok: false; error: string }> {
+  const hostBase = await resolveHostBaseEnv(resolvers)
+  return (
+    prepareShellConfigDirEnvUsing(agentId, hostBase, readInheritedEnvVar) ??
+    prepareAccountEnvironment(agentId, resolvers, hostBase)
+  )
+}
+
+async function prepareAccountEnvironment(
+  agentId: string,
+  resolvers: CommitMessageAgentEnvironmentResolvers | undefined,
+  hostBase: Record<string, string> | undefined,
+  target?: CommitMessageAgentRuntimeTarget
+): Promise<{ ok: true; env?: NodeJS.ProcessEnv } | { ok: false; error: string }> {
   if (!resolvers && agentId !== 'claude') {
     return { ok: true }
   }

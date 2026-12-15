@@ -1,4 +1,9 @@
+import {
+  hasNewMinimalSidebarCompletion,
+  projectMinimalSidebarReadState
+} from './minimal-sidebar-read-ledger'
 import type {
+  MinimalSidebarArchiveBaseline,
   MinimalSidebarRow,
   MinimalSidebarSettlementMaps,
   MinimalStatusCounts
@@ -33,29 +38,43 @@ export function minimalSidebarRowCompletion(
   if (row.settledState === 'settled') {
     return 'settled'
   }
-  if (row.settledState === 'viewed') {
-    return 'ready_viewed'
+  if (row.status !== 'done_unread') {
+    return null
   }
-  return row.status === 'done_unread' ? (row.unread ? 'ready_unread' : 'ready_viewed') : null
+  return row.unread ? 'ready_unread' : 'ready_viewed'
 }
 
 export function countMinimalSidebarReadyToSettle(rows: readonly MinimalSidebarRow[]): number {
-  return rows.filter((row) => {
-    const completion = minimalSidebarRowCompletion(row)
-    return completion === 'ready_unread' || completion === 'ready_viewed'
-  }).length
+  return rows.filter((row) => minimalSidebarRowCompletion(row) === 'ready_unread').length
 }
 
-function effectiveRowActivityAt(row: Pick<MinimalSidebarRow, 'lastActivityAt' | 'target'>): number {
-  const verdictAt =
-    row.target.kind === 'chat' &&
-    (row.target.chat.turnVerdict === 'failure' || row.target.chat.turnVerdict === 'interruption') &&
-    typeof row.target.chat.turnVerdictAt === 'number' &&
-    Number.isFinite(row.target.chat.turnVerdictAt) &&
-    row.target.chat.turnVerdictAt > 0
-      ? row.target.chat.turnVerdictAt
-      : 0
-  return Math.max(row.lastActivityAt, verdictAt)
+function effectiveRowActivityAt(
+  row: Pick<MinimalSidebarRow, 'activityEventAt' | 'target'>
+): number {
+  if (row.activityEventAt !== undefined) {
+    return row.activityEventAt
+  }
+  if (row.target.kind === 'chat') {
+    const { turnVerdictAt, turnDone } = row.target.chat
+    return turnVerdictAt ?? turnDone?.at ?? 0
+  }
+  return 0
+}
+
+export function hasMinimalSidebarArchiveActivity(
+  row: MinimalSidebarRow,
+  archiveAt: number | undefined,
+  baseline?: MinimalSidebarArchiveBaseline
+): boolean {
+  if (row.status === 'working' || row.status === 'needs_you') {
+    return true
+  }
+  if (row.status === 'failed') {
+    return effectiveRowActivityAt(row) > (baseline?.activityEventAt ?? archiveAt ?? Infinity)
+  }
+  return baseline?.versions
+    ? hasNewMinimalSidebarCompletion(row, baseline.versions)
+    : row.status === 'done_unread' && effectiveRowActivityAt(row) > (archiveAt ?? Infinity)
 }
 
 /** True when a row was explicitly settled and no newer activity arrived after `settledAt`.
@@ -71,7 +90,7 @@ export function isMinimalRowSettled(
     | 'target'
     | 'isHomeChat'
     | 'status'
-    | 'lastActivityAt'
+    | 'activityEventAt'
   >,
   settledRows?: Readonly<Record<string, number>>
 ): boolean {
@@ -82,44 +101,14 @@ export function isMinimalRowSettled(
   return settledAt !== undefined && effectiveRowActivityAt(row) <= settledAt
 }
 
-/** True when an idle row is held as ready_to_settle (viewed) because the user opened or restored it.
- *  A newer manual Stop (`endedWithoutCompletion`) or newer non-completed activity clears old hold protection (B13). */
-export function isMinimalRowHeldUnsettled(
-  row: Pick<
-    MinimalSidebarRow,
-    | 'id'
-    | 'settlementKey'
-    | 'kind'
-    | 'botKey'
-    | 'origin'
-    | 'isHomeChat'
-    | 'target'
-    | 'status'
-    | 'lastActivityAt'
-    | 'endedWithoutCompletion'
-  >,
-  settlement?: MinimalSidebarSettlementMaps
-): boolean {
-  if (row.status !== 'idle' || row.endedWithoutCompletion || isMinimalSidebarHomeChat(row)) {
-    return false
-  }
-  const key = minimalSidebarRowSettlementKey(row)
-  const unsettledAt = settlement?.unsettledRows?.[key]
-  if (unsettledAt === undefined) {
-    return false
-  }
-  if (row.lastActivityAt > unsettledAt) {
-    return false
-  }
-  const settledAt = settlement?.settledRows?.[key]
-  return settledAt === undefined || unsettledAt > settledAt
-}
-
-/** Projects a row's display status & settledState honoring explicit-only settlement. */
 export function applyRowSettlementState(
-  row: MinimalSidebarRow,
+  raw: MinimalSidebarRow,
   settlement?: MinimalSidebarSettlementMaps
 ): MinimalSidebarRow {
+  const key = minimalSidebarRowSettlementKey(raw)
+  const row = settlement?.readLedger
+    ? projectMinimalSidebarReadState(raw, settlement.readLedger)
+    : raw
   if (isMinimalSidebarHomeChat(row)) {
     const { settledState: _settledState, settledAt: _settledAt, ...home } = row
     return {
@@ -127,34 +116,38 @@ export function applyRowSettlementState(
       status: row.status === 'done_unread' && !row.unread ? 'idle' : row.status
     }
   }
-  const key = minimalSidebarRowSettlementKey(row)
-  const settledAt = settlement?.settledRows?.[key]
-  const unsettledAt = settlement?.unsettledRows?.[key]
-
-  if (row.kind === 'closed_session') {
-    return { ...row, status: 'idle', unread: false, settledState: 'settled' }
-  }
-  if (row.status === 'needs_you' || row.status === 'working') {
-    return row
-  }
-  if (isMinimalRowSettled(row, settlement?.settledRows)) {
+  const settledAt = settlement?.settledRows?.[key] ?? settlement?.closedSessions?.[key]?.closedAt
+  if (
+    row.kind === 'closed_session' ||
+    (settledAt !== undefined &&
+      !hasMinimalSidebarArchiveActivity(
+        row,
+        settledAt,
+        settlement?.settledRowBaselines?.[key] ??
+          settlement?.closedSessions?.[key]?.archiveBaseline ??
+          settlement?.settledBotChats?.[key]?.archiveBaseline
+      ))
+  ) {
     return {
       ...row,
       status: 'idle',
       unread: false,
+      canMarkRead: false,
+      canMarkUnread: false,
       settledState: 'settled',
       ...(settledAt !== undefined ? { settledAt } : {})
     }
   }
-  if (row.status === 'failed') {
-    return row
+  const restoredAt = settlement?.unsettledRows?.[key]
+  if (
+    row.status === 'failed' &&
+    restoredAt !== undefined &&
+    effectiveRowActivityAt(row) <= restoredAt
+  ) {
+    return { ...row, status: 'idle', unread: false }
   }
-  if (row.status === 'done_unread') {
-    const isViewed = !row.unread || (unsettledAt !== undefined && unsettledAt >= row.lastActivityAt)
-    return { ...row, settledState: isViewed ? 'viewed' : 'unread' }
-  }
-  if (isMinimalRowHeldUnsettled(row, settlement)) {
-    return { ...row, status: 'done_unread', settledState: 'viewed', unread: false }
+  if (row.status === 'done_unread' && row.unread && row.settledState === undefined) {
+    return { ...row, settledState: 'unread' }
   }
   return row
 }
@@ -203,36 +196,27 @@ export function summarizeStatusCounts(
   let needsYou = 0
   let failed = 0
   let working = 0
-  let doneUnread = 0
-  for (const row of rows) {
-    const home = isMinimalSidebarHomeChat(row)
+  const greens = new Set<string>()
+  for (const raw of rows) {
+    const row = options?.projected ? raw : applyRowSettlementState(raw, settlement)
     if (
       row.kind === 'closed_session' ||
-      (!home &&
-        (row.settledState === 'settled' ||
-          (!options?.projected &&
-            row.target.kind === 'chat' &&
-            row.target.chat.closed &&
-            row.settledState !== 'viewed')))
+      row.settledState === 'settled' ||
+      (!options?.projected && row.target.kind === 'chat' && row.target.chat.closed)
     ) {
       continue
     }
     if (row.status === 'needs_you') {
       needsYou += 1
     } else if (row.status === 'failed') {
-      if (!isMinimalRowSettled(row, settlement?.settledRows)) {
-        failed += 1
-      }
+      failed += 1
     } else if (row.status === 'working') {
       working += 1
-    } else if (row.status === 'done_unread') {
-      if (home ? row.unread : !isMinimalRowSettled(row, settlement?.settledRows)) {
-        doneUnread += 1
-      }
-    } else if (isMinimalRowHeldUnsettled(row, settlement)) {
-      doneUnread += 1
+    } else if (row.status === 'done_unread' && row.unread && row.settledState !== 'viewed') {
+      greens.add(minimalSidebarRowSettlementKey(row))
     }
   }
+  const doneUnread = greens.size
   return { needsYou, failed, working, doneUnread, urgent: needsYou + failed + doneUnread }
 }
 

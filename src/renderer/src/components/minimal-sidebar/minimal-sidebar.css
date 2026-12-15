@@ -21,7 +21,9 @@
   --ms-muted: color-mix(in srgb, var(--ms-ink) 70%, var(--ms-sidebar));
   --ms-faint: color-mix(in srgb, var(--ms-ink) 66%, var(--ms-sidebar));
   --ms-offline: color-mix(in srgb, var(--ms-ink) 62%, var(--ms-sidebar));
-  --ms-idle-ring: color-mix(in srgb, var(--ms-ink) 32%, var(--ms-sidebar));
+  /* WCAG 1.4.11 >= 3.0:1 across light sidebar (#f5f5f5), selected (#ffffff), drawer (#f0f0f0), and accent (#eaeaea). */
+  --ms-idle-ring: color-mix(in srgb, var(--ms-ink) 50%, var(--ms-sidebar));
+  --ms-settled-dot: #7c52bd;
   /* High-contrast focus ring (>= 6.9:1 on #f5f5f5 and 7.56:1 on #ffffff; avoids low-contrast #a1a1a1 --ring — B26). */
   --ms-focus-ring: #4b5563;
 
@@ -88,7 +90,9 @@
   --ms-muted: color-mix(in srgb, var(--ms-ink) 82%, var(--ms-sidebar));
   --ms-faint: color-mix(in srgb, var(--ms-ink) 78%, var(--ms-sidebar));
   --ms-offline: color-mix(in srgb, var(--ms-ink) 78%, var(--ms-sidebar));
-  --ms-idle-ring: color-mix(in srgb, var(--ms-ink) 34%, var(--ms-sidebar));
+  /* WCAG 1.4.11 >= 3.0:1 across dark sidebar (#2a2a2a), selected (#353535 / #293f65), and drawer (#252525). */
+  --ms-idle-ring: color-mix(in srgb, var(--ms-ink) 52%, var(--ms-sidebar));
+  --ms-settled-dot: #b79ced;
   --ms-focus-ring: #93b4f5;
 
   --mo-yellow: #cfb379;
@@ -630,11 +634,6 @@
   box-shadow: 0 0 0 2.5px var(--mo-green-glow);
 }
 
-.orca-ms-dot.is-done-viewed {
-  background: transparent;
-  border: 1.5px solid var(--mo-green);
-}
-
 .orca-ms-dot.is-working {
   width: 10px;
   height: 10px;
@@ -651,6 +650,25 @@
 .orca-ms-dot.is-idle {
   background: transparent;
   border: 1.5px solid var(--ms-idle-ring);
+}
+
+.orca-ms-dot.is-settled {
+  width: 11px;
+  height: 11px;
+  flex: 0 0 11px;
+  margin-inline: -2px;
+  border-radius: 0;
+  background: transparent;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--ms-settled-dot);
+}
+
+.orca-ms-settled-check {
+  width: 11px;
+  height: 11px;
+  display: block;
 }
 
 @keyframes orca-ms-spin {
@@ -751,14 +769,58 @@
     color 85ms ease;
 }
 
+.orca-ms-row-actions {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 2px;
+  flex: 0 0 auto;
+  flex-wrap: nowrap;
+  max-width: 0;
+  overflow: hidden;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 90ms ease;
+}
+
+.orca-ms-row-actions > .orca-ms-row-action {
+  position: static;
+  top: auto;
+  right: auto;
+  transform: none;
+  flex: 0 0 auto;
+  opacity: 1;
+}
+
 .orca-ms-row.is-actionable:hover .orca-ms-row-action,
 .orca-ms-row.is-actionable:focus-within .orca-ms-row-action,
 .orca-ms-row-action:focus-visible {
   opacity: 1;
 }
 
+.orca-ms-row.is-actionable:hover .orca-ms-row-actions,
+.orca-ms-row.is-actionable:focus-within .orca-ms-row-actions,
+.orca-ms-row-actions:focus-within {
+  max-width: 96px;
+  overflow: visible;
+  opacity: 1;
+  pointer-events: auto;
+}
+
 .orca-ms-row[data-has-row-action]:hover .orca-ms-row-time,
 .orca-ms-row[data-has-row-action]:focus-within .orca-ms-row-time {
+  opacity: 0;
+}
+
+.orca-ms-row[data-has-row-action]:hover
+  .orca-ms-row-trail:has(> .orca-ms-row-actions)
+  > .orca-ms-row-time,
+.orca-ms-row[data-has-row-action]:focus-within
+  .orca-ms-row-trail:has(> .orca-ms-row-actions)
+  > .orca-ms-row-time {
+  max-width: 0;
+  padding-right: 0;
+  overflow: hidden;
   opacity: 0;
 }
 
@@ -772,10 +834,27 @@
   color: var(--ms-ink);
 }
 
-.orca-ms-row-action.is-settle:hover {
+.orca-ms-row-action.is-mark-read:hover {
   background: var(--mo-green-bg);
   border-color: var(--mo-green-border);
   color: var(--mo-green-text);
+}
+
+.orca-ms-row-action.is-settle:hover {
+  background: color-mix(in srgb, var(--ms-settled-dot) 12%, var(--ms-sidebar));
+  border-color: color-mix(in srgb, var(--ms-settled-dot) 38%, var(--ms-sidebar));
+  color: var(--ms-settled-dot);
+}
+
+@container (max-width: 251.99px) {
+  .orca-ms-row-actions {
+    gap: 1px;
+  }
+
+  .orca-ms-row-actions > .orca-ms-row-action {
+    width: 20px;
+    height: 20px;
+  }
 }
 
 @media (hover: none) {
@@ -789,8 +868,27 @@
     opacity: 1;
   }
 
+  .orca-ms-row-actions {
+    max-width: none;
+    overflow: visible;
+    opacity: 1;
+    pointer-events: auto;
+  }
+
   .orca-ms-row[data-has-row-action]:hover .orca-ms-row-time,
   .orca-ms-row[data-has-row-action]:focus-within .orca-ms-row-time {
+    opacity: 1;
+  }
+
+  .orca-ms-row[data-has-row-action]:hover
+    .orca-ms-row-trail:has(> .orca-ms-row-actions)
+    > .orca-ms-row-time,
+  .orca-ms-row[data-has-row-action]:focus-within
+    .orca-ms-row-trail:has(> .orca-ms-row-actions)
+    > .orca-ms-row-time {
+    max-width: none;
+    padding-right: 4px;
+    overflow: visible;
     opacity: 1;
   }
 }
@@ -1979,7 +2077,8 @@
   --ms-muted: color-mix(in srgb, var(--ms-ink) 70%, var(--popover, var(--card, #ffffff)));
   --ms-border-soft: color-mix(in srgb, var(--ms-ink) 10%, transparent);
   --ms-hover: color-mix(in srgb, var(--ms-ink) 6%, transparent);
-  --ms-idle-ring: color-mix(in srgb, var(--ms-ink) 32%, var(--popover, #ffffff));
+  --ms-idle-ring: color-mix(in srgb, var(--ms-ink) 50%, var(--popover, #ffffff));
+  --ms-settled-dot: #7c52bd;
   --ms-focus-ring: #4b5563;
   /* Self-contained status tokens for body-portaled peek cards rendered outside .orca-ms-root (B26). */
   --mo-yellow: #9a6b10;
@@ -2015,7 +2114,8 @@
   --ms-muted: color-mix(in srgb, var(--ms-ink) 72%, var(--popover, var(--card, #171717)));
   --ms-border-soft: color-mix(in srgb, var(--ms-ink) 12%, transparent);
   --ms-hover: color-mix(in srgb, var(--ms-ink) 8%, transparent);
-  --ms-idle-ring: color-mix(in srgb, var(--ms-ink) 34%, var(--popover, #171717));
+  --ms-idle-ring: color-mix(in srgb, var(--ms-ink) 52%, var(--popover, #171717));
+  --ms-settled-dot: #b79ced;
   --ms-focus-ring: #93b4f5;
   --mo-yellow: #cfb379;
   --mo-yellow-glow: color-mix(in srgb, var(--mo-yellow) 30%, transparent);
@@ -2047,6 +2147,21 @@
   font-size: 12.5px;
   font-weight: 600;
   color: var(--ms-ink);
+  word-break: break-word;
+}
+
+.orca-ms-peek-source {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 7px;
+  border-radius: 6px;
+  background: var(--ms-hover);
+  border: 1px solid var(--ms-border-soft);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.4;
+  color: var(--ms-ink-2);
   word-break: break-word;
 }
 

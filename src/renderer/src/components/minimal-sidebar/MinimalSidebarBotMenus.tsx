@@ -1,7 +1,8 @@
 import React from 'react'
 import {
-  BellOff,
+  Archive,
   Check,
+  CheckCheck,
   Copy,
   Grid2x2,
   MessageSquarePlus,
@@ -13,6 +14,7 @@ import {
   Trash2,
   UserPlus
 } from 'lucide-react'
+import { MarkUnreadIcon } from '@/components/icons/MarkUnreadIcon'
 import {
   ContextMenu,
   ContextMenuContent,
@@ -50,11 +52,12 @@ export type MinimalSidebarBotMenuHandlers = {
 
 export type MinimalSidebarBotChatMenuHandlers = {
   readonly onRenameSession: (row: MinimalSidebarRow) => void
+  readonly onMarkRowRead: (row: MinimalSidebarRow) => void
+  readonly onMarkRowUnread: (row: MinimalSidebarRow) => void
   readonly onSettleRow: (row: MinimalSidebarRow) => void
   readonly onRestoreRow: (row: MinimalSidebarRow) => void
   readonly onCopyText: (value: string) => void
   readonly onDeleteSession: (row: MinimalSidebarRow) => void
-  readonly onMarkHomeChatRead: (row: MinimalSidebarRow) => void
 }
 
 /** Mounted only while the Bot context menu is open so closed rows never subscribe to per-bot hooks. */
@@ -112,7 +115,7 @@ function BotMenuBody({
           : t('minimalSidebar.pauseBot', 'Pause bot')}
       </ContextMenuItem>
       <ContextMenuItem onSelect={() => handlers.onMarkBotRead(group)}>
-        <BellOff className="size-3.5" />
+        <CheckCheck className="size-3.5" />
         {t('minimalSidebar.markRead', 'Mark as read')}
       </ContextMenuItem>
       <ContextMenuSeparator />
@@ -182,10 +185,14 @@ function BotChatMenuBody({
   const t = useTranslate()
   const isLiveHome = Boolean(row.isHomeChat || row.kind === 'bot_home')
   const isSettled = settled || row.settledState === 'settled'
+  const canMarkRead = !isSettled && Boolean(row.canMarkRead)
+  const canMarkUnread = !isSettled && Boolean(row.canMarkUnread)
   const canSettle =
     !isLiveHome && !isSettled && row.status !== 'needs_you' && row.status !== 'working'
   const canDelete =
     !isLiveHome && row.target.kind === 'chat' && botChatOffersDelete(row.target.chat)
+  const botEntity =
+    row.target.kind === 'chat' || row.target.kind === 'bot_home' ? row.target.bot : null
   const { tabReference, sessionId } = resolveMinimalSidebarCopyIds(row, getAppStoreState())
   const copyItems =
     tabReference || sessionId ? (
@@ -202,14 +209,31 @@ function BotChatMenuBody({
 
   return isLiveHome ? (
     <>
-      <ContextMenuItem onSelect={() => handlers.onMarkHomeChatRead(row)}>
-        <BellOff className="size-3.5" />
-        {t('minimalSidebar.markRead', 'Mark as read')}
-      </ContextMenuItem>
+      {canMarkRead ? (
+        <ContextMenuItem onSelect={() => handlers.onMarkRowRead(row)}>
+          <Check className="size-3.5" />
+          {t('minimalSidebar.markRead', 'Mark as read')}
+        </ContextMenuItem>
+      ) : null}
+      {canMarkUnread ? (
+        <ContextMenuItem onSelect={() => handlers.onMarkRowUnread(row)}>
+          <MarkUnreadIcon className="size-3.5" />
+          {t('minimalSidebar.markUnread', 'Mark as unread')}
+        </ContextMenuItem>
+      ) : null}
       {copyItems ? (
         <>
-          <ContextMenuSeparator />
+          {canMarkRead || canMarkUnread ? <ContextMenuSeparator /> : null}
           {copyItems}
+        </>
+      ) : null}
+      {botEntity ? (
+        <>
+          {canMarkRead || canMarkUnread || copyItems ? <ContextMenuSeparator /> : null}
+          <ContextMenuItem onSelect={() => void openBotSettingsForEntity(botEntity)}>
+            <Settings className="size-3.5" />
+            {t('minimalSidebar.botSettings', 'Bot settings…')}
+          </ContextMenuItem>
         </>
       ) : null}
     </>
@@ -219,6 +243,18 @@ function BotChatMenuBody({
         <Pencil className="size-3.5" />
         {t('minimalSidebar.rename', 'Rename…')}
       </ContextMenuItem>
+      {canMarkRead ? (
+        <ContextMenuItem onSelect={() => handlers.onMarkRowRead(row)}>
+          <Check className="size-3.5" />
+          {t('minimalSidebar.markRead', 'Mark as read')}
+        </ContextMenuItem>
+      ) : null}
+      {canMarkUnread ? (
+        <ContextMenuItem onSelect={() => handlers.onMarkRowUnread(row)}>
+          <MarkUnreadIcon className="size-3.5" />
+          {t('minimalSidebar.markUnread', 'Mark as unread')}
+        </ContextMenuItem>
+      ) : null}
       {isSettled ? (
         <ContextMenuItem onSelect={() => handlers.onRestoreRow(row)}>
           <RotateCcw className="size-3.5" />
@@ -226,7 +262,7 @@ function BotChatMenuBody({
         </ContextMenuItem>
       ) : canSettle ? (
         <ContextMenuItem onSelect={() => handlers.onSettleRow(row)}>
-          <Check className="size-3.5" />
+          <Archive className="size-3.5" />
           {t('minimalSidebar.settleRow', 'Settle')}
         </ContextMenuItem>
       ) : null}

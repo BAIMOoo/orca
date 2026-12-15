@@ -1,3 +1,4 @@
+import type { MinimalSidebarCompletionEvidence } from './minimal-sidebar-read-ledger'
 import type { ExecutionHostId } from '../../../../shared/execution-host/execution-host'
 import { composeWorktreeHostIdentity } from '../../../../shared/worktree/host-qualified-identity'
 import type { Worktree } from '../../../../shared/worktree/types'
@@ -24,6 +25,9 @@ export type MinimalSidebarWorkspaceTabSnapshot = {
   readonly summary: string
   readonly isPinned: boolean
   readonly status: MinimalSidebarStatus
+  readonly completionEvidence?: MinimalSidebarCompletionEvidence
+  readonly observedEntry?: boolean
+  readonly activityEventAt?: number
   readonly endedWithoutCompletion?: boolean
   readonly unread: boolean
   readonly lastActivityAt: number
@@ -107,9 +111,8 @@ export function assembleWorkspaceSessionRows(input: {
     const seenRowIds = new Set<string>()
     for (const tab of tabs) {
       // Include `paneKey` for non-session terminal panes so split panes in one tab have distinct identities & settlement keys (B5).
-      const baseKey = tab.sessionId
-        ? `session:${scopeHostId}\u0000${tab.sessionId}`
-        : `tab:${scopeHostId}\u0000${worktree.id}\u0000${tab.tabId}\u0000${tab.paneKey}`
+      const tabKey = `tab:${scopeHostId}\u0000${worktree.id}\u0000${tab.tabId}\u0000${tab.paneKey}`
+      const baseKey = tab.sessionId ? `session:${scopeHostId}\u0000${tab.sessionId}` : tabKey
       const rowId = seenRowIds.has(baseKey) ? `${baseKey}\u0000${tab.paneKey}` : baseKey
       seenRowIds.add(rowId)
       rows.push({
@@ -129,6 +132,11 @@ export function assembleWorkspaceSessionRows(input: {
         title: tab.title,
         summary: tab.summary || worktree.comment.trim() || worktree.path,
         status: tab.status,
+        ...(!tab.isStructuredChat && rowId !== tabKey ? { completionAlias: tabKey } : {}),
+        ...(tab.observedEntry
+          ? { completionEvidence: tab.completionEvidence ? [tab.completionEvidence] : [] }
+          : {}),
+        ...(tab.activityEventAt ? { activityEventAt: tab.activityEventAt } : {}),
         ...(tab.endedWithoutCompletion ? { endedWithoutCompletion: true } : {}),
         unread: tab.unread,
         lastActivityAt: tab.lastActivityAt || worktree.lastActivityAt,

@@ -13,6 +13,7 @@ import type { AgentStatusEntry } from '../../../../shared/agent-status/contracts
 import type { ExecutionHostId } from '../../../../shared/execution-host/execution-host'
 import type { LineageChildRef } from '../../../../shared/sidebar-list/row-types'
 import { composeWorktreeHostIdentity } from '../../../../shared/worktree/host-qualified-identity'
+import { agentCompletionEvidence } from './minimal-sidebar-read-ledger'
 import { mapAgentEntryToMinimalStatus } from './minimal-sidebar-model'
 import type { MinimalSidebarWorkspaceTabSnapshot } from './minimal-sidebar-rows'
 
@@ -52,6 +53,10 @@ function tabsSnapshotsEqual(
       a.summary !== b.summary ||
       a.status !== b.status ||
       a.endedWithoutCompletion !== b.endedWithoutCompletion ||
+      a.observedEntry !== b.observedEntry ||
+      a.activityEventAt !== b.activityEventAt ||
+      a.completionEvidence?.at !== b.completionEvidence?.at ||
+      a.completionEvidence?.startedAt !== b.completionEvidence?.startedAt ||
       a.unread !== b.unread ||
       a.isPinned !== b.isPinned ||
       a.lastActivityAt !== b.lastActivityAt
@@ -62,15 +67,32 @@ function tabsSnapshotsEqual(
   return true
 }
 
-function isEndedWithoutCompletion(entry: AgentStatusEntry | undefined): boolean {
-  if (!entry || entry.sessionBoundary || entry.restoredUnconfirmed === true) {
+export function isEndedWithoutCompletion(entry: AgentStatusEntry | undefined): boolean {
+  if (!entry) {
     return false
+  }
+  if (entry.sessionBoundary || entry.restoredUnconfirmed === true) {
+    return true
   }
   if (entry.state !== 'done') {
     return false
   }
   const verdict = agentVerdictDisplayMark(entry)
   return verdict === 'interrupted' || verdict === 'unconfirmed'
+}
+
+export function isMinimalSidebarPaneUnread(state: AppState, paneKey: string): boolean {
+  return Boolean(
+    state.unreadAgentCompletionPanes?.[paneKey] ||
+    state.manuallyUnreadTurnsByPaneKey?.[paneKey] ||
+    isAgentSubjectUnread(
+      {
+        liveTurns: state.agentStatusByPaneKey,
+        acknowledgedTurnStartedAt: state.acknowledgedAgentsByPaneKey ?? EMPTY_RECORD
+      },
+      paneKey
+    )
+  )
 }
 
 export function readWorkspaceOpenSessions(
@@ -95,11 +117,6 @@ export function readWorkspaceOpenSessions(
       agentRowsByTabId.set(row.tab.id, [row])
     }
   }
-  const turnRecords = {
-    liveTurns: state.agentStatusByPaneKey,
-    acknowledgedTurnStartedAt: state.acknowledgedAgentsByPaneKey ?? EMPTY_RECORD
-  }
-
   const result: MinimalSidebarWorkspaceTabSnapshot[] = []
   for (const tab of unifiedTabs) {
     if (
@@ -117,10 +134,7 @@ export function readWorkspaceOpenSessions(
       const paneKey = chatPaneKey(tab.entityId)
       const entry = state.agentStatusByPaneKey.get(paneKey)
       const isUnread =
-        Boolean(state.unreadAgentCompletionPanes?.[paneKey]) ||
-        Boolean(state.unreadTerminalTabs?.[tab.id]) ||
-        Boolean(state.manuallyUnreadTurnsByPaneKey?.[paneKey]) ||
-        isAgentSubjectUnread(turnRecords, paneKey)
+        Boolean(state.unreadTerminalTabs?.[tab.id]) || isMinimalSidebarPaneUnread(state, paneKey)
       const status = mapAgentEntryToMinimalStatus(entry, isUnread, now)
       const resolvedName = readStructuredChatTabName(tab, state)
       const title =
@@ -139,6 +153,10 @@ export function readWorkspaceOpenSessions(
         summary: entry?.prompt?.trim() || '',
         isPinned: Boolean(tab.isPinned),
         status,
+        completionEvidence: agentCompletionEvidence(entry, isUnread),
+        observedEntry: Boolean(entry),
+        activityEventAt:
+          entry?.turnEndedAt || entry?.mainAgent?.stateStartedAt || entry?.stateStartedAt,
         endedWithoutCompletion: isEndedWithoutCompletion(entry),
         unread: isUnread,
         lastActivityAt: entry?.updatedAt || tab.lastFocusedAt || tab.createdAt || 0
@@ -171,12 +189,10 @@ export function readWorkspaceOpenSessions(
       const isMultiPane = entriesToEmit.length > 1
       for (const { agentRow, paneKey, entry } of entriesToEmit) {
         const isUnread =
-          Boolean(state.unreadAgentCompletionPanes?.[paneKey]) ||
+          isMinimalSidebarPaneUnread(state, paneKey) ||
           (!isMultiPane &&
             (Boolean(state.unreadTerminalTabs?.[tab.id]) ||
-              Boolean(state.unreadTerminalTabs?.[tab.entityId]))) ||
-          Boolean(state.manuallyUnreadTurnsByPaneKey?.[paneKey]) ||
-          isAgentSubjectUnread(turnRecords, paneKey)
+              Boolean(state.unreadTerminalTabs?.[tab.entityId])))
         const status = mapAgentEntryToMinimalStatus(entry, isUnread, now)
         const baseTitle =
           tab.customLabel?.trim() ||
@@ -202,6 +218,10 @@ export function readWorkspaceOpenSessions(
           summary: entry?.prompt?.trim() || '',
           isPinned: Boolean(tab.isPinned),
           status,
+          completionEvidence: agentCompletionEvidence(entry, isUnread),
+          observedEntry: Boolean(entry),
+          activityEventAt:
+            entry?.turnEndedAt || entry?.mainAgent?.stateStartedAt || entry?.stateStartedAt,
           endedWithoutCompletion: isEndedWithoutCompletion(entry),
           unread: isUnread,
           lastActivityAt: entry?.updatedAt || tab.lastFocusedAt || tab.createdAt || 0

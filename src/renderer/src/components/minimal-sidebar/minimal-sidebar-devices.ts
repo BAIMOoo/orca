@@ -30,6 +30,7 @@ import type {
   MinimalSidebarBotSummary,
   MinimalSidebarDevice,
   MinimalSidebarDeviceDescriptor,
+  MinimalSidebarDeviceScope,
   MinimalSidebarDeviceHiddenReason,
   MinimalSidebarRow,
   MinimalSidebarSettlementMaps,
@@ -250,10 +251,21 @@ export function buildDevicePills(
   allLabel: string,
   allFullName: string,
   settlement?: MinimalSidebarSettlementMaps,
-  botGroups?: readonly MinimalSidebarBotGroup[]
+  botGroups?: readonly MinimalSidebarBotGroup[],
+  greenCounts?: ReadonlyMap<MinimalSidebarDeviceScope, number>
 ): readonly MinimalSidebarDevice[] {
   const allBotGroups = botGroups ?? []
-  const allCounts = combineDeviceCounts(summarizeStatusCounts(rows, settlement), allBotGroups)
+  const countsFor = (host?: ExecutionHostId): MinimalStatusCounts => {
+    const manual = host ? rows.filter((row) => row.hostId === host) : rows
+    const groups = host ? allBotGroups.filter((group) => group.bot.hostId === host) : allBotGroups
+    const counts = combineDeviceCounts(
+      summarizeStatusCounts(manual, settlement, { projected: !!greenCounts }),
+      groups
+    )
+    const doneUnread = greenCounts ? (greenCounts.get(host ?? 'all') ?? 0) : counts.doneUnread
+    return { ...counts, doneUnread, urgent: counts.needsYou + counts.failed + doneUnread }
+  }
+  const allCounts = countsFor()
   const allPill: MinimalSidebarDevice = {
     id: 'all',
     kind: 'all',
@@ -271,13 +283,7 @@ export function buildDevicePills(
   return [
     allPill,
     ...descriptors.map((descriptor): MinimalSidebarDevice => {
-      const counts = combineDeviceCounts(
-        summarizeStatusCounts(
-          rows.filter((row) => row.hostId === descriptor.id),
-          settlement
-        ),
-        allBotGroups.filter((group) => group.bot.hostId === descriptor.id)
-      )
+      const counts = countsFor(descriptor.id)
       const topStatus = highestStatusFromCounts(counts)
       const dotTone: MinimalDeviceDotTone =
         topStatus === 'needs_you'

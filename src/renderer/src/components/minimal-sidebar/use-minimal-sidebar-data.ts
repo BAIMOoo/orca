@@ -40,12 +40,9 @@ import type {
   MinimalSidebarAttributedItem,
   MinimalSidebarBotSummary,
   MinimalSidebarClosedSession,
-  MinimalSidebarDevice,
   MinimalSidebarDeviceDescriptor,
   MinimalSidebarDeviceScope,
-  MinimalSidebarRow,
-  MinimalSidebarSettledBotChatMeta,
-  MinimalSidebarSettlementMaps
+  MinimalSidebarRow
 } from './minimal-sidebar-types'
 
 const EMPTY_GROUPS: readonly BotGroup[] = []
@@ -66,7 +63,9 @@ export type MinimalSidebarData = {
   readonly liveChatsByBotKey: ReadonlyMap<string, readonly BotChatTreeChat[]>
   readonly liveChatBotKeys: ReadonlySet<string>
   readonly freshChatBotKeys: ReadonlySet<string>
-  readonly devices: readonly MinimalSidebarDevice[]
+  readonly deviceDescriptors: readonly MinimalSidebarDeviceDescriptor[]
+  readonly allDevicesLabel: string
+  readonly allDevicesFullName: string
   readonly hiddenDevices: readonly MinimalSidebarDeviceDescriptor[]
   readonly hostLabels: ReadonlyMap<ExecutionHostId, string>
   readonly localDeviceLabel: string
@@ -75,8 +74,6 @@ export type MinimalSidebarData = {
 
 export function useMinimalSidebarData(input: {
   readonly liveCache: MinimalSidebarLiveBotCache
-  readonly settlement: MinimalSidebarSettlementMaps
-  readonly persistedSettledBotChats?: Readonly<Record<string, MinimalSidebarSettledBotChatMeta>>
   readonly activeDevice: MinimalSidebarDeviceScope
   readonly deviceAliases: Readonly<Record<string, string>>
   readonly hiddenHostIds: readonly ExecutionHostId[]
@@ -248,7 +245,7 @@ export function useMinimalSidebarData(input: {
     [liveWorktreeIdentities, projectInfoByWorktreeIdentity]
   )
 
-  const { devices, hiddenDevices } = useMinimalSidebarDeviceState({
+  const { deviceDescriptors, hiddenDevices } = useMinimalSidebarDeviceState({
     runtimeEnvironments,
     sshTargetLabels,
     sshConfigTargetIds,
@@ -256,8 +253,6 @@ export function useMinimalSidebarData(input: {
     nonHomeFolders,
     projectGroups,
     bots: botData.bots,
-    botRows: botData.botRows,
-    unassignedItemsByBotKey: botData.unassignedItemsByBotKey,
     allWorktrees,
     sessionRows,
     repoIndex,
@@ -266,20 +261,16 @@ export function useMinimalSidebarData(input: {
     labels,
     deviceAliases: input.deviceAliases,
     hiddenHostIds: input.hiddenHostIds,
-    unhiddenHostIds: input.unhiddenHostIds,
-    settlement: input.settlement,
-    persistedSettledBotChats: input.persistedSettledBotChats,
-    freshChatBotKeys: liveBotData.freshChatBotKeys,
-    now
+    unhiddenHostIds: input.unhiddenHostIds
   })
 
   // Fall back removed/unpaired activeDevice to 'all' BEFORE AI Vault queries run (B6).
   const effectiveDevice: MinimalSidebarDeviceScope = useMemo(
     () =>
-      input.activeDevice === 'all' || devices.some((d) => d.id === input.activeDevice)
+      input.activeDevice === 'all' || deviceDescriptors.some((d) => d.id === input.activeDevice)
         ? input.activeDevice
         : 'all',
-    [devices, input.activeDevice]
+    [deviceDescriptors, input.activeDevice]
   )
 
   const closedSessions = useMinimalSidebarMergedClosedSessions({
@@ -310,7 +301,9 @@ export function useMinimalSidebarData(input: {
     liveChatsByBotKey: liveBotData.chatsByBotKey,
     liveChatBotKeys: liveBotData.liveChatBotKeys,
     freshChatBotKeys: liveBotData.freshChatBotKeys,
-    devices,
+    deviceDescriptors,
+    allDevicesLabel: labels.allDevices,
+    allDevicesFullName: labels.allDevicesFull,
     hiddenDevices,
     hostLabels,
     localDeviceLabel: labels.localDevice,

@@ -1,9 +1,10 @@
 // @vitest-environment happy-dom
-import { useEffect, useRef } from 'react'
+import { useEffect, useLayoutEffect, useRef } from 'react'
 import { act, render, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { botRefKey } from '@/lib/bot-hosts'
 import { useAppStore } from '@/store/index'
+import { chatPaneKey } from '../../../../shared/agent-session/view/structured-agent-session-projection'
 import type {
   AiVaultListArgs,
   AiVaultListResult,
@@ -28,6 +29,7 @@ import {
 import type { PublicKnownRuntimeEnvironment } from '../../../../shared/remote-runtime/host-catalog/runtime-environments'
 import type { Tab } from '../../../../shared/workspace-layout/tab-groups/tab-types'
 import { useMinimalSidebarController } from './use-minimal-sidebar-controller'
+import { buildDevicePills } from './minimal-sidebar-devices'
 const { mockBotsState } = vi.hoisted(() => {
   const state: { enabled: boolean; bots: Bot[]; homes: FolderWorkspace[] } = {
     enabled: true,
@@ -166,7 +168,10 @@ function useController() {
 }
 
 function resetStoreForControllerTest(): void {
+  const statuses = useAppStore.getState().agentStatusByPaneKey
   useAppStore.setState({
+    agentStatusByPaneKey: statuses.replace(Array.from(statuses.keys(), (key) => [key, null])),
+    unreadAgentCompletionPanes: {},
     repos: [],
     worktreesByRepo: {},
     folderWorkspaces: [],
@@ -197,6 +202,7 @@ describe('minimal-sidebar controller settlement', () => {
 
   afterEach(() => {
     vi.restoreAllMocks()
+    vi.useRealTimers()
     window.localStorage.clear()
     resetMinimalSidebarPrefsForTest()
     resetStoreForControllerTest()
@@ -539,5 +545,248 @@ describe('minimal-sidebar controller settlement', () => {
     })
     expect(mounted.result.current.effectiveDevice).toBe('all')
     mounted.unmount()
+  })
+
+  it('keeps a new failure visible after an open settled session resurfaces', () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(20_500)
+    const repo = makeRepo('personal', 'Personal', '/work/personal')
+    const workspace = makeWorktree('personal::main', repo.id, repo.path)
+    const tab: Tab = {
+      id: 'pinned-tab',
+      worktreeId: workspace.id,
+      contentType: 'agent-session',
+      entityId: 'pinned-chat',
+      groupId: 'personal-group',
+      label: 'Pinned chat',
+      customLabel: null,
+      color: null,
+      sortOrder: 0,
+      isPinned: true,
+      createdAt: 100,
+      lastFocusedAt: 100
+    }
+    const key = 'session:local\u0000pinned-chat'
+    const paneKey = chatPaneKey(tab.entityId)
+    useAppStore.setState({
+      repos: [repo],
+      worktreesByRepo: { [repo.id]: [workspace] },
+      unifiedTabsByWorktree: { [workspace.id]: [tab] },
+      hydrationSucceeded: true
+    })
+    settleMinimalSidebarRow(key, 15_000, new Set([key]), { activityEventAt: 10_000 })
+
+    const activeStatus = ({ projectTree }: ReturnType<typeof useController>) =>
+      projectTree.personalProjectSessions.find((row) => row.sessionId === tab.entityId)?.status
+    const statusesBeforeArchiveSync: string[] = []
+    const { result, unmount } = renderHook(() => {
+      const controller = useController()
+      const status = activeStatus(controller)
+      const settledAt = controller.prefs.settledRows[key]
+      useLayoutEffect(() => {
+        if (status && settledAt !== undefined) {
+          statusesBeforeArchiveSync.push(status)
+        }
+      }, [settledAt, status])
+      return controller
+    })
+    expect(result.current.projectTree.settledRows.map((row) => row.sessionId)).toEqual([
+      tab.entityId
+    ])
+
+    act(() => {
+      useAppStore.setState((state) => ({
+        agentStatusByPaneKey: state.agentStatusByPaneKey.replace([
+          [
+            paneKey,
+            {
+              paneKey,
+              state: 'done',
+              updatedAt: 20_000,
+              stateStartedAt: 20_000,
+              stateHistory: [],
+              prompt: '',
+              mainAgent: { state: 'done', outcome: 'failure', stateStartedAt: 20_000 }
+            }
+          ]
+        ])
+      }))
+    })
+
+    unmount()
+    expect(statusesBeforeArchiveSync).toContain('failed')
+    expect(activeStatus(result.current)).toBe('failed')
+    expect(result.current.prefs.settledRows[key]).toBeUndefined()
+  })
+
+  it('counts personal completions in Sessions and device totals without inflating Bots', () => {
+    const repo = makeRepo('personal', 'Personal', '/work/personal')
+    const workspace = makeWorktree('personal::main', repo.id, repo.path)
+    const tab: Tab = {
+      id: 'personal-tab',
+      worktreeId: workspace.id,
+      contentType: 'agent-session',
+      entityId: 'personal-turn',
+      groupId: 'personal-group',
+      label: 'Personal chat',
+      customLabel: null,
+      color: null,
+      sortOrder: 0,
+      isPinned: false,
+      createdAt: 100,
+      lastFocusedAt: 100
+    }
+    useAppStore.setState({
+      repos: [repo],
+      worktreesByRepo: { [repo.id]: [workspace] },
+      unifiedTabsByWorktree: { [workspace.id]: [tab] },
+      hydrationSucceeded: true
+    })
+    window.localStorage.setItem(
+      MINIMAL_SIDEBAR_PREFS_KEY,
+      JSON.stringify({
+        version: 4,
+        readLedger: {
+          'session:local\u0000personal-turn': { versions: { turn: { at: 100, unread: true } } }
+        }
+      })
+    )
+    const mounted = renderHook(useController)
+    const { scopedSessionCounts, scopedBotCounts, scopedCounts, devices, projectTree } =
+      mounted.result.current
+    expect(scopedSessionCounts.doneUnread).toBe(1)
+    expect(scopedCounts.doneUnread).toBe(1)
+    expect(scopedBotCounts).toMatchObject({ doneUnread: 0, urgent: 0 })
+    expect(devices.find(({ id }) => id === 'local')?.counts.doneUnread).toBe(1)
+    expect(
+      buildDevicePills(
+        [],
+        projectTree.personalProjectSessions,
+        'All',
+        'All devices',
+        undefined,
+        undefined,
+        new Map()
+      )[0]?.counts.doneUnread
+    ).toBe(0)
+  })
+
+  it('latches a loaded Topic completion before a batched native acknowledgement', () => {
+    const bot = makeBot('native-root')
+    const key = botRefKey(bot)
+    const paneKey = chatPaneKey('topic-1')
+    const topicKey = `chat:${key}:topic-1`
+    mockBotsState.bots = [bot]
+    mockBotsState.homes = [makeFolder(bot.folderWorkspaceId, bot.name, '/work/bot')]
+    const mounted = renderHook(useController)
+    act(() => {
+      mounted.result.current.liveCache.setChats(
+        key,
+        [{ ...makeClosedTopicChat(1, 100), closed: false, closedAt: undefined, tab: true }],
+        true
+      )
+    })
+    const done = {
+      paneKey,
+      state: 'done' as const,
+      updatedAt: 200,
+      stateStartedAt: 200,
+      stateHistory: [],
+      prompt: '',
+      mainAgent: { state: 'done' as const, outcome: 'success' as const, stateStartedAt: 200 }
+    }
+    act(() => {
+      useAppStore.setState((state) => ({
+        agentStatusByPaneKey: state.agentStatusByPaneKey.replace([
+          [paneKey, { ...done, state: 'working', stateStartedAt: 100, mainAgent: undefined }]
+        ])
+      }))
+      useAppStore.setState((state) => ({
+        agentStatusByPaneKey: state.agentStatusByPaneKey.replace([[paneKey, done]])
+      }))
+    })
+    expect(readMinimalSidebarPrefs().readLedger?.[topicKey]?.versions.turn).toMatchObject({
+      at: 200,
+      unread: true
+    })
+    expect(mounted.result.current.scopedBotCounts.doneUnread).toBe(1)
+  })
+
+  it('shares the local green count across views and resurfaces a no-tab Topic after a new reply', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(20_000)
+    const bot = makeBot('read-ledger')
+    const key = botRefKey(bot)
+    mockBotsState.bots = [bot]
+    mockBotsState.homes = [makeFolder(bot.folderWorkspaceId, bot.name, '/work/bot')]
+    const mounted = renderHook(useController)
+    const ctl = () => mounted.result.current
+    const paneKey = chatPaneKey('topic-1')
+    const turn = {
+      ...makeClosedTopicChat(1, 100),
+      closed: false,
+      closedAt: undefined,
+      tab: true,
+      unread: true,
+      turnDone: { paneKey, at: 100 }
+    }
+    const update = (chat: BotChatTreeChat) => act(() => ctl().liveCache.setChats(key, [chat], true))
+    const counts = () => [
+      ctl().doneUnreadCount,
+      ctl().scopedSessionCounts.doneUnread,
+      ctl().scopedBotCounts.doneUnread,
+      ctl().scopedCounts.doneUnread,
+      ctl().devices.find((device) => device.id === 'local')?.counts.doneUnread
+    ]
+    const topic = () => ctl().botView.groups[0]?.topicRows[0]
+
+    update(turn)
+    expect(counts()).toEqual([1, 1, 1, 1, 1])
+    update({ ...turn, unread: false, lastActiveAt: 10_000 })
+    expect(counts()).toEqual([1, 1, 1, 1, 1])
+
+    const green = topic()
+    if (!green) {
+      throw new Error('Expected the active Topic')
+    }
+    act(() => expect(ctl().markRowRead(green)).toBe(true))
+    expect(counts()).toEqual([0, 0, 0, 0, 0])
+    const gray = topic()
+    if (!gray) {
+      throw new Error('Expected the read Topic in the active list')
+    }
+    expect(gray).toMatchObject({ status: 'idle', unread: false, canMarkUnread: true })
+    act(() => expect(ctl().markRowUnread(gray)).toBe(true))
+    expect(counts()).toEqual([1, 1, 1, 1, 1])
+
+    update({ ...turn, tab: false, unread: false })
+    expect(ctl().botView.settledTopicChats[0]?.settledState).toBe('settled')
+    expect(counts()).toEqual([0, 0, 0, 0, 0])
+    update({ ...turn, tab: true, unread: false })
+    expect(ctl().botView.settledTopicChats[0]?.settledState).toBe('settled')
+    const future = 30_000
+    const replying = { ...turn, live: 'replying' as const, tab: false, lastActiveAt: future }
+    update(replying)
+    expect(topic()?.status).toBe('working')
+    resetMinimalSidebarPrefsForTest()
+    const completed = {
+      ...replying,
+      live: 'idle' as const,
+      unread: false,
+      lastActiveAt: future + 1,
+      turnDone: { paneKey, at: future + 1 }
+    }
+    update(completed)
+    expect(topic()).toMatchObject({ status: 'done_unread', unread: true })
+    expect(counts()).toEqual([1, 1, 1, 1, 1])
+
+    update({ ...completed, tab: true })
+    update(completed)
+    update({ ...turn, tab: false })
+    expect(counts()).toEqual([0, 0, 0, 0, 0])
+    expect(ctl().botView.settledTopicChats[0]?.settledState).toBe('settled')
+
+    update({ ...completed, lastActiveAt: future + 2, turnDone: { paneKey, at: future + 2 } })
+    expect(counts()).toEqual([1, 1, 1, 1, 1])
   })
 })
