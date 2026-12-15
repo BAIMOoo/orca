@@ -187,7 +187,15 @@ export class StructuredAgentSessionStatusFeed {
     options?: { replay?: boolean }
   ): void {
     const record = this.deps.getConversation(sessionId)
-    this.retireSettledChildrenOnNewTurn(sessionId, session, projection.acceptedSendKey)
+    const previousSend = this.acceptedSends.get(sessionId)
+    this.acceptedSends.set(sessionId, projection.acceptedSendKey)
+    const acceptedSendChanged =
+      previousSend !== undefined && projection.acceptedSendKey !== previousSend
+    if (acceptedSendChanged) {
+      this.ownership.admitChildWork(this.deps, sessionId, session, [
+        { type: 'turn-started', observedAt: this.deps.now() }
+      ])
+    }
     const switchHold = this.deps.switchHoldsEnd?.(sessionId, projection.usageLimitCut) ?? false
     const pendingSwitch = switchHold === 'pending' || switchHold === true
     const usageLimitContinue = pendingSwitch
@@ -221,14 +229,14 @@ export class StructuredAgentSessionStatusFeed {
     const publication = this.published.get(sessionId)
     const previous = publication?.summary
     const summaryChanged = !previous || !structuredStatusSummariesEqual(previous, summary)
-    const inputChanged = publication?.firstInputSubmissionKey !== projection.firstInputSubmissionKey
+    const inputChanged =
+      acceptedSendChanged ||
+      publication?.firstInputSubmissionKey !== projection.firstInputSubmissionKey
     const reportOnly = !inputChanged && permissionReportOnly(previous, summary)
-    if (!summaryChanged && !inputChanged) {
-      if (publication) {
-        // Keep the journal clock current for explicit reads without broadcasting duplicate statuses.
-        publication.summary = summary
-        publication.work = projection.work ?? publication.work
-      }
+    if (publication && !summaryChanged && !inputChanged) {
+      // Keep the journal clock current for explicit reads without broadcasting duplicate statuses.
+      publication.summary = summary
+      publication.work = projection.work ?? publication.work
       if (!this.ownership.matchesLocation(sessionId, session.params.location)) {
         this.sink(summary, this.deps.rowRetired?.(sessionId) ? undefined : session.params.location)
       }
@@ -245,27 +253,16 @@ export class StructuredAgentSessionStatusFeed {
       }
       this.broadcast({ type: 'status', session: summary })
     }
+    const sendObservation = {
+      acceptedSendKey: projection.acceptedSendKey,
+      acceptedSendChanged
+    }
     notifyStructuredStatusObservers(this.deps, summary, previous, {
+      ...sendObservation,
       reportOnly,
       replay: options?.replay === true,
       firstInputSubmissionKey: projection.firstInputSubmissionKey
     })
-  }
-
-  /** Retain settled children until the next accepted send to reject late revival and allow final outcomes.
-   * Live work keeps its owner; provider exit settles unknown, while host release removes all records. */
-  private retireSettledChildrenOnNewTurn(
-    sessionId: string,
-    session: StatusFeedSession,
-    acceptedSendKey: string
-  ): void {
-    const previous = this.acceptedSends.get(sessionId)
-    this.acceptedSends.set(sessionId, acceptedSendKey)
-    if (previous !== undefined && acceptedSendKey !== previous) {
-      this.ownership.admitChildWork(this.deps, sessionId, session, [
-        { type: 'turn-started', observedAt: this.deps.now() }
-      ])
-    }
   }
 
   /** Exclude per-tick usage from global broadcasts; chat background channels retain it. */

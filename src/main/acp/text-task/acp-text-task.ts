@@ -25,6 +25,7 @@ import type { AcpStructuredConnection } from '../process/acp-structured-connecti
 import { isAcpToolWork } from '../session/acp-tool-free-run'
 import type { AcpStructuredSessionAdapterDeps } from '../session/acp-structured-session-adapter-deps'
 import { grokTextTaskPreservesAccount, runGrokTextTask } from '../../grok/grok-text-task'
+import { recordStructuredChatNamingStage } from '../../native-chat/conversation-naming/structured-chat-naming-telemetry'
 
 type TextInput = Parameters<NonNullable<StructuredAgentSessionAdapter['generateText']>>[0]
 
@@ -71,7 +72,9 @@ export class AcpTextTasks {
     observeRoot: (connection: AcpStructuredConnection) => void
   ): Promise<string | null> {
     const { spec } = this.deps
-    const namingPrompt = conversationNameTaskPrompt(input.prompt)
+    const taskPrompt = conversationNameTaskPrompt(input.prompt)
+    // Escape commands in the entire naming prompt, including the quoted request (d7326997751).
+    const namingPrompt = spec.dialect.escapeContextCommands?.(taskPrompt) ?? taskPrompt
     const deadlineAt = Date.now() + SOURCE_CONTROL_GENERATION_TIMEOUT_MS
     const deadline = new AbortController()
     const timer = setTimeout(
@@ -149,6 +152,7 @@ export class AcpTextTasks {
         }
       }
       const spawn = (connect: typeof this.deps.connect): AcpStructuredConnection => {
+        recordStructuredChatNamingStage(spec.agent, 'launchAdmitted')
         connection = connect(
           {
             ...launch,

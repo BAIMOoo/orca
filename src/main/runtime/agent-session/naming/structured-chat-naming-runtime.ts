@@ -10,6 +10,7 @@ import type { GlobalSettings } from '../../../../shared/settings/global-settings
 import type { AgentLaunchProfileSettings } from '../../../../shared/agent-launch/choices/tui-agent-launch-defaults'
 import { chatNamingFailure } from '../../../../shared/text-generation/chat-naming-failure-copy'
 import {
+  isNativeLocalLocation,
   LOCAL_EXECUTION_HOST_ID,
   type ExecutionHostId
 } from '../../../../shared/execution-host/execution-host'
@@ -20,6 +21,11 @@ import { getStructuredAgentSessionHost } from '../../../native-chat/agent-sessio
 import { LOCAL_COMMIT_MESSAGE_HOST_KEY } from '../../../../shared/source-control/ai/generation/commit-message-host-key'
 import type { resolveCommitMessageSettings as resolveTextGenerationParams } from '../../../text-generation/commit-message-text-generation'
 import { resolveGenerationTarget } from '../../../agent-hooks/first-work/first-work-generation-target'
+import type { Bot } from '../../../../shared/bot-types'
+import { botHomeOfSession } from '../../../../shared/bots/bot-home-of'
+import { botOfHomeWorkspace } from '../../../../shared/bots/bot-homes'
+import { createChatOrcaSessionIdResolver } from '../../orchestration/addressing/session-lineage/canonical-orca-session-id'
+import { recordStructuredChatNamingStage } from '../../../native-chat/conversation-naming/structured-chat-naming-telemetry'
 
 type StructuredChatNamingRuntime = {
   resolveWorkspace: (
@@ -34,6 +40,7 @@ type StructuredChatNamingRuntime = {
 
 export function structuredChatNamingDeps(
   getStore: () => {
+    getBots?: () => readonly Bot[]
     getSettings: () => Parameters<typeof resolveTextGenerationParams>[0] &
       AgentLaunchProfileSettings &
       ReturnType<StructuredChatNamingDeps['getSettings']> &
@@ -47,24 +54,36 @@ export function structuredChatNamingDeps(
     getSettings: () => getStore().getSettings(),
     readFirstPrompt: async (sessionId, hostStartedAt) => {
       const host = getStructuredAgentSessionHost()
-      return host ? host.namingPrompt(sessionId, hostStartedAt) : ''
+      return host ? host.namingPrompt.fresh(sessionId, hostStartedAt) : { kind: 'ineligible' }
     },
+    automaticSessionOwner: (sessionId) =>
+      getStructuredAgentSessionHost()?.namingPrompt.owner(sessionId),
     readJournalFirstPrompt: async (sessionId) => {
       const host = getStructuredAgentSessionHost()
       return host ? host.namingPrompt(sessionId) : ''
     },
     workerTaskTitle: runtime.workerTaskTitle,
     isWorkerChat: runtime.isWorkerChat,
-    isBotHome: (workspaceId) =>
-      getStructuredAgentSessionHost()?.deps.isBotHome?.(workspaceId) === true,
+    isBotHomeChat: (record) => {
+      // Match the person's Home and its /clear lineage (4612a2491ab).
+      const bot = botOfHomeWorkspace(getStore().getBots?.() ?? [], record.location.workspaceId)
+      if (!bot) {
+        return false
+      }
+      return botHomeOfSession(bot, record.sessionId, createChatOrcaSessionIdResolver()) !== null
+    },
     generate: async (record, firstPrompt, shouldExecute) => {
-      // Unsupported execution contexts keep the seed regardless of native naming settings.
-      if (record.location.wslDistro !== null) {
+      const rejectLaunch = () => {
+        recordStructuredChatNamingStage(record.provider, 'launchRejected')
         return null
+      }
+      // Unsupported execution contexts keep the seed regardless of native naming settings.
+      if (!isNativeLocalLocation(record.location)) {
+        return rejectLaunch()
       }
       const workspace = await runtime.resolveWorkspace(record.location.workspaceId)
       if (workspace.executionHostId !== LOCAL_EXECUTION_HOST_ID) {
-        return null
+        return rejectLaunch()
       }
       const current = getStore().getSettings()
       const source = normalizeSourceControlAiSettings(
@@ -100,44 +119,64 @@ export function structuredChatNamingDeps(
           'qoder-cn'
         ].includes(record.provider)
       ) {
-        return null
+        return rejectLaunch()
       }
       // agy names a chat by sending Orca's prompt on the chat's sign-in, so only once opted in.
       const agyNamingAllowed = (): boolean =>
         getStore().getSettings().antigravityChatNaming === true
       if (useChatAgent && record.provider === 'antigravity' && !agyNamingAllowed()) {
-        return null
+        return rejectLaunch()
       }
       if (useChatAgent && (record.provider === 'grok' || record.provider === 'antigravity')) {
         const generateText = getStructuredAgentSessionHost()?.deps.adapter.generateText
+        const failure = chatNamingFailure(
+          record.provider === 'grok' ? 'grokFailed' : 'antigravityFailed'
+        )
+        if (!generateText || !recipe.commandInputTemplate?.trim()) {
+          rejectLaunch()
+          logger.warn('Native chat naming failed', {
+            ...log,
+            error: new Error(
+              !generateText ? 'Native naming is unavailable' : 'Chat name template is empty'
+            )
+          })
+          return failure
+        }
         try {
-          if (!generateText) {
-            throw new Error('Native naming is unavailable')
-          }
-          if (!recipe.commandInputTemplate?.trim()) {
-            throw new Error('Chat name template is empty')
-          }
+          let launchCancelled = false
           const output = await generateText({
             agent: record.provider,
             accountHome: record.accountHome,
             prompt: renderConversationNamePrompt({ firstPrompt }, recipe),
-            // Turning it off stops a run that hasn't sent its prompt yet.
-            shouldExecute:
-              record.provider === 'antigravity'
-                ? () => agyNamingAllowed() && shouldExecute?.() !== false
-                : shouldExecute
+            shouldExecute: () => {
+              launchCancelled ||=
+                (record.provider === 'antigravity' && !agyNamingAllowed()) ||
+                shouldExecute?.() === false
+              return !launchCancelled
+            }
           })
           if (output === null) {
-            return null
+            if (launchCancelled || shouldExecute?.() === false) {
+              recordStructuredChatNamingStage(record.provider, 'cancelled')
+              return null
+            }
+            return rejectLaunch()
           }
           const name = sanitizeGeneratedConversationName(output)
           if (name) {
+            recordStructuredChatNamingStage(record.provider, 'generated')
             return { name }
           }
-          throw new Error('The naming agent returned an empty title')
+          recordStructuredChatNamingStage(record.provider, 'emptyOrSanitized')
+          logger.warn('Native chat naming failed', {
+            ...log,
+            error: new Error('The naming agent returned an empty title')
+          })
+          return failure
         } catch (error) {
+          recordStructuredChatNamingStage(record.provider, 'failed')
           logger.warn('Native chat naming failed', { ...log, error })
-          return chatNamingFailure(record.provider === 'grok' ? 'grokFailed' : 'antigravityFailed')
+          return failure
         }
       }
       const {
@@ -165,6 +204,7 @@ export function structuredChatNamingDeps(
         null
       )
       if (!settings.ok) {
+        recordStructuredChatNamingStage(record.provider, 'launchRejected')
         logger.warn(settings.error, log)
         return { error: settings.error }
       }
@@ -177,10 +217,12 @@ export function structuredChatNamingDeps(
           )
         : await resolveGenerationTarget(workspace.path, settings.params.agentId, runtime)
       if (!target) {
+        recordStructuredChatNamingStage(record.provider, 'launchRejected')
         const failure = chatNamingFailure('noAgentAvailable')
         logger.warn(failure.error, log)
         return failure
       }
+      recordStructuredChatNamingStage(record.provider, 'launchAdmitted')
       const result = await generateConversationNameFromContext(
         { firstPrompt },
         settings.params,
@@ -188,10 +230,25 @@ export function structuredChatNamingDeps(
         shouldExecute
       )
       if (result.success) {
+        recordStructuredChatNamingStage(record.provider, 'generated')
         return { name: result.name }
       }
       logger.warn(result.error, log)
-      return result.canceled ? null : { error: result.error, failureOutput: result.failureOutput }
+      if (result.canceled) {
+        recordStructuredChatNamingStage(record.provider, 'cancelled')
+        return null
+      }
+      // The CLI result exposes empty output through Orca's authored diagnostics.
+      const empty =
+        result.error === 'Generated chat name was empty after sanitization.' ||
+        / returned an empty chat name\.(?: CLI output: |$)/u.test(result.error)
+      recordStructuredChatNamingStage(record.provider, empty ? 'emptyOrSanitized' : 'failed')
+      return {
+        error: result.error,
+        errorCode:
+          'errorCode' in result && result.errorCode === 'timedOut' ? 'timedOut' : undefined,
+        failureOutput: result.failureOutput
+      }
     },
     onNamed: (workspaceId, sessionId) => {
       try {

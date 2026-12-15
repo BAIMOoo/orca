@@ -29,6 +29,8 @@ export function buildConversationNamePrompt(
   const firstPrompt = clampConversationNameFirstPrompt(context.firstPrompt)
   const basePrompt = `${CONVERSATION_NAME_PROMPT_OPENING}
 Write a short, specific title of at most ${MAX_GENERATED_NAME_LENGTH} characters.
+Use the language of the first meaningful user request. Aim for 12–20 Chinese characters or 40 English characters or fewer.
+For mixed requests, follow the natural-language intent and keep key product names, identifiers, and error codes. If the language is unclear, keep the original wording.
 Output only the title, with no heading, quotes, or explanation.
 
 First request:
@@ -89,17 +91,16 @@ export function conversationNameSeed(firstPrompt: string): string | null {
   if (!prompt) {
     return null
   }
-  const clipped = clipConversationName(prompt)
-  return normalizeAgentSessionConversationName(clipped === prompt ? prompt : `${clipped}…`)
+  return normalizeAgentSessionConversationName(clipConversationName(prompt, '…'))
 }
 
-function clipConversationName(name: string): string {
+function clipConversationName(name: string, suffix = ''): string {
   if (name.length <= MAX_GENERATED_NAME_LENGTH) {
     return name
   }
-  const clipped = sliceAtCodeUnitLimit(name, MAX_GENERATED_NAME_LENGTH)
+  const clipped = sliceAtCodeUnitLimit(name, MAX_GENERATED_NAME_LENGTH - suffix.length)
   const boundary = clipped.lastIndexOf(' ')
-  return boundary >= Math.floor(MAX_GENERATED_NAME_LENGTH / 2)
-    ? clipped.slice(0, boundary)
-    : clipped
+  const prefix =
+    boundary >= Math.floor(MAX_GENERATED_NAME_LENGTH / 2) ? clipped.slice(0, boundary) : clipped
+  return `${prefix}${suffix}`
 }

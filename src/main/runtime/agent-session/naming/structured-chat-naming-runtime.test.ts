@@ -2,6 +2,10 @@ import { describe, expect, it, vi } from 'vitest'
 import { getStructuredAgentSessionHost } from '../../../native-chat/agent-session-wire/host/structured-agent-session-registry'
 import { LOCAL_EXECUTION_HOST_ID } from '../../../../shared/execution-host/execution-host'
 import { structuredChatNamingDeps } from './structured-chat-naming-runtime'
+import {
+  readStructuredChatNamingTelemetry,
+  resetStructuredChatNamingTelemetryForTests
+} from '../../../native-chat/conversation-naming/structured-chat-naming-telemetry'
 
 vi.mock('../../../native-chat/agent-session-wire/host/structured-agent-session-registry', () => ({
   getStructuredAgentSessionHost: vi.fn()
@@ -9,7 +13,10 @@ vi.mock('../../../native-chat/agent-session-wire/host/structured-agent-session-r
 
 describe('Antigravity chat naming consent', () => {
   it('runs agy only while the person has opted in', async () => {
-    const generateText = vi.fn(async (_input: { shouldExecute?: () => boolean }) => 'Fix login')
+    resetStructuredChatNamingTelemetryForTests()
+    const generateText = vi.fn(
+      async (_input: { shouldExecute?: () => boolean }): Promise<string | null> => 'Fix login'
+    )
     // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: naming reads only the adapter's generateText
     vi.mocked(getStructuredAgentSessionHost).mockReturnValue({
       deps: { adapter: { generateText } }
@@ -33,7 +40,7 @@ describe('Antigravity chat naming consent', () => {
       sessionId: 'chat-1',
       provider: 'antigravity',
       accountHome: { variable: 'GEMINI_HOME', path: '/home/me/.gemini' },
-      location: { workspaceId: 'ws-1', wslDistro: null }
+      location: { workspaceId: 'ws-1', executionHostId: LOCAL_EXECUTION_HOST_ID, wslDistro: null }
     } as never
 
     expect(await deps.generate(record, 'the login button does nothing')).toBeNull()
@@ -48,5 +55,28 @@ describe('Antigravity chat naming consent', () => {
     // Turning it off stops a run that hasn't sent its prompt yet.
     settings.antigravityChatNaming = false
     expect(shouldExecute?.()).toBe(false)
+
+    settings.antigravityChatNaming = true
+    generateText.mockResolvedValueOnce('\n\t')
+    expect(await deps.generate(record, 'the login button does nothing')).toMatchObject({
+      errorCode: 'antigravityFailed'
+    })
+    generateText.mockResolvedValueOnce(null).mockResolvedValueOnce(null)
+    expect(await deps.generate(record, 'the login button does nothing')).toBeNull()
+    expect(await deps.generate(record, 'the login button does nothing', () => false)).toBeNull()
+    settings.antigravityChatNaming = true
+    generateText.mockImplementationOnce(async ({ shouldExecute: beforePrompt }) => {
+      settings.antigravityChatNaming = false
+      return beforePrompt?.() ? 'Late title' : null
+    })
+    expect(await deps.generate(record, 'the login button does nothing')).toBeNull()
+    expect(readStructuredChatNamingTelemetry().antigravity).toMatchObject({
+      launchRejected: 2,
+      generated: 1,
+      emptyOrSanitized: 1,
+      failed: 0,
+      cancelled: 2
+    })
+    resetStructuredChatNamingTelemetryForTests()
   })
 })
