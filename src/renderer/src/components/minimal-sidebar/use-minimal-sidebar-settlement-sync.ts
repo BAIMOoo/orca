@@ -96,7 +96,7 @@ export function useMinimalSidebarArchiveSync(
         prefs.settledBotChats[key] !== undefined ||
         (keepTopicActive && !resurfacedTopics.has(key))
       ) {
-        resurfaced.push({ key, timestamp: now, promoteToUnsettled: !topic, keepTopicActive })
+        resurfaced.push({ key, timestamp: now, promoteToUnsettled: false, keepTopicActive })
       }
       // A fresh open tab takes over the resurfaced Topic's lifecycle.
       if (

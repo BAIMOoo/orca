@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { useEffect, useRef } from 'react'
+import { useEffect, useLayoutEffect, useRef } from 'react'
 import { act, render, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { botRefKey } from '@/lib/bot-hosts'
@@ -545,6 +545,78 @@ describe('minimal-sidebar controller settlement', () => {
     })
     expect(mounted.result.current.effectiveDevice).toBe('all')
     mounted.unmount()
+  })
+
+  it('keeps a new failure visible after an open settled session resurfaces', () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(20_500)
+    const repo = makeRepo('personal', 'Personal', '/work/personal')
+    const workspace = makeWorktree('personal::main', repo.id, repo.path)
+    const tab: Tab = {
+      id: 'pinned-tab',
+      worktreeId: workspace.id,
+      contentType: 'agent-session',
+      entityId: 'pinned-chat',
+      groupId: 'personal-group',
+      label: 'Pinned chat',
+      customLabel: null,
+      color: null,
+      sortOrder: 0,
+      isPinned: true,
+      createdAt: 100,
+      lastFocusedAt: 100
+    }
+    const key = 'session:local\u0000pinned-chat'
+    const paneKey = chatPaneKey(tab.entityId)
+    useAppStore.setState({
+      repos: [repo],
+      worktreesByRepo: { [repo.id]: [workspace] },
+      unifiedTabsByWorktree: { [workspace.id]: [tab] },
+      hydrationSucceeded: true
+    })
+    settleMinimalSidebarRow(key, 15_000, new Set([key]), { activityEventAt: 10_000 })
+
+    const activeStatus = ({ projectTree }: ReturnType<typeof useController>) =>
+      projectTree.personalProjectSessions.find((row) => row.sessionId === tab.entityId)?.status
+    const statusesBeforeArchiveSync: string[] = []
+    const { result, unmount } = renderHook(() => {
+      const controller = useController()
+      const status = activeStatus(controller)
+      const settledAt = controller.prefs.settledRows[key]
+      useLayoutEffect(() => {
+        if (status && settledAt !== undefined) {
+          statusesBeforeArchiveSync.push(status)
+        }
+      }, [settledAt, status])
+      return controller
+    })
+    expect(result.current.projectTree.settledRows.map((row) => row.sessionId)).toEqual([
+      tab.entityId
+    ])
+
+    act(() => {
+      useAppStore.setState((state) => ({
+        agentStatusByPaneKey: state.agentStatusByPaneKey.replace([
+          [
+            paneKey,
+            {
+              paneKey,
+              state: 'done',
+              updatedAt: 20_000,
+              stateStartedAt: 20_000,
+              stateHistory: [],
+              prompt: '',
+              mainAgent: { state: 'done', outcome: 'failure', stateStartedAt: 20_000 }
+            }
+          ]
+        ])
+      }))
+    })
+
+    unmount()
+    expect(statusesBeforeArchiveSync).toContain('failed')
+    expect(activeStatus(result.current)).toBe('failed')
+    expect(result.current.prefs.settledRows[key]).toBeUndefined()
   })
 
   it('counts personal completions in Sessions and device totals without inflating Bots', () => {
