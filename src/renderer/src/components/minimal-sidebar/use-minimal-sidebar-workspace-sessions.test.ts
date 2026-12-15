@@ -121,25 +121,33 @@ function makeState(tab: Tab): AppState {
   } as unknown as AppState
 }
 
-function localFeed(): FakeFeed {
-  const target = structuredAgentSessionTargetForHost('local')
+function feedForHost(hostId: string): FakeFeed {
+  const target = structuredAgentSessionTargetForHost(hostId)
   if (!target) {
-    throw new Error('local target not resolved')
+    throw new Error(`target not resolved for ${hostId}`)
   }
   getStructuredAgentSessionStatusFeed(target)
   const feed = fakeFeeds.get(structuredAgentSessionStatusFeedKey(target))
   if (!feed) {
-    throw new Error('local fake feed not created')
+    throw new Error(`fake feed not created for ${hostId}`)
   }
   // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: fake feed created by the mock factory above.
   return feed as unknown as FakeFeed
 }
 
-function setNaming(note: AgentSessionConversationName | null): void {
-  localFeed().names.clear()
+function localFeed(): FakeFeed {
+  return feedForHost('local')
+}
+
+function setNamingFor(feed: FakeFeed, note: AgentSessionConversationName | null): void {
+  feed.names.clear()
   if (note) {
-    localFeed().names.set(note.sessionId, note)
+    feed.names.set(note.sessionId, note)
   }
+}
+
+function setNaming(note: AgentSessionConversationName | null): void {
+  setNamingFor(localFeed(), note)
 }
 
 beforeEach(() => {
@@ -191,10 +199,9 @@ describe('minimal sidebar workspace session titles', () => {
       const { result, unmount } = renderHook(() =>
         useMinimalSidebarWorkspaceSessions(refs, 'New chat')
       )
-      const firstTitle = () =>
-        result.current.get('local\0wt-1')?.[0]?.title ?? [...result.current.values()][0]?.[0]?.title
+      const firstTitle = () => result.current.get('local|wt-1')?.[0]?.title
       expect(firstTitle()).toBe('First Name')
-      expect(localFeed().activateCount).toBeGreaterThan(0)
+      expect(localFeed().activateCount).toBe(1)
       expect(localFeed().listeners.size).toBe(1)
 
       setNaming({
@@ -205,10 +212,74 @@ describe('minimal sidebar workspace session titles', () => {
       act(() => localFeed().emit())
       expect(firstTitle()).toBe('Pushed Name')
 
-      const releasesBefore = localFeed().releaseCount
+      act(() => localFeed().emit())
+      expect(localFeed().activateCount).toBe(1)
       unmount()
       expect(localFeed().listeners.size).toBe(0)
-      expect(localFeed().releaseCount).toBeGreaterThan(releasesBefore)
+      expect(localFeed().releaseCount).toBe(localFeed().activateCount)
+    } finally {
+      useAppStore.setState({ unifiedTabsByWorktree: saved })
+    }
+  })
+
+  it('removing one host releases only that host and keeps the remaining feed subscribed', () => {
+    const remoteHost: ExecutionHostId = 'runtime:paired-remote'
+    const localTab = makeTab({ id: 'tab-local', entityId: 'sess-local' })
+    const remoteTab = makeTab({
+      id: 'tab-remote',
+      entityId: 'sess-remote',
+      worktreeId: 'wt-remote',
+      executionHostId: remoteHost
+    })
+    const remoteFeed = (): FakeFeed => feedForHost(remoteHost)
+    setNaming({ sessionId: 'sess-local', conversationName: 'Local Name' })
+    setNamingFor(remoteFeed(), { sessionId: 'sess-remote', conversationName: 'Remote Name' })
+    const saved = useAppStore.getState().unifiedTabsByWorktree
+    useAppStore.setState({
+      unifiedTabsByWorktree: { 'wt-1': [localTab], 'wt-remote': [remoteTab] }
+    })
+    try {
+      const refs: { id: string; hostId: ExecutionHostId }[] = [
+        { id: 'wt-1', hostId: 'local' },
+        { id: 'wt-remote', hostId: remoteHost }
+      ]
+      const { result, unmount, rerender } = renderHook(
+        (props: { refs: { id: string; hostId: ExecutionHostId }[] }) =>
+          useMinimalSidebarWorkspaceSessions(props.refs, 'New chat'),
+        { initialProps: { refs } }
+      )
+      const remoteTitle = () => result.current.get('runtime:paired-remote|wt-remote')?.[0]?.title
+      expect(remoteTitle()).toBe('Remote Name')
+      expect(localFeed().activateCount).toBe(1)
+      expect(remoteFeed().activateCount).toBe(1)
+
+      // Close the last local chat: the store drops the local host, refs stay put.
+      act(() => useAppStore.setState({ unifiedTabsByWorktree: { 'wt-remote': [remoteTab] } }))
+      expect(localFeed().releaseCount).toBe(1)
+      expect(localFeed().listeners.size).toBe(0)
+      expect(remoteFeed().activateCount).toBe(1)
+      expect(remoteFeed().releaseCount).toBe(0)
+      expect(remoteFeed().listeners.size).toBe(1)
+
+      // A refs-only removal (new array identity) must not churn the retained host either.
+      rerender({ refs: [{ id: 'wt-remote', hostId: remoteHost }] })
+      expect(remoteFeed().activateCount).toBe(1)
+      expect(remoteFeed().releaseCount).toBe(0)
+
+      setNamingFor(remoteFeed(), {
+        sessionId: 'sess-remote',
+        conversationName: 'Remote Renamed',
+        conversationNameSource: 'user'
+      })
+      act(() => remoteFeed().emit())
+      expect(remoteTitle()).toBe('Remote Renamed')
+
+      unmount()
+      for (const feed of [localFeed(), remoteFeed()]) {
+        expect(feed.activateCount).toBe(feed.releaseCount)
+        expect(feed.listeners.size).toBe(0)
+      }
+      expect(remoteFeed().releaseCount).toBe(1)
     } finally {
       useAppStore.setState({ unifiedTabsByWorktree: saved })
     }

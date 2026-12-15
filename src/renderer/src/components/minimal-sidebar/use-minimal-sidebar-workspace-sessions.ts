@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from 'react'
 import { useAppStore } from '@/store/index'
 import type { AppState } from '@/store/types'
 import { isAgentSubjectUnread } from '@/attention/agent-attention-acknowledgement'
@@ -25,24 +25,21 @@ export {
   useMinimalSidebarClosedTabTracker
 } from './use-minimal-sidebar-closed-sessions'
 
-const EMPTY_TABS_MAP: ReadonlyMap<string, readonly MinimalSidebarWorkspaceTabSnapshot[]> = new Map()
+type TabSnapshots = readonly MinimalSidebarWorkspaceTabSnapshot[]
+const EMPTY_TABS_MAP: ReadonlyMap<string, TabSnapshots> = new Map()
 const EMPTY_RECORD: Record<string, never> = {}
 const subscribeToNothing = (): (() => void) => () => {}
-const getEmptyTabsMap = (): ReadonlyMap<string, readonly MinimalSidebarWorkspaceTabSnapshot[]> =>
-  EMPTY_TABS_MAP
+const getEmptyTabsMap = (): ReadonlyMap<string, TabSnapshots> => EMPTY_TABS_MAP
 // Non-hook helpers so React Compiler does not treat Zustand store methods as bare hook references.
 const getAppStoreState = (): AppState => useAppStore.getState()
 const subscribeAppStore = (listener: () => void): (() => void) => useAppStore.subscribe(listener)
 
 function tabsSnapshotsEqual(
-  left: readonly MinimalSidebarWorkspaceTabSnapshot[] | undefined,
-  right: readonly MinimalSidebarWorkspaceTabSnapshot[] | undefined
+  left: TabSnapshots | undefined,
+  right: TabSnapshots | undefined
 ): boolean {
-  if (left === right) {
-    return true
-  }
   if (!left || !right || left.length !== right.length) {
-    return false
+    return left === right
   }
   for (let i = 0; i < left.length; i += 1) {
     const a = left[i]!
@@ -67,13 +64,10 @@ function tabsSnapshotsEqual(
 }
 
 function isEndedWithoutCompletion(entry: AgentStatusEntry | undefined): boolean {
-  if (!entry || entry.sessionBoundary || entry.restoredUnconfirmed === true) {
-    return false
-  }
-  if (entry.state !== 'done') {
-    return false
-  }
-  const verdict = agentVerdictDisplayMark(entry)
+  const verdict =
+    entry && !entry.sessionBoundary && entry.restoredUnconfirmed !== true && entry.state === 'done'
+      ? agentVerdictDisplayMark(entry)
+      : null
   return verdict === 'interrupted' || verdict === 'unconfirmed'
 }
 
@@ -229,10 +223,7 @@ function readNamingHostsKey(state: AppState, refs: readonly LineageChildRef[]): 
   return [...new Set(owners)].sort().join('\0')
 }
 
-function createWorkspaceSessionsSelector(
-  refs: readonly LineageChildRef[],
-  untitledChatLabel: string
-) {
+function createWorkspaceSessionsSelector(refs: readonly LineageChildRef[], untitled: string) {
   let previous: ReadonlyMap<string, readonly MinimalSidebarWorkspaceTabSnapshot[]> = EMPTY_TABS_MAP
   return (state: AppState): ReadonlyMap<string, readonly MinimalSidebarWorkspaceTabSnapshot[]> => {
     const now = Date.now()
@@ -241,7 +232,7 @@ function createWorkspaceSessionsSelector(
     for (const ref of refs) {
       const key = composeWorktreeHostIdentity(ref.hostId, ref.id)
       liveKeys.add(key)
-      const current = readWorkspaceOpenSessions(state, ref.id, ref.hostId, untitledChatLabel, now)
+      const current = readWorkspaceOpenSessions(state, ref.id, ref.hostId, untitled, now)
       const prev = previous.get(key)
       const hasCurrent = current.length > 0
       if (!tabsSnapshotsEqual(prev, hasCurrent ? current : undefined)) {
@@ -266,6 +257,32 @@ function createWorkspaceSessionsSelector(
   }
 }
 
+type HostFeedSubscription = { unsubscribe: () => void; release: () => void }
+
+// Retained hosts keep their subscription and activation untouched, so a departing host never
+// closes their streams; only hosts absent from the key unsubscribe and release.
+type HostSubscriptionMap = Map<string, HostFeedSubscription>
+function syncHostSubscriptions(subs: HostSubscriptionMap, key: string, notify: () => void): void {
+  const desired = new Map(
+    key.split('\0').flatMap((hostId) => {
+      const target = structuredAgentSessionTargetForHost(hostId)
+      return target ? [[hostId, getStructuredAgentSessionStatusFeed(target)] as const] : []
+    })
+  )
+  for (const [hostId, subscription] of subs) {
+    if (!desired.has(hostId)) {
+      subscription.unsubscribe()
+      subscription.release()
+      subs.delete(hostId)
+    }
+  }
+  for (const [hostId, feed] of desired) {
+    if (!subs.has(hostId)) {
+      subs.set(hostId, { unsubscribe: feed.subscribe(notify), release: feed.activate() })
+    }
+  }
+}
+
 export function useMinimalSidebarWorkspaceSessions(
   refs: readonly LineageChildRef[],
   untitledChatLabel: string
@@ -275,39 +292,27 @@ export function useMinimalSidebarWorkspaceSessions(
     () => (active ? createWorkspaceSessionsSelector(refs, untitledChatLabel) : null),
     [active, refs, untitledChatLabel]
   )
-  const getSnapshot = useCallback(
-    () => (select ? select(getAppStoreState()) : EMPTY_TABS_MAP),
-    [select]
-  )
+  const getSnapshot = useCallback(() => select?.(getAppStoreState()) ?? EMPTY_TABS_MAP, [select])
   const getNamingHostsKey = useCallback(
     () => (active ? readNamingHostsKey(getAppStoreState(), refs) : ''),
     [active, refs]
   )
   const namingHostsKey = useSyncExternalStore(subscribeAppStore, getNamingHostsKey, () => '')
+  const hostSubscriptions = useMemo(() => new Map<string, HostFeedSubscription>(), [])
+  const liveListener = useRef<(() => void) | null>(null)
+  useEffect(() => () => syncHostSubscriptions(hostSubscriptions, '', () => {}), [hostSubscriptions])
+  // Naming pushes arrive outside AppStore; wake on a visible chat's host feed change.
   const subscribe = useCallback(
-    // Naming pushes arrive outside AppStore; wake on a visible chat's host feed change.
     (listener: () => void) => {
+      liveListener.current = listener
+      syncHostSubscriptions(hostSubscriptions, namingHostsKey, () => liveListener.current?.())
       const unsubscribeAppStore = subscribeAppStore(listener)
-      const feeds = [
-        ...new Set(
-          (namingHostsKey ? namingHostsKey.split('\0') : []).flatMap((hostId) => {
-            const target = structuredAgentSessionTargetForHost(hostId)
-            return target ? [getStructuredAgentSessionStatusFeed(target)] : []
-          })
-        )
-      ]
-      const subscriptions = feeds.map(
-        (feed) => [feed.subscribe(() => listener()), feed.activate()] as const
-      )
       return () => {
+        liveListener.current = null
         unsubscribeAppStore()
-        for (const [unsubscribeFeed, releaseFeed] of subscriptions) {
-          unsubscribeFeed()
-          releaseFeed()
-        }
       }
     },
-    [namingHostsKey]
+    [hostSubscriptions, namingHostsKey]
   )
   return useSyncExternalStore(active ? subscribe : subscribeToNothing, getSnapshot, getEmptyTabsMap)
 }
