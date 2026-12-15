@@ -92,6 +92,7 @@ export function buildBotViewGroups(
   const settledTopicChats: MinimalSidebarRow[] = []
   const seenSettledChatKeys = new Set<string>()
   const liveActiveChatKeys = new Set<string>()
+  const resurfacedTopicKeys = new Set(options.settlement?.resurfacedBotTopicKeys)
   const botByKey = new Map<string, MinimalSidebarBotSummary>()
   const rowsByBot = new Map<string, MinimalSidebarRow[]>()
   for (const row of scopedBotRows) {
@@ -146,11 +147,14 @@ export function buildBotViewGroups(
       const unsettledAt = options.settlement?.unsettledRows?.[key]
       const settledAt = options.settlement?.settledRows?.[key]
       const persistedMeta = options.persistedSettledBotChats?.[key]
+      const archiveBaseline =
+        persistedMeta?.archiveBaseline ?? options.settlement?.settledRowBaselines?.[key]
       const topic = resolveMinimalSidebarTopicSettlement(
         row,
         settledAt ?? persistedMeta?.settledAt,
         unsettledAt,
-        persistedMeta?.archiveBaseline
+        archiveBaseline,
+        resurfacedTopicKeys.has(key)
       )
       if (topic.settled || row.settledState === 'settled') {
         const entrySettledAt = row.settledAt ?? topic.closedAt ?? row.lastActivityAt
@@ -173,7 +177,7 @@ export function buildBotViewGroups(
           canMarkUnread: false,
           settledState: 'settled',
           settledAt: entrySettledAt,
-          archiveBaseline: persistedMeta?.archiveBaseline ?? {
+          archiveBaseline: archiveBaseline ?? {
             activityEventAt: rawRow.activityEventAt,
             versions: row.readVersions ?? options.settlement?.readLedger?.[key]?.versions
           },

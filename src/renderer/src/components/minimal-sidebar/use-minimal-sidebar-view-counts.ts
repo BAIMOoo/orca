@@ -65,14 +65,10 @@ export function useMinimalSidebarViewCounts(
       urgent: counts.needsYou + counts.failed + doneUnreadCount
     }
   }, [projectTree.allScopedActiveRows, doneUnreadCount])
-  const scopedBotCounts = useMemo(() => {
-    const counts = sumBotGroupStatusCounts(baselineBotView.groups)
-    return {
-      ...counts,
-      doneUnread: doneUnreadCount,
-      urgent: counts.needsYou + counts.failed + doneUnreadCount
-    }
-  }, [baselineBotView.groups, doneUnreadCount])
+  const scopedBotCounts = useMemo(
+    () => sumBotGroupStatusCounts(baselineBotView.groups),
+    [baselineBotView.groups]
+  )
   const scopedCounts = useMemo<MinimalStatusCounts>(() => {
     const manual = summarizeStatusCounts(projectTree.personalProjectSessions, undefined, {
       projected: true

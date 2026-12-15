@@ -262,7 +262,7 @@ export function buildDevicePills(
       summarizeStatusCounts(manual, settlement, { projected: !!greenCounts }),
       groups
     )
-    const doneUnread = greenCounts?.get(host ?? 'all') ?? counts.doneUnread
+    const doneUnread = greenCounts ? (greenCounts.get(host ?? 'all') ?? 0) : counts.doneUnread
     return { ...counts, doneUnread, urgent: counts.needsYou + counts.failed + doneUnread }
   }
   const allCounts = countsFor()

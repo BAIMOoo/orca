@@ -4,6 +4,31 @@ import type {
   MinimalSidebarReadVersion
 } from './minimal-sidebar-read-ledger'
 
+const MAX_READ_LEDGER_ENTRIES = 1_000
+
+export function capMinimalSidebarReadLedger(
+  ledger: MinimalSidebarReadLedger,
+  activeKeys?: ReadonlySet<string>
+): MinimalSidebarReadLedger {
+  const keys = Object.keys(ledger)
+  const history: string[] = []
+  const active: string[] = []
+  let alreadyOrdered = true
+  for (const key of keys) {
+    if (activeKeys?.has(key)) {
+      active.push(key)
+    } else {
+      history.push(key)
+      alreadyOrdered &&= active.length === 0
+    }
+  }
+  const excess = Math.min(history.length, Math.max(0, keys.length - MAX_READ_LEDGER_ENTRIES))
+  if (!excess && alreadyOrdered) {
+    return ledger
+  }
+  return Object.fromEntries([...history.slice(excess), ...active].map((key) => [key, ledger[key]!]))
+}
+
 export function positiveEventNumber(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value > 0
 }
@@ -61,6 +86,7 @@ export function parseMinimalSidebarReadLedger(value: unknown): MinimalSidebarRea
       {
         versions: parseMinimalSidebarReadVersions(entry.versions) ?? {},
         ...(entry.stopped === true ? { stopped: true } : {}),
+        ...(entry.turnInProgress === true ? { turnInProgress: true } : {}),
         ...(Array.isArray(entry.retiredPaneKeys)
           ? {
               retiredPaneKeys: entry.retiredPaneKeys.filter(
@@ -72,5 +98,5 @@ export function parseMinimalSidebarReadLedger(value: unknown): MinimalSidebarRea
       }
     ])
   }
-  return Object.fromEntries(entries)
+  return capMinimalSidebarReadLedger(Object.fromEntries(entries))
 }

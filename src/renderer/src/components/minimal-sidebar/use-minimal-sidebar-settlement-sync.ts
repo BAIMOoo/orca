@@ -82,20 +82,46 @@ export function useMinimalSidebarArchiveSync(
   settledTopicChats: readonly MinimalSidebarRow[]
 ): void {
   useEffect(() => {
-    const resurfaced: { key: string; timestamp: number; promoteToUnsettled: boolean }[] = []
+    const resurfaced: Parameters<typeof resurfaceMinimalSidebarRows>[0][number][] = []
+    const resurfacedTopics = new Set(prefs.resurfacedBotTopicKeys)
+    const openedTopics = new Set<string>()
     const reopened: string[] = []
+    const now = Date.now()
     for (const row of allActiveRows) {
       const key = minimalSidebarRowSettlementKey(row)
-      if (prefs.settledRows[key] !== undefined || prefs.settledBotChats[key] !== undefined) {
-        resurfaced.push({ key, timestamp: Date.now(), promoteToUnsettled: true })
+      const topic = row.isTopicChat && row.target.kind === 'chat' ? row.target.chat : undefined
+      const keepTopicActive = Boolean(topic && (topic.tab === false || topic.closed))
+      if (
+        prefs.settledRows[key] !== undefined ||
+        prefs.settledBotChats[key] !== undefined ||
+        (keepTopicActive && !resurfacedTopics.has(key))
+      ) {
+        resurfaced.push({ key, timestamp: now, promoteToUnsettled: !topic, keepTopicActive })
+      }
+      // A fresh open tab takes over the resurfaced Topic's lifecycle.
+      if (
+        topic?.tab === true &&
+        !topic.closed &&
+        row.botKey &&
+        data.freshChatBotKeys.has(row.botKey) &&
+        resurfacedTopics.has(key)
+      ) {
+        openedTopics.add(key)
       }
       if (prefs.closedSessions[key] !== undefined) {
         reopened.push(key)
       }
     }
-    resurfaceMinimalSidebarRows(resurfaced)
+    resurfaceMinimalSidebarRows(resurfaced, now, openedTopics)
     removeMinimalSidebarClosedSessions(reopened)
-  }, [allActiveRows, prefs.closedSessions, prefs.settledBotChats, prefs.settledRows])
+  }, [
+    allActiveRows,
+    data.freshChatBotKeys,
+    prefs.closedSessions,
+    prefs.resurfacedBotTopicKeys,
+    prefs.settledBotChats,
+    prefs.settledRows
+  ])
 
   const stalePersistedBotChatKeys = useMemo(() => {
     const stale: string[] = []

@@ -70,10 +70,7 @@ export function hasMinimalSidebarArchiveActivity(
     return true
   }
   if (row.status === 'failed') {
-    return (
-      effectiveRowActivityAt(row) >
-      (baseline ? (baseline.activityEventAt ?? 0) : (archiveAt ?? Infinity))
-    )
+    return effectiveRowActivityAt(row) > (baseline?.activityEventAt ?? archiveAt ?? Infinity)
   }
   return baseline?.versions
     ? hasNewMinimalSidebarCompletion(row, baseline.versions)

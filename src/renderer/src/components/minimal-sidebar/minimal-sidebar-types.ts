@@ -154,7 +154,11 @@ export type MinimalSidebarTarget =
   | { readonly kind: 'bot_home'; readonly bot: Bot }
 
 export type MinimalSidebarRowActivitySource =
-  | { readonly kind: 'home_workers'; readonly count: number }
+  | {
+      readonly kind: 'home_workers'
+      readonly count: number
+      readonly workerStatus?: 'needs_you' | 'failed' | 'working'
+    }
   | { readonly kind: 'closed_topic_handover' }
   | { readonly kind: 'handed_over_agent' }
   | { readonly kind: 'items_active' }
@@ -190,6 +194,7 @@ export type MinimalSidebarRow = {
   readonly completionEvidence?: readonly MinimalSidebarCompletionEvidence[]
   readonly completionPaneKey?: string
   readonly completionAlias?: string
+  readonly turnInProgress?: boolean
   readonly readVersions?: Readonly<Record<string, MinimalSidebarReadVersion>>
   readonly suppressReadLedger?: boolean
   readonly activityEventAt?: number

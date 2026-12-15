@@ -155,6 +155,7 @@ export function assembleBotConversationRows(input: {
       status: liveHomeStatus,
       ...(coldHomeSource ? { activitySource: coldHomeSource } : {}),
       ...(botSummary.homePaneKey ? { completionPaneKey: botSummary.homePaneKey } : {}),
+      turnInProgress: Boolean(botSummary.homePaneKey && baseHomeStatus === 'working'),
       ...(homeEvidence.length || (botSummary.homePaneKey && baseHomeStatus !== 'idle')
         ? { completionEvidence: homeEvidence }
         : {}),
@@ -274,6 +275,9 @@ export function assembleBotConversationRows(input: {
           ...(activitySource ? { activitySource } : {}),
           ...(inactive ? { suppressReadLedger: true } : {}),
           ...(paneKey ? { completionPaneKey: paneKey } : {}),
+          turnInProgress: isChatTreeLiveSubscribed
+            ? chat.live === 'replying' || rootEntry?.state === 'working'
+            : isLiveHome && Boolean(botSummary.homePaneKey && baseHomeStatus === 'working'),
           ...(isChatTreeLiveSubscribed || completionEvidence.length ? { completionEvidence } : {}),
           activityEventAt:
             Math.max(
