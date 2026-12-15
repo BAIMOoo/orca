@@ -1,4 +1,5 @@
 import { callRuntimeRpc } from '@/runtime/rpc/calls/runtime-rpc-call'
+import { isLineageMethodNotFoundError } from '@/components/chat-margins/chat-margins-lineage'
 import {
   orchestrationProducer,
   selectVisibleAgentOrchestration,
@@ -172,8 +173,13 @@ export function computeCanvasLineageEdges(input: CanvasLineageInput): CanvasLine
     }
     const nodes = uniqueIndex(result.nodes, ({ id }) => id)
     for (const node of result.nodes) {
-      const parent = node.parentId ? nodes.get(node.parentId) : undefined
-      if (!parent || nodes.get(node.id) !== node) {
+      let parent = node.parentId ? nodes.get(node.parentId) : undefined
+      const seen = new Set([node.id])
+      while (parent?.kind === 'item' && !seen.has(parent.id)) {
+        seen.add(parent.id)
+        parent = parent.parentId ? nodes.get(parent.parentId) : undefined
+      }
+      if (!parent || parent.kind === 'item' || nodes.get(node.id) !== node) {
         continue
       }
       const from = resolveAddress(hostId, parent)
@@ -238,23 +244,26 @@ export function readCanvasLiveLineage(
   return { orchestration, orchestrationHosts, forks }
 }
 
-// Query bounded, caller-selected roots (for example the focused card), once per host.
 export async function loadCanvasLineage(
   seeds: readonly SessionAddress[],
   onlineHostIds: ReadonlySet<string>,
   signal?: AbortSignal
 ): Promise<CanvasLineageSnapshot[]> {
-  const visited = new Set<string>()
+  const covered = new Set<string>()
+  const unsupportedHosts = new Set<string>()
   const snapshots: CanvasLineageSnapshot[] = []
+  let remaining = 8
   for (const { hostId, sessionId } of seeds) {
-    if (signal?.aborted || visited.size === 8) {
+    if (signal?.aborted || remaining === 0) {
       break
     }
     const target = onlineHostIds.has(hostId) ? canvasRuntimeTarget(hostId) : null
-    if (!target || visited.has(hostId)) {
+    const seed = key(hostId, sessionId)
+    if (!target || covered.has(seed) || unsupportedHosts.has(hostId)) {
       continue
     }
-    visited.add(hostId)
+    covered.add(seed)
+    remaining--
     try {
       const result = await callRuntimeRpc<SessionLineageResult>(
         target,
@@ -274,9 +283,17 @@ export async function loadCanvasLineage(
         result.nodes.some((node) => node.sessionId === sessionId)
       ) {
         snapshots.push({ hostId, result })
+        for (const node of result.nodes) {
+          const address = nodeAddress(hostId, node)
+          if (address?.hostId === hostId) {
+            covered.add(key(hostId, address.sessionId))
+          }
+        }
       }
-    } catch {
-      // Live evidence stays available when a host cannot provide the optional history.
+    } catch (error) {
+      if (isLineageMethodNotFoundError(error)) {
+        unsupportedHosts.add(hostId)
+      }
     }
   }
   return signal?.aborted ? [] : snapshots

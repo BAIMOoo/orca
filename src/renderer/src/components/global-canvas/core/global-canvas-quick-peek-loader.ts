@@ -232,8 +232,8 @@ async function loadContent(
     cachedContext.delete(oldest)
   }
   const brief =
-    result?.clearedInSession === false &&
-    result.memo?.sessionId === source.sessionId &&
+    result?.clearedInSession !== true &&
+    result?.memo?.sessionId === source.sessionId &&
     result.memo.executionHostId === input.executionHostId
       ? result.memo.brief
       : null

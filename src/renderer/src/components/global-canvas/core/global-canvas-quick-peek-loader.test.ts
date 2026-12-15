@@ -93,7 +93,7 @@ it('falls back to the summary for an unreadable terminal and suppresses low or u
   ])
 })
 
-it('shows a verified cached brief and omits a pre-clear brief without generating one', async () => {
+it('B1_undefined_clearedInSession shows the cached brief for a session without a clear', async () => {
   const brief = {
     text: 'Already generated',
     generatedAt: 123,
@@ -101,16 +101,16 @@ it('shows a verified cached brief and omits a pre-clear brief without generating
     model: null,
     sourceMessageCount: 2
   }
-  let clearedInSession = false
+  const localMemo = { executionHostId: 'local', sessionId: 'peek-session', brief }
+  const remoteMemo = { ...localMemo, executionHostId: 'runtime:paired', brief: null }
+  const getMemo = vi.fn().mockResolvedValueOnce({ memo: localMemo, preClearMemo: null })
+  getMemo.mockResolvedValueOnce({ memo: localMemo, preClearMemo: null, clearedInSession: true })
+  getMemo.mockResolvedValueOnce({ memo: remoteMemo, preClearMemo: null })
   const generateBrief = vi.fn()
   vi.stubGlobal('window', {
     api: {
       chatMargins: {
-        getMemo: vi.fn(async () => ({
-          memo: { executionHostId: 'local', sessionId: 'peek-session', brief },
-          preClearMemo: null,
-          clearedInSession
-        })),
+        getMemo,
         generateBrief
       }
     }
@@ -124,8 +124,10 @@ it('shows a verified cached brief and omits a pre-clear brief without generating
     await expect(loader.load(structured)).resolves.toMatchObject({
       sessionBrief: { text: 'Already generated', updatedAt: 123 }
     })
-    clearedInSession = true
     await expect(loader.load(structured)).resolves.toMatchObject({ sessionBrief: null })
+    await expect(
+      loader.load({ ...structured, executionHostId: 'runtime:paired' })
+    ).resolves.toMatchObject({ sessionBrief: null })
     expect(generateBrief).not.toHaveBeenCalled()
   } finally {
     vi.unstubAllGlobals()
