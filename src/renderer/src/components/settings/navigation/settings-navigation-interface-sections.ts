@@ -49,7 +49,8 @@ export function buildInterfaceSettingsSections(
           showSystemTray: showDesktopOnlySettings && isWindows,
           showMenuBarIcon: showDesktopOnlySettings && isMac,
           showTilingWindowMode: showDesktopOnlySettings && !isMac && !isWindows,
-          showWorkspaceCardLayout
+          showWorkspaceCardLayout,
+          showCustomFrontend: showDesktopOnlySettings
         }),
         ...(worktreeCardStyleInSettings ? [getWorktreeCardStyleEntry()] : [])
       ],

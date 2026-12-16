@@ -32,6 +32,7 @@ import {
 } from './themes/AppearanceThemeControl'
 import { useIconThemePickerLabels } from './use-appearance-picker-labels'
 import { AppearanceLanguageSetting } from './AppearanceLanguageSetting'
+import { CustomFrontendSetting } from './CustomFrontendSetting'
 
 type AppearanceInterfaceSectionProps = {
   settings: GlobalSettings
@@ -290,6 +291,8 @@ export function AppearanceInterfaceSection({
           }
         />
       </SearchableSetting>
+
+      <CustomFrontendSetting forceVisible={forceVisiblePrimary} />
 
       {showAdvanced ? (
         <SettingsGroupDisclosure>

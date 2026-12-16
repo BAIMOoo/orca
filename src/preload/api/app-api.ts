@@ -18,6 +18,41 @@ import type { KeyboardLayoutChangeEvent } from '../../shared/keybindings/keyboar
 import type { DesktopRelayWrite } from '../../shared/workspace-session/desktop-relay-write'
 import type { BunAotRuntimeStatus } from '../../shared/runtime/bun-aot-runtime-contract'
 
+export type CustomFrontendMode =
+  | 'bundled'
+  | 'custom'
+  | 'unavailable'
+  | 'disabled-by-policy'
+  | 'disabled-by-safe-mode'
+
+export type CustomFrontendErrorCode =
+  | 'invalid_directory'
+  | 'missing_index_html'
+  | 'untrusted_location'
+  | 'realpath_changed'
+  | 'persistence_failed'
+  | 'load_failed'
+  | 'boot_timeout'
+  | 'managed_disabled'
+  | 'safe_mode_disabled'
+
+export type CustomFrontendPublicState = {
+  supported: boolean
+  mode: CustomFrontendMode
+  directory: string | null
+  updateAvailable: boolean
+  directoryMissing: boolean
+  lastErrorCode: CustomFrontendErrorCode | null
+  epoch: number
+}
+
+export type CustomFrontendActionResult = {
+  ok: boolean
+  canceled?: boolean
+  errorCode?: CustomFrontendPublicState['lastErrorCode']
+  state: CustomFrontendPublicState
+}
+
 export type AppApi = {
   getSystemLanguageDetection?: (
     browserPreferences?: readonly string[]
@@ -100,6 +135,15 @@ export type AppApi = {
   writeTerminalRenderDesyncEvidence: (
     args: WriteTerminalRenderDesyncEvidenceArgs
   ) => Promise<WriteTerminalRenderDesyncEvidenceResult>
+  /** Desktop-only custom frontend bridge; optional for web clients and older hosts. */
+  getCustomFrontendState?: () => Promise<CustomFrontendPublicState>
+  chooseCustomFrontendDirectory?: () => Promise<CustomFrontendActionResult>
+  reloadCustomFrontend?: () => Promise<CustomFrontendActionResult>
+  restoreBundledFrontend?: () => Promise<CustomFrontendActionResult>
+  reportCustomFrontendReady?: () => void
+  onCustomFrontendStateChanged?: (
+    callback: (state: CustomFrontendPublicState) => void
+  ) => () => void
 }
 
 export type PlatformApi = {

@@ -1,5 +1,5 @@
 import type React from 'react'
-import { useLayoutEffect } from 'react'
+import { useLayoutEffect, useSyncExternalStore } from 'react'
 
 import type { GlobalSettings } from '../../../../../shared/settings/global-settings-types'
 
@@ -18,6 +18,7 @@ import { USAGE_PERCENTAGE_DISPLAY_SETTING_ID } from './appearance-usage-percenta
 import { getAppIconEntries } from './appearance-app-icon-search'
 import {
   getCodeEditorThemeEntries,
+  getCustomFrontendEntries,
   getLanguageEntries,
   getLayoutEntries,
   getStatusBarEntries,
@@ -25,7 +26,8 @@ import {
   getTilingWindowModeEntry,
   getTitlebarEntries,
   getTypographyEntries,
-  getZoomEntries
+  getZoomEntries,
+  subscribeCustomFrontendSupport
 } from './appearance-search'
 import { getMenuBarIconEntries, getSystemTrayEntries } from './appearance-system-presence-search'
 import {
@@ -81,6 +83,8 @@ export function AppearancePane({
     (state) => state.clearAppearanceAccordionDeepLink
   )
   const isWebClient = isWebClientLocation()
+  const cfShown = () => getCustomFrontendEntries({ showCustomFrontend: !isWebClient }).length > 0
+  useSyncExternalStore(subscribeCustomFrontendSupport, cfShown, () => false)
   // Windows web clients have no local system tray; require desktop Electron.
   const isDesktopWindows = getRendererAppPlatform() === 'win32' && !isWebClient
   const isDesktopMac = getRendererAppPlatform() === 'darwin' && !isWebClient
@@ -128,7 +132,8 @@ export function AppearancePane({
     ...getTitlebarEntries(),
     ...getReduceVisualEffectsEntries(),
     ...getSystemTrayEntries({ showSystemTray: isDesktopWindows }),
-    ...getMenuBarIconEntries({ showMenuBarIcon: isDesktopMac })
+    ...getMenuBarIconEntries({ showMenuBarIcon: isDesktopMac }),
+    ...getCustomFrontendEntries({ showCustomFrontend: !isWebClient })
   ]
   const terminalSearchEntries = [
     { title: terminalTitle },
