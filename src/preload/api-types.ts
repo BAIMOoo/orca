@@ -20,6 +20,7 @@ import type {
   OpenCodeUsageApi,
   RateLimitsApi
 } from './api/agent-usage/agent-usage-api'
+import type { usageDashboardApi } from './api/agent-usage/usage-dashboard-bridge'
 import type { AiVaultApi } from './api/ai-vault/ai-vault-api'
 import type { AppApi, E2EApi, PlatformApi } from './api/app-api'
 import type { AutomationsApi } from './api/automations/automation-api'
@@ -179,6 +180,7 @@ export type PreloadApi = {
   stats: StatsApi
   memory: MemoryApi
   claudeUsage: ClaudeUsageApi
+  usageDashboard: typeof usageDashboardApi
   codexUsage: CodexUsageApi
   openCodeUsage: OpenCodeUsageApi
   museUsage: MuseUsageApi
