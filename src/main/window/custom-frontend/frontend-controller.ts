@@ -86,11 +86,7 @@ export function createCustomFrontendController(deps: CustomFrontendControllerDep
   })
   const unsubscribeResume = deps.onResume(boot.resume)
 
-  function reportRendererGone(
-    id: number,
-    epoch: number,
-    reason: RecoveryReason = 'load_failed'
-  ): void {
+  function reportRendererGone(id: number, epoch: number, reason: RecoveryReason = 'load_failed') {
     if (!isCurrent(id, epoch) || recovering) {
       return
     }
@@ -99,10 +95,7 @@ export function createCustomFrontendController(deps: CustomFrontendControllerDep
     update({ lastErrorCode: reason })
     void transact(async () => {
       const choice = isCurrent(id, epoch) ? await deps.promptRecovery(reason) : null
-      if (!isCurrent(id, epoch)) {
-        return canceled()
-      }
-      switch (choice) {
+      switch (isCurrent(id, epoch) ? choice : null) {
         case 'restore':
           return restore(true)
         case 'retry':
@@ -113,13 +106,16 @@ export function createCustomFrontendController(deps: CustomFrontendControllerDep
         case null:
           return canceled()
       }
-    }).catch(() => {})
+    })
+      .finally(() => {
+        if (state.epoch === epoch) {
+          recovering = false
+        }
+      })
+      .catch(() => {})
   }
 
-  function switchDocument(
-    reason: SwitchReason,
-    destination: Destination
-  ): CustomFrontendActionResult {
+  function switchDocument(reason: SwitchReason, destination: Destination) {
     watcher?.dispose()
     watcher = undefined
     boot.stop()
@@ -254,10 +250,7 @@ export function createCustomFrontendController(deps: CustomFrontendControllerDep
   }
 
   async function restore(force: boolean): Promise<CustomFrontendActionResult> {
-    if (state.mode === 'custom' && !(await deps.checkpoint({ reason: 'restore', force }))) {
-      return canceled()
-    }
-    if (disposed) {
+    if (!(await checkpointFallback('restore', force)) || disposed) {
       return canceled()
     }
     const restored =
@@ -275,6 +268,15 @@ export function createCustomFrontendController(deps: CustomFrontendControllerDep
     }
   }
 
+  async function checkpointFallback(reason: 'restore' | 'safe-mode', force: boolean) {
+    if (state.mode !== 'custom') {
+      return true
+    }
+    const checkpoint = Promise.resolve().then(() => deps.checkpoint({ reason, force }))
+    const saved = force ? await checkpoint.catch(() => false) : await checkpoint
+    return saved || force
+  }
+
   return {
     start: () =>
       transact(async () => (state.epoch === 0 ? withEnabled('startup', start) : result())),
@@ -290,9 +292,7 @@ export function createCustomFrontendController(deps: CustomFrontendControllerDep
     disableForSafeMode() {
       safeMode = true
       return transact(async () => {
-        if (state.mode === 'custom') {
-          await deps.checkpoint({ reason: 'safe-mode', force: true }).catch(() => false)
-        }
+        await checkpointFallback('safe-mode', true)
         return disposed ? canceled() : disable('safe-mode')
       })
     },

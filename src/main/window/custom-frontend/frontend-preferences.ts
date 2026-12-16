@@ -1,4 +1,4 @@
-import { lstat, mkdtemp, rmdir } from 'node:fs/promises'
+import { lstat, mkdir, mkdtemp, rmdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import { writeFileDurable } from '../../filesystem/durable-file-write'
 import {
@@ -69,13 +69,31 @@ async function getPreferenceFile(path: string): Promise<VerifiedFrontendFile | n
 export function createCustomFrontendPreferences(
   canonicalUserData: string
 ): CustomFrontendPreferences {
-  const path = join(canonicalUserData, PREFERENCES_FILE)
+  let pinnedRealUserData: string | null = null
   let pending = Promise.resolve()
 
-  async function read(): Promise<Map<string, CustomFrontendPreferenceRecord>> {
-    if ((await nativeRealpath(canonicalUserData)) !== canonicalUserData) {
+  async function resolveUserData(create: boolean): Promise<string | null> {
+    const realUserData = await nativeRealpath(canonicalUserData).catch(
+      async (error: NodeJS.ErrnoException) => {
+        if (error.code !== 'ENOENT' || pinnedRealUserData !== null) {
+          throw error
+        }
+        if (!create) {
+          return null
+        }
+        await mkdir(canonicalUserData, { recursive: true })
+        return nativeRealpath(canonicalUserData)
+      }
+    )
+    if (pinnedRealUserData !== null && realUserData !== pinnedRealUserData) {
       throw new Error('Frontend preferences directory changed')
     }
+    pinnedRealUserData = realUserData
+    return realUserData
+  }
+
+  async function read(realUserData: string): Promise<Map<string, CustomFrontendPreferenceRecord>> {
+    const path = join(realUserData, PREFERENCES_FILE)
     const file = await getPreferenceFile(path)
     if (!file) {
       return new Map()
@@ -99,16 +117,24 @@ export function createCustomFrontendPreferences(
     return result
   }
 
-  async function write(profiles: Map<string, CustomFrontendPreferenceRecord>): Promise<void> {
+  async function write(
+    realUserData: string,
+    profiles: Map<string, CustomFrontendPreferenceRecord>
+  ): Promise<void> {
     const file: PreferencesFile = { version: 1, profiles: Object.fromEntries(profiles) }
     const payload = `${JSON.stringify(file, null, 2)}\n`
     if (Buffer.byteLength(payload) > MAX_PREFERENCE_BYTES) {
       throw new Error('Frontend preferences exceed the byte limit')
     }
     // A private staging directory keeps durable-file-write's plain open away from preexisting links.
-    const staging = await mkdtemp(join(canonicalUserData, '.custom-frontend-'))
+    const staging = await mkdtemp(join(realUserData, '.custom-frontend-'))
     try {
-      await writeFileDurable(join(staging, PREFERENCES_FILE), path, payload, 0o600)
+      await writeFileDurable(
+        join(staging, PREFERENCES_FILE),
+        join(realUserData, PREFERENCES_FILE),
+        payload,
+        0o600
+      )
     } finally {
       await rmdir(staging).catch(() => {})
     }
@@ -122,13 +148,17 @@ export function createCustomFrontendPreferences(
       if (profileId.length === 0 || (approval && !isApproval(approval))) {
         throw new Error('Invalid frontend profile approval')
       }
-      const profiles = await read()
+      const realUserData = await resolveUserData(approval !== null)
+      if (realUserData === null) {
+        return
+      }
+      const profiles = await read(realUserData)
       if (approval) {
         profiles.set(profileId, approval)
       } else if (!profiles.delete(profileId)) {
         return
       }
-      await write(profiles)
+      await write(realUserData, profiles)
     })
     pending = result.catch(() => {})
     return result
@@ -137,7 +167,8 @@ export function createCustomFrontendPreferences(
   return {
     async read(profileId) {
       await pending
-      return (await read()).get(profileId) ?? null
+      const realUserData = await resolveUserData(false)
+      return realUserData === null ? null : ((await read(realUserData)).get(profileId) ?? null)
     },
     save: (profileId, approval) => mutate(profileId, { ...approval }),
     clear: (profileId) => mutate(profileId, null)

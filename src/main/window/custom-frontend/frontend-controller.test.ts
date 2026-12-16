@@ -205,6 +205,31 @@ describe('custom frontend source transactions', () => {
     expect(loads).toEqual([['bundled', 1]])
     expect(await readFile(path, 'utf8')).toBe('corrupt after startup')
   })
+
+  it.each([
+    ['declines', () => Promise.resolve(false)],
+    [
+      'throws',
+      () => {
+        throw new Error('Renderer already gone')
+      }
+    ]
+  ] as const)('allows emergency restore when the checkpoint %s', async (_outcome, checkpoint) => {
+    await saveApproval()
+    const { controller, loads } = harness({ checkpoint })
+    await controller.start()
+    expect(await controller.restoreBundled()).toMatchObject({
+      ok: false,
+      state: { mode: 'custom', epoch: 1 }
+    })
+    expect((await preferences.read('current'))?.approvedRealRoot).toBe(build)
+    expect(await controller.restoreBundled(true)).toMatchObject({
+      ok: true,
+      state: { mode: 'bundled', epoch: 2 }
+    })
+    expect(loads.at(-1)).toEqual(['bundled', 2])
+    expect(await preferences.read('current')).toBeNull()
+  })
 })
 
 describe('startup precedence and first-frame monitoring', () => {
@@ -314,6 +339,43 @@ describe('startup precedence and first-frame monitoring', () => {
     controller.reportRendererGone(MAIN, epoch)
     await vi.advanceTimersByTimeAsync(0)
     expect(recovery).toEqual(['load_failed'])
+  })
+
+  it('offers recovery after a canceled boot timeout and a later crash in the same epoch', async () => {
+    vi.useFakeTimers()
+    await saveApproval()
+    const { controller, recovery } = harness()
+    await controller.start()
+    const { epoch } = controller.getState()
+    await vi.advanceTimersByTimeAsync(20_000)
+    expect(recovery).toEqual(['boot_timeout'])
+    controller.reportReady(MAIN, epoch, ENTRY)
+    controller.reportRendererGone(MAIN, epoch)
+    await controller.start()
+    expect(recovery).toEqual(['boot_timeout', 'load_failed'])
+    expect(controller.getState().epoch).toBe(epoch)
+  })
+
+  it('offers recovery again when retry could not load a missing build', async () => {
+    await saveApproval()
+    const prompts: string[] = []
+    const { controller } = harness({
+      promptRecovery: async (reason) => {
+        prompts.push(reason)
+        return prompts.length === 1 ? 'retry' : null
+      }
+    })
+    await controller.start()
+    const { epoch } = controller.getState()
+    await rm(join(build, 'index.html'))
+    controller.reportLoadFailure(MAIN, epoch, true, -6)
+    expect((await controller.start()).state).toMatchObject({
+      epoch,
+      lastErrorCode: 'missing_index_html'
+    })
+    controller.reportRendererGone(MAIN, epoch)
+    await controller.start()
+    expect(prompts).toEqual(['load_failed', 'load_failed'])
   })
 
   it('blocks custom authority on a safe-mode request and keeps the saved approval', async () => {

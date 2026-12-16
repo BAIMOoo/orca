@@ -18,10 +18,10 @@ export const CUSTOM_FRONTEND_CSP = [
   "frame-ancestors 'none'",
   "script-src 'self' 'wasm-unsafe-eval'",
   "style-src 'self' 'unsafe-inline'",
-  "font-src 'self'",
-  "img-src 'self' data: blob:",
-  "media-src 'self' blob:",
-  "connect-src 'self'",
+  "font-src 'self' data:",
+  "img-src 'self' data: blob: http: https: orca-media: orca-preview: orca-jira-image: orca-plugin-image: orca-connector-avatar:",
+  "media-src 'self' blob: data: orca-media: orca-plugin-image:",
+  "connect-src 'self' blob: data: http: https: ws: wss:",
   "worker-src 'self' blob:"
 ].join('; ')
 

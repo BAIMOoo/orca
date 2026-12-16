@@ -49,6 +49,28 @@ describe('authorized static assets', () => {
     expect(await head.text()).toBe('')
   })
 
+  it('admits Orca resource schemes while restricting script and local file access', async () => {
+    await writeFile(join(root, 'index.html'), '<main>Build</main>')
+    const response = await request('/index.html', true)
+    expect(response.status).toBe(200)
+    const policy = response.headers.get('content-security-policy') ?? ''
+    expect(policy.split('; ')).toEqual(
+      expect.arrayContaining([
+        "default-src 'none'",
+        "base-uri 'none'",
+        "object-src 'none'",
+        "form-action 'none'",
+        "frame-ancestors 'none'",
+        "script-src 'self' 'wasm-unsafe-eval'",
+        "img-src 'self' data: blob: http: https: orca-media: orca-preview: orca-jira-image: orca-plugin-image: orca-connector-avatar:",
+        "media-src 'self' blob: data: orca-media: orca-plugin-image:",
+        "connect-src 'self' blob: data: http: https: ws: wss:",
+        "font-src 'self' data:"
+      ])
+    )
+    expect(policy).not.toContain('file:')
+  })
+
   it.each([
     '/%2e%2e/secret.txt',
     '/../secret.txt',

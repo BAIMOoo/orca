@@ -1,6 +1,17 @@
-import { link, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises'
+import {
+  link,
+  mkdir,
+  mkdtemp,
+  readFile,
+  realpath,
+  rename,
+  rm,
+  stat,
+  symlink,
+  writeFile
+} from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, sep } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { createCustomFrontendPreferences } from './frontend-preferences'
 
@@ -17,6 +28,48 @@ afterEach(async () => rm(userData, { recursive: true, force: true }))
 describe('frontend preference persistence', () => {
   const first = { approvedRealRoot: '/build/a', approvedAt: 1000, version: 1 } as const
   const second = { approvedRealRoot: '/build/b', approvedAt: 2000, version: 1 } as const
+
+  it('reads and writes through the platform spelling of an existing userData directory', async () => {
+    const directory = join(userData, 'ProfileRoot')
+    await mkdir(directory)
+    const alias =
+      process.platform === 'win32'
+        ? `${join(userData, 'profileroot').replaceAll('\\', '/')}/`
+        : `${directory}${sep}`
+    const store = createCustomFrontendPreferences(alias)
+    expect(await store.read('one')).toBeNull()
+    await store.save('one', first)
+    expect(await createCustomFrontendPreferences(directory).read('one')).toEqual(first)
+    await store.clear('one')
+    expect(await store.read('one')).toBeNull()
+  })
+
+  it('treats absent userData as empty and creates it on the first save', async () => {
+    const directory = join(userData, 'new-install', 'profile')
+    const store = createCustomFrontendPreferences(directory)
+    expect(await store.read('one')).toBeNull()
+    await store.clear('one')
+    await expect(stat(directory)).rejects.toMatchObject({ code: 'ENOENT' })
+    await store.save('one', first)
+    expect(await createCustomFrontendPreferences(directory).read('one')).toEqual(first)
+  })
+
+  it('refuses to read or modify another directory after pinning userData', async () => {
+    const directory = join(userData, 'profile')
+    const previous = join(userData, 'previous')
+    const replacement = join(userData, 'replacement')
+    await Promise.all([mkdir(directory), mkdir(replacement)])
+    const store = createCustomFrontendPreferences(directory)
+    const other = createCustomFrontendPreferences(replacement)
+    await Promise.all([store.save('one', first), other.save('one', second)])
+    await rename(directory, previous)
+    await symlink(replacement, directory, 'junction')
+    await expect(store.read('one')).rejects.toThrow('Frontend preferences directory changed')
+    await expect(store.save('one', first)).rejects.toThrow('Frontend preferences directory changed')
+    await expect(store.clear('one')).rejects.toThrow('Frontend preferences directory changed')
+    expect(await other.read('one')).toEqual(second)
+    expect(await createCustomFrontendPreferences(previous).read('one')).toEqual(first)
+  })
 
   it('preserves approval and clear operations for independent profiles across concurrent saves', async () => {
     const store = createCustomFrontendPreferences(userData)
