@@ -12,7 +12,8 @@ import { matchesSettingsSearch } from '../search/settings-search'
 import {
   CUSTOM_FRONTEND_SETTING_ID,
   getAppearancePaneSearchEntries,
-  getCustomFrontendEntries
+  getCustomFrontendEntries,
+  subscribeCustomFrontendSupport
 } from './appearance-search'
 import { CustomFrontendSetting } from './CustomFrontendSetting'
 
@@ -56,6 +57,7 @@ type MockBridge = {
 
 function installDesktopBridge(initialState: CustomFrontendPublicState): MockBridge {
   let listener: ((state: CustomFrontendPublicState) => void) | null = null
+  let currentEpoch = initialState.epoch
   const unsubscribe = vi.fn<() => void>()
   const bridge: MockBridge = {
     getCustomFrontendState: vi.fn<() => Promise<CustomFrontendPublicState>>(() =>
@@ -67,9 +69,13 @@ function installDesktopBridge(initialState: CustomFrontendPublicState): MockBrid
     reloadCustomFrontend: vi.fn<() => Promise<CustomFrontendActionResult>>(() =>
       Promise.resolve({ ok: true, state: initialState })
     ),
-    restoreBundledFrontend: vi.fn<() => Promise<CustomFrontendActionResult>>(() =>
-      Promise.resolve({ ok: true, state: createState({ mode: 'bundled', directory: null }) })
-    ),
+    restoreBundledFrontend: vi.fn<() => Promise<CustomFrontendActionResult>>(() => {
+      currentEpoch += 1
+      return Promise.resolve({
+        ok: true,
+        state: createState({ mode: 'bundled', directory: null, epoch: currentEpoch })
+      })
+    }),
     reportCustomFrontendReady: vi.fn<() => void>(),
     onCustomFrontendStateChanged: vi.fn<
       (cb: (state: CustomFrontendPublicState) => void) => () => void
@@ -79,6 +85,7 @@ function installDesktopBridge(initialState: CustomFrontendPublicState): MockBrid
     }),
     unsubscribe,
     emitState: (next) => {
+      currentEpoch = Math.max(currentEpoch, next.epoch)
       listener?.(next)
     }
   }
@@ -221,6 +228,14 @@ describe('CustomFrontendSetting (desktop states)', () => {
         directory: '/Users/dev/orca-out/renderer',
         updateAvailable: false,
         epoch: 4
+      })
+    })
+    bridge.restoreBundledFrontend.mockResolvedValue({
+      ok: true,
+      state: createState({
+        mode: 'bundled',
+        directory: null,
+        epoch: 5
       })
     })
     fireEvent.click(reloadBtn)
@@ -402,12 +417,16 @@ describe('CustomFrontendSetting (bilingual copy & Settings search)', () => {
       i18n.addResourceBundle('zh', 'translation', zhLocale, false, false, { skipCopy: true })
     }
 
-    const enEntries = getAppearancePaneSearchEntries({ showCustomFrontend: true })
-    const customEnEntry = enEntries.find(
-      (entry) => entry.targetSectionId === CUSTOM_FRONTEND_SETTING_ID
-    )
-    expect(customEnEntry).toBeDefined()
-    expect(matchesSettingsSearch('custom frontend', customEnEntry!)).toBe(true)
+    // First lookup starts the host capability probe; once supported: true resolves, search indexes it.
+    getAppearancePaneSearchEntries({ showCustomFrontend: true })
+    const customEnEntry = await waitFor(() => {
+      const entry = getAppearancePaneSearchEntries({ showCustomFrontend: true }).find(
+        (candidate) => candidate.targetSectionId === CUSTOM_FRONTEND_SETTING_ID
+      )
+      expect(entry).toBeDefined()
+      return entry!
+    })
+    expect(matchesSettingsSearch('custom frontend', customEnEntry)).toBe(true)
 
     await act(async () => {
       await i18n.changeLanguage('zh')
@@ -425,5 +444,288 @@ describe('CustomFrontendSetting (bilingual copy & Settings search)', () => {
       expect(screen.getByText('内置原版')).toBeDefined()
       expect(screen.getByRole('button', { name: '选择本地构建目录…' })).toBeDefined()
     })
+  })
+})
+
+describe('CustomFrontendSetting (R1 regressions: B1-B6)', () => {
+  it('ignores stale lower-epoch initial query and stale same-epoch action after newer push, while accepting newer epochs', async () => {
+    let resolveInitial!: (state: CustomFrontendPublicState) => void
+    const bridge = installDesktopBridge(createState({ mode: 'custom', epoch: 2 }))
+    bridge.getCustomFrontendState.mockImplementation(
+      () =>
+        new Promise<CustomFrontendPublicState>((resolve) => {
+          resolveInitial = resolve
+        })
+    )
+
+    render(<CustomFrontendSetting />)
+
+    act(() => {
+      bridge.emitState(
+        createState({
+          mode: 'custom',
+          directory: '/builds/v3',
+          updateAvailable: true,
+          epoch: 3
+        })
+      )
+    })
+
+    await waitFor(() => {
+      expect(screen.getByText('/builds/v3')).toBeDefined()
+      expect(
+        screen.getByText(
+          'New build detected in this folder. Reload safely to apply it without stopping local terminals.'
+        )
+      ).toBeDefined()
+    })
+
+    await act(async () => {
+      resolveInitial(
+        createState({
+          mode: 'custom',
+          directory: '/builds/v2',
+          updateAvailable: false,
+          epoch: 2
+        })
+      )
+    })
+
+    expect(screen.getByText('/builds/v3')).toBeDefined()
+    expect(
+      screen.getByText(
+        'New build detected in this folder. Reload safely to apply it without stopping local terminals.'
+      )
+    ).toBeDefined()
+
+    // Same-epoch concurrent push during an in-flight action must not be reverted by the action snapshot.
+    act(() => {
+      bridge.emitState(
+        createState({
+          mode: 'custom',
+          directory: '/builds/v4',
+          updateAvailable: false,
+          epoch: 4
+        })
+      )
+    })
+    await waitFor(() => {
+      expect(screen.getByText('/builds/v4')).toBeDefined()
+    })
+
+    let resolveChoose!: (res: CustomFrontendActionResult) => void
+    bridge.chooseCustomFrontendDirectory.mockImplementation(
+      () =>
+        new Promise<CustomFrontendActionResult>((resolve) => {
+          resolveChoose = resolve
+        })
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: 'Change folder…' }))
+    act(() => {
+      bridge.emitState(
+        createState({
+          mode: 'custom',
+          directory: '/builds/v4',
+          updateAvailable: true,
+          epoch: 4
+        })
+      )
+    })
+
+    await act(async () => {
+      resolveChoose({
+        ok: false,
+        canceled: true,
+        state: createState({
+          mode: 'custom',
+          directory: '/builds/v4',
+          updateAvailable: false,
+          epoch: 4
+        })
+      })
+    })
+
+    expect(
+      screen.getByText(
+        'New build detected in this folder. Reload safely to apply it without stopping local terminals.'
+      )
+    ).toBeDefined()
+
+    // Opposite case: an action returning a strictly newer epoch must supersede an earlier-epoch push.
+    let resolveReload!: (res: CustomFrontendActionResult) => void
+    bridge.reloadCustomFrontend.mockImplementation(
+      () =>
+        new Promise<CustomFrontendActionResult>((resolve) => {
+          resolveReload = resolve
+        })
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Safe reload now' }))
+    act(() => {
+      bridge.emitState(
+        createState({
+          mode: 'custom',
+          directory: '/builds/v4',
+          updateAvailable: true,
+          epoch: 4
+        })
+      )
+    })
+    await act(async () => {
+      resolveReload({
+        ok: true,
+        state: createState({
+          mode: 'custom',
+          directory: '/builds/v4',
+          updateAvailable: false,
+          epoch: 5
+        })
+      })
+    })
+
+    await waitFor(() => {
+      expect(
+        screen.queryByText(
+          'New build detected in this folder. Reload safely to apply it without stopping local terminals.'
+        )
+      ).toBeNull()
+    })
+  })
+
+  it('keeps search results hidden when supported is false or bridge rejects, and indexes once supported is true', async () => {
+    // 1. supported: false
+    installDesktopBridge(createState({ supported: false }))
+    expect(
+      getAppearancePaneSearchEntries({ showCustomFrontend: true }).some(
+        (entry) => entry.targetSectionId === CUSTOM_FRONTEND_SETTING_ID
+      )
+    ).toBe(false)
+    const { container: unsupportedContainer, unmount: unmountUnsupported } = render(
+      <CustomFrontendSetting />
+    )
+    await waitFor(() => {
+      expect(unsupportedContainer.firstChild).toBeNull()
+    })
+    expect(
+      getAppearancePaneSearchEntries({ showCustomFrontend: true }).some(
+        (entry) => entry.targetSectionId === CUSTOM_FRONTEND_SETTING_ID
+      )
+    ).toBe(false)
+    unmountUnsupported()
+
+    // 2. rejecting bridge (preload method exposed without main handler)
+    const rejectingBridge = installDesktopBridge(createState({ supported: true }))
+    rejectingBridge.getCustomFrontendState.mockRejectedValue(new Error('No IPC handler'))
+    expect(
+      getAppearancePaneSearchEntries({ showCustomFrontend: true }).some(
+        (entry) => entry.targetSectionId === CUSTOM_FRONTEND_SETTING_ID
+      )
+    ).toBe(false)
+    const { container: rejectedContainer, unmount: unmountRejected } = render(
+      <CustomFrontendSetting />
+    )
+    await waitFor(() => {
+      expect(rejectingBridge.getCustomFrontendState).toHaveBeenCalled()
+    })
+    expect(rejectedContainer.firstChild).toBeNull()
+    expect(
+      getAppearancePaneSearchEntries({ showCustomFrontend: true }).some(
+        (entry) => entry.targetSectionId === CUSTOM_FRONTEND_SETTING_ID
+      )
+    ).toBe(false)
+    unmountRejected()
+
+    // 3. Opposite case: supported: true notifies subscribers and appears in search results
+    installDesktopBridge(createState({ supported: true, mode: 'bundled' }))
+    const listener = vi.fn()
+    const unsubscribe = subscribeCustomFrontendSupport(listener)
+    expect(
+      getAppearancePaneSearchEntries({ showCustomFrontend: true }).some(
+        (entry) => entry.targetSectionId === CUSTOM_FRONTEND_SETTING_ID
+      )
+    ).toBe(false)
+    await waitFor(() => {
+      expect(listener).toHaveBeenCalledTimes(1)
+    })
+    expect(
+      getAppearancePaneSearchEntries({ showCustomFrontend: true }).some(
+        (entry) => entry.targetSectionId === CUSTOM_FRONTEND_SETTING_ID
+      )
+    ).toBe(true)
+    unsubscribe()
+  })
+
+  it('announces updateAvailable and directoryMissing via polite status live regions and preserves reload focus', async () => {
+    const bridge = installDesktopBridge(
+      createState({
+        mode: 'custom',
+        directory: '/builds/live-focus',
+        updateAvailable: false,
+        directoryMissing: false,
+        epoch: 1
+      })
+    )
+
+    render(<CustomFrontendSetting />)
+
+    const reloadBtnBefore = await screen.findByRole('button', { name: 'Safe reload now' })
+    expect(reloadBtnBefore.getAttribute('data-variant')).toBe('outline')
+    expect(screen.queryAllByRole('status')).toHaveLength(0)
+
+    reloadBtnBefore.focus()
+    expect(document.activeElement).toBe(reloadBtnBefore)
+
+    act(() => {
+      bridge.emitState(
+        createState({
+          mode: 'custom',
+          directory: '/builds/live-focus',
+          updateAvailable: true,
+          directoryMissing: true,
+          epoch: 1
+        })
+      )
+    })
+
+    const reloadBtnAfter = await screen.findByRole('button', { name: 'Safe reload now' })
+    expect(reloadBtnAfter).toBe(reloadBtnBefore)
+    expect(document.activeElement).toBe(reloadBtnBefore)
+    expect(reloadBtnAfter.getAttribute('data-variant')).toBe('default')
+
+    const statusRegions = screen.getAllByRole('status')
+    expect(statusRegions).toHaveLength(2)
+    for (const region of statusRegions) {
+      expect(region.getAttribute('aria-live')).toBe('polite')
+    }
+    expect(statusRegions.some((r) => r.textContent?.includes('New build detected'))).toBe(true)
+    expect(statusRegions.some((r) => r.textContent?.includes('temporarily unavailable'))).toBe(true)
+
+    fireEvent.click(reloadBtnAfter)
+    await waitFor(() => {
+      expect(bridge.reloadCustomFrontend).toHaveBeenCalledTimes(1)
+    })
+  })
+
+  it('uses AA color-mix destructive ink and narrow-viewport wrapping classes on buttons and banners', async () => {
+    installDesktopBridge(
+      createState({
+        mode: 'disabled-by-safe-mode',
+        lastErrorCode: 'load_failed'
+      })
+    )
+
+    render(<CustomFrontendSetting />)
+
+    const alert = await screen.findByRole('alert')
+    expect(alert.className).toContain(
+      'text-[color-mix(in_srgb,var(--destructive)_75%,var(--foreground))]'
+    )
+    expect(alert.className).toContain('min-w-0')
+
+    const chooseBtn = screen.getByRole('button', { name: 'Choose local build folder…' })
+    expect(chooseBtn.className).toContain('min-w-0')
+    expect(chooseBtn.className).toContain('max-w-full')
+    expect(chooseBtn.className).toContain('whitespace-normal')
+    expect(chooseBtn.className).toContain('[overflow-wrap:anywhere]')
   })
 })

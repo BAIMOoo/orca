@@ -17,17 +17,7 @@ import { getAppIconEntries } from './appearance-app-icon-search'
 const singleEntry = (build: () => SettingsSearchEntry) =>
   createLocalizedCatalog((): SettingsSearchEntry[] => [build()])
 
-const NATIVE_LANGUAGE_WORDS = [
-  '语言',
-  '語言',
-  '언어',
-  '言語',
-  'Idioma',
-  'Langue',
-  'Язык',
-  'Dil',
-  'Sprache'
-]
+const NATIVE_LANGUAGE_WORDS = '语言,語言,언어,言語,Idioma,Langue,Язык,Dil,Sprache'.split(',')
 
 export const getThemeEntries = singleEntry(() => ({
   title: translate('auto.components.settings.appearance.search.71e06350b4', 'Theme'),
@@ -144,9 +134,7 @@ export const getTypographyEntries = singleEntry(() => ({
   ]
 }))
 
-export const getFollowSymlinkedDirectoriesEntry = (
-  t: Translate = translate
-): SettingsSearchEntry => {
+export const getFollowSymlinkedDirectoriesEntry = (t: Translate = translate) => {
   const translateSearchKeyword = searchKeywordTranslator(t)
   return {
     title: t('settings.followSymlinkedDirectories', 'Follow symlinked directories'),
@@ -263,13 +251,32 @@ const getCustomFrontendEntryCatalog = singleEntry(() => ({
   ]
 }))
 
-export const getCustomFrontendEntries = (
-  options: { showCustomFrontend?: boolean } = {}
-): SettingsSearchEntry[] =>
-  (options.showCustomFrontend ?? !isWebClientLocation()) &&
-  !(typeof window !== 'undefined' && window.api && !window.api.app?.getCustomFrontendState)
-    ? getCustomFrontendEntryCatalog()
-    : []
+type CfGet = () => Promise<{ supported?: boolean }>
+const cf = { map: new WeakMap<CfGet, boolean | 'pending'>(), subs: new Set<() => void>() }
+export const subscribeCustomFrontendSupport = (fn: () => void): (() => void) => {
+  cf.subs.add(fn)
+  return () => void cf.subs.delete(fn)
+}
+export const recordCustomFrontendSupport = (fn?: CfGet, ok = false): void => {
+  if (fn && cf.map.get(fn) !== ok) {
+    cf.map.set(fn, ok)
+    cf.subs.forEach((sub) => sub())
+  }
+}
+export const getCustomFrontendEntries = (opts: { showCustomFrontend?: boolean } = {}) => {
+  const allow = opts.showCustomFrontend ?? !isWebClientLocation()
+  const fn = globalThis.window?.api ? globalThis.window.api.app?.getCustomFrontendState : null
+  if (!allow || !fn) {
+    return allow && fn === null ? getCustomFrontendEntryCatalog() : []
+  }
+  const ok = cf.map.get(fn)
+  if (ok === undefined) {
+    cf.map.set(fn, 'pending')
+    const probe = async () => recordCustomFrontendSupport(fn, (await fn())?.supported === true)
+    void probe().catch(() => recordCustomFrontendSupport(fn, false))
+  }
+  return ok === true ? getCustomFrontendEntryCatalog() : []
+}
 
 const getAppearanceSectionEntries = createLocalizedCatalog((): SettingsSearchEntry[] => [
   { title: translate('auto.components.settings.AppearancePane.interfaceTitle', 'Interface') },
@@ -292,9 +299,7 @@ type AppearancePaneSearchOptions = {
   showCustomFrontend?: boolean
 }
 
-export const getAppearancePaneSearchEntries = (
-  options: AppearancePaneSearchOptions = {}
-): SettingsSearchEntry[] => [
+export const getAppearancePaneSearchEntries = (options: AppearancePaneSearchOptions = {}) => [
   ...getAppearanceSectionEntries(),
   ...getThemeEntries(),
   ...getCodeEditorThemeEntries(),

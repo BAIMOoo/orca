@@ -1,5 +1,5 @@
 import type React from 'react'
-import { useLayoutEffect } from 'react'
+import { useLayoutEffect, useSyncExternalStore } from 'react'
 
 import type { GlobalSettings } from '../../../../../shared/settings/global-settings-types'
 
@@ -26,7 +26,8 @@ import {
   getTilingWindowModeEntry,
   getTitlebarEntries,
   getTypographyEntries,
-  getZoomEntries
+  getZoomEntries,
+  subscribeCustomFrontendSupport
 } from './appearance-search'
 import { getMenuBarIconEntries, getSystemTrayEntries } from './appearance-system-presence-search'
 import {
@@ -82,6 +83,8 @@ export function AppearancePane({
     (state) => state.clearAppearanceAccordionDeepLink
   )
   const isWebClient = isWebClientLocation()
+  const cfShown = () => getCustomFrontendEntries({ showCustomFrontend: !isWebClient }).length > 0
+  useSyncExternalStore(subscribeCustomFrontendSupport, cfShown, () => false)
   // Windows web clients have no local system tray; require desktop Electron.
   const isDesktopWindows = getRendererAppPlatform() === 'win32' && !isWebClient
   const isDesktopMac = getRendererAppPlatform() === 'darwin' && !isWebClient

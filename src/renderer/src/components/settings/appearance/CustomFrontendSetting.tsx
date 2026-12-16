@@ -13,10 +13,16 @@ import { Button } from '@/components/ui/button'
 import { Label } from '@/components/ui/label'
 import { useTranslate, type Translate } from '@/i18n/use-translate'
 import { SearchableSetting } from '../section-layout/SearchableSetting'
-import { CUSTOM_FRONTEND_SETTING_ID, getCustomFrontendEntries } from './appearance-search'
+import {
+  CUSTOM_FRONTEND_SETTING_ID,
+  getCustomFrontendEntries,
+  recordCustomFrontendSupport
+} from './appearance-search'
 
 type PendingAction = 'choose' | 'reload' | 'restore'
 type DisplayErrorCode = CustomFrontendErrorCode | 'unknown'
+const ACTION_BTN_CLASS =
+  'h-auto min-h-8 min-w-0 max-w-full shrink text-left whitespace-normal break-words [overflow-wrap:anywhere]'
 
 function getModeBadge(
   mode: CustomFrontendMode,
@@ -53,14 +59,16 @@ function getModeBadge(
 
 function NoticeBanner({
   tone,
+  live,
   children
 }: {
   tone: 'warning' | 'muted' | 'error'
+  live?: boolean
   children: React.ReactNode
 }): React.JSX.Element {
   if (tone === 'muted') {
     return (
-      <div className="rounded-md border border-border bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
+      <div className="min-w-0 max-w-full rounded-md border border-border bg-muted/40 px-3 py-2 text-xs text-muted-foreground break-words [overflow-wrap:anywhere]">
         {children}
       </div>
     )
@@ -68,11 +76,12 @@ function NoticeBanner({
   const isError = tone === 'error'
   return (
     <div
-      role={isError ? 'alert' : undefined}
+      role={isError ? 'alert' : live ? 'status' : undefined}
+      aria-live={live ? 'polite' : undefined}
       className={
         isError
-          ? 'flex items-start gap-2 rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive'
-          : 'flex items-start gap-2 rounded-md border border-status-warning-border bg-status-warning-background px-3 py-2 text-xs text-status-warning-text'
+          ? 'flex min-w-0 max-w-full items-start gap-2 rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-[color-mix(in_srgb,var(--destructive)_75%,var(--foreground))]'
+          : 'flex min-w-0 max-w-full items-start gap-2 rounded-md border border-status-warning-border bg-status-warning-background px-3 py-2 text-xs text-status-warning-text'
       }
     >
       {isError ? (
@@ -80,7 +89,7 @@ function NoticeBanner({
       ) : (
         <AlertTriangle aria-hidden="true" className="mt-0.5 size-3.5 shrink-0" />
       )}
-      <p className="min-w-0 flex-1 select-text">{children}</p>
+      <p className="min-w-0 flex-1 select-text break-words [overflow-wrap:anywhere]">{children}</p>
     </div>
   )
 }
@@ -154,13 +163,7 @@ function getErrorMessage(code: DisplayErrorCode, t: Translate): string {
   }
 }
 
-type CustomFrontendSettingProps = {
-  forceVisible?: boolean
-}
-
-export function CustomFrontendSetting({
-  forceVisible = false
-}: CustomFrontendSettingProps): React.JSX.Element | null {
+export function CustomFrontendSetting({ forceVisible = false }: { forceVisible?: boolean }) {
   const t = useTranslate()
   const isWebClient = isWebClientLocation()
   const appApi = !isWebClient && typeof window !== 'undefined' ? window.api?.app : undefined
@@ -168,36 +171,36 @@ export function CustomFrontendSetting({
   const onStateChanged = appApi?.onCustomFrontendStateChanged
 
   const [state, setState] = useState<CustomFrontendPublicState | null>(null)
-  const [hostUnsupported, setHostUnsupported] = useState(false)
   const [pendingAction, setPendingAction] = useState<PendingAction | null>(null)
   const [actionErrorCode, setActionErrorCode] = useState<DisplayErrorCode | null>(null)
   const mountedRef = useRef(true)
   const actionInFlightRef = useRef(false)
+  const cursorRef = useRef({ state: null as CustomFrontendPublicState | null, pushSeq: 0 })
+
+  const commitState = (next: CustomFrontendPublicState, seq?: number): boolean => {
+    const { state: prev, pushSeq: p } = cursorRef.current
+    if (prev && (next.epoch < prev.epoch || (next.epoch === prev.epoch && p > (seq ?? p)))) {
+      return false
+    }
+    cursorRef.current = { state: next, pushSeq: seq === undefined ? p + 1 : p }
+    setState(next)
+    recordCustomFrontendSupport(getState, next.supported === true)
+    return true
+  }
 
   useEffect(() => {
     mountedRef.current = true
+    cursorRef.current = { state: null, pushSeq: 0 }
     if (!getState) {
-      return () => {
-        mountedRef.current = false
-      }
+      return
     }
     let active = true
-    void getState()
-      .then((next) => {
-        if (active) {
-          setHostUnsupported(false)
-          setState(next)
-        }
-      })
-      .catch(() => {
-        if (active) {
-          setHostUnsupported(true)
-        }
-      })
+    void getState().then(
+      (next) => active && commitState(next, 0),
+      () => active && !cursorRef.current.state && recordCustomFrontendSupport(getState, false)
+    )
     const unsubscribe = onStateChanged?.((next) => {
-      if (active) {
-        setHostUnsupported(false)
-        setState(next)
+      if (active && commitState(next)) {
         setActionErrorCode(null)
       }
     })
@@ -206,9 +209,10 @@ export function CustomFrontendSetting({
       mountedRef.current = false
       unsubscribe?.()
     }
+    // oxlint-disable-next-line react-hooks/exhaustive-deps -- commitState only uses stable refs/setters and getState.
   }, [getState, onStateChanged])
 
-  if (isWebClient || !getState || hostUnsupported || !state || !state.supported) {
+  if (isWebClient || !getState || !state || !state.supported) {
     return null
   }
 
@@ -220,6 +224,7 @@ export function CustomFrontendSetting({
       return
     }
     actionInFlightRef.current = true
+    const seq = cursorRef.current.pushSeq
     setPendingAction(action)
     setActionErrorCode(null)
     try {
@@ -228,7 +233,7 @@ export function CustomFrontendSetting({
         return
       }
       if (result?.state) {
-        setState(result.state)
+        commitState(result.state, seq)
       }
       if (result?.canceled) {
         setActionErrorCode(null)
@@ -277,9 +282,11 @@ export function CustomFrontendSetting({
 
   const reloadButton = canReload ? (
     <Button
+      key="reload"
       type="button"
       size="sm"
       variant={state.updateAvailable ? 'default' : 'outline'}
+      className={ACTION_BTN_CLASS}
       disabled={busy}
       onClick={() => void runAction('reload', appApi?.reloadCustomFrontend)}
     >
@@ -319,7 +326,7 @@ export function CustomFrontendSetting({
       ) : null}
 
       {state.mode === 'custom' && state.updateAvailable ? (
-        <NoticeBanner tone="warning">
+        <NoticeBanner tone="warning" live>
           {t(
             'settings.appearance.customFrontend.banners.updateAvailable',
             'New build detected in this folder. Reload safely to apply it without stopping local terminals.'
@@ -328,7 +335,7 @@ export function CustomFrontendSetting({
       ) : null}
 
       {state.directoryMissing ? (
-        <NoticeBanner tone="warning">
+        <NoticeBanner tone="warning" live>
           {t(
             'settings.appearance.customFrontend.banners.directoryMissing',
             'The approved build folder is temporarily unavailable (for example, while rebuilding). Your current window stays usable until you reload or restore.'
@@ -367,12 +374,13 @@ export function CustomFrontendSetting({
         <NoticeBanner tone="error">{getErrorMessage(visibleErrorCode, t)}</NoticeBanner>
       ) : null}
 
-      <div className="flex flex-wrap items-center gap-2">
-        {state.updateAvailable ? reloadButton : null}
+      <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
         <Button
+          key="choose"
           type="button"
           size="sm"
           variant="outline"
+          className={ACTION_BTN_CLASS}
           disabled={busy || !canChoose}
           onClick={() => void runAction('choose', appApi?.chooseCustomFrontendDirectory)}
         >
@@ -386,12 +394,14 @@ export function CustomFrontendSetting({
                   'Choose local build folder…'
                 )}
         </Button>
-        {state.updateAvailable ? null : reloadButton}
+        {reloadButton}
         {canRestore ? (
           <Button
+            key="restore"
             type="button"
             size="sm"
             variant="outline"
+            className={ACTION_BTN_CLASS}
             disabled={busy}
             onClick={() => void runAction('restore', appApi?.restoreBundledFrontend)}
           >
