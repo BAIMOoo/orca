@@ -8,6 +8,7 @@ import { getProfileUserDataPath } from '../orca-profiles/profile-storage-paths'
 import type { OrcaRuntimeService } from '../runtime/orca-runtime'
 import type { CommitMessageAgentEnvironmentResolvers } from '../text-generation/execution/commit-message-agent-environment'
 import { desktopRendererHtmlPath } from '../window/desktop-bundle-paths'
+import { isAuthorizedCustomFrontendDocument } from '../window/custom-frontend/frontend-document-state'
 
 const MEMO_UPDATED = 'chatMargins:memoUpdated'
 
@@ -16,7 +17,11 @@ function rendererIsChatWindow(sender: WebContents): boolean {
     return false
   }
   try {
-    const url = new URL(sender.getURL())
+    const rawUrl = sender.getURL()
+    if (/^orca-ui:/i.test(rawUrl)) {
+      return isAuthorizedCustomFrontendDocument(sender, rawUrl)
+    }
+    const url = new URL(rawUrl)
     const dev = !app.isPackaged && process.env.ELECTRON_RENDERER_URL
     return dev
       ? url.origin === new URL(dev).origin
@@ -45,7 +50,11 @@ export function registerChatMarginsHandlers(
 ): void {
   let loaded: ReturnType<typeof load> | undefined
   const ready = (event: IpcMainInvokeEvent) => {
-    if (!rendererIsChatWindow(event.sender) || event.senderFrame !== event.sender.mainFrame) {
+    if (
+      !rendererIsChatWindow(event.sender) ||
+      !event.senderFrame ||
+      event.senderFrame !== event.sender.mainFrame
+    ) {
       throw new Error('Chat margins require an Orca desktop window')
     }
     return (loaded ??= load())
