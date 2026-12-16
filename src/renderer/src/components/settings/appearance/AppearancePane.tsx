@@ -18,6 +18,7 @@ import { USAGE_PERCENTAGE_DISPLAY_SETTING_ID } from './appearance-usage-percenta
 import { getAppIconEntries } from './appearance-app-icon-search'
 import {
   getCodeEditorThemeEntries,
+  getCustomFrontendEntries,
   getLanguageEntries,
   getLayoutEntries,
   getStatusBarEntries,
@@ -128,7 +129,8 @@ export function AppearancePane({
     ...getTitlebarEntries(),
     ...getReduceVisualEffectsEntries(),
     ...getSystemTrayEntries({ showSystemTray: isDesktopWindows }),
-    ...getMenuBarIconEntries({ showMenuBarIcon: isDesktopMac })
+    ...getMenuBarIconEntries({ showMenuBarIcon: isDesktopMac }),
+    ...getCustomFrontendEntries({ showCustomFrontend: !isWebClient })
   ]
   const terminalSearchEntries = [
     { title: terminalTitle },

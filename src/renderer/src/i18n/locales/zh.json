@@ -295,6 +295,54 @@
         "turkish": "Türkçe",
         "german": "Deutsch"
       },
+      "customFrontend": {
+        "title": "自定义前端",
+        "description": "在主窗口加载本地静态构建目录中的自定义前端界面。",
+        "storageNote": "自定义前端与内置原版使用独立的浏览器本地存储；恢复内置原版即可回到原有数据。",
+        "directoryLabel": "已授权构建目录",
+        "status": {
+          "bundled": "内置原版",
+          "custom": "自定义前端",
+          "unavailable": "暂不可用",
+          "disabledByPolicy": "策略已禁用",
+          "disabledBySafeMode": "安全模式已停用"
+        },
+        "actions": {
+          "chooseDirectory": "选择本地构建目录…",
+          "changeDirectory": "更换目录…",
+          "choosing": "选择中…",
+          "reload": "立即安全刷新",
+          "reloading": "安全刷新中…",
+          "restoreBundled": "恢复内置原版",
+          "restoring": "恢复中…"
+        },
+        "banners": {
+          "updateAvailable": "检测到该目录已有新构建产物，可随时安全刷新应用，不会中断本地终端。",
+          "directoryMissing": "已授权构建目录暂时不可访问（例如正在重新构建）。当前窗口仍可继续使用，直到你手动刷新或恢复内置原版。",
+          "disabledByPolicy": "当前设备受组织托管策略限制，已禁用自定义前端功能。",
+          "disabledBySafeMode": "由于 Orca 以安全模式启动（--disable-custom-frontend 或 ORCA_DISABLE_CUSTOM_FRONTEND=1），本次会话已停用自定义前端。",
+          "unavailable": "自定义前端当前无法启用，请重新选择有效的本地构建目录或恢复内置原版界面。"
+        },
+        "errors": {
+          "invalid_directory": "所选路径不是有效的本地构建目录。",
+          "missing_index_html": "所选目录中缺少普通的 index.html 入口文件。",
+          "untrusted_location": "不允许使用网络路径、UNC 共享、WSL 共享或远程位置，请选择本机磁盘上的构建目录。",
+          "realpath_changed": "已授权目录的真实路径发生了变化（例如符号链接或目录联接被修改），请重新选择并确认信任。",
+          "persistence_failed": "无法将自定义前端配置写入磁盘，请检查权限；必要时可使用 --disable-custom-frontend 参数安全启动。",
+          "load_failed": "加载自定义前端失败，请检查构建产物或恢复内置原版界面。",
+          "boot_timeout": "自定义前端未在超时时间内完成首帧就绪上报，请检查前端代码或恢复内置原版界面。",
+          "managed_disabled": "当前设备受组织托管策略限制，已禁止启用自定义前端。",
+          "safe_mode_disabled": "当前会话处于安全模式，已停用自定义前端。",
+          "unknown": "无法完成自定义前端操作，请重试。"
+        },
+        "keywords": {
+          "customFrontend": "自定义前端",
+          "localBuild": "本地构建",
+          "renderer": "渲染层",
+          "bundled": "内置原版",
+          "restore": "恢复内置"
+        }
+      },
       "statusBar": {
         "claudeToggleDescription": "显示当前工作区的 Claude Token 与费用消耗情况",
         "codexToggleDescription": "显示当前工作区的 Codex Token 与费用消耗情况",
@@ -1819,7 +1867,18 @@
     "toggleFullScreen": "切换全屏",
     "undo": "撤销",
     "unhide": "全部显示",
-    "zoom": "缩放"
+    "zoom": "缩放",
+    "customFrontend": {
+      "useCustomFrontend": "使用自定义前端…",
+      "submenuLabel": "自定义前端",
+      "statusSummary": "自定义前端：{{directory}}",
+      "updateAvailableReload": "检测到新构建 — 点击安全刷新",
+      "reloadSafely": "安全刷新自定义前端",
+      "changeDirectory": "更换自定义前端目录…",
+      "restoreBundled": "恢复内置原版界面",
+      "disabledByPolicy": "自定义前端（策略已禁用）",
+      "disabledBySafeMode": "自定义前端（安全模式已停用）"
+    }
   },
   "tray": {
     "openOrca": "打开 Orca",
@@ -32251,5 +32310,57 @@
     "unknownError": "未知错误",
     "unpricedTag": "未定价",
     "unpricedTooltip": "暂未收录该模型官方单价，费用按 US$0.00 计入。"
+  },
+  "customFrontend": {
+    "dialogs": {
+      "picker": {
+        "title": "选择自定义前端构建目录",
+        "buttonLabel": "选择目录"
+      },
+      "trust": {
+        "title": "信任并使用自定义前端目录？",
+        "message": "确认信任并从以下本地目录加载 Orca 主界面？",
+        "detail": "目录路径：\n{{directory}}\n\n该目录中的前端代码将具备与内置 Orca 相同的桌面权限（包括读写工作区、执行终端、访问会话），且后续写入该目录的新构建将继续沿用此信任，直到你恢复内置原版。\n\n自定义前端的浏览器本地存储（localStorage 与 IndexedDB）与内置原版相互隔离。",
+        "cancel": "取消",
+        "confirm": "信任并使用"
+      },
+      "invalidDirectory": {
+        "title": "无法使用所选目录",
+        "message": "所选目录无法用作自定义前端。",
+        "ok": "确定"
+      },
+      "recovery": {
+        "title": "自定义前端加载失败",
+        "bootTimeoutMessage": "自定义前端未在启动超时时间内完成就绪。",
+        "loadFailedMessage": "Orca 无法加载自定义前端。",
+        "crashedMessage": "自定义前端渲染进程发生崩溃。",
+        "detail": "目录：{{directory}}\n\n建议立即恢复内置原版界面，以安全恢复使用并保护本地终端会话。",
+        "restoreBundled": "一键恢复内置原版",
+        "retry": "重试",
+        "quit": "退出"
+      },
+      "shortcutRestore": {
+        "title": "恢复内置原版界面？",
+        "message": "立即切换回 Orca 内置原版前端界面？",
+        "detail": "切换过程将保留当前本地终端会话。",
+        "cancel": "取消",
+        "confirm": "恢复内置原版"
+      },
+      "persistenceWarning": {
+        "title": "仅本次会话已恢复内置原版",
+        "message": "Orca 已立即切回内置原版界面，但无法清理磁盘上的自定义前端配置文件。",
+        "detail": "如果下次启动仍尝试加载自定义前端，请使用 --disable-custom-frontend 参数或设置环境变量 ORCA_DISABLE_CUSTOM_FRONTEND=1 启动 Orca。",
+        "ok": "知道了"
+      }
+    },
+    "rescuePage": {
+      "title": "自定义前端暂不可用",
+      "heading": "无法加载自定义前端",
+      "description": "已授权的构建目录缺失、不可读取，或其真实路径已发生变化。",
+      "directoryLabel": "已授权目录",
+      "retry": "重试加载",
+      "restoreBundled": "一键恢复内置原版",
+      "safeModeHint": "紧急恢复快捷键：{{shortcut}} · 安全启动参数：--disable-custom-frontend"
+    }
   }
 }

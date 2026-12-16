@@ -1177,6 +1177,54 @@
         "turkish": "Türkçe",
         "german": "Deutsch"
       },
+      "customFrontend": {
+        "title": "Custom frontend",
+        "description": "Load a locally built renderer directory in the main window.",
+        "storageNote": "Uses separate local browser storage from built-in Orca. Restoring built-in returns to your original data.",
+        "directoryLabel": "Approved build directory",
+        "status": {
+          "bundled": "Built-in",
+          "custom": "Custom",
+          "unavailable": "Unavailable",
+          "disabledByPolicy": "Disabled by policy",
+          "disabledBySafeMode": "Safe mode"
+        },
+        "actions": {
+          "chooseDirectory": "Choose local build folder…",
+          "changeDirectory": "Change folder…",
+          "choosing": "Choosing…",
+          "reload": "Safe reload now",
+          "reloading": "Reloading…",
+          "restoreBundled": "Restore built-in",
+          "restoring": "Restoring…"
+        },
+        "banners": {
+          "updateAvailable": "New build detected in this folder. Reload safely to apply it without stopping local terminals.",
+          "directoryMissing": "The approved build folder is temporarily unavailable (for example, while rebuilding). Your current window stays usable until you reload or restore.",
+          "disabledByPolicy": "Custom frontend is disabled by managed device policy.",
+          "disabledBySafeMode": "Custom frontend is disabled for this session because Orca launched in safe mode (--disable-custom-frontend or ORCA_DISABLE_CUSTOM_FRONTEND=1).",
+          "unavailable": "Custom frontend could not be activated. Choose a valid local build folder or restore the built-in interface."
+        },
+        "errors": {
+          "invalid_directory": "The selected path is not a valid local build folder.",
+          "missing_index_html": "The selected folder does not contain a regular index.html file.",
+          "untrusted_location": "Network paths, UNC shares, WSL shares, and remote locations are not allowed. Choose a local folder on this computer.",
+          "realpath_changed": "The approved folder's resolved path changed (for example, a symlink or junction target changed). Re-approve a folder to continue.",
+          "persistence_failed": "Could not save custom frontend preferences to disk. Check permissions or launch with --disable-custom-frontend if needed.",
+          "load_failed": "Failed to load the custom frontend. Check the build output or restore the built-in interface.",
+          "boot_timeout": "The custom frontend did not report ready in time. Fix the build output or restore the built-in interface.",
+          "managed_disabled": "Custom frontend is disabled by managed device policy.",
+          "safe_mode_disabled": "Custom frontend is disabled in safe mode for this session.",
+          "unknown": "Could not complete the custom frontend action. Try again."
+        },
+        "keywords": {
+          "customFrontend": "custom frontend",
+          "localBuild": "local build",
+          "renderer": "renderer",
+          "bundled": "bundled",
+          "restore": "restore"
+        }
+      },
       "statusBar": {
         "claudeToggleDescription": "Show Claude token and cost usage for the active workspace.",
         "codexToggleDescription": "Show Codex token and cost usage for the active workspace.",
@@ -3174,7 +3222,18 @@
     "toggleFullScreen": "Toggle Full Screen",
     "undo": "Undo",
     "unhide": "Show All",
-    "zoom": "Zoom"
+    "zoom": "Zoom",
+    "customFrontend": {
+      "useCustomFrontend": "Use Custom Frontend…",
+      "submenuLabel": "Custom Frontend",
+      "statusSummary": "Custom Frontend: {{directory}}",
+      "updateAvailableReload": "New Build Detected — Click to Reload Safely",
+      "reloadSafely": "Reload Custom Frontend Safely",
+      "changeDirectory": "Change Custom Frontend Folder…",
+      "restoreBundled": "Restore Bundled Frontend",
+      "disabledByPolicy": "Custom Frontend (Disabled by Policy)",
+      "disabledBySafeMode": "Custom Frontend (Disabled in Safe Mode)"
+    }
   },
   "tray": {
     "openOrca": "Open Orca",
@@ -34518,5 +34577,57 @@
     "unknownError": "Unknown error",
     "unpricedTag": "Unpriced",
     "unpricedTooltip": "No official API rate recorded for this model; cost is counted as US$0.00."
+  },
+  "customFrontend": {
+    "dialogs": {
+      "picker": {
+        "title": "Choose Custom Frontend Build Folder",
+        "buttonLabel": "Select Folder"
+      },
+      "trust": {
+        "title": "Trust Custom Frontend Folder?",
+        "message": "Trust and load Orca's main interface from this local folder?",
+        "detail": "Folder:\n{{directory}}\n\nCode in this folder runs with the same desktop permissions as built-in Orca, including reading and writing workspaces, running terminals, and accessing sessions. Future builds written to this folder will remain trusted until you restore the built-in frontend.\n\nBrowser storage (localStorage and IndexedDB) is kept separate from built-in Orca.",
+        "cancel": "Cancel",
+        "confirm": "Trust and Use"
+      },
+      "invalidDirectory": {
+        "title": "Cannot Use Selected Folder",
+        "message": "The selected folder cannot be used as a custom frontend.",
+        "ok": "OK"
+      },
+      "recovery": {
+        "title": "Custom Frontend Failed to Load",
+        "bootTimeoutMessage": "The custom frontend did not become ready within the startup timeout.",
+        "loadFailedMessage": "Orca could not load the custom frontend.",
+        "crashedMessage": "The custom frontend renderer crashed.",
+        "detail": "Folder: {{directory}}\n\nRestore the built-in Orca interface to recover immediately while keeping your local terminal sessions safe.",
+        "restoreBundled": "Restore Built-in Frontend",
+        "retry": "Retry",
+        "quit": "Quit"
+      },
+      "shortcutRestore": {
+        "title": "Restore Built-in Frontend?",
+        "message": "Switch back to the built-in Orca frontend now?",
+        "detail": "Local terminal sessions will be preserved during the switch.",
+        "cancel": "Cancel",
+        "confirm": "Restore Built-in"
+      },
+      "persistenceWarning": {
+        "title": "Restored for This Session Only",
+        "message": "Orca switched back to the built-in frontend, but could not update its saved configuration on disk.",
+        "detail": "If Orca loads the custom frontend again on next launch, start Orca with --disable-custom-frontend or set ORCA_DISABLE_CUSTOM_FRONTEND=1.",
+        "ok": "OK"
+      }
+    },
+    "rescuePage": {
+      "title": "Custom Frontend Unavailable",
+      "heading": "Could not load custom frontend",
+      "description": "The approved build folder is missing, unreadable, or its resolved path changed.",
+      "directoryLabel": "Approved folder",
+      "retry": "Retry Loading",
+      "restoreBundled": "Restore Built-in Frontend",
+      "safeModeHint": "Emergency shortcut: {{shortcut}} · CLI safe mode: --disable-custom-frontend"
+    }
   }
 }

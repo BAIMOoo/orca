@@ -20,6 +20,7 @@ import {
   startupDiagnosticsEnabled
 } from '../renderer/renderer-runtime'
 import type { PreloadApi } from '../api-types'
+import type { CustomFrontendActionResult, CustomFrontendPublicState } from './app-api'
 
 export const appApi = {
   getSystemLanguageDetection: (browserPreferences?: readonly string[]) =>
@@ -137,5 +138,22 @@ export const appApi = {
   pickFloatingWorkspaceDirectory: (): Promise<string | null> =>
     ipcRenderer.invoke('app:pickFloatingWorkspaceDirectory'),
   writeTerminalRenderDesyncEvidence: (args: WriteTerminalRenderDesyncEvidenceArgs) =>
-    ipcRenderer.invoke('terminal:writeRenderDesyncEvidence', args)
+    ipcRenderer.invoke('terminal:writeRenderDesyncEvidence', args),
+  getCustomFrontendState: (): Promise<CustomFrontendPublicState> =>
+    ipcRenderer.invoke('app:custom-frontend:get-state'),
+  chooseCustomFrontendDirectory: (): Promise<CustomFrontendActionResult> =>
+    ipcRenderer.invoke('app:custom-frontend:choose-directory'),
+  reloadCustomFrontend: (): Promise<CustomFrontendActionResult> =>
+    ipcRenderer.invoke('app:custom-frontend:reload'),
+  restoreBundledFrontend: (): Promise<CustomFrontendActionResult> =>
+    ipcRenderer.invoke('app:custom-frontend:restore-bundled'),
+  reportCustomFrontendReady: (): void => ipcRenderer.send('app:custom-frontend:report-ready'),
+  onCustomFrontendStateChanged: (
+    callback: (state: CustomFrontendPublicState) => void
+  ): (() => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, state: CustomFrontendPublicState): void =>
+      callback(state)
+    ipcRenderer.on('app:custom-frontend:state-changed', listener)
+    return () => ipcRenderer.removeListener('app:custom-frontend:state-changed', listener)
+  }
 } satisfies PreloadApi['app']

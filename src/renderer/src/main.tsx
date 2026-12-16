@@ -3,7 +3,7 @@ import './diagnostics/react-commits/react-devtools-commit-hook-shim'
 import './diagnostics/react-commits/react-commit-cascade-observer'
 import './assets/main.css'
 
-import { StrictMode } from 'react'
+import { StrictMode, useEffect } from 'react'
 import { useTranslation } from 'react-i18next'
 import App from './App'
 import { RecoverableRenderErrorBoundary } from './components/error-boundaries/RecoverableRenderErrorBoundary'
@@ -67,6 +67,20 @@ if (!rootElement) {
   throw new Error('Renderer root element not found.')
 }
 
+function CustomFrontendReadyReporter(): null {
+  useEffect(() => {
+    const frameId = requestAnimationFrame(() => {
+      try {
+        window.api?.app?.reportCustomFrontendReady?.()
+      } catch {
+        // Older hosts or paired web clients may not expose this readiness hook.
+      }
+    })
+    return () => cancelAnimationFrame(frameId)
+  }, [])
+  return null
+}
+
 function RendererRoot(): React.JSX.Element {
   const t = useTranslate()
   useTranslation()
@@ -82,6 +96,7 @@ function RendererRoot(): React.JSX.Element {
     >
       <App />
       <SkillWarningPreviewLauncher />
+      <CustomFrontendReadyReporter />
     </RecoverableRenderErrorBoundary>
   )
 }
