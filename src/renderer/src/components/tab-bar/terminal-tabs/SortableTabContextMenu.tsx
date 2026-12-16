@@ -1,4 +1,4 @@
-import { CopyX, Pencil, Pin, PinOff, SquareTerminal, Timer, X } from 'lucide-react'
+import { CopyX, Pencil, Pin, PinOff, RefreshCw, SquareTerminal, Timer, X } from 'lucide-react'
 import {
   ContextMenuItem,
   ContextMenuSeparator,
@@ -6,19 +6,22 @@ import {
   ContextMenuContent
 } from '@/components/ui/context-menu'
 import type { TerminalTab } from '../../../../../shared/workspace-layout/terminal-tab-types'
+import { parseExecutionHostId } from '../../../../../shared/execution-host/execution-host'
+import { useStructuredChatRegenerateTitle } from '@/components/minimal-sidebar/minimal-sidebar-regenerate-title'
 import { useAppStore } from '../../../store/index'
 import { formatShortcutLabel, useOptionalShortcutLabel } from '@/lib/keyboard/useShortcutLabel'
 import { useTranslate } from '@/i18n/use-translate'
 import { TerminalTabSplitMenuSection } from '../pane-actions/TerminalTabSplitMenuSection'
 import { TabSessionSurfaceSwitchMenuItems } from '../session-actions/TabSessionSurfaceSwitchMenuItems'
 import type { NativeChatTabSession } from '../session-actions/tab-session-history-switch'
+import type { NativeChatNamingFailureControls } from '../session-actions/use-native-chat-naming-failure'
 import { CopyTabIdMenuItem } from '../pane-actions/CopyTabIdMenuItem'
 import { useAllowAutoClose } from './use-allow-auto-close'
 import { CloseSplitPaneMenuItem } from '../pane-actions/CloseSplitPaneMenuItem'
 import { TabColorPickerRow } from './TabColorPickerRow'
 
 type SortableTabContextMenuProps = {
-  tab: Pick<TerminalTab, 'id' | 'worktreeId' | 'color'>
+  tab: Pick<TerminalTab, 'id' | 'worktreeId' | 'color'> & { customTitle?: string | null }
   unifiedTabId: string
   groupId: string
   isActive: boolean
@@ -31,6 +34,8 @@ type SortableTabContextMenuProps = {
   closable?: boolean
   /** See `SortableTabProps.canPin`. */
   canPin?: boolean
+  /** See `SortableTabProps.isBotHome`. */
+  isBotHome?: boolean
   /** See `SortableTabProps.canContinueInTerminal`. */
   canContinueInTerminal?: boolean
   onSessionSwitchComplete?: () => void
@@ -51,6 +56,7 @@ type SortableTabContextMenuProps = {
   onToggleViewMode?: () => void
   canSplitTerminal?: boolean
   nativeChat?: NativeChatTabSession
+  naming?: NativeChatNamingFailureControls | null
 }
 
 export function SortableTabContextMenu({
@@ -63,6 +69,7 @@ export function SortableTabContextMenu({
   isPinned,
   closable = true,
   canPin = true,
+  isBotHome = false,
   canContinueInTerminal = true,
   onSessionSwitchComplete,
   sessionSwitchOpening,
@@ -77,7 +84,8 @@ export function SortableTabContextMenu({
   isChatView = false,
   onToggleViewMode,
   canSplitTerminal = true,
-  nativeChat
+  nativeChat,
+  naming = null
 }: SortableTabContextMenuProps): React.JSX.Element {
   const t = useTranslate()
   const keybindings = useAppStore((state) => state.keybindings)
@@ -97,6 +105,20 @@ export function SortableTabContextMenu({
     worktreeId: tab.worktreeId,
     sessionId: nativeChat?.sessionId
   })
+  const regenerateTitle = useStructuredChatRegenerateTitle(
+    nativeChat && closable && !isBotHome && !onAllowAutoClose
+      ? {
+          worktreeId: tab.worktreeId,
+          tabId: unifiedTabId,
+          sessionId: nativeChat.sessionId,
+          customTitle: tab.customTitle,
+          fallbackOwner: naming?.executionHostId
+            ? (parseExecutionHostId(naming.executionHostId)?.id ?? null)
+            : null
+        }
+      : null,
+    { active: open, namingRegenerating: naming?.regenerating }
+  )
 
   return (
     <ContextMenuContent animation="none" className="max-w-[calc(100vw-1rem)] whitespace-nowrap">
@@ -177,6 +199,17 @@ export function SortableTabContextMenu({
           <Pencil className="size-3.5" />
           {t('auto.components.tab.bar.SortableTabContextMenu.2f697b3c31', 'Change Title')}
           {renameShortcut ? <ContextMenuShortcut>{renameShortcut}</ContextMenuShortcut> : null}
+        </ContextMenuItem>
+      ) : null}
+      {regenerateTitle.visible ? (
+        <ContextMenuItem
+          disabled={regenerateTitle.disabled}
+          onSelect={() => void regenerateTitle.regenerate()}
+        >
+          <RefreshCw className="size-3.5" />
+          {regenerateTitle.regenerating
+            ? t('minimalSidebar.regeneratingTitle', 'Regenerating title…')
+            : t('minimalSidebar.regenerateTitle', 'Regenerate title')}
         </ContextMenuItem>
       ) : null}
       <TabColorPickerRow

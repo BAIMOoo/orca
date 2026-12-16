@@ -5,7 +5,10 @@ import type {
   AgentJournalSnapshot,
   AgentJournalSubmission
 } from '../../../shared/agent-session/journal/agent-session-journal-types'
-import { firstStructuredChatNamingPrompt } from '../../../shared/native-chat/transcript/structured-chat-naming-eligibility'
+import {
+  firstStructuredChatNamingPrompt,
+  type StructuredChatNamingInput
+} from '../../../shared/native-chat/transcript/structured-chat-naming-eligibility'
 import { firstStructuredAgentSessionPrompt } from '../../../shared/agent-session/requests/structured-agent-session-first-prompt'
 import { agentJournalSubmissionKey } from '../../../shared/agent-session/journal/agent-session-journal-item-key'
 import { journalDomainSubmission, journalDomainInputForItem } from './journal-domain-status-inputs'
@@ -15,6 +18,7 @@ import type { BotMemorySources } from '../../../shared/bots/bot-memory-source'
 import { readJournalDomainBotMemorySources } from './journal-domain-bot-memory-sources'
 import { journalDomainContextHead } from './journal-sql-continuation-context'
 import type { JournalSqlScope } from './journal-sql-scope'
+import { journalNamingContextPredatesHost, journalNamingRows } from './journal-sql-reads'
 import {
   readJournalDomainOperationWindow,
   type JournalOperationWindow,
@@ -61,7 +65,7 @@ export type JournalConsumerRead =
   | { kind: 'first-submitted-prompt'; sinceMs: number }
 
 export type JournalConsumerReadResult =
-  | { kind: 'naming-prompt'; prompt: string }
+  | { kind: 'naming-prompt'; prompt: string; input?: StructuredChatNamingInput }
   | { kind: 'automation-run'; snapshot: AgentJournalSnapshot }
   | { kind: 'bot-memory-sources'; sources: BotMemorySources }
   | { kind: 'automation-result-notes'; snapshot: AgentJournalSnapshot }
@@ -106,7 +110,7 @@ export function readJournalDomainConsumer(
       .get(...scope.prefix)?.sequence ?? 0
   )
   if (operation.kind === 'naming-prompt') {
-    return { kind: operation.kind, prompt: namingPrompt(scope, floor, operation.hostStartedAt) }
+    return { kind: operation.kind, ...namingPrompt(scope, floor, operation.hostStartedAt) }
   }
   if (operation.kind === 'bot-memory-sources') {
     return {
@@ -232,50 +236,51 @@ export function readJournalDomainConsumer(
   }
 }
 
-function namingPrompt(scope: JournalSqlScope, floor: number, hostStartedAt?: number): string {
+function freshNamingInput(
+  scope: JournalSqlScope,
+  floor: number,
+  hostStartedAt: number,
+  items: AgentJournalRenderItem[]
+): StructuredChatNamingInput {
+  const aliases = scope.db.prepare(`SELECT item_id FROM journal_item_aliases
+    WHERE session_id=? AND epoch=? AND provider_item_id=?`)
+  return firstStructuredChatNamingPrompt(
+    items,
+    (item) => {
+      const alias = aliases.get(...scope.prefix, item.itemId)
+      return journalDomainInputForItem(
+        scope,
+        alias ? String(scope.examined(alias).item_id) : item.itemId
+      )
+    },
+    { epoch: scope.epoch, floor, hostStartedAt }
+  )
+}
+
+function namingPrompt(scope: JournalSqlScope, floor: number, hostStartedAt?: number) {
+  if (
+    hostStartedAt !== undefined &&
+    journalNamingContextPredatesHost(scope, floor, hostStartedAt)
+  ) {
+    return { prompt: '', input: { kind: 'ineligible' } satisfies StructuredChatNamingInput }
+  }
+  const limit = hostStartedAt === undefined ? 128 : 16
+  const rowsAfter = journalNamingRows(scope, floor, limit)
   let after = [floor, -1, -1]
   for (;;) {
-    const rows = scope.db
-      .prepare(`SELECT payload_json,sequence,sequence_index,ordinal FROM journal_items
-      INDEXED BY journal_items_root_position WHERE session_id=? AND epoch=? AND hidden=0 AND root=1
-      AND kind='message' AND message_role='user' AND command_entry=0 AND sequence>?
-      AND (sequence,sequence_index,ordinal)>(?,?,?) ORDER BY sequence,sequence_index,ordinal LIMIT ?`)
-      .all(...scope.prefix, floor, ...after, hostStartedAt === undefined ? 128 : 2)
+    const rows = rowsAfter(after)
     const items = rows.map((row) =>
       scope.decode<AgentJournalRenderItem>(scope.examined(row).payload_json)
     )
     if (hostStartedAt !== undefined) {
-      if (items.length !== 1) {
-        return ''
-      }
-      const first = items[0]
-      const alias = scope.db
-        .prepare(`SELECT item_id FROM journal_item_aliases
-        WHERE session_id=? AND epoch=? AND provider_item_id=?`)
-        .get(...scope.prefix, first.itemId)
-      const input = journalDomainInputForItem(
-        scope,
-        alias ? String(scope.examined(alias).item_id) : first.itemId
-      )
-      const send =
-        input &&
-        (input.providerItemId === first.itemId ||
-          agentJournalSubmissionKey(input.clientMessageId) === first.itemId)
-          ? input
-          : undefined
-      return firstStructuredChatNamingPrompt(
-        {
-          sessionId: scope.sessionId,
-          cursor: journalDomainContextHead(scope.db, scope),
-          items,
-          submissions: send && (floor === 0 || (send.acceptedSequence ?? 0) > floor) ? [send] : []
-        },
-        hostStartedAt
-      )
+      const candidate = freshNamingInput(scope, floor, hostStartedAt, items)
+      const input: StructuredChatNamingInput =
+        candidate.kind === 'waiting' && rows.length === limit ? { kind: 'ineligible' } : candidate
+      return { prompt: input.kind === 'prompt' ? input.prompt : '', input }
     }
     const prompt = firstStructuredAgentSessionPrompt(items)
-    if (prompt || rows.length < 128) {
-      return prompt
+    if (prompt || rows.length < limit) {
+      return { prompt }
     }
     const last = rows.at(-1)!
     after = [Number(last.sequence), Number(last.sequence_index), Number(last.ordinal)]

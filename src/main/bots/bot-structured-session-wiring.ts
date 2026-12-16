@@ -327,6 +327,7 @@ export function botStructuredSessionWiring(deps: {
           : null,
     quietTurnEnd: (sessionId, outcome, usageLimited) =>
       deps.lookAround.lookTurnIsQuiet(sessionId, outcome, usageLimited === true),
+    // Host status and tools use this for every chat in the bot's workspace (see 4612a2491ab).
     isBotHome: (workspaceId) => lookup.byHome(workspaceId) !== null
   }
 }

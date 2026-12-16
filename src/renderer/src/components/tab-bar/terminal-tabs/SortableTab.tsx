@@ -371,6 +371,7 @@ export default function SortableTab({
             isPinned={isPinned}
             closable={closable}
             canPin={canPin}
+            isBotHome={isBotHome}
             canContinueInTerminal={canContinueInTerminal}
             onActivate={onActivate}
             onClose={onClose}
@@ -386,6 +387,7 @@ export default function SortableTab({
             onToggleViewMode={onToggleViewMode}
             canSplitTerminal={canSplitTerminal}
             nativeChat={nativeChat}
+            naming={naming}
           />
         </React.Suspense>
       ) : null}

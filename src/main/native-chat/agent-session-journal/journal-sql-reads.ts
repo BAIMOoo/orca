@@ -10,6 +10,8 @@ import type { JournalSqlReads } from './journal-sql-reads-types'
 import type { JournalItemKindsSelection } from './journal-reads'
 import { withJournalSqlFindReads } from './journal-find-reads'
 import { collectJournalHistoryItems } from './journal-history-items'
+import type { StructuredChatNamingInput } from '../../../shared/native-chat/transcript/structured-chat-naming-eligibility'
+import type { JournalSqlScope } from './journal-sql-scope'
 
 export type { JournalSqlReads } from './journal-sql-reads-types'
 
@@ -22,6 +24,44 @@ function answered<K extends PointKind>(
   kind: K
 ): result is Extract<JournalSqlPointReadResult, { kind: K }> {
   return result.kind === kind
+}
+
+export async function readFreshJournalNamingInput(
+  readers: Pick<JournalSqlReaderPool, 'point'>,
+  sessionId: string,
+  hostStartedAt: number
+): Promise<StructuredChatNamingInput> {
+  const result = await readers.point({
+    sessionId,
+    operation: { kind: 'naming-prompt', hostStartedAt }
+  })
+  if (result.kind !== 'naming-prompt' || !result.input) {
+    throw new Error(`journal reader answered ${result.kind} without naming input`)
+  }
+  return result.input
+}
+
+/** A new send may be the only visible row after history recovery or deletion. */
+export function journalNamingContextPredatesHost(
+  scope: JournalSqlScope,
+  floor: number,
+  hostStartedAt: number
+) {
+  const index = floor ? 'journal_submission_accepted_position' : 'journal_submission_order'
+  return !!scope.db
+    .prepare(`SELECT 1 FROM journal_submission_attempts INDEXED BY ${index}
+    WHERE session_id=? AND epoch=? AND current=1 AND submitted_at<?
+    ${floor ? 'AND accepted_sequence>?' : ''} LIMIT 1`)
+    .get(...scope.prefix, hostStartedAt, ...(floor ? [floor] : []))
+}
+
+export function journalNamingRows(scope: JournalSqlScope, floor: number, limit: number) {
+  const select = scope.db
+    .prepare(`SELECT payload_json,sequence,sequence_index,ordinal FROM journal_items
+    INDEXED BY journal_items_root_position WHERE session_id=? AND epoch=? AND hidden=0 AND root=1
+    AND kind='message' AND message_role='user' AND command_entry=0 AND sequence>?
+    AND (sequence,sequence_index,ordinal)>(?,?,?) ORDER BY sequence,sequence_index,ordinal LIMIT ?`)
+  return (after: number[]) => select.all(...scope.prefix, floor, ...after, limit)
 }
 
 /** Each read is one WAL snapshot on a reader worker; nothing about the chat is retained here. */

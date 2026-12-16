@@ -74,11 +74,7 @@ function MinimalSidebarView({
     hidePeekImmediate,
     handleHoverStart: showPeek,
     handleHoverEnd,
-    handleTogglePinnedPeek,
-    handlePeekMouseEnter,
-    handlePeekMouseLeave,
-    handlePeekFocusIn,
-    handlePeekFocusOut
+    handleTogglePinnedPeek
   } = ctrl.peekControls
   const pinnedPeekRowId = peek?.pinned ? peek.row.id : null
   const { menuActions, handleSelectView: selectView, handleToggleSection, onSetSplitRatio } = ctrl
@@ -169,6 +165,7 @@ function MinimalSidebarView({
   const sessionMenuHandlers = useMemo<MinimalSidebarSessionMenuHandlers>(
     () => ({
       onRenameSession: menuActions.handleRenameSession,
+      onRegenerateSessionTitle: menuActions.handleRegenerateSessionTitle,
       onMarkRowRead: ctrl.markRowRead,
       onMarkRowUnread: ctrl.markRowUnread,
       onSettleRow: ctrl.handleSettleRow,
@@ -198,6 +195,7 @@ function MinimalSidebarView({
   const botChatMenuHandlers = useMemo<MinimalSidebarBotChatMenuHandlers>(
     () => ({
       onRenameSession: menuActions.handleRenameSession,
+      onRegenerateSessionTitle: menuActions.handleRegenerateSessionTitle,
       onMarkRowRead: ctrl.markRowRead,
       onMarkRowUnread: ctrl.markRowUnread,
       onSettleRow: ctrl.handleSettleRow,
@@ -386,10 +384,10 @@ function MinimalSidebarView({
           hidePeekImmediate()
           openMinimalSidebarAttributedItem(bot, uid, onOpenTarget)
         }}
-        onMouseEnter={handlePeekMouseEnter}
-        onMouseLeave={handlePeekMouseLeave}
-        onFocusIn={handlePeekFocusIn}
-        onFocusOut={handlePeekFocusOut}
+        onMouseEnter={ctrl.peekControls.handlePeekMouseEnter}
+        onMouseLeave={ctrl.peekControls.handlePeekMouseLeave}
+        onFocusIn={ctrl.peekControls.handlePeekFocusIn}
+        onFocusOut={ctrl.peekControls.handlePeekFocusOut}
       />
 
       <MinimalSidebarOwnerDialogs controller={ctrl} />
