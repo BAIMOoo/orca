@@ -11,9 +11,10 @@ import { acpPrivateTempConnect } from '../launch/acp-private-temp'
 import { resolveAcpTextTaskAskWrite } from '../launch/acp-launch-permission-modes'
 import {
   acpTextTaskLaunch,
+  closeAcpTextTaskConnection,
   enterAcpTextTaskGate,
   removeAcpTextTaskCwd,
-  reportAcpTextTaskAbortSkip,
+  reportAcpTextTaskErrorSkip,
   reportAcpTextTaskSkipReason,
   type AcpTextTaskSkipReason,
   withAcpTextTaskDiagnostics
@@ -57,13 +58,18 @@ export class AcpTextTasks {
   generate = async (input: TextInput): Promise<string | null> => {
     const run = async (): Promise<string | null> => {
       const gate = enterAcpTextTaskGate(this.deps.spec.launchGate, this.shutdown.signal)
+      let observed: AcpStructuredConnection | undefined
       let rootExited = Promise.resolve()
       const task = this.run(input, gate?.signal ?? this.shutdown.signal, (connection) => {
+        observed = connection
         rootExited = new Promise((resolve) => connection.onExit(() => resolve()))
       })
       this.pending.add(task)
       const finalized = task.finally(() => (this.pending.delete(task), gate?.leave()))
-      return input.shouldExecute ? finalized.finally(() => rootExited) : finalized
+      // Settle unproven closes now; connection.onExit runs deferred home/cwd disposal.
+      return input.shouldExecute
+        ? finalized.finally(() => (observed && !observed.exited ? undefined : rootExited))
+        : finalized
     }
     return input.onSkip ? withAcpTextTaskDiagnostics(input.onSkip, run) : run()
   }
@@ -278,11 +284,7 @@ export class AcpTextTasks {
         reportAcpTextTaskSkipReason('stale-or-cancelled')
         return null
       }
-      reportAcpTextTaskAbortSkip(
-        deadline.signal.aborted,
-        this.shutdown.signal.aborted,
-        parent.aborted
-      )
+      reportAcpTextTaskErrorSkip(error, deadline.signal, this.shutdown.signal, parent)
       throw error
     } finally {
       clearTimeout(timer)
@@ -297,11 +299,7 @@ export class AcpTextTasks {
           await cleanupGrokTextTaskSession(server, sessionId, cwd, this.deps.logger)
         }
       }
-      if (connection && !(await connection.close().catch(() => false))) {
-        this.deps.logger?.warn('Naming helper exit is unproven; retained for cleanup', {
-          scope: 'acp-text-task'
-        })
-      }
+      await closeAcpTextTaskConnection(connection, this.deps.logger)
       done = true
       await dispose()
     }

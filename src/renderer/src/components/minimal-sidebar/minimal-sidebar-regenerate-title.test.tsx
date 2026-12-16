@@ -782,7 +782,7 @@ describe('minimal-sidebar regenerate title eligibility and menu integration', ()
       expect(lockPair(result)).toEqual([false, false])
 
       // Right-click triggers slow RPC: immediately locks both entries, stays locked at 12s while unsettled,
-      // and starts the 8s silent-exit timer only after accepted=true.
+      // and starts the 65s outcome-timeout timer only after accepted=true.
       const slowRpc = deferred<{ accepted: boolean }>()
       mocks.callRuntimeRpc.mockImplementationOnce(() => slowRpc.promise)
       act(() => void result.current.menu.regenerate())
@@ -830,7 +830,7 @@ describe('minimal-sidebar regenerate title eligibility and menu integration', ()
     }
   })
 
-  it('CTO-Scenario post-accept-silent-exit-clears-after-8s-and-false-clears-immediately: clears at 8s post-accept, clears immediately on false/error without timers, and guards new requests from old timers', async () => {
+  it('CTO-Scenario post-accept-timeout-clears-at-65s-and-false-clears-immediately: clears at 65s post-accept, clears immediately on false/error without timers, and guards new requests from old timers', async () => {
     vi.useFakeTimers()
     try {
       const { result, unmount } = mountLockPair('sess-counter-1', 'local')
@@ -857,7 +857,7 @@ describe('minimal-sidebar regenerate title eligibility and menu integration', ()
       await flush()
       expect([...lockPair(result), vi.getTimerCount()]).toEqual([false, false, 0])
 
-      // Feed update cancels request #1's timer so request #2 stays locked past request #1's original 8s window.
+      // Feed update cancels request #1's timer so request #2 stays locked past request #1's original timeout window.
       mocks.callRuntimeRpc.mockResolvedValueOnce({ accepted: true })
       await act(async () => void (await result.current.menu.regenerate()))
       expect(vi.getTimerCount()).toBe(1)

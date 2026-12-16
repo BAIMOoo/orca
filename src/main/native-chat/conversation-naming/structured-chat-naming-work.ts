@@ -14,10 +14,8 @@ import {
   type AutomaticNamingAttempt,
   type NamingSeed
 } from './structured-chat-naming-policy'
-import {
-  mergeManualNamingTrackers,
-  type ManualNamingTracker
-} from './structured-chat-manual-naming-diagnostics'
+import type { ManualConversationNameReason } from '../../../shared/agent-session/conversation-naming/manual-conversation-name-outcome'
+import type { ManualNamingTracker } from './structured-chat-manual-naming-diagnostics'
 
 const NAMING_ERROR_LIMIT = 1024
 const FAILURE_OUTPUT_ENTRIES = 32
@@ -26,7 +24,7 @@ export type NamingRunFailure = Exclude<StructuredChatNameGeneration, null | { na
 export function createStructuredChatNamingFailures(
   getStore: StructuredChatNamingDeps['getStore'],
   now: () => number,
-  refresh: StructuredChatNamingDeps['onNamed']
+  refresh: (workspaceId: string, sessionId: string, manual?: boolean) => void
 ) {
   const failures = new Map<
     string,
@@ -48,7 +46,7 @@ export function createStructuredChatNamingFailures(
       failures.delete(sessionId)
       outputs.delete(sessionId)
     },
-    fail(record: AgentSessionRecord, result: NamingRunFailure) {
+    fail(record: AgentSessionRecord, result: NamingRunFailure, manual = false) {
       const { sessionId } = record
       const message = sliceAtCodeUnitLimit(result.error, NAMING_ERROR_LIMIT)
       const failedAt = Math.max(now(), (failures.get(sessionId)?.failure.failedAt ?? 0) + 1)
@@ -62,7 +60,7 @@ export function createStructuredChatNamingFailures(
         }
       })
       outputs.delete(sessionId)
-      if (result.failureOutput) {
+      if (!manual && result.failureOutput) {
         outputs.set(sessionId, result.failureOutput)
         for (const oldest of outputs.keys()) {
           if (outputs.size <= FAILURE_OUTPUT_ENTRIES) {
@@ -71,7 +69,7 @@ export function createStructuredChatNamingFailures(
           outputs.delete(oldest)
         }
       }
-      refresh(record.location.workspaceId, sessionId)
+      refresh(record.location.workspaceId, sessionId, manual)
     }
   }
 }
@@ -97,10 +95,20 @@ export function createStructuredChatNamingWork(deps: {
     desiredRequest: () => NamingRequest | undefined
   ) => Promise<NamingRequest | null>
   execute: (request: NamingRequest, firstPrompt: string, current: () => boolean) => Promise<void>
-  changed: (record: AgentSessionRecord) => void
+  changed: (record: AgentSessionRecord, manual?: boolean) => void
   warn: (sessionId: string, error: unknown) => void
+  warnManual: (sessionId: string, reason?: ManualConversationNameReason) => void
 }) {
   const jobs = new Map<string, NamingJob>()
+  const isManualActive = (
+    candidate: NamingRequest | undefined,
+    record: AgentSessionRecord
+  ): boolean =>
+    Boolean(
+      candidate?.manual &&
+      namingContextId(candidate.record) === namingContextId(record) &&
+      deps.applicable(candidate)
+    )
   const drain = (sessionId: string, job: NamingJob) => {
     const request = job.desired
     if (!job.executing && request?.firstPrompt !== undefined) {
@@ -109,11 +117,18 @@ export function createStructuredChatNamingWork(deps: {
       job.executing = request
       void deps
         .execute(request, firstPrompt, () => !job.desired)
-        .catch((error: unknown) => deps.warn(sessionId, error))
+        .catch((error: unknown) => {
+          request.manual?.settle('failed', 'generation-error')
+          if (request.manual) {
+            deps.warnManual(sessionId, 'generation-error')
+          } else {
+            deps.warn(sessionId, error)
+          }
+        })
         .finally(() => {
           job.executing = undefined
           drain(sessionId, job)
-          deps.changed(request.record)
+          deps.changed(request.record, Boolean(request.manual))
         })
     }
     if (!job.preparing && !job.executing && !job.desired) {
@@ -121,6 +136,10 @@ export function createStructuredChatNamingWork(deps: {
     }
   }
   return {
+    isManualPending(record: AgentSessionRecord): boolean {
+      const job = jobs.get(record.sessionId)
+      return isManualActive(job?.desired, record) || isManualActive(job?.executing, record)
+    },
     run(
       record: AgentSessionRecord,
       attempt?: AutomaticNamingAttempt,
@@ -128,18 +147,22 @@ export function createStructuredChatNamingWork(deps: {
     ) {
       const { sessionId } = record
       const job: NamingJob = jobs.get(sessionId) ?? { preparing: false }
-      const pending = job.desired ?? job.executing
       if (
+        manual &&
+        (isManualActive(job.desired, record) || isManualActive(job.executing, record))
+      ) {
+        return
+      }
+      const pending = job.desired ?? job.executing
+      // Manual requests never coalesce into an in-flight automatic or release run; they supersede it cleanly.
+      if (
+        !manual &&
         pending &&
         namingContextId(pending.record) === namingContextId(record) &&
         (attempt || (!pending.attempt && deps.applicable(pending)))
       ) {
         if (attempt && job.preparing && job.desired?.attempt === attempt) {
           job.recheck = true
-        } else if (manual) {
-          pending.manual = pending.manual
-            ? mergeManualNamingTrackers(pending.manual, manual)
-            : manual
         }
         return
       }
@@ -166,17 +189,21 @@ export function createStructuredChatNamingWork(deps: {
               if (job.desired === request && !job.recheck) {
                 job.desired = undefined
               }
-              deps.warn(sessionId, error)
+              if (request.manual) {
+                deps.warnManual(sessionId, 'generation-error')
+              } else {
+                deps.warn(sessionId, error)
+              }
             }
           }
           job.preparing = false
           drain(sessionId, job)
           if (!jobs.has(sessionId)) {
-            deps.changed(record)
+            deps.changed(record, Boolean(manual))
           }
         })()
       }
-      deps.changed(record)
+      deps.changed(record, Boolean(manual))
     },
     activeSessionIds: () =>
       [...jobs]

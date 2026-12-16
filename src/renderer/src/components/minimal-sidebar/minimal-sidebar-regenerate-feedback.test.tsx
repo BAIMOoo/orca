@@ -19,6 +19,7 @@ import enLocale from '@/i18n/locales/en.json'
 
 type FakeFeed = {
   ready: boolean
+  supportsManualOutcomes: boolean
   names: Map<string, AgentSessionConversationName>
   activeIds: Set<string>
   outcomes: Map<string, ManualConversationNameOutcome>
@@ -27,6 +28,7 @@ type FakeFeed = {
   getNamingSnapshot: () => Map<string, AgentSessionConversationName>
   getNamingActive: (sessionId: string) => boolean | null
   getManualNamingOutcome: (sessionId: string) => ManualConversationNameOutcome | null
+  supportsManualNamingOutcomes: () => boolean | null
   activate: () => () => void
   subscribeSession: (sessionId: string, listener: () => void) => () => void
   emit: () => void
@@ -44,6 +46,7 @@ const mocks = vi.hoisted(() => {
       const listeners = new Set<() => void>()
       const created: FakeFeed = {
         ready: true,
+        supportsManualOutcomes: true,
         names,
         activeIds,
         outcomes,
@@ -52,6 +55,7 @@ const mocks = vi.hoisted(() => {
         getNamingSnapshot: () => names,
         getNamingActive: (id: string) => (created.ready ? activeIds.has(id) : null),
         getManualNamingOutcome: (id: string) => outcomes.get(id) ?? null,
+        supportsManualNamingOutcomes: () => (created.ready ? created.supportsManualOutcomes : null),
         activate: () => {
           created.activeHandles += 1
           let released = false
@@ -123,10 +127,14 @@ vi.mock('@/runtime/native-chat/status/structured-agent-session-status-feed', asy
   }
 })
 
+import { emitBotsChangedWindowEvent } from '@/lib/bots-changed-window-event'
 import { formatManualConversationNameOutcome } from '@/runtime/native-chat/naming/manual-conversation-name-outcome-feedback'
 import { MinimalSidebarBotChatContextMenu } from './MinimalSidebarBotMenus'
 import { MinimalSidebarSessionContextMenu } from './MinimalSidebarContextMenus'
-import { createMinimalSidebarLiveBotCache } from './MinimalSidebarBotSubscriptions'
+import {
+  createMinimalSidebarLiveBotCache,
+  MinimalSidebarBotSubscriptions
+} from './MinimalSidebarBotSubscriptions'
 import { assembleBotConversationRows } from './minimal-sidebar-rows'
 import {
   REGENERATE_TITLE_OUTCOME_TIMEOUT_MS,
@@ -352,101 +360,140 @@ describe('minimal-sidebar manual title regeneration terminal feedback', () => {
     })
   })
 
-  it('CTO-Scenario S2-same-title-and-updated: surfaces unchanged for same-title, updated for new title, and refreshes Bot topic row in minimal sidebar', async () => {
-    const bot = makeTestBot({ id: 'bot-nova', hostId: 'local', chatSessionId: 'home-sess' })
-    mocks.bots = [bot]
-    const feed = mocks.getFeed('local')
-    const zhT = makeInterpolatingTranslate(zhLocale.minimalSidebar)
+  it('CTO-Scenario S2-same-title-and-updated: surfaces unchanged for same-title, updated for new title, and refreshes Bot topic row through MinimalSidebarBotSubscriptions and bots.chatTree', async () => {
+    vi.useFakeTimers()
+    try {
+      const bot = makeTestBot({ id: 'bot-nova-b8', hostId: 'local', chatSessionId: 'home-sess' })
+      mocks.bots = [bot]
+      const feed = mocks.getFeed('local')
+      const zhT = makeInterpolatingTranslate(zhLocale.minimalSidebar)
 
-    // 1. Same title -> unchanged info toast.
-    mocks.callRuntimeRpc.mockResolvedValueOnce({ accepted: true })
-    await regenerateChatTitle({ kind: 'local' }, 'topic-item87', zhT)
-    feed.outcomes.set('topic-item87', {
-      seq: 1,
-      kind: 'unchanged',
-      reason: 'same-title',
-      at: 2_000
-    })
-    feed.emit()
-    expect(mocks.toastInfo).toHaveBeenLastCalledWith('生成的标题与当前一致，未更改')
-    expect(mocks.toastSuccess).not.toHaveBeenCalled()
-
-    // 2. Different title -> updated success toast + Bot sidebar row reflects refreshed chat tree.
-    mocks.callRuntimeRpc.mockResolvedValueOnce({ accepted: true })
-    await regenerateChatTitle({ kind: 'local' }, 'topic-item87', zhT)
-    feed.names.set('topic-item87', {
-      sessionId: 'topic-item87',
-      conversationName: '整理待办事项与优先级'
-    })
-    feed.outcomes.set('topic-item87', { seq: 2, kind: 'updated', at: 3_000 })
-    feed.emit()
-    expect(mocks.toastSuccess).toHaveBeenCalledWith('标题已重新生成')
-
-    // Minimal sidebar Bot conversation row assembly reflects updated chat tree title immediately.
-    const cache = createMinimalSidebarLiveBotCache()
-    const botKey = `${bot.hostId}:${bot.id}`
-    const topicChat: BotChatTreeChat = {
-      chatId: 'topic-item87',
-      title: '查看当前待办事项',
-      origin: 'side',
-      live: 'idle',
-      lastActiveAt: 1_000,
-      unread: false,
-      closed: false,
-      running: [],
-      runningTotal: 0,
-      finished: [],
-      finishedTotal: 0,
-      failedTotal: 0
-    }
-    const assemble = () => {
-      const snap = cache.getSnapshot()
-      return assembleBotConversationRows({
-        bots: [
-          {
-            bot,
-            botKey,
-            name: bot.name,
-            hostId: bot.hostId,
-            hostLabel: 'Local',
-            homeStatus: 'idle',
-            homePath: '/bots/nova',
-            offline: false,
-            sidebarIndex: 0,
-            listedNeedsOwner: 0,
-            fallbackStatus: 'idle',
-            fallbackUnread: false,
-            active: true
+      let hostTopicTitle = '查看当前待办事项'
+      mocks.callRuntimeRpc.mockImplementation(async (_target: unknown, method: unknown) => {
+        if (method === 'bots.chatTree') {
+          return {
+            chats: [
+              {
+                chatId: 'topic-item87',
+                title: hostTopicTitle,
+                origin: 'side',
+                live: 'idle',
+                lastActiveAt: 1_000,
+                unread: false,
+                closed: false,
+                running: [],
+                runningTotal: 0,
+                finished: [],
+                finishedTotal: 0,
+                failedTotal: 0
+              } satisfies BotChatTreeChat
+            ],
+            workspaceChats: {}
           }
-        ],
-        homeByBotKey: new Map(),
-        itemsByBotKey: snap.itemsByBotKey,
-        liveItemBotKeys: snap.liveItemBotKeys,
-        botSeenCursorByBotKey: new Map(),
-        botItemActivityMarks: {},
-        chatsByBotKey: snap.chatsByBotKey,
-        liveChatBotKeys: snap.liveChatBotKeys,
-        active: {
-          activeWorktreeId: null,
-          activeWorkspaceExecutionHostId: null,
-          selectedTabId: null,
-          activeSessionId: null,
-          activeSessionWorkspaceId: null,
-          activeSessionHostId: null
-        },
-        labels: {
-          localDevice: 'Local',
-          homeChat: 'Home',
-          untitledChat: 'Untitled',
-          botHomeSummary: ''
-        },
-        now: 3_000
+        }
+        if (method === 'agentSession.regenerateName') {
+          return { accepted: true }
+        }
+        return {}
       })
+
+      const cache = createMinimalSidebarLiveBotCache()
+      const botKey = `${bot.hostId}\u0000${bot.id}`
+      const botSummary = {
+        bot,
+        botKey,
+        name: bot.name,
+        hostId: bot.hostId,
+        hostLabel: 'Local',
+        homeStatus: 'idle' as const,
+        homePath: '/bots/nova',
+        offline: false,
+        sidebarIndex: 0,
+        listedNeedsOwner: 0,
+        fallbackStatus: 'idle' as const,
+        fallbackUnread: false,
+        active: true
+      }
+      const assemble = () => {
+        const snap = cache.getSnapshot()
+        return assembleBotConversationRows({
+          bots: [botSummary],
+          homeByBotKey: new Map(),
+          itemsByBotKey: snap.itemsByBotKey,
+          liveItemBotKeys: snap.liveItemBotKeys,
+          botSeenCursorByBotKey: new Map(),
+          botItemActivityMarks: {},
+          chatsByBotKey: snap.chatsByBotKey,
+          liveChatBotKeys: snap.liveChatBotKeys,
+          active: {
+            activeWorktreeId: null,
+            activeWorkspaceExecutionHostId: null,
+            selectedTabId: null,
+            activeSessionId: null,
+            activeSessionWorkspaceId: null,
+            activeSessionHostId: null
+          },
+          labels: {
+            localDevice: 'Local',
+            homeChat: 'Home',
+            untitledChat: 'Untitled',
+            botHomeSummary: ''
+          },
+          now: 3_000
+        })
+      }
+
+      // Mount real MinimalSidebarBotSubscriptions so chatTree reads populate cache through production useBotOwnChatTree -> cache.setChats.
+      const subView = render(
+        <MinimalSidebarBotSubscriptions
+          bots={[botSummary]}
+          itemsSubscribedBotKeys={new Set()}
+          chatSubscribedBotKeys={new Set([botKey])}
+          cache={cache}
+        />
+      )
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1_100)
+      })
+      expect(assemble().find((r) => r.target.kind === 'chat')?.title).toBe('查看当前待办事项')
+
+      // 1. Same title -> unchanged info toast, sidebar row stays on original title.
+      await act(async () => {
+        await regenerateChatTitle({ kind: 'local' }, 'topic-item87', zhT)
+      })
+      feed.outcomes.set('topic-item87', {
+        seq: 1,
+        kind: 'unchanged',
+        reason: 'same-title',
+        at: 2_000
+      })
+      feed.emit()
+      expect(mocks.toastInfo).toHaveBeenLastCalledWith('生成的标题与当前一致，未更改')
+      expect(mocks.toastSuccess).not.toHaveBeenCalled()
+      expect(assemble().find((r) => r.target.kind === 'chat')?.title).toBe('查看当前待办事项')
+
+      // 2. Different title -> host updates tree, emits botsChanged('chats') -> MinimalSidebarBotSubscriptions re-reads bots.chatTree and updates cache + row.
+      await act(async () => {
+        await regenerateChatTitle({ kind: 'local' }, 'topic-item87', zhT)
+      })
+      hostTopicTitle = '整理待办事项与优先级'
+      feed.names.set('topic-item87', {
+        sessionId: 'topic-item87',
+        conversationName: hostTopicTitle
+      })
+      feed.outcomes.set('topic-item87', { seq: 2, kind: 'updated', at: 3_000 })
+      feed.emit()
+      expect(mocks.toastSuccess).toHaveBeenCalledWith('标题已重新生成')
+
+      await act(async () => {
+        emitBotsChangedWindowEvent('local', { botIds: [bot.id], kinds: ['chats'] })
+        await vi.advanceTimersByTimeAsync(1_200)
+      })
+      expect(assemble().find((r) => r.target.kind === 'chat')?.title).toBe('整理待办事项与优先级')
+      subView.unmount()
+    } finally {
+      vi.useRealTimers()
     }
-    cache.setChats(botKey, [topicChat], true)
-    expect(assemble().find((r) => r.target.kind === 'chat')?.title).toBe('查看当前待办事项')
-    cache.setChats(botKey, [{ ...topicChat, title: '整理待办事项与优先级' }], true)
-    expect(assemble().find((r) => r.target.kind === 'chat')?.title).toBe('整理待办事项与优先级')
   })
 
   it('CTO-Scenario S4-precheck-busy-no-silent-drop: surfaces explicit toast instead of silent false when busy or blocked and sends no duplicate RPC', async () => {
@@ -519,7 +566,8 @@ describe('minimal-sidebar manual title regeneration terminal feedback', () => {
       const feed = mocks.getFeed('local')
       const enT = makeInterpolatingTranslate(enLocale.minimalSidebar)
 
-      // 1. Legacy host: namingActive rises then falls without title change or manual outcome.
+      // 1. Legacy host (does not announce manualNamingOutcomes): namingActive rises then falls without title change.
+      feed.supportsManualOutcomes = false
       mocks.callRuntimeRpc.mockResolvedValueOnce({ accepted: true })
       await regenerateChatTitle({ kind: 'local' }, 'sess-legacy-1', enT)
       feed.activeIds.add('sess-legacy-1')
@@ -546,7 +594,8 @@ describe('minimal-sidebar manual title regeneration terminal feedback', () => {
       )
       expect(feed.activeHandles).toBe(0)
 
-      // 3. Fast local host emits outcome BEFORE RPC promise resolves.
+      // 3. New host emits outcome BEFORE RPC promise resolves.
+      feed.supportsManualOutcomes = true
       mocks.toastInfo.mockClear()
       mocks.toastWarning.mockClear()
       mocks.callRuntimeRpc.mockImplementationOnce(async () => {

@@ -97,6 +97,12 @@ function beginInFlight(target: Target, id: string, options?: RequestChatTitleReg
     if (active === true) {
       sawActive = true
     }
+    const supportsOutcomes = feed.supportsManualNamingOutcomes
+      ? feed.supportsManualNamingOutcomes()
+      : false
+    if (supportsOutcomes !== false) {
+      return null
+    }
     const note = feed.getNamingSnapshot().get(id)
     const nextError = note?.namingError
     if (nextError && nextError.failedAt !== baselineErrorAt) {

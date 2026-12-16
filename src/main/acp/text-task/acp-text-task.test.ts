@@ -180,3 +180,120 @@ it('reports pre-spawn skip diagnostics for missing home, missing invocation, lau
     await rm(directory, { recursive: true, force: true })
   }
 })
+
+it('settles timeout immediately when close exit is unproven and defers isolated home cleanup until child exit', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+  vi.mocked(agyCredentialPresence).mockResolvedValue('present')
+  const directory = await mkdtemp(join(tmpdir(), 'orca-naming-timeout-unproven-'))
+  const warn = vi.fn()
+  let spawnedChild: FakeAcpChild | undefined
+  const promptReceived = Promise.withResolvers<void>()
+  const tasks = new AcpTextTasks({
+    spec: ANTIGRAVITY_LAUNCH_SPEC,
+    dataDirectory: directory,
+    logger: { warn, error: vi.fn() },
+    textTaskLaunch: {
+      resolveEnvironment: async () => ({ HOME: directory, USERPROFILE: directory, PATH: '' }),
+      resolveCommand: () => join(directory, 'bin', 'agy'),
+      resolveCommandSettings: () => ({ antigravityChatAuth: { method: 'oauth-personal' } }),
+      dataDirectory: directory
+    },
+    connect: (launch, options) => {
+      const child = new FakeAcpChild(launch, options)
+      spawnedChild = child
+      child.proveClose = async () => false
+      const { agent } = child
+      agent.on('initialize', (frame) =>
+        agent.reply(frame, { protocolVersion: ACP_PROTOCOL_VERSION, agentCapabilities: {} })
+      )
+      agent.on('session/new', (frame) =>
+        agent.reply(frame, { sessionId: '00000000-0000-4000-8000-000000000099' })
+      )
+      agent.on('session/set_config_option', (frame) => agent.reply(frame, { configOptions: [] }))
+      // Intentionally never reply to session/prompt so deadline triggers timeout.
+      agent.on('session/prompt', () => {
+        promptReceived.resolve()
+      })
+      return child
+    }
+  })
+  try {
+    let settledError: unknown
+    const run = tasks
+      .generate({
+        agent: 'antigravity',
+        accountHome: antigravityHostAccountHome(directory),
+        prompt: 'Hang on prompt',
+        shouldExecute: () => true
+      })
+      .catch((error: unknown) => {
+        settledError = error
+      })
+
+    await promptReceived.promise
+    await vi.advanceTimersByTimeAsync(65_000)
+    await run
+
+    expect(settledError).toBeInstanceOf(Error)
+    expect(settledError instanceof Error ? settledError.message : null).toBe(
+      'Chat naming timed out'
+    )
+    expect(spawnedChild?.closes).toBe(1)
+    expect(warn).toHaveBeenCalledWith(
+      'Naming helper exit is unproven; retained for cleanup',
+      expect.objectContaining({ scope: 'acp-text-task' })
+    )
+
+    // While child exit is unproven, isolated run home stays retained on disk.
+    const homesDir = join(directory, 'acp-text-task-homes', 'antigravity')
+    expect((await readdir(homesDir)).length).toBe(1)
+
+    // Once the child eventually exits, deferred cleanup removes the isolated run home.
+    vi.useRealTimers()
+    spawnedChild?.exit()
+    await vi.waitFor(async () => {
+      expect(await readdir(homesDir)).toEqual([])
+    })
+  } finally {
+    vi.useRealTimers()
+    spawnedChild?.exit()
+    await tasks.closeAll()
+    await rm(directory, { recursive: true, force: true })
+  }
+})
+
+it('reports launch-command-missing when connection fails with provider-executable-missing', async () => {
+  vi.mocked(agyCredentialPresence).mockResolvedValue('present')
+  const directory = await mkdtemp(join(tmpdir(), 'orca-naming-missing-exec-'))
+  const tasks = new AcpTextTasks({
+    spec: ANTIGRAVITY_LAUNCH_SPEC,
+    dataDirectory: directory,
+    textTaskLaunch: {
+      resolveEnvironment: async () => ({ HOME: directory, USERPROFILE: directory, PATH: '' }),
+      resolveCommand: () => join(directory, 'bin', 'agy'),
+      resolveCommandSettings: () => ({ antigravityChatAuth: { method: 'oauth-personal' } }),
+      dataDirectory: directory
+    },
+    connect: (launch, options) => {
+      const child = new FakeAcpChild(launch, options)
+      child.spawnAbsence = 'executable'
+      queueMicrotask(() => child.exit({ code: null, signal: null, processless: true }))
+      return child
+    }
+  })
+  try {
+    const reasons: AcpTextTaskSkipReason[] = []
+    await expect(
+      tasks.generate({
+        agent: 'antigravity',
+        accountHome: antigravityHostAccountHome(directory),
+        prompt: 'Name this chat',
+        onSkip: (reason) => reasons.push(reason)
+      })
+    ).rejects.toThrow()
+    expect(reasons).toEqual(['launch-command-missing'])
+  } finally {
+    await tasks.closeAll()
+    await rm(directory, { recursive: true, force: true })
+  }
+})

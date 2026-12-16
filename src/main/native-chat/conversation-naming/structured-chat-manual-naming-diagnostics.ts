@@ -2,12 +2,18 @@
 
 import {
   isSafeManualConversationNameReason,
+  type ManualConversationNameFailureReason,
   type ManualConversationNameOutcome,
   type ManualConversationNameOutcomeKind,
   type ManualConversationNameReason,
   type ManualConversationNameRoute,
   type ManualConversationNameStage
 } from '../../../shared/agent-session/conversation-naming/manual-conversation-name-outcome'
+import {
+  CHAT_NAMING_FAILURE_COPY,
+  chatNamingFailure,
+  type ChatNamingFailureCode
+} from '../../../shared/text-generation/chat-naming-failure-copy'
 import type { StructuredAgentSessionLogger } from '../agent-session-wire/host/structured-agent-session-logger'
 
 const MAX_STORED_MANUAL_OUTCOMES = 256
@@ -138,6 +144,20 @@ export function logManualConversationNameDiagnostic(
   })
 }
 
+export function logManualRegenerateRejected(
+  logger: StructuredAgentSessionLogger,
+  sessionId: string,
+  reason: ManualConversationNameReason
+): void {
+  logManualConversationNameDiagnostic(logger, {
+    sessionId,
+    route: 'none',
+    stage: 'completed',
+    outcome: 'skipped',
+    reason
+  })
+}
+
 export type ManualNamingTracker = {
   setRoute: (route: ManualConversationNameRoute) => void
   logStarted: () => void
@@ -208,29 +228,20 @@ export function createManualNamingTracker(input: {
   }
 }
 
-export function mergeManualNamingTrackers(
-  existing: ManualNamingTracker,
-  joined: ManualNamingTracker
-): ManualNamingTracker {
-  let mergedSettled = false
-  return {
-    get settled() {
-      return mergedSettled || existing.settled
-    },
-    setRoute(nextRoute) {
-      existing.setRoute(nextRoute)
-      joined.setRoute(nextRoute)
-    },
-    logStarted() {
-      existing.logStarted()
-      joined.logStarted()
-    },
-    settle(kind, reason, options) {
-      if (mergedSettled) {
-        return null
-      }
-      mergedSettled = true
-      return existing.settle(kind, reason, options) ?? joined.settle(kind, reason, options)
-    }
+/** Replaces raw provider/CLI failure details with trusted fixed copy and drops raw output on manual runs. */
+export function sanitizeManualNamingFailure(
+  failure: { error: string; errorCode?: string },
+  reason: ManualConversationNameFailureReason
+): { error: string; errorCode?: string } {
+  if (failure.errorCode && Object.hasOwn(CHAT_NAMING_FAILURE_COPY, failure.errorCode)) {
+    // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: guarded by own-property check against CHAT_NAMING_FAILURE_COPY.
+    return chatNamingFailure(failure.errorCode as ChatNamingFailureCode)
   }
+  if (reason === 'timeout' || failure.errorCode === 'timedOut') {
+    return { error: 'Generation timed out', errorCode: 'timedOut' }
+  }
+  if (reason === 'empty-or-sanitized') {
+    return chatNamingFailure('noName')
+  }
+  return chatNamingFailure('agentNotRun')
 }

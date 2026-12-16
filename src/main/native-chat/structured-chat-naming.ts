@@ -9,6 +9,7 @@ import {
 } from './conversation-naming/structured-chat-naming-work'
 import type { AgentSessionRecord } from '../../shared/agent-session/lifecycle/agent-session-record'
 import type { AgentSessionStatusSummary } from '../../shared/agent-session/agent-session-wire'
+import type { ManualConversationNameReason } from '../../shared/agent-session/conversation-naming/manual-conversation-name-outcome'
 import {
   clampConversationNameFirstPrompt,
   conversationNameSeed
@@ -27,7 +28,7 @@ import {
 import {
   createManualNamingTracker,
   defaultManualConversationNameOutcomes,
-  logManualConversationNameDiagnostic
+  logManualRegenerateRejected
 } from './conversation-naming/structured-chat-manual-naming-diagnostics'
 import {
   commitStructuredChatName,
@@ -47,11 +48,19 @@ export function createStructuredChatNamingHandler(deps: StructuredChatNamingDeps
   const logger = neverThrowingStructuredAgentSessionLogger(deps.logger)
   const warn = (sessionId: string, error: unknown) =>
     logger.warn('Chat name generation failed', { scope: 'conversation-name', sessionId, error })
-  const refresh = (workspaceId: string, sessionId: string) => {
+  const warnManual = (
+    sessionId: string,
+    reason: ManualConversationNameReason = 'generation-error'
+  ) => logger.warn('Chat name generation failed', { scope: 'conversation-name', sessionId, reason })
+  const refresh = (workspaceId: string, sessionId: string, manual = false) => {
     try {
       deps.onNamed(workspaceId, sessionId)
     } catch (error) {
-      warn(sessionId, error)
+      if (manual) {
+        warnManual(sessionId)
+      } else {
+        warn(sessionId, error)
+      }
     }
   }
   const { failure, failureOutput, fail, forget } = createStructuredChatNamingFailures(
@@ -85,8 +94,9 @@ export function createStructuredChatNamingHandler(deps: StructuredChatNamingDeps
     applicable,
     prepare,
     execute,
-    changed: (record) => refresh(record.location.workspaceId, record.sessionId),
-    warn
+    changed: (record, manual) => refresh(record.location.workspaceId, record.sessionId, manual),
+    warn,
+    warnManual
   })
   const supersede = (sessionId: string) => {
     policy.stop(sessionId)
@@ -102,7 +112,8 @@ export function createStructuredChatNamingHandler(deps: StructuredChatNamingDeps
     fail,
     forget,
     refresh,
-    warn
+    warn,
+    warnManual
   }
   function execute(request: NamingRequest, firstPrompt: string, current: () => boolean) {
     return executeStructuredChatNamingRequest(executionContext, request, firstPrompt, current)
@@ -231,14 +242,13 @@ export function createStructuredChatNamingHandler(deps: StructuredChatNamingDeps
     failureOutput,
     regenerate: (sessionId) => {
       const record = deps.getStore()?.getRecord(sessionId)
-      if (!record || protectedChat(record)) {
-        logManualConversationNameDiagnostic(logger, {
-          sessionId,
-          route: 'none',
-          stage: 'completed',
-          outcome: 'skipped',
-          reason: record ? 'protected' : 'not-current'
-        })
+      if (!record || protectedChat(record) || work.isManualPending(record)) {
+        const reason = !record
+          ? 'not-current'
+          : protectedChat(record)
+            ? 'protected'
+            : 'stale-or-cancelled'
+        logManualRegenerateRejected(logger, sessionId, reason)
         return false
       }
       const tracker = createManualNamingTracker({
@@ -247,7 +257,7 @@ export function createStructuredChatNamingHandler(deps: StructuredChatNamingDeps
         outcomes,
         now,
         logger,
-        publish: refresh
+        publish: (workspaceId, id) => refresh(workspaceId, id, true)
       })
       policy.stop(sessionId)
       work.run(record, undefined, tracker)

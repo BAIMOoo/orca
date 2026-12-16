@@ -331,7 +331,7 @@ export type AgentSessionStatusEvent =
       sessions: AgentSessionStatusSummary[]
       namingActiveSessionIds?: string[]
       conversationNames?: AgentSessionConversationName[]
-      /** Latest explicit manual regenerateName outcome per session; memory-only, omitted by older hosts. */
+      /** Latest explicit manual regenerateName outcome per session; memory-only. Current hosts always send it on naming snapshots ({} when empty); older hosts omit it. */
       manualNamingOutcomes?: Record<string, ManualConversationNameOutcome>
     }
   | { type: 'status'; session: AgentSessionStatusSummary }

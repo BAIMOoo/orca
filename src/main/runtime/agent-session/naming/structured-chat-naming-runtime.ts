@@ -31,6 +31,12 @@ import {
   withAcpTextTaskDiagnostics,
   type AcpTextTaskSkipReason
 } from '../../../acp/text-task/acp-text-task-launch'
+import {
+  handleNativeNamingError,
+  handleNativeNamingPrecheckFailure,
+  handleRecipeCliFailure,
+  handleRecipeSettingsFailure
+} from '../../../native-chat/conversation-naming/structured-chat-naming-runtime-diagnostics'
 import type { ManualConversationNameSkipReason } from '../../../../shared/agent-session/conversation-naming/manual-conversation-name-outcome'
 
 type StructuredChatNamingRuntime = {
@@ -118,43 +124,43 @@ export function structuredChatNamingDeps(
         observe?.onRoute?.('none')
         return rejectLaunch('opt-in-disabled')
       }
+      const manual = observe !== undefined
       if (useChatAgent && (record.provider === 'grok' || record.provider === 'antigravity')) {
-        observe?.onRoute?.('native-acp')
         const generateText = getStructuredAgentSessionHost()?.deps.adapter.generateText
         const failure = chatNamingFailure(
           record.provider === 'grok' ? 'grokFailed' : 'antigravityFailed'
         )
         if (!generateText || !recipe.commandInputTemplate?.trim()) {
-          rejectLaunch()
-          observe?.onFailureReason?.('generation-error')
-          logger.warn('Native chat naming failed', {
-            ...log,
-            error: new Error(
-              !generateText ? 'Native naming is unavailable' : 'Chat name template is empty'
-            )
+          return handleNativeNamingPrecheckFailure({
+            hasGenerateText: Boolean(generateText),
+            failure,
+            observe,
+            rejectLaunch,
+            logger,
+            log
           })
-          return failure
         }
+        observe?.onRoute?.('native-acp')
         let acpSkipReason: AcpTextTaskSkipReason | undefined
         try {
           let launchCancelled = false
-          const output = await withAcpTextTaskDiagnostics(
-            (reason) => {
-              acpSkipReason = reason
-            },
-            () =>
-              generateText({
-                agent: record.provider,
-                accountHome: record.accountHome,
-                prompt: renderConversationNamePrompt({ firstPrompt }, recipe),
-                shouldExecute: () => {
-                  launchCancelled ||=
-                    (record.provider === 'antigravity' && !agyNamingAllowed()) ||
-                    shouldExecute?.() === false
-                  return !launchCancelled
-                }
-              })
-          )
+          const runNative = () =>
+            generateText({
+              agent: record.provider,
+              accountHome: record.accountHome,
+              prompt: renderConversationNamePrompt({ firstPrompt }, recipe),
+              shouldExecute: () => {
+                launchCancelled ||=
+                  (record.provider === 'antigravity' && !agyNamingAllowed()) ||
+                  shouldExecute?.() === false
+                return !launchCancelled
+              }
+            })
+          const output = await (manual
+            ? withAcpTextTaskDiagnostics((reason) => {
+                acpSkipReason = reason
+              }, runNative)
+            : runNative())
           if (output === null) {
             if (launchCancelled || shouldExecute?.() === false) {
               observe?.onSkip?.(
@@ -173,32 +179,29 @@ export function structuredChatNamingDeps(
             return { name }
           }
           recordStructuredChatNamingStage(record.provider, 'emptyOrSanitized')
-          observe?.onFailureReason?.('empty-or-sanitized')
+          if (manual) {
+            observe.onFailureReason?.('empty-or-sanitized')
+            logger.warn('Native chat naming failed', { ...log, reason: 'empty-or-sanitized' })
+            return failure
+          }
           logger.warn('Native chat naming failed', {
             ...log,
             error: new Error('The naming agent returned an empty title')
           })
           return failure
         } catch (error) {
-          if (
-            acpSkipReason === 'launch-gate-rejected' ||
-            acpSkipReason === 'launch-command-missing'
-          ) {
-            return rejectLaunch(acpSkipReason)
-          }
-          if (acpSkipReason === 'stale-or-cancelled') {
-            observe?.onSkip?.('stale-or-cancelled')
-            recordStructuredChatNamingStage(record.provider, 'cancelled')
-            return null
-          }
-          const timedOut = error instanceof Error && error.message === 'Chat naming timed out'
-          observe?.onFailureReason?.(timedOut ? 'timeout' : 'generation-error')
-          recordStructuredChatNamingStage(record.provider, 'failed')
-          logger.warn('Native chat naming failed', { ...log, error })
-          return failure
+          return handleNativeNamingError({
+            provider: record.provider,
+            error,
+            acpSkipReason,
+            failure,
+            observe,
+            rejectLaunch,
+            logger,
+            log
+          })
         }
       }
-      observe?.onRoute?.('recipe-cli')
       const {
         generateConversationNameFromContext,
         resolveCommitMessageSettings: resolveTextGenerationParams
@@ -224,10 +227,14 @@ export function structuredChatNamingDeps(
         null
       )
       if (!settings.ok) {
-        recordStructuredChatNamingStage(record.provider, 'launchRejected')
-        observe?.onFailureReason?.('generation-error')
-        logger.warn(settings.error, log)
-        return { error: settings.error }
+        return handleRecipeSettingsFailure({
+          provider: record.provider,
+          settings,
+          observe,
+          rejectLaunch,
+          logger,
+          log
+        })
       }
       const target = useChatAgent
         ? await chatNamingAgentTarget(
@@ -238,12 +245,16 @@ export function structuredChatNamingDeps(
           )
         : await resolveGenerationTarget(workspace.path, settings.params.agentId, runtime)
       if (!target) {
+        if (manual) {
+          observe.onRoute?.('none')
+          return rejectLaunch('route-unavailable')
+        }
         recordStructuredChatNamingStage(record.provider, 'launchRejected')
-        observe?.onFailureReason?.('generation-error')
         const failure = chatNamingFailure('noAgentAvailable')
         logger.warn(failure.error, log)
         return failure
       }
+      observe?.onRoute?.('recipe-cli')
       recordStructuredChatNamingStage(record.provider, 'launchAdmitted')
       const result = await generateConversationNameFromContext(
         { firstPrompt },
@@ -255,26 +266,14 @@ export function structuredChatNamingDeps(
         recordStructuredChatNamingStage(record.provider, 'generated')
         return { name: result.name }
       }
-      logger.warn(result.error, log)
-      if (result.canceled) {
-        observe?.onSkip?.('stale-or-cancelled')
-        recordStructuredChatNamingStage(record.provider, 'cancelled')
-        return null
-      }
-      // The CLI result exposes empty output through Orca's authored diagnostics.
-      const empty =
-        result.error === 'Generated chat name was empty after sanitization.' ||
-        / returned an empty chat name\.(?: CLI output: |$)/u.test(result.error)
-      const timedOut = 'errorCode' in result && result.errorCode === 'timedOut'
-      observe?.onFailureReason?.(
-        empty ? 'empty-or-sanitized' : timedOut ? 'timeout' : 'generation-error'
-      )
-      recordStructuredChatNamingStage(record.provider, empty ? 'emptyOrSanitized' : 'failed')
-      return {
-        error: result.error,
-        errorCode: timedOut ? 'timedOut' : undefined,
-        failureOutput: result.failureOutput
-      }
+      return handleRecipeCliFailure({
+        provider: record.provider,
+        result,
+        observe,
+        rejectLaunch,
+        logger,
+        log
+      })
     },
     onNamed: (workspaceId, sessionId) => {
       try {

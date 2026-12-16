@@ -127,8 +127,11 @@ function snapshotManualNamingOutcomes(
   if (sessionId !== undefined) {
     const read =
       deps.manualNamingOutcome ?? (useDefault ? readManualConversationNameOutcome : undefined)
-    const outcome = read?.(sessionId)
-    return outcome ? { [sessionId]: outcome } : undefined
+    if (!read) {
+      return undefined
+    }
+    const outcome = read(sessionId)
+    return outcome ? { [sessionId]: outcome } : {}
   }
   const list =
     deps.listManualNamingOutcomes ?? (useDefault ? listManualConversationNameOutcomes : undefined)
@@ -136,23 +139,18 @@ function snapshotManualNamingOutcomes(
     return undefined
   }
   const all = list()
-  if (all.size === 0) {
-    return undefined
-  }
   const allowedIds =
     !deps.listManualNamingOutcomes && deps.listConversations
       ? new Set(records.map((entry) => entry.sessionId))
       : null
   const result: Record<string, ManualConversationNameOutcome> = {}
-  let count = 0
   for (const [id, outcome] of all) {
     if (allowedIds && !allowedIds.has(id)) {
       continue
     }
     result[id] = outcome
-    count += 1
   }
-  return count > 0 ? result : undefined
+  return result
 }
 
 /** Naming activity does not depend on any readable journal or retained summary. */
@@ -175,7 +173,7 @@ export function structuredAgentSessionNamingSnapshot(
     sessions: [],
     namingActiveSessionIds: deps.namingActiveSessionIds?.() ?? [],
     ...(conversationNames.length ? { conversationNames } : {}),
-    ...(manualNamingOutcomes ? { manualNamingOutcomes } : {})
+    ...(manualNamingOutcomes !== undefined ? { manualNamingOutcomes } : {})
   }
 }
 

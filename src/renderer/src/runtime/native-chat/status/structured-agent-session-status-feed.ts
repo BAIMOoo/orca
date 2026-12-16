@@ -7,7 +7,7 @@ import type {
   AgentSessionStatusSummary,
   ManualConversationNameOutcome
 } from '../../../../../shared/agent-session/agent-session-wire'
-import { applyManualConversationNameOutcomes } from '../../../../../shared/agent-session/conversation-naming/manual-conversation-name-outcome'
+import { createManualConversationNameOutcomeFeedState } from '../../../../../shared/agent-session/conversation-naming/manual-conversation-name-outcome'
 import {
   applyAgentSessionConversationNames,
   type AgentSessionConversationNames
@@ -41,6 +41,8 @@ export type StructuredAgentSessionStatusFeedOwner = {
   getSessionSleepState: (sessionId: string) => number | null | undefined
   getNamingActive: (sessionId: string) => boolean | null
   getManualNamingOutcome: (sessionId: string) => ManualConversationNameOutcome | null
+  /** True once a naming snapshot carries `manualNamingOutcomes` (even `{}`); false on legacy hosts; null before any naming snapshot. */
+  supportsManualNamingOutcomes: () => boolean | null
   getSessionObservation: (sessionId: string) => 'live' | 'unverifiable'
   /** Host-wide readers; each update says which sessions it touched. */
   subscribe: (listener: (change: StructuredAgentSessionStatusChange) => void) => () => void
@@ -66,7 +68,7 @@ function createOwner(target: RuntimeClientTarget): OwnedStatusFeed {
   // Updated in place like a keyed entity store: one session's change must not copy every retained summary.
   const snapshot = new Map<string, AgentSessionStatusSummary>()
   const names = new Map<string, AgentSessionConversationName>()
-  const manualNamingOutcomes = new Map<string, ManualConversationNameOutcome>()
+  const manualOutcomes = createManualConversationNameOutcomeFeedState()
   let namingRevision = 0
   const associations = new AgentSessionAssociationObservation()
   let namingActiveSessionIds: Set<string> | null = null
@@ -95,12 +97,13 @@ function createOwner(target: RuntimeClientTarget): OwnedStatusFeed {
     let wholeHost = false
     if (event.type === 'snapshot') {
       // Naming metadata precedes the full status snapshot and says nothing about Sleep.
-      const resolvesSleep = !sleepResolved && event.namingActiveSessionIds === undefined
+      const hasNaming = event.namingActiveSessionIds !== undefined
+      const resolvesSleep = !sleepResolved && !hasNaming
       sleepResolved ||= resolvesSleep
       // Resolving Sleep or first learning naming activity answers for every session, listed or not.
       wholeHost = resolvesSleep
       reconnectAttempt = 0
-      if (event.namingActiveSessionIds !== undefined) {
+      if (hasNaming) {
         const next = new Set(event.namingActiveSessionIds)
         const moved = membershipChanges(namingActiveSessionIds, next)
         wholeHost ||= moved === null
@@ -113,9 +116,8 @@ function createOwner(target: RuntimeClientTarget): OwnedStatusFeed {
           touched.add(note.sessionId)
         }
       }
-      applyManualConversationNameOutcomes(manualNamingOutcomes, event.manualNamingOutcomes).forEach(
-        (id) => touched.add(id)
-      )
+      wholeHost =
+        manualOutcomes.applySnapshot(event.manualNamingOutcomes, hasNaming, touched) || wholeHost
       event.sessions.forEach(observeSession)
     } else if (event.type === 'status') {
       observeSession(event.session)
@@ -123,7 +125,7 @@ function createOwner(target: RuntimeClientTarget): OwnedStatusFeed {
       for (const sessionId of event.sessionIds) {
         confirmedSessions.delete(sessionId)
         knownSleep.delete(sessionId)
-        manualNamingOutcomes.delete(sessionId)
+        manualOutcomes.remove(sessionId)
         receipts.remove(sessionId)
       }
     } else {
@@ -164,21 +166,34 @@ function createOwner(target: RuntimeClientTarget): OwnedStatusFeed {
       }
     }, delay)
   }
+  const clearObservation = (): boolean => {
+    const observed =
+      confirmedSessions.size > 0 ||
+      namingActiveSessionIds !== null ||
+      manualOutcomes.isSupported() !== null
+    namingActiveSessionIds = null
+    manualOutcomes.clear()
+    confirmedSessions.clear()
+    return observed
+  }
   // Lost contact revokes verified execution, never proves exit or settles sessions.
   const loseConnection = (candidate: number): void => {
     if (candidate !== generation) {
       return
     }
     generation += 1
-    namingActiveSessionIds = null
-    manualNamingOutcomes.clear()
-    confirmedSessions.clear()
+    clearObservation()
     revokeAgentSessionStatusLiveInPlace(snapshot)
     emit(null)
     dropHandle()
     scheduleReconnect(generation)
   }
   const subscribeToHost = (candidate: number): void => {
+    const onDisconnect = (): void => {
+      if (active(candidate)) {
+        loseConnection(candidate)
+      }
+    }
     void subscribeStructuredAgentSessionStatus(
       target,
       (event) => {
@@ -191,16 +206,8 @@ function createOwner(target: RuntimeClientTarget): OwnedStatusFeed {
         }
         applyEvent(event)
       },
-      () => {
-        if (active(candidate)) {
-          loseConnection(candidate)
-        }
-      },
-      () => {
-        if (active(candidate)) {
-          loseConnection(candidate)
-        }
-      }
+      onDisconnect,
+      onDisconnect
     )
       .then((opened) => {
         if (active(candidate)) {
@@ -254,10 +261,7 @@ function createOwner(target: RuntimeClientTarget): OwnedStatusFeed {
     dropHandle()
     reconnectAttempt = 0
     // Teardown has no active readers; next subscription owns re-confirmation.
-    const observed = confirmedSessions.size > 0 || namingActiveSessionIds !== null
-    namingActiveSessionIds = null
-    manualNamingOutcomes.clear()
-    confirmedSessions.clear()
+    const observed = clearObservation()
     // Readers that outlive activation (hooks that activate conditionally) must see lost observation too.
     if (revokeAgentSessionStatusLiveInPlace(snapshot).length > 0 || observed) {
       emit(null)
@@ -282,12 +286,11 @@ function createOwner(target: RuntimeClientTarget): OwnedStatusFeed {
     getNamingSnapshot: () => names,
     getNamingRevision: () => namingRevision,
     getAssociationRevision: () => associations.revision,
-    getSessionSleepState: (sessionId) => {
-      const known = knownSleep.get(sessionId)
-      return known !== undefined ? known : sleepResolved ? null : undefined
-    },
+    getSessionSleepState: (sessionId) =>
+      knownSleep.has(sessionId) ? knownSleep.get(sessionId) : sleepResolved ? null : undefined,
     getNamingActive: (sessionId) => namingActiveSessionIds?.has(sessionId) ?? null,
-    getManualNamingOutcome: (sessionId) => manualNamingOutcomes.get(sessionId) ?? null,
+    getManualNamingOutcome: manualOutcomes.get,
+    supportsManualNamingOutcomes: manualOutcomes.isSupported,
     getSessionObservation: (sessionId) =>
       confirmedSessions.has(sessionId) ? 'live' : 'unverifiable',
     receiptFor: receipts.receiptFor,

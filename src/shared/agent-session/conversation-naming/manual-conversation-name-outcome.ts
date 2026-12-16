@@ -178,3 +178,42 @@ export function applyManualConversationNameOutcomes(
   }
   return touched
 }
+
+export type ManualConversationNameOutcomeFeedState = {
+  applySnapshot: (raw: unknown, hasNamingActive: boolean, touched: Set<string>) => boolean
+  get: (sessionId: string) => ManualConversationNameOutcome | null
+  isSupported: () => boolean | null
+  remove: (sessionId: string) => void
+  clear: () => void
+}
+
+/** Tracks per-session outcomes and whether the host's naming snapshots carry `manualNamingOutcomes`. */
+export function createManualConversationNameOutcomeFeedState(): ManualConversationNameOutcomeFeedState {
+  const outcomes = new Map<string, ManualConversationNameOutcome>()
+  let supported: boolean | null = null
+  return {
+    applySnapshot(raw, hasNamingActive, touched) {
+      let supportChanged = false
+      if (typeof raw === 'object' && raw !== null && !Array.isArray(raw)) {
+        if (supported !== true) {
+          supported = true
+          supportChanged = true
+        }
+      } else if (hasNamingActive && supported === null) {
+        supported = false
+        supportChanged = true
+      }
+      applyManualConversationNameOutcomes(outcomes, raw).forEach((id) => touched.add(id))
+      return supportChanged
+    },
+    get: (sessionId) => outcomes.get(sessionId) ?? null,
+    isSupported: () => supported,
+    remove: (sessionId) => {
+      outcomes.delete(sessionId)
+    },
+    clear: () => {
+      outcomes.clear()
+      supported = null
+    }
+  }
+}

@@ -89,6 +89,14 @@ export const STRUCTURED_AGENT_SESSION_STATUS_METHODS = [
         readsAgent: (agent) => clientReadsStructuredSessionAgent(ctx, agent),
         emit: (event) => {
           if (event.type === 'snapshot') {
+            const visibleSession = (sessionId: string): boolean => {
+              const record = host.deps.store.getConversation(sessionId)
+              return Boolean(
+                record &&
+                clientReadsStructuredSessionAgent(ctx, record.provider) &&
+                listed(sessionId)
+              )
+            }
             const visible = event.sessions.filter(
               (session) =>
                 clientReadsStructuredSessionAgent(ctx, session.agent) && listed(session.sessionId)
@@ -97,26 +105,23 @@ export const STRUCTURED_AGENT_SESSION_STATUS_METHODS = [
               ...event,
               ...(event.conversationNames
                 ? {
-                    conversationNames: event.conversationNames.filter((note) => {
-                      const record = host.deps.store.getConversation(note.sessionId)
-                      return (
-                        record &&
-                        clientReadsStructuredSessionAgent(ctx, record.provider) &&
-                        listed(note.sessionId)
-                      )
-                    })
+                    conversationNames: event.conversationNames.filter((note) =>
+                      visibleSession(note.sessionId)
+                    )
                   }
                 : {}),
               ...(event.namingActiveSessionIds
                 ? {
-                    namingActiveSessionIds: event.namingActiveSessionIds.filter((sessionId) => {
-                      const record = host.deps.store.getConversation(sessionId)
-                      return (
-                        record &&
-                        clientReadsStructuredSessionAgent(ctx, record.provider) &&
-                        listed(sessionId)
+                    namingActiveSessionIds: event.namingActiveSessionIds.filter(visibleSession)
+                  }
+                : {}),
+              ...(event.manualNamingOutcomes
+                ? {
+                    manualNamingOutcomes: Object.fromEntries(
+                      Object.entries(event.manualNamingOutcomes).filter(([sessionId]) =>
+                        visibleSession(sessionId)
                       )
-                    })
+                    )
                   }
                 : {}),
               sessions: mobile ? visible.map(projectMobileStatusSummary) : visible

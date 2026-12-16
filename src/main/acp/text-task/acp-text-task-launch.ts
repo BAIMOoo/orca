@@ -8,6 +8,7 @@ import { join } from 'node:path'
 import type { AgentSessionAccountHome } from '../../../shared/agent-session/lifecycle/accounts/agent-session-account-home'
 import type { ManualConversationNameAdmissionReason } from '../../../shared/agent-session/conversation-naming/manual-conversation-name-outcome'
 import { isAgentSessionPreSpawnError } from '../../native-chat/agent-session-wire/providers/structured-agent-session-adapter-errors'
+import { providerExecutableMissing } from '../../provider-process/provider-executable-missing'
 import type { AcpLaunchSpec } from '../launch/acp-launch-contract'
 import { acpLaunchSpecForAccount } from '../launch/acp-launch-command'
 import { prepareAcpLaunch } from '../launch/acp-structured-launch-preparation'
@@ -140,6 +141,15 @@ export function enterAcpTextTaskGate(
   }
 }
 
+export async function closeAcpTextTaskConnection(
+  connection: { close: () => Promise<boolean> } | undefined,
+  logger?: { warn: (message: string, fields: { scope: string; error?: unknown }) => void }
+): Promise<void> {
+  if (connection && !(await connection.close().catch(() => false))) {
+    logger?.warn('Naming helper exit is unproven; retained for cleanup', { scope: 'acp-text-task' })
+  }
+}
+
 export async function removeAcpTextTaskCwd(
   cwd: string | undefined,
   logger?: { warn: (message: string, fields: { scope: string; error?: unknown }) => void }
@@ -154,27 +164,33 @@ export async function removeAcpTextTaskCwd(
   }
 }
 
-export function reportAcpTextTaskAbortSkip(
-  deadlineAborted: boolean,
-  shutdownAborted: boolean,
-  parentAborted: boolean
+export function reportAcpTextTaskErrorSkip(
+  error: unknown,
+  deadline: AbortSignal,
+  shutdown: AbortSignal,
+  parent: AbortSignal
 ): void {
-  if (deadlineAborted) {
+  if (isMissingLaunchCommandError(error)) {
+    reportAcpTextTaskSkipReason('launch-command-missing')
     return
   }
-  if (shutdownAborted) {
+  if (deadline.aborted) {
+    return
+  }
+  if (shutdown.aborted) {
     reportAcpTextTaskSkipReason('stale-or-cancelled')
-  } else if (parentAborted) {
+  } else if (parent.aborted) {
     reportAcpTextTaskSkipReason('launch-gate-rejected')
   }
 }
 
-function isMissingLaunchCommandError(error: unknown): boolean {
+export function isMissingLaunchCommandError(error: unknown): boolean {
   return (
-    isAgentSessionPreSpawnError(error) &&
-    (error.reason === 'cliMissing' ||
-      error.reason === 'runtimeNotInstalled' ||
-      error.reason === 'agentCommandNotRunnable')
+    providerExecutableMissing(error) ||
+    (isAgentSessionPreSpawnError(error) &&
+      (error.reason === 'cliMissing' ||
+        error.reason === 'runtimeNotInstalled' ||
+        error.reason === 'agentCommandNotRunnable'))
   )
 }
 

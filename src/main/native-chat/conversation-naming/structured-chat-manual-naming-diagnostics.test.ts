@@ -1,8 +1,12 @@
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createStructuredChatNamingHandler } from '../structured-chat-naming'
 import { agentSessionRecordFixture } from '../testing/agent-session-record-test-fixture'
 import { createStructuredAgentSessionLogger } from '../agent-session-wire/host/structured-agent-session-logger'
 import { StructuredAgentSessionStatusFeed } from '../agent-session-wire/observations/structured-agent-session-status-feed'
+import { createLocalFileSink } from '../../observability/local-file-sink'
 import { setActiveSink } from '../../observability/tracer'
 import { compareAndSetAgentSessionRecordName } from '../../runtime/agent-session/records/agent-session-record-conversation-name'
 import type { AgentSessionStatusEvent } from '../../../shared/agent-session/agent-session-wire'
@@ -281,6 +285,7 @@ describe('manual conversation naming outcomes, isolation, redaction, and status 
       { name: 'Auto Generated Title' },
       { error: 'Auto failed', errorCode: 'timedOut' }
     ] as const) {
+      const generated = Promise.withResolvers<void>()
       const rig = makeRig({
         getSettings: () => ({
           sourceControlAi: {
@@ -293,7 +298,10 @@ describe('manual conversation naming outcomes, isolation, redaction, and status 
             actions: { conversationName: { commandInputTemplate: 'Name: {firstPrompt}' } }
           }
         }),
-        generate: async () => generation
+        generate: async () => {
+          generated.resolve()
+          return generation
+        }
       })
       rig.naming(
         {
@@ -306,14 +314,26 @@ describe('manual conversation naming outcomes, isolation, redaction, and status 
         },
         { replay: false, firstInputSubmissionKey: 'sub-auto-1' }
       )
-      await new Promise((resolve) => setTimeout(resolve, 20))
+      await generated.promise
+      await vi.waitFor(() => expect(rig.naming.activeSessionIds()).toEqual([]))
       expect(rig.outcomes.get(SESSION)).toBeUndefined()
       expect(manualTraceSpans(rig.traceRecords)).toEqual([])
       expect(
         rig.feedEvents.some(
-          (event) => event.type === 'snapshot' && event.manualNamingOutcomes !== undefined
+          (event) =>
+            event.type === 'snapshot' &&
+            event.manualNamingOutcomes !== undefined &&
+            Object.keys(event.manualNamingOutcomes).length > 0
         )
       ).toBe(false)
+      expect(
+        rig.feedEvents.some(
+          (event) =>
+            event.type === 'snapshot' &&
+            event.manualNamingOutcomes !== undefined &&
+            Object.keys(event.manualNamingOutcomes).length === 0
+        )
+      ).toBe(true)
       rig.unsubscribe()
     }
 
@@ -381,5 +401,198 @@ describe('manual conversation naming outcomes, isolation, redaction, and status 
       reason: 'admission-denied:file-gateway-configured'
     })
     rig.unsubscribe()
+  })
+
+  it('never leaks raw errors, account paths, Gateway URLs, or CLI stderr excerpts into production NDJSON trace files or namingError on manual failure paths', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'orca-manual-b2-sink-'))
+    const traceFile = join(dir, 'trace.ndjson')
+    const sink = createLocalFileSink({ filePath: traceFile, batchWindowMs: 10 })
+    const SENTINELS = [
+      'C:\\Users\\PrivatePerson\\.gemini\\antigravity-secret',
+      'https://internal-gateway.corp.invalid/v1/chat',
+      'SENTINEL_MANUAL_PROMPT_9999',
+      'SENTINEL_RAW_STDERR_EXCERPT_7777'
+    ]
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const infoSpy = vi.spyOn(console, 'info').mockImplementation(() => {})
+    try {
+      let mode: 'throw-sensitive' | 'cli-error-sensitive' | 'prepare-throw' = 'throw-sensitive'
+      const rig = makeRig(
+        {
+          readJournalFirstPrompt: async () => {
+            if (mode === 'prepare-throw') {
+              throw new Error(`read failed at ${SENTINELS[0]} (${SENTINELS[1]})`)
+            }
+            return `${SENTINELS[2]} ${SENTINELS[1]}`
+          },
+          generate: async (_record, _prompt, _shouldExecute, observe) => {
+            if (mode === 'throw-sensitive') {
+              observe?.onRoute?.('native-acp')
+              throw new Error(
+                `ACP exit at ${SENTINELS[0]} talking to ${SENTINELS[1]}: ${SENTINELS[3]}`
+              )
+            }
+            observe?.onRoute?.('recipe-cli')
+            observe?.onFailureReason?.('generation-error')
+            return {
+              error: `Claude CLI failed: ${SENTINELS[3]} ${SENTINELS[1]} ${SENTINELS[2]}`,
+              failureOutput: {
+                label: 'Claude',
+                exitCode: 1,
+                stdout: SENTINELS[2],
+                stderr: `${SENTINELS[3]} ${SENTINELS[1]}`
+              }
+            }
+          }
+        },
+        'Initial Title'
+      )
+      setActiveSink(sink)
+
+      // 1. Thrown error from generate on manual path.
+      expect(rig.naming.regenerate(SESSION)).toBe(true)
+      await vi.waitFor(() => expect(rig.outcomes.get(SESSION)?.seq).toBe(1))
+      expect(rig.outcomes.get(SESSION)).toMatchObject({
+        kind: 'failed',
+        reason: 'generation-error'
+      })
+      expect(rig.naming.failure(SESSION)?.messageCode).toBe('agentNotRun')
+
+      // 2. CLI failure returning raw stderr excerpt in error & failureOutput.
+      mode = 'cli-error-sensitive'
+      expect(rig.naming.regenerate(SESSION)).toBe(true)
+      await vi.waitFor(() => expect(rig.outcomes.get(SESSION)?.seq).toBe(2))
+      expect(rig.outcomes.get(SESSION)).toMatchObject({
+        kind: 'failed',
+        reason: 'generation-error'
+      })
+      expect(rig.naming.failure(SESSION)).toBeDefined()
+      expect(rig.naming.failureOutput(SESSION)).toBeNull()
+
+      // 3. Orchestration error during prepare.
+      mode = 'prepare-throw'
+      expect(rig.naming.regenerate(SESSION)).toBe(true)
+      await vi.waitFor(() => expect(rig.outcomes.get(SESSION)?.seq).toBe(3))
+      expect(rig.outcomes.get(SESSION)).toMatchObject({
+        kind: 'failed',
+        reason: 'generation-error'
+      })
+
+      sink.flush()
+      const ndjson = readFileSync(traceFile, 'utf8')
+      const serializedFeed = JSON.stringify(rig.feedEvents)
+      const serializedFailure = JSON.stringify(rig.naming.failure(SESSION))
+      const serializedWarnCalls = JSON.stringify(warnSpy.mock.calls)
+      for (const sentinel of SENTINELS) {
+        expect(ndjson).not.toContain(sentinel)
+        expect(serializedFeed).not.toContain(sentinel)
+        expect(serializedFailure).not.toContain(sentinel)
+        expect(serializedWarnCalls).not.toContain(sentinel)
+      }
+      expect(ndjson).toContain(MANUAL_CONVERSATION_NAME_LOG_EVENT)
+      rig.unsubscribe()
+    } finally {
+      warnSpy.mockRestore()
+      infoSpy.mockRestore()
+      setActiveSink(null)
+      sink.close()
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('rejects duplicate concurrent manual regenerate requests and supersedes an in-flight release without dropping outcomes', async () => {
+    // 1. Concurrent manual requests while executing: second client is rejected with false, first settles cleanly at seq=1.
+    const firstEntered = Promise.withResolvers<void>()
+    const firstFinish = Promise.withResolvers<{ name: string }>()
+    const rig = makeRig(
+      {
+        generate: async (_record, _prompt, _shouldExecute, observe) => {
+          observe?.onRoute?.('native-acp')
+          firstEntered.resolve()
+          return firstFinish.promise
+        }
+      },
+      'Initial Title'
+    )
+
+    expect(rig.naming.regenerate(SESSION)).toBe(true)
+    await firstEntered.promise
+    expect(rig.naming.regenerate(SESSION)).toBe(false)
+
+    firstFinish.resolve({ name: 'Concurrent Safe Title' })
+    await vi.waitFor(() => expect(rig.outcomes.get(SESSION)?.seq).toBe(1))
+    expect(rig.outcomes.get(SESSION)).toMatchObject({ seq: 1, kind: 'updated' })
+    expect(rig.getRecord().conversationName).toBe('Concurrent Safe Title')
+
+    const spans = manualTraceSpans(rig.traceRecords)
+    const acceptedSpans = spans.filter((span) => span.attributes.stage === 'accepted')
+    const startedSpans = spans.filter((span) => span.attributes.stage === 'started')
+    expect(acceptedSpans).toHaveLength(1)
+    expect(startedSpans).toHaveLength(1)
+    expect(startedSpans[0]?.attributes.route).toBe('native-acp')
+    rig.unsubscribe()
+
+    // 2. Concurrent manual request while first manual request is still in prepare.
+    const prepareGate = Promise.withResolvers<string>()
+    const prepareEntered = Promise.withResolvers<void>()
+    const prepRig = makeRig(
+      {
+        readJournalFirstPrompt: async () => {
+          prepareEntered.resolve()
+          return prepareGate.promise
+        },
+        generate: async (_record, _prompt, _shouldExecute, observe) => {
+          observe?.onRoute?.('recipe-cli')
+          return { name: 'Prepared Title' }
+        }
+      },
+      'Before Prepare'
+    )
+    expect(prepRig.naming.regenerate(SESSION)).toBe(true)
+    await prepareEntered.promise
+    expect(prepRig.naming.regenerate(SESSION)).toBe(false)
+    prepareGate.resolve('First user message')
+    await vi.waitFor(() => expect(prepRig.outcomes.get(SESSION)?.seq).toBe(1))
+    expect(prepRig.outcomes.get(SESSION)).toMatchObject({ seq: 1, kind: 'updated' })
+    prepRig.unsubscribe()
+
+    // 3. In-flight setUserName(..., 'release') followed by manual regenerate must never swallow the manual outcome.
+    const releaseEntered = Promise.withResolvers<void>()
+    const releaseFinish = Promise.withResolvers<{ name: string }>()
+    let calls = 0
+    const releaseRig = makeRig(
+      {
+        generate: async (_record, _prompt, _shouldExecute, observe) => {
+          calls += 1
+          if (calls === 1) {
+            expect(observe).toBeUndefined()
+            releaseEntered.resolve()
+            return releaseFinish.promise
+          }
+          expect(observe).toBeDefined()
+          observe?.onRoute?.('native-acp')
+          return { name: 'Explicit Manual After Release' }
+        }
+      },
+      'Locked Title'
+    )
+    releaseRig.setRecord({ ...releaseRig.getRecord(), conversationNameSource: 'user' })
+    await releaseRig.naming.setUserName(SESSION, 'Locked Title', 'release')
+    await releaseEntered.promise
+
+    expect(releaseRig.naming.regenerate(SESSION)).toBe(true)
+    releaseFinish.resolve({ name: 'Stale Release Title' })
+
+    await vi.waitFor(() => expect(releaseRig.outcomes.get(SESSION)?.seq).toBe(1))
+    expect(releaseRig.outcomes.get(SESSION)).toMatchObject({ seq: 1, kind: 'updated' })
+    expect(releaseRig.getRecord().conversationName).toBe('Explicit Manual After Release')
+    const releaseManualSpans = manualTraceSpans(releaseRig.traceRecords)
+    expect(releaseManualSpans.map((span) => span.attributes.stage)).toEqual([
+      'accepted',
+      'started',
+      'completed'
+    ])
+    expect(releaseManualSpans[1]?.attributes.route).toBe('native-acp')
+    releaseRig.unsubscribe()
   })
 })

@@ -3,6 +3,7 @@
 import type { AgentSessionRecord } from '../../../shared/agent-session/lifecycle/agent-session-record'
 import type {
   ManualConversationNameFailureReason,
+  ManualConversationNameReason,
   ManualConversationNameSkipReason
 } from '../../../shared/agent-session/conversation-naming/manual-conversation-name-outcome'
 import {
@@ -10,7 +11,10 @@ import {
   runKeyedSerializedOperation
 } from '../../../shared/concurrency/keyed-serialized-operations'
 import { keepsAutomaticGeneration } from './structured-chat-automatic-generation'
-import type { ManualNamingTracker } from './structured-chat-manual-naming-diagnostics'
+import {
+  sanitizeManualNamingFailure,
+  type ManualNamingTracker
+} from './structured-chat-manual-naming-diagnostics'
 import {
   generateStructuredChatName,
   namingContextId as contextId,
@@ -32,10 +36,11 @@ export type StructuredChatNamingExecutionContext = {
   wait: (ms: number) => Promise<void>
   applicable: (request: NamingRequest) => boolean
   protectedChat: (record: AgentSessionRecord) => boolean
-  fail: (record: AgentSessionRecord, failure: NamingRunFailure) => void
+  fail: (record: AgentSessionRecord, failure: NamingRunFailure, manual?: boolean) => void
   forget: (sessionId: string) => void
-  refresh: (workspaceId: string, sessionId: string) => void
+  refresh: (workspaceId: string, sessionId: string, manual?: boolean) => void
   warn: (sessionId: string, error: unknown) => void
+  warnManual: (sessionId: string, reason?: ManualConversationNameReason) => void
 }
 
 function manualSkipReasonForIneligible(input: {
@@ -92,7 +97,10 @@ function createManualGenerationObserver(manual: ManualNamingTracker | undefined)
   let failure: ManualConversationNameFailureReason | undefined
   return {
     observe: {
-      onRoute: (route) => manual.setRoute(route),
+      onRoute: (route) => {
+        manual.setRoute(route)
+        manual.logStarted()
+      },
       onSkip: (reason) => {
         skip = reason
       },
@@ -147,7 +155,7 @@ export async function commitStructuredChatName(
         publish: false
       })
     }
-    ctx.refresh(named.location.workspaceId, named.sessionId)
+    ctx.refresh(named.location.workspaceId, named.sessionId, Boolean(manual))
   }
   return named
 }
@@ -173,21 +181,21 @@ export async function executeStructuredChatNamingRequest(
   let failedRun = false
   const failRun: typeof ctx.fail = (failedRecord, failureResult) => {
     failedRun = true
-    manual?.settle(
-      'failed',
-      manualFailureReasonOf(genObserver.failureReason(), failureResult.errorCode),
-      { publish: false }
-    )
+    if (manual) {
+      const reason = manualFailureReasonOf(genObserver.failureReason(), failureResult.errorCode)
+      manual.settle('failed', reason, { publish: false })
+      ctx.fail(failedRecord, sanitizeManualNamingFailure(failureResult, reason), true)
+      return
+    }
     ctx.fail(failedRecord, failureResult)
   }
-  manual?.logStarted()
   try {
     const afterWrites = () => getKeyedSerializedQueueTail(ctx.writes, record.sessionId)
     await afterWrites()
     const name = await generateStructuredChatName(record, firstPrompt, !!attempt, stillCurrent, {
       generate: ctx.deps.generate,
       fail: failRun,
-      warn: ctx.warn,
+      warn: manual ? (id) => ctx.warnManual(id, 'generation-error') : ctx.warn,
       observe: genObserver.observe,
       wait: async (delay) => {
         await ctx.wait(delay)

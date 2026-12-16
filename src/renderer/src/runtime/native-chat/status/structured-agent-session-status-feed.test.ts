@@ -23,6 +23,11 @@ import {
   resetStructuredAgentSessionStatusFeedsForTests,
   structuredAgentSessionStatusFeedKey
 } from './structured-agent-session-status-feed'
+import {
+  requestChatTitleRegeneration,
+  resetChatTitleRegenerateInFlightForTests
+} from '../naming/manual-conversation-name-outcome-tracker'
+import type { ManualRegenerationTerminalEvent } from '../naming/manual-conversation-name-outcome-feedback'
 
 type StreamCallbacks = {
   onEvent: (event: AgentSessionStatusEvent) => void
@@ -45,6 +50,13 @@ vi.mock('../requests/structured-agent-session-subscriptions', () => ({
       return { unsubscribe: vi.fn() }
     }
   )
+}))
+
+const regenerateRpcMock = vi.fn<(...args: unknown[]) => Promise<{ accepted: boolean }>>(
+  async () => ({ accepted: true })
+)
+vi.mock('../../rpc/calls/runtime-rpc-call', () => ({
+  callRuntimeRpc: (...args: unknown[]) => regenerateRpcMock(...args)
 }))
 
 vi.mock('../../rpc/compatibility/runtime-capability-proof', () => ({
@@ -439,5 +451,127 @@ describe('structured-agent-session-status-feed mirrored receipt & disconnect obs
 
     unsub()
     release()
+  })
+
+  it('distinguishes new hosts announcing empty manualNamingOutcomes from legacy hosts so mid-flight user renames and provider updates never trigger early legacy settlement', async () => {
+    resetChatTitleRegenerateInFlightForTests()
+    regenerateRpcMock.mockResolvedValue({ accepted: true })
+
+    // 1. New host announces support with empty `{}` manualNamingOutcomes on naming snapshot.
+    const newHost = { kind: 'local' as const }
+    const newHostKey = structuredAgentSessionStatusFeedKey(newHost)
+    const newFeed = getStructuredAgentSessionStatusFeed(newHost)
+    expect(newFeed.supportsManualNamingOutcomes()).toBeNull()
+
+    const releaseNew = newFeed.activate()
+    await vi.waitFor(() => expect(streams.has(newHostKey)).toBe(true))
+
+    streams.get(newHostKey)!.onEvent({
+      type: 'snapshot',
+      sessions: [],
+      namingActiveSessionIds: [],
+      conversationNames: [{ sessionId: 'sess-new', conversationName: 'Initial Title' }],
+      manualNamingOutcomes: {}
+    })
+    expect(newFeed.supportsManualNamingOutcomes()).toBe(true)
+
+    // Subsequent status-only snapshot without namingActiveSessionIds must keep capability true.
+    streams.get(newHostKey)!.onEvent({ type: 'snapshot', sessions: [] })
+    expect(newFeed.supportsManualNamingOutcomes()).toBe(true)
+
+    const terminalEvents: ManualRegenerationTerminalEvent[] = []
+    expect(
+      await requestChatTitleRegeneration(newHost, 'sess-new', {
+        onTerminal: (event) => terminalEvents.push(event)
+      })
+    ).toBe(true)
+
+    // Generation becomes active, then user manually renames -> active drops to idle with user lock before outcome arrives.
+    streams.get(newHostKey)!.onEvent({
+      type: 'snapshot',
+      sessions: [],
+      namingActiveSessionIds: ['sess-new'],
+      manualNamingOutcomes: {}
+    })
+    streams.get(newHostKey)!.onEvent({
+      type: 'snapshot',
+      sessions: [],
+      namingActiveSessionIds: [],
+      conversationNames: [
+        {
+          sessionId: 'sess-new',
+          conversationName: 'My Locked Name',
+          conversationNameSource: 'user'
+        }
+      ],
+      manualNamingOutcomes: {}
+    })
+    // Also a concurrent provider title push must NOT falsely settle as legacy-updated.
+    streams.get(newHostKey)!.onEvent({
+      type: 'snapshot',
+      sessions: [],
+      namingActiveSessionIds: [],
+      conversationNames: [{ sessionId: 'sess-new', conversationName: 'Provider Push Title' }],
+      manualNamingOutcomes: {}
+    })
+    expect(terminalEvents).toEqual([])
+
+    // Structured protected outcome arrives later and settles the waiting tracker cleanly.
+    streams.get(newHostKey)!.onEvent({
+      type: 'snapshot',
+      sessions: [],
+      namingActiveSessionIds: [],
+      manualNamingOutcomes: {
+        'sess-new': { seq: 1, kind: 'skipped', reason: 'protected', at: 900 }
+      }
+    })
+    expect(terminalEvents).toEqual([
+      {
+        kind: 'host-outcome',
+        outcome: { seq: 1, kind: 'skipped', reason: 'protected', at: 900 }
+      }
+    ])
+
+    // Disconnect clears support state so reconnect re-detects host protocol.
+    streams.get(newHostKey)!.onClose()
+    expect(newFeed.supportsManualNamingOutcomes()).toBeNull()
+    releaseNew()
+
+    // 2. Opposite case: real legacy remote host omits manualNamingOutcomes on naming snapshot -> legacy fallback remains active.
+    const legacyHost = { kind: 'environment' as const, environmentId: 'env-legacy-b4' }
+    const legacyHostKey = structuredAgentSessionStatusFeedKey(legacyHost)
+    const legacyFeed = getStructuredAgentSessionStatusFeed(legacyHost)
+    const releaseLegacy = legacyFeed.activate()
+    await vi.waitFor(() => expect(streams.has(legacyHostKey)).toBe(true))
+
+    streams.get(legacyHostKey)!.onEvent({
+      type: 'snapshot',
+      sessions: [],
+      namingActiveSessionIds: [],
+      conversationNames: [{ sessionId: 'sess-old', conversationName: 'Old Title' }]
+    })
+    expect(legacyFeed.supportsManualNamingOutcomes()).toBe(false)
+
+    const legacyEvents: ManualRegenerationTerminalEvent[] = []
+    expect(
+      await requestChatTitleRegeneration(legacyHost, 'sess-old', {
+        onTerminal: (event) => legacyEvents.push(event)
+      })
+    ).toBe(true)
+
+    streams.get(legacyHostKey)!.onEvent({
+      type: 'snapshot',
+      sessions: [],
+      namingActiveSessionIds: ['sess-old']
+    })
+    streams.get(legacyHostKey)!.onEvent({
+      type: 'snapshot',
+      sessions: [],
+      namingActiveSessionIds: []
+    })
+    expect(legacyEvents).toEqual([{ kind: 'legacy-completed' }])
+
+    releaseLegacy()
+    resetChatTitleRegenerateInFlightForTests()
   })
 })

@@ -26,9 +26,20 @@ import { readBotChatTree, readBotChatTreeParts, type BotChatTreeHost } from './b
 import { createBotChatTreeIndex } from './bot-chat-tree-index'
 import { createStructuredChatNamingHandler } from '../native-chat/structured-chat-naming'
 import { createStructuredAgentSessionLogger } from '../native-chat/agent-session-wire/host/structured-agent-session-logger'
+import type { StructuredAgentSessionHost } from '../native-chat/agent-session-wire/host/structured-agent-session-host'
+import { setStructuredAgentSessionHost } from '../native-chat/agent-session-wire/host/structured-agent-session-registry'
 import { createManualConversationNameOutcomeStore } from '../native-chat/conversation-naming/structured-chat-manual-naming-diagnostics'
-import { compareAndSetAgentSessionRecordName } from '../runtime/agent-session/records/agent-session-record-conversation-name'
-import type { AgentSessionRecord } from '../../shared/agent-session/lifecycle/agent-session-record'
+import {
+  closeTestAgentSessionRecordStores,
+  openTestAgentSessionRecordStore
+} from '../runtime/agent-session/records/agent-session-record-store-test-harness'
+import { readAgentSessionRecordStore } from '../runtime/orchestration/addressing/session-lineage/structured-session-lineage'
+import { structuredConversationTabNamer } from '../runtime/session-tabs/chat/structured-conversation-tab-namer'
+import {
+  retitleStructuredConversationTabs,
+  structuredConversationForked
+} from '../runtime/session-tabs/chat/structured-conversation-tab-title'
+import type { RuntimeMobileSessionTabsSnapshot } from '../../shared/remote-runtime/session-graph/runtime-session-contracts'
 
 const CHAT = testOrcaSessionId('parent-chat')
 const KEPT = testOrcaSessionId('kept-worker')
@@ -36,10 +47,14 @@ const DELETED = testOrcaSessionId('deleted-worker')
 
 let dir: string | undefined
 let db: OrchestrationDb | undefined
-afterEach(() => {
+afterEach(async () => {
+  setStructuredAgentSessionHost(null)
+  await closeTestAgentSessionRecordStores()
   db?.close()
+  db = undefined
   if (dir) {
     rmSync(dir, { recursive: true, force: true })
+    dir = undefined
   }
 })
 
@@ -391,7 +406,7 @@ it('exposes persisted Topic Chat failure verdict and time from session record la
   index.dispose()
 })
 
-it('refreshes a non-Home unlocked local folder Bot topic title in bot chat tree after manual regeneration writes a different title', async () => {
+it('refreshes a non-Home unlocked local folder Bot topic title through the real SQLite record store, BotChatTreeIndex commit hook, and open-tab retitling pipeline', async () => {
   dir = mkdtempSync(join(tmpdir(), 'orca-bot-chat-tree-regen-'))
   const orchestration = new OrchestrationDb(join(dir, 'orchestration.db'))
   db = orchestration
@@ -399,48 +414,62 @@ it('refreshes a non-Home unlocked local folder Bot topic title in bot chat tree 
   const topicSession = testOrcaSessionId('bot-topic-item87')
   const bot = makeTestBot({ chatSessionId: homeSession })
   const homeWorkspace = folderWorkspaceKey(bot.folderWorkspaceId)
-  const homeRecord: AgentSessionRecord = {
-    ...agentSessionRecordFixture(agentSessionLeaseFixture({ sessionId: homeSession })),
-    location: {
-      workspaceKind: 'folder',
-      workspaceId: homeWorkspace,
-      executionHostId: 'local',
-      wslDistro: null
-    }
+
+  // Real SQLite-backed AgentSessionRecordStore emits onRecordsChanged on durable commits.
+  const store = await openTestAgentSessionRecordStore(dir, { hostId: 'local' })
+  const location = {
+    workspaceKind: 'folder' as const,
+    workspaceId: homeWorkspace,
+    executionHostId: 'local' as const,
+    wslDistro: null
   }
-  let topicRecord: AgentSessionRecord = {
-    ...agentSessionRecordFixture(agentSessionLeaseFixture({ sessionId: topicSession })),
+  const seedNow = 1_800_000_000_000
+  await store.reserveOwner({
+    sessionId: homeSession,
+    location,
     provider: 'antigravity',
-    conversationName: '查看当前待办事项',
-    location: {
-      workspaceKind: 'folder',
-      workspaceId: homeWorkspace,
-      executionHostId: 'local',
-      wslDistro: null
-    }
-  }
-  let committed: (ids: readonly string[], tabsChanged: boolean) => void = () => {}
+    accountHome: { variable: 'GEMINI_HOME', path: join(dir, 'home-account') },
+    expectedFence: null,
+    spawnToken: 'spawn-home',
+    claimKeyId: 'key-1',
+    handoffOperationId: null,
+    probe: { outcome: 'indeterminate', reason: 'initial' },
+    operation: {
+      callerKey: 'test',
+      operationId: `${seedNow}-${'1'.padStart(32, '0')}`,
+      fingerprint: 'fp-home'
+    },
+    now: seedNow
+  })
+  await store.reserveOwner({
+    sessionId: topicSession,
+    location,
+    provider: 'antigravity',
+    accountHome: { variable: 'GEMINI_HOME', path: join(dir, 'home-account') },
+    expectedFence: null,
+    spawnToken: 'spawn-topic',
+    claimKeyId: 'key-1',
+    handoffOperationId: null,
+    probe: { outcome: 'indeterminate', reason: 'initial' },
+    operation: {
+      callerKey: 'test',
+      operationId: `${seedNow + 100}-${'2'.padStart(32, '0')}`,
+      fingerprint: 'fp-topic'
+    },
+    now: seedNow + 100
+  })
+  await store.setConversationName(topicSession, '查看当前待办事项')
+
+  // Wire the real host registry store so production readAgentSessionRecordStore and structuredConversationTabNamer read from SQLite.
+  setStructuredAgentSessionHost(
+    // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: tab namer, fork check, and record reader read only deps.store.
+    { deps: { store } } as unknown as StructuredAgentSessionHost
+  )
+
   const changed = vi.fn()
-  const onNamed = vi.fn()
-  const reader = {
-    getRecord: (id: string) =>
-      id === topicSession
-        ? agentSessionConversationView(topicRecord)
-        : id === homeSession
-          ? agentSessionConversationView(homeRecord)
-          : null,
-    listRecords: () => [
-      agentSessionConversationView(homeRecord),
-      agentSessionConversationView(topicRecord)
-    ],
-    onRecordsChanged: (listener: (ids: readonly string[], tabsChanged: boolean) => void) => {
-      committed = listener
-      return () => {}
-    }
-  }
   const index = createBotChatTreeIndex({
     bots: () => [bot],
-    records: () => reader,
+    records: readAgentSessionRecordStore,
     db: () => orchestration,
     backgroundRuns: { botOfLook: () => null, botOfTidyUp: () => null },
     inputs: () => ({
@@ -452,19 +481,53 @@ it('refreshes a non-Home unlocked local folder Bot topic title in bot chat tree 
     }),
     changed
   })
-  let includeOpenTab = false
+
+  // Open tab snapshot starts with the stale old title; chatTabs reads ONLY this tab snapshot (never store directly).
+  let tabOpen = true
+  let tabSnapshot: RuntimeMobileSessionTabsSnapshot = {
+    worktree: homeWorkspace,
+    publicationEpoch: 'epoch-1',
+    snapshotVersion: 1,
+    activeGroupId: null,
+    activeTabId: 'tab-topic-item87',
+    activeTabType: 'agent-session',
+    tabs: [
+      {
+        id: 'tab-topic-item87',
+        type: 'agent-session',
+        sessionId: topicSession,
+        agent: 'antigravity',
+        title: '查看当前待办事项',
+        isActive: true
+      }
+    ]
+  }
+  const onNamed = vi.fn((workspaceId: string, sessionId: string) => {
+    const nameFor = structuredConversationTabNamer(workspaceId, () => undefined)
+    const next = retitleStructuredConversationTabs(
+      tabSnapshot,
+      new Map([[sessionId, nameFor(sessionId)]]),
+      structuredConversationForked
+    )
+    if (next) {
+      tabSnapshot = next
+    }
+  })
+
   const host: BotChatTreeHost = {
     bots: () => [bot],
     externalConversations: () => [],
     chatTabs: async () =>
-      includeOpenTab
-        ? [{ sessionId: topicSession, title: topicRecord.conversationName ?? '' }]
+      tabOpen
+        ? tabSnapshot.tabs.flatMap((tab) =>
+            tab.type === 'agent-session' ? [{ sessionId: tab.sessionId, title: tab.title }] : []
+          )
         : [],
     statusRows: () => [],
     automations: () => [],
     automationRuns: () => new Map(),
     recordedWorkers: async () => [],
-    sessionRecords: async () => reader,
+    sessionRecords: async () => readAgentSessionRecordStore(),
     db: () => orchestration,
     dispatchWorkers: async () => [],
     backgroundRuns: { botOfLook: () => null, botOfTidyUp: () => null },
@@ -473,29 +536,7 @@ it('refreshes a non-Home unlocked local folder Bot topic title in bot chat tree 
   const outcomes = createManualConversationNameOutcomeStore()
   let nextGenerated = '查看当前待办事项'
   const naming = createStructuredChatNamingHandler({
-    getStore: () => ({
-      getRecord: (id) =>
-        id === topicSession ? topicRecord : id === homeSession ? homeRecord : null,
-      compareAndSetConversationName: (id, name, expected, contextId) =>
-        id !== topicSession
-          ? Promise.resolve(null)
-          : compareAndSetAgentSessionRecordName(
-              async (apply) => {
-                const previous = topicRecord
-                topicRecord = apply(topicRecord)
-                if (topicRecord !== previous) {
-                  committed([topicSession], false)
-                }
-                return topicRecord
-              },
-              name,
-              expected,
-              contextId
-            ),
-      setUserConversationName: async () => {
-        throw new Error('unused')
-      }
-    }),
+    getStore: () => store,
     getSettings: () => ({}),
     readFirstPrompt: async () => '帮我看一下当前待办事项并整理优先级',
     readJournalFirstPrompt: async () => '帮我看一下当前待办事项并整理优先级',
@@ -513,29 +554,34 @@ it('refreshes a non-Home unlocked local folder Bot topic title in bot chat tree 
     '查看当前待办事项'
   )
 
-  // 1. Same title -> unchanged outcome, no spurious chats invalidation, title kept.
+  // 1. Same title -> unchanged outcome, zero SQLite rewrite / BotChatTreeIndex invalidation, tab version unchanged.
   expect(naming.regenerate(topicSession)).toBe(true)
   await vi.waitFor(() => expect(outcomes.get(topicSession)?.seq).toBe(1))
   expect(outcomes.get(topicSession)).toMatchObject({ kind: 'unchanged', reason: 'same-title' })
   expect(changed).not.toHaveBeenCalled()
+  expect(tabSnapshot.snapshotVersion).toBe(1)
 
-  // 2. Different title -> updated outcome, onNamed called, BotChatTreeIndex emits chats change, tree refreshes.
+  // 2. Different title -> real SQLite CAS commit -> real onRecordsChanged -> BotChatTreeIndex invalidation + real open-tab retitling.
   nextGenerated = '整理待办事项与优先级'
   expect(naming.regenerate(topicSession)).toBe(true)
   await vi.waitFor(() => expect(outcomes.get(topicSession)?.seq).toBe(2))
   expect(outcomes.get(topicSession)).toMatchObject({ kind: 'updated' })
+  expect(store.getRecord(topicSession)?.conversationName).toBe('整理待办事项与优先级')
+  expect(store.getRecord(topicSession)?.conversationNameSource).toBeUndefined()
   expect(onNamed).toHaveBeenCalledWith(homeWorkspace, topicSession)
   expect(changed).toHaveBeenCalledWith({ botIds: [bot.id], kinds: ['chats'] })
+  expect(tabSnapshot.snapshotVersion).toBe(2)
 
-  const afterClosedTabTree = await readBotChatTree(host, { botId: bot.id })
-  expect(afterClosedTabTree.chats.find((chat) => chat.chatId === topicSession)?.title).toBe(
+  // Open-tab overlay reads the retitled tab snapshot (would stay stale if retitleStructuredConversationTabs did not run).
+  const afterOpenTabTree = await readBotChatTree(host, { botId: bot.id })
+  expect(afterOpenTabTree.chats.find((chat) => chat.chatId === topicSession)?.title).toBe(
     '整理待办事项与优先级'
   )
 
-  // With open tab overlay reading the retitled tab, Bot chat tree also shows the updated title.
-  includeOpenTab = true
-  const afterOpenTabTree = await readBotChatTree(host, { botId: bot.id })
-  expect(afterOpenTabTree.chats.find((chat) => chat.chatId === topicSession)?.title).toBe(
+  // Closed-tab read relies purely on BotChatTreeIndex updated by the real SQLite store commit.
+  tabOpen = false
+  const afterClosedTabTree = await readBotChatTree(host, { botId: bot.id })
+  expect(afterClosedTabTree.chats.find((chat) => chat.chatId === topicSession)?.title).toBe(
     '整理待办事项与优先级'
   )
   expect(index.verify(bot.id).drift).toBe(false)
