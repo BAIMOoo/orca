@@ -1,10 +1,12 @@
 import React, { useEffect, useId, useRef, useState } from 'react'
-import { ImageUp, Sparkles } from 'lucide-react'
+import { Grid2x2, ImageUp, Sparkles } from 'lucide-react'
+import { LazyPixelAvatarStudioHost } from '@/components/pixel-avatars/lazy-pixel-avatar-studio-host'
 import { Button } from '@/components/ui/button'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 import { useTranslate } from '@/i18n/use-translate'
 import { isMacUserAgent } from '@/app-shell/platform/user-agent-platform'
 import { PICKABLE_BOT_MASCOT_IDS, type BotMascotId } from '../../../../shared/bot-avatar'
+import type { Bot } from '../../../../shared/bot-types'
 import type { BotAvatarOutfit } from '../../../../shared/bots/bot-avatar-outfit'
 import { BOT_AVATAR_ACCEPT } from './bot-avatar-intake'
 import { useBotMascotTileLooks, type BotMascotTileLook } from './bot-mascot-look'
@@ -79,6 +81,7 @@ export function pictureTakesLook(value: BotPictureValue, custom: BotPictureCusto
 /** A bot's picture: a carousel of the mascots (plus any custom picture); upload, paste, drop or
  *  generate your own. */
 export function BotPicturePicker({
+  bot,
   value,
   custom,
   onChange,
@@ -95,10 +98,11 @@ export function BotPicturePicker({
   onIntakeStart,
   onOpenSignIn
 }: {
+  bot?: Bot
   value: BotPictureValue
   custom: BotPictureCustom | null
   onChange: (value: BotPictureValue) => void
-  /** A square 512 px PNG, base64, and where it goes, as `BotPictureCustom.after`. */
+  /** A square PNG, base64, and where it goes, as `BotPictureCustom.after`. */
   onUpload: (png: string, after: number) => void
   /** Where a new picture saves at once: puts the previous one back. */
   onUndo?: () => void
@@ -127,6 +131,8 @@ export function BotPicturePicker({
   const rootRef = useRef<HTMLDivElement>(null)
   const fileRef = useRef<HTMLInputElement>(null)
   const generateRef = useRef<HTMLButtonElement>(null)
+  const [studioOpen, setStudioOpen] = useState(false)
+  const [pixelUndoPng, setPixelUndoPng] = useState<string | null>(null)
   const showingCustom = value.kind === 'custom' && custom !== null
   const mascotIndex = pictureMascotIndex(value, custom)
   // The description field shows in the swatches' place. Reopened while a run goes on, or after it
@@ -144,7 +150,14 @@ export function BotPicturePicker({
     onTake: onIntakeStart
   })
   const intake = sharedIntake ?? ownIntake
-  const outlinePicker = useBotAvatarIntakeHost(rootRef, intake)
+  const outlinePicker = useBotAvatarIntakeHost(rootRef, intake, !studioOpen)
+  useEffect(() => {
+    if (pixelUndoPng) {
+      const timeout = setTimeout(() => setPixelUndoPng(null), 8_000)
+      return () => clearTimeout(timeout)
+    }
+    return undefined
+  }, [pixelUndoPng])
   // Desktop only: a paired web or phone client has no local agents to run.
   const withGenerate = avatarGenerationApi() !== null
   // Reopening the popover after signing in (or when the shared face stayed mounted) picks up ready agents.
@@ -211,6 +224,7 @@ export function BotPicturePicker({
     // Choosing a picture is the newest action, so one still being read is dropped.
     if (key !== undefined || line.kind === 'error') {
       intake.dismiss()
+      setPixelUndoPng(null)
     }
     if (key === CUSTOM_FACE) {
       onChange({ kind: 'custom' })
@@ -218,11 +232,24 @@ export function BotPicturePicker({
       onChange({ kind: 'mascot', index: PICKABLE_BOT_MASCOT_IDS.indexOf(key) })
     }
   }
+  const preparePixelChoice = (): void => {
+    intake.dismiss()
+    setGenerating(false)
+    if (face.run.kind === 'running') {
+      face.cancel()
+    }
+  }
+  const showPixelUndo =
+    line.kind === 'hint' &&
+    showingCustom &&
+    pixelUndoPng !== null &&
+    custom.src === `data:image/png;base64,${pixelUndoPng}`
   const uploadLine = (
     <BotPictureIntakeLine
-      line={line}
+      line={showPixelUndo ? { kind: 'saved' } : line}
       onUndo={() => {
         intake.dismiss()
+        setPixelUndoPng(null)
         // An undo isn't an intake turn, so a run still going is stopped here instead.
         if (face.run.kind === 'running') {
           face.cancel()
@@ -248,6 +275,10 @@ export function BotPicturePicker({
           })}
         </TooltipContent>
       </Tooltip>
+      <Button type="button" variant="disclosure" size="xs" onClick={() => setStudioOpen(true)}>
+        <Grid2x2 />
+        {t('pixelAvatars.openStudio', 'Pixel avatar')}
+      </Button>
       {withGenerate ? (
         <Button
           type="button"
@@ -349,6 +380,29 @@ export function BotPicturePicker({
         />
       </div>
       {footer?.(generating)}
+      {studioOpen ? (
+        <LazyPixelAvatarStudioHost
+          bot={bot}
+          onClose={() => setStudioOpen(false)}
+          picker={{
+            onUpload: (png) => {
+              preparePixelChoice()
+              if (!bot) {
+                onChange({ kind: 'custom' })
+              }
+              onUpload(png, showingCustom ? custom.after : mascotIndex)
+              setPixelUndoPng(onUndo ? png : null)
+            },
+            resetDraft:
+              !bot && showingCustom
+                ? () => {
+                    preparePixelChoice()
+                    onChange({ kind: 'mascot', index: mascotIndex })
+                  }
+                : undefined
+          }}
+        />
+      ) : null}
     </TooltipProvider>
   )
 }

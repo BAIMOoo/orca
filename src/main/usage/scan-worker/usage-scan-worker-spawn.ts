@@ -40,6 +40,7 @@ function defaultWorkerFactory(): Worker {
 }
 
 let sharedClient: UsageScanWorkerClient | null = null
+let dashboardClient: UsageScanWorkerClient | null = null
 
 function getSharedClient(): UsageScanWorkerClient {
   sharedClient ??= new UsageScanWorkerClient({ workerFactory: defaultWorkerFactory })
@@ -106,7 +107,22 @@ export function splitUsageCacheFileViaWorker(
 }
 
 export async function stopUsageScanWorker(): Promise<void> {
-  const client = sharedClient
+  const clients = [sharedClient, dashboardClient]
   sharedClient = null
-  await client?.dispose()
+  dashboardClient = null
+  await Promise.all(clients.filter((client) => client !== null).map((client) => client.dispose()))
+}
+
+export function readDashboardOpenCodeViaWorker(path: string) {
+  dashboardClient ??= new UsageScanWorkerClient({
+    workerFactory: () =>
+      spawnWorkerThread(
+        resolveWorkerThreadEntryPath(
+          currentWorkerEntryLayout(__dirname),
+          USAGE_SCAN_WORKER_ENTRY_FILENAME
+        ),
+        { name: 'orca-usage-scan' }
+      )
+  })
+  return dashboardClient.readDashboardOpenCode(path)
 }

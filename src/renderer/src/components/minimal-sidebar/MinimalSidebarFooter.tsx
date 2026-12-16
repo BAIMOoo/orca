@@ -1,5 +1,6 @@
 import React from 'react'
 import { useTranslate } from '@/i18n/use-translate'
+import { UsageDashboardMinimalFooterButton } from '@/components/usage-dashboard/UsageDashboardTriggers'
 import type { MinimalStatusCounts } from './minimal-sidebar-types'
 
 export const MinimalSidebarFooter = React.memo(function MinimalSidebarFooter({
@@ -43,6 +44,7 @@ export const MinimalSidebarFooter = React.memo(function MinimalSidebarFooter({
       </div>
 
       <div className="orca-ms-footer-actions">
+        <UsageDashboardMinimalFooterButton />
         <button
           type="button"
           className="orca-ms-footer-btn"

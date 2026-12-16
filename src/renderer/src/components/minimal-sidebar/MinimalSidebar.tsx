@@ -1,7 +1,9 @@
-import React, { useCallback, useEffect, useMemo, useRef } from 'react'
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Moon } from 'lucide-react'
 import { useTranslate } from '@/i18n/use-translate'
 import { useOptionalShortcutLabel } from '@/lib/keyboard/useShortcutLabel'
+import { LazyPixelAvatarStudioHost } from '@/components/pixel-avatars/lazy-pixel-avatar-studio-host'
+import type { Bot } from '../../../../shared/bot-types'
 import { openMinimalSidebarAttributedItem } from './minimal-sidebar-navigation'
 import { readMinimalSidebarPrefs } from './minimal-sidebar-prefs'
 import { canHandleMinimalSidebarSlashShortcut } from './minimal-sidebar-search'
@@ -66,6 +68,7 @@ function MinimalSidebarView({
   const paletteShortcut = useOptionalShortcutLabel('worktree.palette')
   const { rootRef, searchInputRef, controller: ctrl, bindOpenTarget } = owner
   useEffect(() => bindOpenTarget(onOpenTarget), [bindOpenTarget, onOpenTarget])
+  const [pixelAvatarBot, setPixelAvatarBot] = useState<Bot | null>(null)
   const {
     peek,
     hidePeekImmediate,
@@ -186,7 +189,8 @@ function MinimalSidebarView({
       onMarkBotRead: menuActions.handleMarkBotRead,
       onCopyText: menuActions.handleCopyText,
       onShareBot: menuActions.handleShareBot,
-      onOpenBotSettings: menuActions.handleOpenBotSettings
+      onOpenBotSettings: menuActions.handleOpenBotSettings,
+      onOpenPixelAvatarStudio: setPixelAvatarBot
     }),
     [menuActions]
   )
@@ -389,6 +393,7 @@ function MinimalSidebarView({
       />
 
       <MinimalSidebarOwnerDialogs controller={ctrl} />
+      <LazyPixelAvatarStudioHost bot={pixelAvatarBot} onClose={() => setPixelAvatarBot(null)} />
     </div>
   )
 }

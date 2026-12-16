@@ -28,6 +28,7 @@ import {
   type UsageSourceCacheRef
 } from '../cache/usage-source-cache-file'
 import { installWorkerSendLedger } from '../../worker-threads/worker-send-ledger'
+import { parseOpenCodeUsageEvents } from '../../usage-dashboard/opencode-usage-events'
 
 installWorkerSendLedger('orca-usage-scan')
 
@@ -61,6 +62,9 @@ async function runRequest(
   request: UsageScanWorkerRequest,
   onFilesScanned: (count: number) => void
 ): Promise<UsageScanWorkerValue> {
+  if (request.operation === 'dashboardOpenCode') {
+    return { operation: 'dashboardOpenCode', parsed: parseOpenCodeUsageEvents(request.path) }
+  }
   if (request.operation === 'splitCacheFile') {
     return {
       operation: 'splitCacheFile',

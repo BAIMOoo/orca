@@ -11,6 +11,10 @@ import {
 } from '../../../../shared/execution-host/execution-host'
 import { useBotAvatarUploadSrc } from '../bots/bot-avatar-image'
 import { resolveBotAvatarPresentation, resolvePixelAvatarSpec } from '../bots/bot-pixel-avatars'
+import {
+  isLocallyTrackedPixelUpload,
+  useBotPixelAvatarSource
+} from '../pixel-avatars/pixel-avatar-library-store'
 
 export { resolvePixelAvatarSpec }
 
@@ -71,6 +75,9 @@ export const MinimalSidebarPixelAvatar = React.memo(function MinimalSidebarPixel
   const resolvedBot = bot ?? catalogBot
   const parsed = resolvedBot ? parseBotAvatar(resolvedBot.avatar) : null
   const uploadSrc = useBotAvatarUploadSrc(resolvedBot ?? NO_UPLOAD_BOT)
+  const sourceHostId = resolvedBot?.hostId ?? hostId ?? LOCAL_EXECUTION_HOST_ID
+  const sourceBotId = resolvedBot?.id ?? botId
+  const pixelSource = useBotPixelAvatarSource(sourceHostId, sourceBotId)
   const presentation = resolveBotAvatarPresentation(botId, parsed, true, uploadSrc)
   const spec = useMemo(() => resolvePixelAvatarSpec(botId), [botId])
 
@@ -83,7 +90,16 @@ export const MinimalSidebarPixelAvatar = React.memo(function MinimalSidebarPixel
         draggable={false}
         width={size}
         height={size}
-        style={{ width: size, height: size, objectFit: 'cover', imageRendering: 'auto' }}
+        style={{
+          width: size,
+          height: size,
+          objectFit: 'cover',
+          imageRendering:
+            pixelSource &&
+            isLocallyTrackedPixelUpload(sourceHostId, sourceBotId, resolvedBot?.avatar)
+              ? 'pixelated'
+              : 'auto'
+        }}
         className={cn('orca-ms-pixel-avatar', muted && 'is-muted')}
         data-pixel-avatar={botId}
         data-avatar-source="upload"

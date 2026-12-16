@@ -7,6 +7,8 @@ import { MuseUsageStore } from '../muse-usage/store'
 import type { UsageStoreHost } from '../usage/usage-store-host'
 import { stopUsageScanWorker } from '../usage/scan-worker/usage-scan-worker-spawn'
 import type { UsageProviderKey } from '../../shared/backend/backend-service-contract'
+import { USAGE_DASHBOARD_QUERY_METHOD } from '../../shared/usage-dashboard/constants'
+import type { UsageDashboardService } from '../usage-dashboard/usage-dashboard-service'
 
 const rangeSchema = lazyZodSchema(() =>
   z.object({
@@ -95,6 +97,13 @@ export function createUsageService(host: UsageStoreHost) {
   }
   const all = Object.values(stores)
   const handlers = new Map<string, Handler>()
+  let dashboard: Promise<UsageDashboardService> | undefined
+  handlers.set(USAGE_DASHBOARD_QUERY_METHOD, async (raw) => {
+    dashboard ??= import('../usage-dashboard/usage-dashboard-service').then(
+      ({ UsageDashboardService }) => new UsageDashboardService(host)
+    )
+    return (await dashboard).query(raw)
+  })
   registerUsageQueries(handlers, 'claudeUsage', stores.claudeUsage)
   registerUsageQueries(handlers, 'codexUsage', stores.codexUsage)
   registerUsageQueries(handlers, 'openCodeUsage', stores.openCodeUsage)

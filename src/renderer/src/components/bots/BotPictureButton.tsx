@@ -127,6 +127,7 @@ export function BotPictureButton({
           )}
         >
           <BotPicturePicker
+            bot={bot}
             value={picture.value}
             custom={picture.custom}
             onChange={picture.pick}

@@ -37,6 +37,7 @@ import {
   toggleCanvas,
   useCanvasOpen
 } from '@/components/global-canvas/core/global-canvas-visibility-store'
+import { UsageDashboardTitlebarButton } from '@/components/usage-dashboard/UsageDashboardTriggers'
 
 type TitlebarControlRole = 'menu' | 'toggle' | 'back' | 'forward'
 type TitlebarControls = Record<TitlebarControlRole, HTMLButtonElement | null>
@@ -244,6 +245,7 @@ export function TitlebarLeftControls({ layout }: { layout: AppChromeLayout }): R
           />
         )}
         {minimalSidebarEnabled && activeView === 'terminal' && <CanvasTitlebarControl />}
+        {showSidebar && <UsageDashboardTitlebarButton />}
       </div>
       {/* Show shared workspace/page history wherever its shortcut is available. */}
       {shouldShowWorktreeHistoryControls(activeView) && (
