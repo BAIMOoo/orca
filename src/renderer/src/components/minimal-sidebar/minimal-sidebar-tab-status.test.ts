@@ -16,6 +16,7 @@ import {
   testContext as layoutTestContext
 } from '../../../../shared/workspace-layout/commands/workspace-layout-command.test-fixture'
 import { toWebTerminalSurfaceTabId } from '../../../../shared/workspace-layout/terminal-surface-id'
+import { formatMinimalTabAriaLabel } from './MinimalStatusDot'
 import {
   observeMinimalSidebarRows,
   updateMinimalSidebarReadState
@@ -48,6 +49,78 @@ import {
 } from './minimal-sidebar-tab-status-dom.test-fixture'
 import type { MinimalSidebarRow, MinimalSidebarStatus } from './minimal-sidebar-types'
 import { useMinimalTabStatusInputs } from './use-minimal-sidebar-tab-status'
+
+type Status = MinimalSidebarStatus
+type TabIndex = MinimalSidebarTabStatusIndex
+type TermTab = ReturnType<typeof termTab>
+const paneLeaf = (n: string) => `00000000-0000-4000-8000-${n.padStart(12, '0')}`
+const paneRow = (
+  id: string,
+  ws: string,
+  tabId: string,
+  n: string,
+  status: Status,
+  settled?: true
+) =>
+  makeSessionRow({
+    id,
+    worktreeId: ws,
+    hostId: 'local',
+    tabId,
+    paneKey: `${tabId}:${paneLeaf(n)}`,
+    sessionId: null,
+    isStructuredChat: false,
+    status,
+    ...(settled ? { settledState: 'settled' as const } : {})
+  })
+const runRow = (
+  bot: ReturnType<typeof makeBot>,
+  ws: string,
+  paneKey: string,
+  runId: string,
+  status: Status = 'working',
+  lastActiveAt?: number
+) =>
+  makeRunRow({
+    id: `chat:${bot.id}:${runId}`,
+    bot,
+    worktreeId: ws,
+    paneKey,
+    status,
+    runId,
+    ...(lastActiveAt !== undefined ? { lastActiveAt } : {})
+  })
+const makeFork = (name: string) => ({
+  markedTitle: forkMarkedNameText(translate, name),
+  describeSource: () => 'Fork of Source'
+})
+const statusWithLayouts = (
+  rows: readonly MinimalSidebarRow[],
+  ws: string,
+  tab: ReturnType<typeof termTab>,
+  terminalLayoutsByTabId: NonNullable<Parameters<typeof indexRows>[2]>['terminalLayoutsByTabId']
+) => statusOf(indexRows(rows, { [ws]: [tab] }, { terminalLayoutsByTabId }), tab)
+const minimalCss = () => readFileSync(path.resolve(__dirname, 'minimal-sidebar.css'), 'utf8')
+const renderTabEl = (...args: Parameters<typeof renderTypedTab>) =>
+  renderTypedTab(...args).getByTestId('sortable-tab')
+const renderTerm = (src: TabIndex | null, tab: ReturnType<typeof termTab>, extra = {}) =>
+  renderTabEl(src, tab, { title: 'Long terminal title', isActive: true, agent: null, ...extra })
+const tabAria = (...args: Parameters<typeof renderTypedTab>) => {
+  const label = renderTabEl(...args).getAttribute('aria-label')
+  cleanup()
+  return label
+}
+const assertTightMinimalTab = (root: HTMLElement) => {
+  expect(root.className).toContain('orca-ms-tab-compact')
+  expect(root.className).toContain('px-[3px]')
+  expect(root.querySelector('[data-shell-icon="generic"]')).toBeTruthy()
+  expect(root.querySelector('[data-tab-close-button="true"]')).toBeTruthy()
+  expect(root.querySelector('.tab-label')?.className).toContain('mr-px')
+  const dotCls = root.querySelector('[data-tab-color-dot]')?.className ?? ''
+  expect(dotCls).toMatch(/mr-px.*size-1\.5|size-1\.5.*mr-px/)
+  const btnCls = root.querySelector('button[aria-label="Collapse pane"]')?.className ?? ''
+  expect(btnCls).toMatch(/mr-px.*w-3\.5|w-3\.5.*mr-px/)
+}
 
 afterEach(() => {
   cleanup()
@@ -118,40 +191,27 @@ describe('minimal-sidebar tab bar 6-state unification', () => {
     const wRun = makeWorker({ key: 'w-1' })
     const wFail = makeWorker({ key: 'w-2', state: 'failed' })
     const wNeed = makeWorker({ key: 'w-3', state: 'needs-you' })
+    const topicStatus = (chat: BotChatTreeChat, root: AgentStatusEntry = doneRoot) =>
+      statusOf(projectChat(chat, root), topicTab)
     expect(
-      statusOf(
-        projectChat(
-          makeChat({ chatId: 'topic-1', running: [wRun, wFail], runningTotal: 2 }),
-          doneRoot
-        ),
-        topicTab
-      )
+      topicStatus(makeChat({ chatId: 'topic-1', running: [wRun, wFail], runningTotal: 2 }))
     ).toBe('failed')
     expect(
-      statusOf(
-        projectChat(
-          makeChat({ chatId: 'topic-1', running: [wRun, wFail, wNeed], runningTotal: 3 }),
-          doneRoot
-        ),
-        topicTab
-      )
+      topicStatus(makeChat({ chatId: 'topic-1', running: [wRun, wFail, wNeed], runningTotal: 3 }))
     ).toBe('needs_you')
     expect(
-      statusOf(
-        projectChat(
-          makeChat({
-            chatId: 'topic-1',
-            turnVerdict: 'cancellation',
-            turnVerdictAt: FIXED_NOW - 500
-          }),
-          {
-            ...doneRoot,
-            updatedAt: FIXED_NOW - 500,
-            stateStartedAt: FIXED_NOW - 500,
-            mainAgent: { state: 'done', stateStartedAt: FIXED_NOW - 500, outcome: 'cancellation' }
-          }
-        ),
-        topicTab
+      topicStatus(
+        makeChat({
+          chatId: 'topic-1',
+          turnVerdict: 'cancellation',
+          turnVerdictAt: FIXED_NOW - 500
+        }),
+        {
+          ...doneRoot,
+          updatedAt: FIXED_NOW - 500,
+          stateStartedAt: FIXED_NOW - 500,
+          mainAgent: { state: 'done', stateStartedAt: FIXED_NOW - 500, outcome: 'cancellation' }
+        }
       )
     ).toBe('idle')
   })
@@ -175,20 +235,25 @@ describe('minimal-sidebar tab bar 6-state unification', () => {
       row: MinimalSidebarRow,
       settlement: Parameters<typeof projectAndIndex>[0]['settlement']
     ) => projectAndIndex({ sessionRows: [row], unifiedTabsByWorktree: { [ws]: [tab] }, settlement })
-    const renderAlpha = (index: MinimalSidebarTabStatusIndex, unread = false) =>
-      renderTypedTab(index, tab, { title: 'Alpha chat', isActive: true, unread })
+    const checkAlpha = (
+      index: MinimalSidebarTabStatusIndex,
+      status: string,
+      dot: string,
+      unread = false
+    ) => {
+      expect(statusOf(index, tab)).toBe(status)
+      const view = renderTypedTab(index, tab, { title: 'Alpha chat', isActive: true, unread })
+      const el = view.getByTestId('sortable-tab')
+      expect(el.getAttribute('data-minimal-tab-status')).toBe(status)
+      expect(el.querySelector(dot)).toBeTruthy()
+      if (unread) {
+        expect(view.queryByTestId('tab-activity-bell')).toBeNull()
+      }
+      cleanup()
+    }
 
     const afterAck = project(autoAckedRow, { readLedger: ledger })
-    expect(statusOf(afterAck.index, tab)).toBe('done_unread')
-    const greenView = renderAlpha(afterAck.index, true)
-    expect(greenView.getByTestId('sortable-tab').getAttribute('data-minimal-tab-status')).toBe(
-      'done_unread'
-    )
-    expect(
-      greenView.getByTestId('sortable-tab').querySelector('.orca-ms-dot.is-done-unread')
-    ).toBeTruthy()
-    expect(greenView.queryByTestId('tab-activity-bell')).toBeNull()
-    cleanup()
+    checkAlpha(afterAck.index, 'done_unread', '.orca-ms-dot.is-done-unread', true)
 
     const afterReadLedger = updateMinimalSidebarReadState(
       ledger,
@@ -196,13 +261,7 @@ describe('minimal-sidebar tab bar 6-state unification', () => {
       false
     )
     const afterRead = project(autoAckedRow, { readLedger: afterReadLedger })
-    expect(statusOf(afterRead.index, tab)).toBe('idle')
-    const idleView = renderAlpha(afterRead.index)
-    expect(idleView.getByTestId('sortable-tab').getAttribute('data-minimal-tab-status')).toBe(
-      'idle'
-    )
-    expect(idleView.getByTestId('sortable-tab').querySelector('.orca-ms-dot.is-idle')).toBeTruthy()
-    cleanup()
+    checkAlpha(afterRead.index, 'idle', '.orca-ms-dot.is-idle')
 
     const afterUnreadLedger = updateMinimalSidebarReadState(
       afterReadLedger,
@@ -223,18 +282,11 @@ describe('minimal-sidebar tab bar 6-state unification', () => {
         }
       }
     }
-    const settled = project(autoAckedRow, settledSettlement)
-    expect(statusOf(settled.index, tab)).toBe('settled')
-    const settledView = renderAlpha(settled.index)
-    expect(settledView.getByTestId('sortable-tab').getAttribute('data-minimal-tab-status')).toBe(
-      'settled'
+    checkAlpha(
+      project(autoAckedRow, settledSettlement).index,
+      'settled',
+      '.orca-ms-dot.is-settled svg.orca-ms-settled-check'
     )
-    expect(
-      settledView
-        .getByTestId('sortable-tab')
-        .querySelector('.orca-ms-dot.is-settled svg.orca-ms-settled-check')
-    ).toBeTruthy()
-    cleanup()
 
     const newerRow: MinimalSidebarRow = {
       ...initialRow,
@@ -339,32 +391,12 @@ describe('minimal-sidebar tab bar 6-state unification', () => {
     const autoTab = termTab('u-term-auto', 'term-auto', ws)
     const reopenedTab = chatTab('u-chat-reopened', 'sess-reopened', ws)
     const unmatchedTab = chatTab('u-chat-unmatched', 'unmatched-open', ws)
-    const leaf = (n: string) => `00000000-0000-4000-8000-${n.padStart(12, '0')}`
-    const pane = (
-      id: string,
-      tabId: string,
-      n: string,
-      status: MinimalSidebarStatus,
-      settled?: true
-    ) =>
-      makeSessionRow({
-        id,
-        worktreeId: ws,
-        hostId: 'local',
-        tabId,
-        paneKey: `${tabId}:${leaf(n)}`,
-        sessionId: null,
-        isStructuredChat: false,
-        status,
-        ...(settled ? { settledState: 'settled' as const } : {})
-      })
-
-    const paneIdle = pane('p-idle', 'u-term-1', '1', 'idle')
-    const paneSettled = pane('p-settled', 'u-term-1', '2', 'idle', true)
-    const paneWorking = pane('p-work', 'u-term-1', '3', 'working')
-    const paneNeedsYou = pane('p-need', 'u-term-1', '4', 'needs_you')
-    const settledA = pane('s-a', 'u-term-settled', '11', 'idle', true)
-    const settledB = pane('s-b', 'u-term-settled', '12', 'idle', true)
+    const paneIdle = paneRow('p-idle', ws, 'u-term-1', '1', 'idle')
+    const paneSettled = paneRow('p-settled', ws, 'u-term-1', '2', 'idle', true)
+    const paneWorking = paneRow('p-work', ws, 'u-term-1', '3', 'working')
+    const paneNeedsYou = paneRow('p-need', ws, 'u-term-1', '4', 'needs_you')
+    const settledA = paneRow('s-a', ws, 'u-term-settled', '11', 'idle', true)
+    const settledB = paneRow('s-b', ws, 'u-term-settled', '12', 'idle', true)
     const reopenedSettled = chatRow(reopenedTab, 'local', 'idle', { settledState: 'settled' })
     const historicalClosed: MinimalSidebarRow = {
       ...reopenedSettled,
@@ -378,15 +410,8 @@ describe('minimal-sidebar tab bar 6-state unification', () => {
         isStructuredChat: true
       }
     }
-    const autoLeaf = leaf('99')
-    const autoRunRow = makeRunRow({
-      id: 'chat:auto:run-1',
-      bot: makeBot('bot-auto'),
-      worktreeId: ws,
-      paneKey: `term-auto:${autoLeaf}`,
-      status: 'working',
-      runId: 'run-1'
-    })
+    const autoLeaf = paneLeaf('99')
+    const autoRunRow = runRow(makeBot('bot-auto'), ws, `term-auto:${autoLeaf}`, 'run-1')
     const tabsMap = {
       [ws]: [multiTab, allSettledTab, shellTab, autoTab, reopenedTab, unmatchedTab],
       [roomWs]: [roomTab]
@@ -429,7 +454,7 @@ describe('minimal-sidebar tab bar 6-state unification', () => {
   it('reproduces_b1_b2_b3_b6_b7_defects', () => {
     // B1: paired host automation run matches mirrored web-terminal-<hostTabId> from serverLayoutForDesktop.
     const pairedWs = 'repo-paired::/srv/repo'
-    const pairedLeaf = '00000000-0000-4000-8000-000000000101'
+    const pairedLeaf = paneLeaf('101')
     const { tab: mirroredTab, layouts: pairedLayouts } = mirrorPairedTerminal(
       pairedWs,
       'host-run-tab',
@@ -438,54 +463,22 @@ describe('minimal-sidebar tab bar 6-state unification', () => {
     )
     expect(mirroredTab.id).toBe(toWebTerminalSurfaceTabId('host-run-tab'))
     const pairedBot = makeBot('paired-bot', 'runtime:peer-a')
-    const pairedRun = makeRunRow({
-      id: 'chat:paired:run-1',
-      bot: pairedBot,
-      worktreeId: pairedWs,
-      paneKey: `host-run-tab:${pairedLeaf}`,
-      status: 'working',
-      runId: 'run-1'
-    })
+    const pKey = `host-run-tab:${pairedLeaf}`
     expect(
-      statusOf(
-        indexRows(
-          [pairedRun],
-          { [pairedWs]: [mirroredTab] },
-          { terminalLayoutsByTabId: pairedLayouts }
-        ),
-        mirroredTab
+      statusWithLayouts(
+        [runRow(pairedBot, pairedWs, pKey, 'run-1')],
+        pairedWs,
+        mirroredTab,
+        pairedLayouts
       )
     ).toBe('working')
 
     // Reused pane: newer run on the same leaf supersedes older failed run regardless of input order.
-    const olderFailed = makeRunRow({
-      id: 'chat:paired:run-0',
-      bot: pairedBot,
-      worktreeId: pairedWs,
-      paneKey: `host-run-tab:${pairedLeaf}`,
-      status: 'failed',
-      runId: 'run-0',
-      lastActiveAt: FIXED_NOW - 5_000
-    })
-    const newerIdle = makeRunRow({
-      id: 'chat:paired:run-2',
-      bot: pairedBot,
-      worktreeId: pairedWs,
-      paneKey: `host-run-tab:${pairedLeaf}`,
-      status: 'idle',
-      runId: 'run-2',
-      lastActiveAt: FIXED_NOW + 1_000
-    })
-    expect(
-      statusOf(
-        indexRows(
-          [olderFailed, newerIdle],
-          { [pairedWs]: [mirroredTab] },
-          { terminalLayoutsByTabId: pairedLayouts }
-        ),
-        mirroredTab
-      )
-    ).toBe('idle')
+    const olderFailed = runRow(pairedBot, pairedWs, pKey, 'run-0', 'failed', FIXED_NOW - 5_000)
+    const newerIdle = runRow(pairedBot, pairedWs, pKey, 'run-2', 'idle', FIXED_NOW + 1_000)
+    expect(statusWithLayouts([olderFailed, newerIdle], pairedWs, mirroredTab, pairedLayouts)).toBe(
+      'idle'
+    )
 
     // B2: closing the run leaf in a real split layout drops run tinting from surviving shell and wakes useMinimalTabStatusInputs.
     const localWs = 'repo-local::/work/local'
@@ -518,50 +511,30 @@ describe('minimal-sidebar tab bar 6-state unification', () => {
       throw new Error('expected terminal layout tabs')
     }
     expect(closedTab.panes.root).toEqual({ type: 'leaf', leafId: shellLeafId })
-    useAppStore.setState({
-      terminalLayoutsByTabId: {
-        [runTabId]: { root: splitTab.panes.root, activeLeafId: runLeafId, expandedLeafId: null }
-      }
-    })
+    const setLayout = (root: typeof splitTab.panes.root, activeLeafId: string) =>
+      useAppStore.setState({
+        terminalLayoutsByTabId: { [runTabId]: { root, activeLeafId, expandedLeafId: null } }
+      })
+    setLayout(splitTab.panes.root, runLeafId)
     const { result: storeInputs } = renderHook(() => useMinimalTabStatusInputs())
     const beforeFocusChange = storeInputs.current
-    act(() =>
-      useAppStore.setState({
-        terminalLayoutsByTabId: {
-          [runTabId]: { root: splitTab.panes.root, activeLeafId: shellLeafId, expandedLeafId: null }
-        }
-      })
-    )
+    act(() => setLayout(splitTab.panes.root, shellLeafId))
     expect(storeInputs.current).toBe(beforeFocusChange)
-    act(() =>
-      useAppStore.setState({
-        terminalLayoutsByTabId: {
-          [runTabId]: {
-            root: closedTab.panes.root,
-            activeLeafId: shellLeafId,
-            expandedLeafId: null
-          }
-        }
-      })
-    )
+    act(() => setLayout(closedTab.panes.root, shellLeafId))
     expect(storeInputs.current).not.toBe(beforeFocusChange)
     const localRunTab = termTab(runTabId, runTabId, localWs)
-    const localRunRow = makeRunRow({
-      id: 'chat:local:run-1',
-      bot: makeBot('local-bot'),
-      worktreeId: localWs,
-      paneKey: `${runTabId}:${runLeafId}`,
-      status: 'working',
-      runId: 'run-local-1'
-    })
+    const localRunRow = runRow(
+      makeBot('local-bot'),
+      localWs,
+      `${runTabId}:${runLeafId}`,
+      'run-local-1'
+    )
     expect(
-      statusOf(
-        indexRows(
-          [localRunRow],
-          { [localWs]: [localRunTab] },
-          { terminalLayoutsByTabId: storeInputs.current.terminalLayoutsByTabId }
-        ),
-        localRunTab
+      statusWithLayouts(
+        [localRunRow],
+        localWs,
+        localRunTab,
+        storeInputs.current.terminalLayoutsByTabId
       )
     ).toBeNull()
 
@@ -569,46 +542,40 @@ describe('minimal-sidebar tab bar 6-state unification', () => {
     const wsA = 'repo-a::/work/a'
     const wsB = 'repo-b::/work/b'
     const sharedSessionId = 'shared-b3-sess'
+    const open = (workspace: string, tabId: string) => ({
+      type: 'openAgentSessionTab' as const,
+      workspace,
+      tabId,
+      sessionId: sharedSessionId,
+      agent: 'codex' as const
+    })
     const multiWs = buildLayoutCommands(layoutTestContext(), [
-      {
-        type: 'openAgentSessionTab',
-        workspace: wsA,
-        tabId: 'tab-ws-a',
-        sessionId: sharedSessionId,
-        agent: 'codex'
-      },
-      {
-        type: 'openAgentSessionTab',
-        workspace: wsB,
-        tabId: 'tab-ws-b',
-        sessionId: sharedSessionId,
-        agent: 'codex'
-      }
+      open(wsA, 'tab-ws-a'),
+      open(wsB, 'tab-ws-b')
     ]).model
     const wsATab = chatTab(multiWs.workspaces[wsA]!.tabs[0]!.id, sharedSessionId, wsA)
     const wsBTab = chatTab(multiWs.workspaces[wsB]!.tabs[0]!.id, sharedSessionId, wsB)
     const doneAt = FIXED_NOW - 1_000
     const ev = [{ source: 'turn', at: doneAt, startedAt: doneAt - 500, unread: true }]
-    const rowA = chatRow(wsATab, 'local', 'done_unread', {
-      unread: true,
-      projectKey: 'repo:a',
-      activityEventAt: doneAt,
-      completionEvidence: ev
-    })
-    const rowB = chatRow(wsBTab, 'local', 'done_unread', {
-      unread: true,
-      projectKey: 'repo:b',
-      activityEventAt: doneAt,
-      completionEvidence: ev
-    })
-    const ackedA: MinimalSidebarRow = { ...rowA, status: 'idle', unread: false }
-    const ackedB: MinimalSidebarRow = { ...rowB, status: 'idle', unread: false }
+    const makeB3Row = (tab: ReturnType<typeof chatTab>, projectKey: string) =>
+      chatRow(tab, 'local', 'done_unread', {
+        unread: true,
+        projectKey,
+        activityEventAt: doneAt,
+        completionEvidence: ev
+      })
+    const [rowA, rowB] = [makeB3Row(wsATab, 'repo:a'), makeB3Row(wsBTab, 'repo:b')]
+    const [ackedA, ackedB] = [rowA, rowB].map((r) => ({
+      ...r,
+      status: 'idle' as const,
+      unread: false
+    }))
     const b3Ledger = observeMinimalSidebarRows(observeMinimalSidebarRows({}, [rowA, rowB]), [
-      ackedA,
-      ackedB
+      ackedA!,
+      ackedB!
     ])
     const b3Projected = projectAndIndex({
-      sessionRows: [ackedA, ackedB],
+      sessionRows: [ackedA!, ackedB!],
       unifiedTabsByWorktree: { [wsA]: [wsATab], [wsB]: [wsBTab] },
       settlement: { readLedger: b3Ledger }
     })
@@ -617,7 +584,7 @@ describe('minimal-sidebar tab bar 6-state unification', () => {
     expect(statusOf(b3Projected.index, wsBTab)).toBe('done_unread')
 
     // B4: light & dark top-strip idle ring contrast >= 3.0:1 across normal active and collapsed-sidebar active pills.
-    const css = readFileSync(path.resolve(__dirname, 'minimal-sidebar.css'), 'utf8')
+    const css = minimalCss()
     const lightSlot = /\.orca-ms-tab-status-slot\s*\{([\s\S]*?)\n\}/.exec(css)?.[1] ?? ''
     const darkSlot = /\.dark\s+\.orca-ms-tab-status-slot\s*\{([\s\S]*?)\n\}/.exec(css)?.[1] ?? ''
     const lightPct = Number(
@@ -630,65 +597,37 @@ describe('minimal-sidebar tab bar 6-state unification', () => {
         darkSlot
       )?.[1]
     )
-    const lightChannel = 10 * (lightPct / 100) + 255 * (1 - lightPct / 100)
-    const darkChannel = 240 * (darkPct / 100) + 42 * (1 - darkPct / 100)
-    expect(greyContrastRatio(lightChannel, 220.7)).toBeGreaterThanOrEqual(3)
-    expect(greyContrastRatio(lightChannel, 212.1)).toBeGreaterThanOrEqual(3)
-    expect(greyContrastRatio(darkChannel, 56)).toBeGreaterThanOrEqual(3)
-    expect(greyContrastRatio(darkChannel, 81.6)).toBeGreaterThanOrEqual(3)
+    const lc = 10 * (lightPct / 100) + 255 * (1 - lightPct / 100)
+    const dc = 240 * (darkPct / 100) + 42 * (1 - darkPct / 100)
+    expect(greyContrastRatio(lc, 220.7)).toBeGreaterThanOrEqual(3)
+    expect(greyContrastRatio(lc, 212.1)).toBeGreaterThanOrEqual(3)
+    expect(greyContrastRatio(dc, 56)).toBeGreaterThanOrEqual(3)
+    expect(greyContrastRatio(dc, 81.6)).toBeGreaterThanOrEqual(3)
 
     // B5: 88px colored expanded closable minimal terminal tab fits strictly inside 88px (0px overflow) and keeps ShellIcon.
     const slotWidthPx = Number(/width:\s*(\d+)px;/.exec(lightSlot)?.[1])
     expect(slotWidthPx).toBe(11)
     const b5Tab = termTab('u-b5', 'term-b5', localWs)
-    const b5Index = indexRows(
-      [
-        makeSessionRow({
-          id: 'p-b5',
-          worktreeId: localWs,
-          hostId: 'local',
-          tabId: b5Tab.id,
-          paneKey: `${b5Tab.id}:00000000-0000-4000-8000-000000000201`,
-          sessionId: null,
-          isStructuredChat: false,
-          status: 'idle'
-        })
-      ],
-      { [localWs]: [b5Tab] }
-    )
-    const b5View = renderTypedTab(b5Index, b5Tab, {
-      title: 'Long terminal title',
-      isActive: true,
+    const b5Row = paneRow('p-b5', localWs, b5Tab.id, '201', 'idle')
+    const b5Root = renderTerm(indexRows([b5Row], { [localWs]: [b5Tab] }), b5Tab, {
       color: '#3b82f6',
-      isExpanded: true,
-      agent: null
+      isExpanded: true
     })
-    const b5Root = b5View.getByTestId('sortable-tab')
-    const b5Leading = b5View.getByTestId('tab-minimal-status-indicator')
-    expect(b5Root.className).toContain('px-1')
-    expect(b5Leading.className).toContain('gap-0.5')
-    expect(b5Leading.querySelector('[data-shell-icon="generic"]')).toBeTruthy()
-    expect(b5Root.querySelector('.tab-label')?.className).toContain('mr-0.5')
-    expect(b5Root.querySelector('[data-tab-color-dot]')?.className).toContain('mr-0.5')
-    expect(b5Root.querySelector('button[aria-label="Collapse pane"]')?.className).toContain(
-      'mr-0.5'
-    )
-    expect(2 + 8 + (slotWidthPx + 2 + 12 + 4) + 2 + (8 + 2) + (16 + 2) + 16).toBeLessThanOrEqual(88)
+    assertTightMinimalTab(b5Root)
+    expect(
+      b5Root.querySelector('[data-testid="tab-minimal-status-indicator"]')?.className
+    ).toContain('gap-0.5')
+    expect(2 + 6 + (10 + 1 + 12 + 2) + 1 + (6 + 1) + (14 + 1) + 16).toBeLessThanOrEqual(74)
     cleanup()
 
     // B6: Fork tab matched by minimal status preserves localized "Fork:" accessible mark and single status label.
-    const forkView = renderTypedTab(b3Projected.index, wsATab, {
-      title: 'Alpha chat',
-      isActive: true,
-      fork: {
-        markedTitle: forkMarkedNameText(translate, 'Alpha chat'),
-        describeSource: () => 'Fork of Source'
-      }
-    })
-    expect(forkView.getByTestId('sortable-tab').getAttribute('aria-label')).toBe(
-      'Fork: Alpha chat, Done · unread'
-    )
-    cleanup()
+    expect(
+      tabAria(b3Projected.index, wsATab, {
+        title: 'Alpha chat',
+        isActive: true,
+        fork: makeFork('Alpha chat')
+      })
+    ).toBe('Fork: Alpha chat, Done · unread')
 
     // B7: Frozen dragData captured from SortableTab live-updates TabDragPreview as MinimalTabStatusContext changes.
     const live = createLiveTabStatusSource(
@@ -708,63 +647,40 @@ describe('minimal-sidebar tab bar 6-state unification', () => {
     dragSourceView.unmount()
 
     const previewView = renderDragPreview(live.source, frozenDrag)
-    expect(
-      previewView.getByTestId('tab-drag-preview').querySelector('.orca-ms-dot.is-working')
-    ).toBeTruthy()
-    act(() =>
-      live.publish(
-        indexRows([chatRow(wsATab, 'local', 'done_unread', { unread: true })], { [wsA]: [wsATab] })
+    const previewDot = (cls: string) =>
+      previewView.getByTestId('tab-drag-preview').querySelector(cls)
+    const publishB7 = (status: MinimalSidebarStatus, unread: boolean) =>
+      act(() =>
+        live.publish(indexRows([chatRow(wsATab, 'local', status, { unread })], { [wsA]: [wsATab] }))
       )
-    )
-    expect(
-      previewView.getByTestId('tab-drag-preview').querySelector('.orca-ms-dot.is-done-unread')
-    ).toBeTruthy()
-    act(() =>
-      live.publish(
-        indexRows([chatRow(wsATab, 'local', 'needs_you', { unread: false })], { [wsA]: [wsATab] })
-      )
-    )
-    expect(
-      previewView.getByTestId('tab-drag-preview').querySelector('.orca-ms-dot.is-needs-you')
-    ).toBeTruthy()
+    expect(previewDot('.orca-ms-dot.is-working')).toBeTruthy()
+    publishB7('done_unread', true)
+    expect(previewDot('.orca-ms-dot.is-done-unread')).toBeTruthy()
+    publishB7('needs_you', false)
+    expect(previewDot('.orca-ms-dot.is-needs-you')).toBeTruthy()
   })
 
   it('rejects_cross_host_closed_leaf_and_non_fork_duplication', () => {
     // Opposite B1: alien host sharing the same web-terminal-<hostTabId> is rejected by host check.
     const ws = 'repo-paired::/srv/repo'
-    const leafA = '00000000-0000-4000-8000-000000000301'
-    const leafB = '00000000-0000-4000-8000-000000000302'
+    const [leafA, leafB] = [paneLeaf('301'), paneLeaf('302')]
     const mirrorId = toWebTerminalSurfaceTabId('host-tab-x')
     const alienMirrorTab = termTab(mirrorId, mirrorId, ws, 'runtime:peer-b')
-    const peerARun = makeRunRow({
-      id: 'chat:peer-a:run-1',
-      bot: makeBot('peer-a-bot', 'runtime:peer-a'),
-      worktreeId: ws,
-      paneKey: `host-tab-x:${leafA}`,
-      status: 'working',
-      runId: 'run-a'
-    })
+    const peerARun = runRow(
+      makeBot('peer-a-bot', 'runtime:peer-a'),
+      ws,
+      `host-tab-x:${leafA}`,
+      'run-a'
+    )
     expect(
-      statusOf(
-        indexRows(
-          [peerARun],
-          { [ws]: [alienMirrorTab] },
-          { terminalLayoutsByTabId: { [mirrorId]: { root: { type: 'leaf', leafId: leafA } } } }
-        ),
-        alienMirrorTab
-      )
+      statusWithLayouts([peerARun], ws, alienMirrorTab, {
+        [mirrorId]: { root: { type: 'leaf', leafId: leafA } }
+      })
     ).toBeNull()
 
     // Opposite B2: live run leaf alongside a split shell leaf continues tinting normally.
     const localTab = termTab('local-run-tab', 'local-run-tab', ws, 'local')
-    const localRun = makeRunRow({
-      id: 'chat:local:run-2',
-      bot: makeBot('local-bot-2'),
-      worktreeId: ws,
-      paneKey: `local-run-tab:${leafA}`,
-      status: 'working',
-      runId: 'run-local'
-    })
+    const localRun = runRow(makeBot('local-bot-2'), ws, `local-run-tab:${leafA}`, 'run-local')
     const splitLayouts = {
       'local-run-tab': {
         root: {
@@ -775,18 +691,15 @@ describe('minimal-sidebar tab bar 6-state unification', () => {
         }
       }
     }
-    expect(
-      statusOf(
-        indexRows([localRun], { [ws]: [localTab] }, { terminalLayoutsByTabId: splitLayouts }),
-        localTab
-      )
-    ).toBe('working')
+    expect(statusWithLayouts([localRun], ws, localTab, splitLayouts)).toBe('working')
 
     // Opposite B3: different host or unverified third workspace sharing sessionId never inherits B3 status.
-    const ws1 = 'repo-1::/work/1'
-    const ws2 = 'repo-2::/work/2'
-    const unverifiedWs = 'repo-worker::/work/worker'
-    const sameId = 'sess-isolated'
+    const [ws1, ws2, unverifiedWs, sameId] = [
+      'repo-1::/work/1',
+      'repo-2::/work/2',
+      'repo-worker::/work/worker',
+      'sess-isolated'
+    ]
     const tabWs1 = chatTab('tab-1', sameId, ws1, 'local')
     const tabWs2 = chatTab('tab-2', sameId, ws2, 'local')
     const tabUnverified = chatTab('tab-worker', sameId, unverifiedWs, 'local')
@@ -802,18 +715,14 @@ describe('minimal-sidebar tab bar 6-state unification', () => {
         [unverifiedWs]: [tabUnverified]
       }
     })
-    expect(statusOf(b3Opp.index, tabWs1)).toBe('done_unread')
-    expect(statusOf(b3Opp.index, tabWs2)).toBe('done_unread')
-    expect(statusOf(b3Opp.index, tabOtherHost)).toBeNull()
-    expect(statusOf(b3Opp.index, tabUnverified)).toBeNull()
+    expect(
+      [tabWs1, tabWs2, tabOtherHost, tabUnverified].map((t) => statusOf(b3Opp.index, t))
+    ).toEqual(['done_unread', 'done_unread', null, null])
 
     // Opposite B6: ordinary non-fork tab never adds "Fork:" to aria-label.
-    const plainAria = renderTypedTab(b3Opp.index, tabWs1, { title: 'Alpha chat', isActive: true })
-      .getByTestId('sortable-tab')
-      .getAttribute('aria-label')
+    const plainAria = tabAria(b3Opp.index, tabWs1, { title: 'Alpha chat', isActive: true })
     expect(plainAria).toBe('Alpha chat, Done · unread')
     expect(plainAria).not.toContain('Fork:')
-    cleanup()
 
     // Opposite B7: unmatched drag preview renders native bell, upgrades live when matched, and reverts when unmatched.
     const live = createLiveTabStatusSource(null)
@@ -828,5 +737,120 @@ describe('minimal-sidebar tab bar 6-state unification', () => {
     act(() => live.publish(null))
     expect(dragView.getByTestId('tab-activity-bell')).toBeTruthy()
     expect(dragView.queryByTestId('tab-minimal-status-indicator')).toBeNull()
+  })
+
+  it('reproduces_b5_b8_b9_defects', () => {
+    const css = minimalCss()
+    const rule = (pattern: RegExp) => pattern.exec(css)?.[1] ?? ''
+
+    // B5: 88px colored expanded closable minimal terminal tab uses <= 74px fixed chrome (>= 14px title, 0px overflow).
+    const compactInd = rule(
+      /\.orca-ms-tab-compact\s+\[data-testid='tab-minimal-status-indicator'\]\s*\{([\s\S]*?)\n\}/
+    )
+    const compactSlot = rule(/\.orca-ms-tab-compact\s+\.orca-ms-tab-status-slot\s*\{([\s\S]*?)\n\}/)
+    const compactSettled = rule(
+      /\.orca-ms-tab-compact\s+\.orca-ms-tab-status-slot\s*>\s*\.orca-ms-dot\.is-settled,\s*\.orca-ms-tab-compact\s+\.orca-ms-tab-status-slot\s+\.orca-ms-settled-check\s*\{([\s\S]*?)\n\}/
+    )
+    const px = (s: string, k = 'width') => Number(new RegExp(`${k}:\\s*(\\d+)px;`).exec(s)?.[1])
+    const slotPx = px(compactSlot)
+    const gapPx = px(compactInd, 'gap')
+    const mrPx = px(compactInd, 'margin-right')
+    expect([slotPx, gapPx, mrPx, px(compactSettled)]).toEqual([10, 1, 2, 10])
+    const ws = 'repo-b5::/work/b5'
+    const b5Tab = termTab('u-b5-narrow', 'term-b5-narrow', ws)
+    const b5Row = paneRow('p-b5-narrow', ws, b5Tab.id, '501', 'idle')
+    const b5Idx = indexRows([b5Row], { [ws]: [b5Tab] })
+    assertTightMinimalTab(renderTerm(b5Idx, b5Tab, { color: '#3b82f6', isExpanded: true }))
+    const fixedPx = 2 + 6 + (slotPx + gapPx + 12 + mrPx) + 1 + (6 + 1) + (14 + 1) + 16
+    expect(fixedPx).toBe(72)
+    expect(88 - fixedPx).toBeGreaterThanOrEqual(14)
+    cleanup()
+
+    // B8: forced-colors active renders solid border-filled dots for needs_you, failed, and done_unread plus visible working/idle/settled.
+    const fc = rule(/@media\s*\(forced-colors:\s*active\)\s*\{([\s\S]*?)\n\}/)
+    expect(fc).toMatch(
+      /\.orca-ms-dot\.is-needs-you,\s*\.orca-ms-dot\.is-failed,\s*\.orca-ms-dot\.is-done-unread\s*\{[\s\S]*box-sizing:\s*border-box;[\s\S]*border-style:\s*solid;[\s\S]*border-width:\s*4px;/
+    )
+    expect(fc).toMatch(/\.orca-ms-dot\.is-needs-you\s*\{[\s\S]*border-color:\s*Highlight;/)
+    expect(fc).toMatch(/\.orca-ms-dot\.is-failed\s*\{[\s\S]*border-color:\s*CanvasText;/)
+    expect(fc).toMatch(/\.orca-ms-dot\.is-done-unread\s*\{[\s\S]*border-color:\s*LinkText;/)
+    expect(fc).toMatch(
+      /\.orca-ms-dot\.is-working\s*\{[\s\S]*border-color:\s*transparent;[\s\S]*border-top-color:\s*Highlight;/
+    )
+    expect(fc).toMatch(/\.orca-ms-dot\.is-idle\s*\{[\s\S]*border-color:\s*CanvasText;/)
+    expect(fc).toMatch(/\.orca-ms-dot\.is-settled\s*\{[\s\S]*color:\s*CanvasText;/)
+
+    // B9: classic or minimal-unmatched (status === null) Bot Fork keeps baseline "<title>, <identityDetail>" without "Fork:".
+    const nullAria = (tabTitle: string, identityDetail?: string) =>
+      formatMinimalTabAriaLabel({
+        tabTitle,
+        displayTitle: 'Same name',
+        isFork: true,
+        identityDetail,
+        status: null,
+        t: translate
+      })
+    expect(nullAria('● Same name', 'Side chat')).toBe('● Same name, Side chat')
+    expect(nullAria('Same name')).toBeUndefined()
+    const botForkTab = chatTab('tab-bot-fork', 'sess-bot-fork', ws)
+    const opts = {
+      title: 'Same name',
+      isActive: true,
+      identityDetail: 'Side chat',
+      fork: makeFork('Same name')
+    }
+    for (const unmatched of [null, indexRows([], {})] as const) {
+      expect(tabAria(unmatched, botForkTab, opts)).toBe('Same name, Side chat')
+    }
+  })
+
+  it('preserves_matched_fork_and_normal_tab_padding', () => {
+    const ws = 'repo-opp::/work/opp'
+    const chatA = chatTab('tab-fork-plain', 'sess-fork-plain', ws)
+    const chatB = chatTab('tab-fork-bot', 'sess-fork-bot', ws)
+    const termNormal = termTab('u-term-normal', 'term-normal', ws)
+    const termColorOnly = termTab('u-term-color', 'term-color', ws)
+    const index = indexRows(
+      [
+        chatRow(chatA, 'local', 'done_unread', { unread: true }),
+        chatRow(chatB, 'local', 'working'),
+        paneRow('p-normal', ws, termNormal.id, '601', 'idle'),
+        paneRow('p-color', ws, termColorOnly.id, '602', 'idle')
+      ],
+      { [ws]: [chatA, chatB, termNormal, termColorOnly] }
+    )
+    const fork = makeFork('Same name')
+
+    // Opposite B9: minimal-matched ordinary Fork and Bot Fork preserve localized "Fork:" + status label.
+    const forkBase = { title: 'Same name', isActive: true, fork }
+    expect(tabAria(index, chatA, forkBase)).toBe('Fork: Same name, Done · unread')
+    expect(tabAria(index, chatB, { ...forkBase, identityDetail: 'Side chat' })).toBe(
+      'Fork: Same name, Side chat, Working'
+    )
+
+    // Opposite B5: normal minimal tab keeps px-2, color-only keeps px-1.5/size-2, classic never gets orca-ms-tab-compact.
+    const check = (
+      src: TabIndex | null,
+      tab: TermTab,
+      opts: object,
+      pad: string,
+      checks: [string, string][]
+    ) => {
+      const root = renderTerm(src, tab, opts)
+      expect(root.className).toContain(pad)
+      expect(root.className).not.toContain('orca-ms-tab-compact')
+      for (const [sel, cls] of checks) {
+        expect(root.querySelector(sel)?.className).toContain(cls)
+      }
+      cleanup()
+    }
+    check(index, termNormal, {}, 'px-2', [['.tab-label', 'mr-1']])
+    check(index, termColorOnly, { color: '#3b82f6' }, 'px-1.5', [
+      ['[data-tab-color-dot]', 'size-2']
+    ])
+    check(null, termNormal, { color: '#3b82f6', isExpanded: true }, 'px-2', [
+      ['[data-tab-color-dot]', 'size-2'],
+      ['button[aria-label="Collapse pane"]', 'w-4']
+    ])
   })
 })

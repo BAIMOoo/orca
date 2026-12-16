@@ -1,3 +1,7 @@
+import {
+  ownWorkspaceEntries,
+  viewedWorkspaceEntries
+} from '@/lib/workspace/ownership/own-workspace-entries'
 import { isExecutionHostForWorktree } from '@/lib/workspace/ownership/qualified-worktree-execution-owner'
 import { recordedWorkspaceOwner } from '@/lib/workspace/ownership/recorded-workspace-owner'
 import type { WorktreeRuntimeOwnerState } from '@/lib/workspace/ownership/worktree-runtime-owner-state'
@@ -47,7 +51,10 @@ export function indexWorkspaceTabs(
   unifiedTabsByWorktree: Readonly<Record<string, readonly MinimalTabStatusTab[]>>
 ): Map<string, WorkspaceTabBucket> {
   const buckets = new Map<string, WorkspaceTabBucket>()
-  for (const [workspaceId, tabs] of Object.entries(unifiedTabsByWorktree)) {
+  for (const [workspaceId, tabs] of [
+    ...ownWorkspaceEntries(unifiedTabsByWorktree),
+    ...viewedWorkspaceEntries(unifiedTabsByWorktree)
+  ]) {
     if (!tabs?.length) {
       continue
     }

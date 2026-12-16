@@ -53,10 +53,10 @@ export function formatMinimalTabAriaLabel(args: {
   readonly status: MinimalSidebarTabDisplayStatus | null
   readonly t: Translate
 }): string | undefined {
-  const statusLabel = args.status ? minimalSidebarDisplayStatusLabel(args.status, args.t) : null
-  if (!args.identityDetail && !statusLabel) {
-    return undefined
+  if (args.status === null) {
+    return args.identityDetail ? `${args.tabTitle}, ${args.identityDetail}` : undefined
   }
+  const statusLabel = minimalSidebarDisplayStatusLabel(args.status, args.t)
   const title = args.isFork
     ? args.t('components.native-chat.fork.accessibleName', 'Fork: {{name}}', {
         name: args.displayTitle,

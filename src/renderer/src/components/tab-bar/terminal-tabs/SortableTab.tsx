@@ -210,11 +210,9 @@ export default function SortableTab({
   })
   const titleNode = fork ? <ForkMarkedName name={displayTitle} iconMark /> : displayTitle
   const compactMinimal = minimalTabStatus !== null && (Boolean(tab.color) || isExpanded)
-  const pillPadding = compactMinimal
-    ? tab.color && isExpanded && canClose
-      ? 'px-1'
-      : 'px-1.5'
-    : 'px-2'
+  const tightMinimal =
+    minimalTabStatus !== null && !isEditing && Boolean(tab.color) && isExpanded && canClose
+  const pillPadding = tightMinimal ? 'px-[3px]' : compactMinimal ? 'px-1.5' : 'px-2'
   const tabRoot = (
     <div
       ref={setNodeRef}
@@ -231,7 +229,7 @@ export default function SortableTab({
       aria-label={tabAriaLabel}
       {...attributes}
       {...dragListeners}
-      className={`w-full group relative flex items-center h-pill ${pillPadding} text-xs cursor-pointer select-none ${getDropIndicatorClasses(dropIndicator ?? null)} ${getTabRootStateClasses(isActive)}`}
+      className={`w-full group relative flex items-center h-pill ${pillPadding} ${tightMinimal ? 'orca-ms-tab-compact ' : ''}text-xs cursor-pointer select-none ${getDropIndicatorClasses(dropIndicator ?? null)} ${getTabRootStateClasses(isActive)}`}
       onDoubleClick={(e) => {
         if (isEditing) {
           return
@@ -294,7 +292,7 @@ export default function SortableTab({
         />
       ) : (
         <span
-          className={`${TAB_LABEL_WIDTH_CLASSES} ${compactMinimal ? 'mr-0.5' : 'mr-1'} ${isBotHome ? 'font-semibold' : ''}`}
+          className={`${TAB_LABEL_WIDTH_CLASSES} ${tightMinimal ? 'mr-px' : compactMinimal ? 'mr-0.5' : 'mr-1'} ${isBotHome ? 'font-semibold' : ''}`}
         >
           {titleNode}
         </span>
@@ -302,13 +300,13 @@ export default function SortableTab({
       {tab.color && !isEditing && (
         <span
           data-tab-color-dot=""
-          className={`${compactMinimal ? 'mr-0.5' : 'mr-1.5'} size-2 rounded-full shrink-0`}
+          className={`${tightMinimal ? 'mr-px size-1.5' : `${compactMinimal ? 'mr-0.5' : 'mr-1.5'} size-2`} rounded-full shrink-0`}
           style={{ backgroundColor: tab.color }}
         />
       )}
       {isExpanded && !isEditing && (
         <button
-          className={`${compactMinimal ? 'mr-0.5' : 'mr-1'} flex items-center justify-center w-4 h-4 rounded-sm shrink-0 ${
+          className={`${tightMinimal ? 'mr-px w-3.5' : `${compactMinimal ? 'mr-0.5' : 'mr-1'} w-4`} flex items-center justify-center h-4 rounded-sm shrink-0 ${
             isActive
               ? 'text-muted-foreground hover:text-foreground hover:bg-muted'
               : 'text-transparent group-hover:text-muted-foreground hover:!text-foreground hover:!bg-muted'

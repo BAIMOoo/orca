@@ -714,6 +714,68 @@
   margin-inline: 0;
 }
 
+.orca-ms-tab-compact [data-testid='tab-minimal-status-indicator'] {
+  gap: 1px;
+  margin-right: 2px;
+}
+
+.orca-ms-tab-compact .orca-ms-tab-status-slot {
+  width: 10px;
+  flex: 0 0 10px;
+}
+
+.orca-ms-tab-compact .orca-ms-tab-status-slot > .orca-ms-dot.is-settled,
+.orca-ms-tab-compact .orca-ms-tab-status-slot .orca-ms-settled-check {
+  width: 10px;
+  height: 10px;
+  flex: 0 0 10px;
+}
+
+@media (forced-colors: active) {
+  .orca-ms-dot.is-needs-you,
+  .orca-ms-dot.is-failed,
+  .orca-ms-dot.is-done-unread {
+    box-sizing: border-box;
+    width: 8px;
+    height: 8px;
+    flex: 0 0 8px;
+    background: transparent;
+    border-style: solid;
+    border-width: 4px;
+  }
+
+  .orca-ms-dot.is-needs-you {
+    border-color: Highlight;
+    outline: 1px solid Highlight;
+    outline-offset: 1px;
+  }
+
+  .orca-ms-dot.is-failed {
+    border-color: CanvasText;
+    outline: 1px solid CanvasText;
+    outline-offset: 1px;
+  }
+
+  .orca-ms-dot.is-done-unread {
+    border-color: LinkText;
+  }
+
+  .orca-ms-dot.is-working {
+    border-color: transparent;
+    border-top-color: Highlight;
+    border-right-color: Highlight;
+  }
+
+  .orca-ms-dot.is-idle {
+    box-sizing: border-box;
+    border-color: CanvasText;
+  }
+
+  .orca-ms-dot.is-settled {
+    color: CanvasText;
+  }
+}
+
 .orca-ms-row {
   appearance: none;
   background: transparent;
