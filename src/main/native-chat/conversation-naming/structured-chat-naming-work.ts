@@ -14,6 +14,10 @@ import {
   type AutomaticNamingAttempt,
   type NamingSeed
 } from './structured-chat-naming-policy'
+import {
+  mergeManualNamingTrackers,
+  type ManualNamingTracker
+} from './structured-chat-manual-naming-diagnostics'
 
 const NAMING_ERROR_LIMIT = 1024
 const FAILURE_OUTPUT_ENTRIES = 32
@@ -77,6 +81,7 @@ export type NamingRequest = {
   attempt?: AutomaticNamingAttempt
   seed?: NamingSeed
   firstPrompt?: string
+  manual?: ManualNamingTracker
 }
 type NamingJob = {
   desired?: NamingRequest
@@ -116,7 +121,11 @@ export function createStructuredChatNamingWork(deps: {
     }
   }
   return {
-    run(record: AgentSessionRecord, attempt?: AutomaticNamingAttempt) {
+    run(
+      record: AgentSessionRecord,
+      attempt?: AutomaticNamingAttempt,
+      manual?: ManualNamingTracker
+    ) {
       const { sessionId } = record
       const job: NamingJob = jobs.get(sessionId) ?? { preparing: false }
       const pending = job.desired ?? job.executing
@@ -127,10 +136,15 @@ export function createStructuredChatNamingWork(deps: {
       ) {
         if (attempt && job.preparing && job.desired?.attempt === attempt) {
           job.recheck = true
+        } else if (manual) {
+          pending.manual = pending.manual
+            ? mergeManualNamingTrackers(pending.manual, manual)
+            : manual
         }
         return
       }
-      job.desired = { record, attempt }
+      job.desired?.manual?.settle('skipped', 'stale-or-cancelled')
+      job.desired = { record, attempt, ...(manual ? { manual } : {}) }
       jobs.set(sessionId, job)
       if (!job.preparing) {
         job.preparing = true
@@ -144,8 +158,11 @@ export function createStructuredChatNamingWork(deps: {
                 if (prepared || !job.recheck) {
                   job.desired = prepared ?? undefined
                 }
+              } else {
+                request.manual?.settle('skipped', 'stale-or-cancelled')
               }
             } catch (error) {
+              request.manual?.settle('failed', 'generation-error')
               if (job.desired === request && !job.recheck) {
                 job.desired = undefined
               }

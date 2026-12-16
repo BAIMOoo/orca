@@ -6,15 +6,7 @@ import type { AgentSessionJournal } from '../../agent-session-journal/journal-st
 import type { SqlAgentSessionJournal } from '../../agent-session-journal/journal-sql-store'
 import { createStructuredAgentSessionStatusReader } from './structured-agent-session-status-reader'
 import { StructuredAgentSessionStatusSubscriptions } from './structured-agent-session-status-subscriptions'
-import {
-  structuredAgentSessionNamingSnapshot,
-  notifyStructuredStatusObservers,
-  notifyStructuredStatusPublication,
-  type StatusFeedSession,
-  type StatusPublication,
-  type StructuredAgentSessionStatusSubscriber,
-  type StructuredAgentSessionStatusFeedDeps
-} from './structured-agent-session-status-feed-deps'
+import * as feedDeps from './structured-agent-session-status-feed-deps'
 import {
   renamedStructuredStatusSummary,
   releasedStructuredStatusSummary,
@@ -42,12 +34,12 @@ export class StructuredAgentSessionStatusFeed {
   private readonly subscriptions = new StructuredAgentSessionStatusSubscriptions()
   private readonly broadcast = this.subscriptions.broadcast
   // Live chats and shown tabs (all closed chats on stores that can't list tabs); names come from records.
-  private readonly published = new Map<string, StatusPublication>()
+  private readonly published = new Map<string, feedDeps.StatusPublication>()
   private readonly acceptedSends = new Map<string, string>()
   private readonly publishQueue: StructuredAgentSessionStatusPublishQueue
   readonly journalProjection
 
-  constructor(private readonly deps: StructuredAgentSessionStatusFeedDeps) {
+  constructor(private readonly deps: feedDeps.StructuredAgentSessionStatusFeedDeps) {
     this.journalProjection = createStructuredAgentSessionStatusReader(deps, this.publish.bind(this))
     this.publishQueue = new StructuredAgentSessionStatusPublishQueue({
       getSession: (sessionId) => this.deps.sessions.get(sessionId),
@@ -62,10 +54,10 @@ export class StructuredAgentSessionStatusFeed {
   private logFailure = (scope: string, message: string, sessionId: string, error: unknown): void =>
     this.deps.logger.warn(message, { scope, sessionId, error })
 
-  subscribe(subscriber: StructuredAgentSessionStatusSubscriber): () => void {
+  subscribe(subscriber: feedDeps.StructuredAgentSessionStatusSubscriber): () => void {
     // Naming completion must be observable even if a held journal cannot be read.
     if (this.deps.namingActiveSessionIds || this.deps.listConversations) {
-      this.subscriptions.emit(subscriber, structuredAgentSessionNamingSnapshot(this.deps))
+      this.subscriptions.emit(subscriber, feedDeps.structuredAgentSessionNamingSnapshot(this.deps))
     }
     // Reproject before registering: existing readers get changes; the new reader gets one snapshot.
     for (const [sessionId] of this.deps.sessions) {
@@ -89,7 +81,10 @@ export class StructuredAgentSessionStatusFeed {
 
   /** Deleted chats' sessions, none live: their rows leave here and every reader, also later ones. */
   remove: StructuredAgentSessionStatusSubscriptions['remove'] = (sessions) => {
-    sessions.forEach(({ sessionId }) => this.forget(sessionId))
+    sessions.forEach(({ sessionId }) => {
+      this.forget(sessionId)
+      feedDeps.forgetStructuredStatusManualOutcome(this.deps, sessionId)
+    })
     this.subscriptions.remove(sessions)
   }
 
@@ -140,7 +135,7 @@ export class StructuredAgentSessionStatusFeed {
 
   /** Naming activity is published even when the chat has no retained status row. */
   publishConversationName(sessionId: string): void {
-    this.broadcast(structuredAgentSessionNamingSnapshot(this.deps, sessionId))
+    this.broadcast(feedDeps.structuredAgentSessionNamingSnapshot(this.deps, sessionId))
     this.publishRecordNotes(sessionId)
   }
 
@@ -182,7 +177,7 @@ export class StructuredAgentSessionStatusFeed {
 
   private publishProjection(
     sessionId: string,
-    session: StatusFeedSession,
+    session: feedDeps.StatusFeedSession,
     projection: StructuredAgentSessionJournalProjection,
     options?: { replay?: boolean }
   ): void {
@@ -225,7 +220,7 @@ export class StructuredAgentSessionStatusFeed {
       switchHeld && rawSummary.status === 'idle'
         ? { ...rawSummary, status: 'working' as const, turnOutcome: undefined }
         : rawSummary
-    notifyStructuredStatusPublication(this.deps, summary)
+    feedDeps.notifyStructuredStatusPublication(this.deps, summary)
     const publication = this.published.get(sessionId)
     const previous = publication?.summary
     const summaryChanged = !previous || !structuredStatusSummariesEqual(previous, summary)
@@ -257,7 +252,7 @@ export class StructuredAgentSessionStatusFeed {
       acceptedSendKey: projection.acceptedSendKey,
       acceptedSendChanged
     }
-    notifyStructuredStatusObservers(this.deps, summary, previous, {
+    feedDeps.notifyStructuredStatusObservers(this.deps, summary, previous, {
       ...sendObservation,
       reportOnly,
       replay: options?.replay === true,
@@ -268,7 +263,7 @@ export class StructuredAgentSessionStatusFeed {
   /** Exclude per-tick usage from global broadcasts; chat background channels retain it. */
   private childWorkFields = (
     sessionId: string,
-    provider: StatusFeedSession['params']['provider']
+    provider: feedDeps.StatusFeedSession['params']['provider']
   ): Pick<AgentSessionStatusSummary, 'children' | 'backgroundTasks'> =>
     structuredStatusChildWorkFields(this.readChildWork(sessionId), provider)
 
@@ -324,7 +319,7 @@ export class StructuredAgentSessionStatusFeed {
 
   private sink(
     summary: AgentSessionStatusSummary,
-    location?: StatusFeedSession['params']['location'],
+    location?: feedDeps.StatusFeedSession['params']['location'],
     publisher?: StructuredAgentSessionStatusPublisher
   ): void {
     try {

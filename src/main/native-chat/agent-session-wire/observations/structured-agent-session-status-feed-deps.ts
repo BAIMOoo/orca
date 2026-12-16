@@ -2,8 +2,14 @@ import type { HostUsageLimitCut } from '../recovery/structured-agent-session-usa
 import type { AgentSessionConversationView } from '../../../../shared/agent-session/lifecycle/leases/agent-session-conversation-view'
 import type {
   AgentSessionStatusEvent,
-  AgentSessionStatusSummary
+  AgentSessionStatusSummary,
+  ManualConversationNameOutcome
 } from '../../../../shared/agent-session/agent-session-wire'
+import {
+  forgetManualConversationNameOutcome,
+  listManualConversationNameOutcomes,
+  readManualConversationNameOutcome
+} from '../../conversation-naming/structured-chat-manual-naming-diagnostics'
 import type { AgentSessionJournal } from '../../agent-session-journal/journal-store'
 import type { JournalObserverResult } from '../../agent-session-journal/journal-observer-read'
 import type { SqlAgentSessionJournal } from '../../agent-session-journal/journal-sql-store'
@@ -76,6 +82,9 @@ export type StructuredAgentSessionStatusFeedDeps = {
   onSubjectForgotten?: (sessionId: string) => void
   namingActiveSessionIds?: () => string[]
   namingFailure?: (sessionId: string) => StructuredChatNamingFailure | undefined
+  manualNamingOutcome?: (sessionId: string) => ManualConversationNameOutcome | undefined
+  listManualNamingOutcomes?: () => ReadonlyMap<string, ManualConversationNameOutcome>
+  forgetManualNamingOutcome?: (sessionId: string) => void
   onAgentStarted?: (sessionId: string) => void
 }
 
@@ -96,6 +105,56 @@ export type StatusPublication = {
   work?: JournalObserverResult['work']
 }
 
+export function forgetStructuredStatusManualOutcome(
+  deps: Pick<
+    StructuredAgentSessionStatusFeedDeps,
+    'forgetManualNamingOutcome' | 'namingActiveSessionIds'
+  >,
+  sessionId: string
+): void {
+  const forget =
+    deps.forgetManualNamingOutcome ??
+    (deps.namingActiveSessionIds ? forgetManualConversationNameOutcome : undefined)
+  forget?.(sessionId)
+}
+
+function snapshotManualNamingOutcomes(
+  deps: StructuredAgentSessionStatusFeedDeps,
+  sessionId: string | undefined,
+  records: readonly AgentSessionConversationView[]
+): Record<string, ManualConversationNameOutcome> | undefined {
+  const useDefault = Boolean(deps.namingActiveSessionIds)
+  if (sessionId !== undefined) {
+    const read =
+      deps.manualNamingOutcome ?? (useDefault ? readManualConversationNameOutcome : undefined)
+    const outcome = read?.(sessionId)
+    return outcome ? { [sessionId]: outcome } : undefined
+  }
+  const list =
+    deps.listManualNamingOutcomes ?? (useDefault ? listManualConversationNameOutcomes : undefined)
+  if (!list) {
+    return undefined
+  }
+  const all = list()
+  if (all.size === 0) {
+    return undefined
+  }
+  const allowedIds =
+    !deps.listManualNamingOutcomes && deps.listConversations
+      ? new Set(records.map((entry) => entry.sessionId))
+      : null
+  const result: Record<string, ManualConversationNameOutcome> = {}
+  let count = 0
+  for (const [id, outcome] of all) {
+    if (allowedIds && !allowedIds.has(id)) {
+      continue
+    }
+    result[id] = outcome
+    count += 1
+  }
+  return count > 0 ? result : undefined
+}
+
 /** Naming activity does not depend on any readable journal or retained summary. */
 export function structuredAgentSessionNamingSnapshot(
   deps: StructuredAgentSessionStatusFeedDeps,
@@ -110,11 +169,13 @@ export function structuredAgentSessionNamingSnapshot(
     agent: entry.provider,
     ...structuredSummaryConversationNaming(entry, deps.namingFailure?.(entry.sessionId))
   }))
+  const manualNamingOutcomes = snapshotManualNamingOutcomes(deps, sessionId, records)
   return {
     type: 'snapshot',
     sessions: [],
     namingActiveSessionIds: deps.namingActiveSessionIds?.() ?? [],
-    ...(conversationNames.length ? { conversationNames } : {})
+    ...(conversationNames.length ? { conversationNames } : {}),
+    ...(manualNamingOutcomes ? { manualNamingOutcomes } : {})
   }
 }
 

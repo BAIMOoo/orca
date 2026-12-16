@@ -1,10 +1,13 @@
 // A text task runs on the chat's own home, or, for an agent that keeps every session, on a home of
 // its own that is removed with everything the agent kept there (`AcpLaunchSpec.textTaskHome`).
 
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { randomUUID } from 'node:crypto'
 import { lstat, mkdir, readdir, realpath, rm, unlink } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { AgentSessionAccountHome } from '../../../shared/agent-session/lifecycle/accounts/agent-session-account-home'
+import type { ManualConversationNameAdmissionReason } from '../../../shared/agent-session/conversation-naming/manual-conversation-name-outcome'
+import { isAgentSessionPreSpawnError } from '../../native-chat/agent-session-wire/providers/structured-agent-session-adapter-errors'
 import type { AcpLaunchSpec } from '../launch/acp-launch-contract'
 import { acpLaunchSpecForAccount } from '../launch/acp-launch-command'
 import { prepareAcpLaunch } from '../launch/acp-structured-launch-preparation'
@@ -90,6 +93,99 @@ export async function sweepAcpTextTaskHomes(
   )
 }
 
+export type AcpTextTaskSkipReason =
+  | ManualConversationNameAdmissionReason
+  | 'launch-command-missing'
+  | 'no-text-task-home'
+  | 'launch-gate-rejected'
+  | 'stale-or-cancelled'
+
+type AcpTextTaskDiagnosticSink = {
+  reason?: AcpTextTaskSkipReason
+  onSkip: (reason: AcpTextTaskSkipReason) => void
+}
+
+const diagnosticStorage = new AsyncLocalStorage<AcpTextTaskDiagnosticSink>()
+
+export function withAcpTextTaskDiagnostics<T>(
+  onSkip: (reason: AcpTextTaskSkipReason) => void,
+  fn: () => Promise<T>
+): Promise<T> {
+  const outer = diagnosticStorage.getStore()
+  const sink: AcpTextTaskDiagnosticSink = {
+    onSkip: (reason) => {
+      if (sink.reason === undefined) {
+        sink.reason = reason
+        onSkip(reason)
+      }
+      outer?.onSkip(reason)
+    }
+  }
+  return diagnosticStorage.run(sink, fn)
+}
+
+export function reportAcpTextTaskSkipReason(reason: AcpTextTaskSkipReason): void {
+  diagnosticStorage.getStore()?.onSkip(reason)
+}
+
+export function enterAcpTextTaskGate(
+  gate: AcpLaunchSpec['launchGate'],
+  shutdown: AbortSignal
+): ReturnType<NonNullable<AcpLaunchSpec['launchGate']>['enter']> | undefined {
+  try {
+    return gate?.enter(shutdown)
+  } catch (error) {
+    reportAcpTextTaskSkipReason('launch-gate-rejected')
+    throw error
+  }
+}
+
+export async function removeAcpTextTaskCwd(
+  cwd: string | undefined,
+  logger?: { warn: (message: string, fields: { scope: string; error?: unknown }) => void }
+): Promise<void> {
+  if (!cwd) {
+    return
+  }
+  try {
+    await rm(cwd, { recursive: true, force: true })
+  } catch (error) {
+    logger?.warn('Naming helper files could not be removed', { scope: 'acp-text-task', error })
+  }
+}
+
+export function reportAcpTextTaskAbortSkip(
+  deadlineAborted: boolean,
+  shutdownAborted: boolean,
+  parentAborted: boolean
+): void {
+  if (deadlineAborted) {
+    return
+  }
+  if (shutdownAborted) {
+    reportAcpTextTaskSkipReason('stale-or-cancelled')
+  } else if (parentAborted) {
+    reportAcpTextTaskSkipReason('launch-gate-rejected')
+  }
+}
+
+function isMissingLaunchCommandError(error: unknown): boolean {
+  return (
+    isAgentSessionPreSpawnError(error) &&
+    (error.reason === 'cliMissing' ||
+      error.reason === 'runtimeNotInstalled' ||
+      error.reason === 'agentCommandNotRunnable')
+  )
+}
+
+function reportSkip(
+  onSkip: ((reason: AcpTextTaskSkipReason) => void) | undefined,
+  reason: AcpTextTaskSkipReason
+): void {
+  onSkip?.(reason)
+  reportAcpTextTaskSkipReason(reason)
+}
+
 export type AcpTextTaskLaunch = {
   /** The prepared launch; null when the task's home declines to run it. */
   prepare(
@@ -105,7 +201,7 @@ export type AcpTextTaskLaunch = {
 export async function acpTextTaskLaunch(
   spec: AcpLaunchSpec,
   chatHome: AgentSessionAccountHome,
-  deps: { dataDirectory: string }
+  deps: { dataDirectory: string; onSkip?: (reason: AcpTextTaskSkipReason) => void }
 ): Promise<AcpTextTaskLaunch | null> {
   if (!acpLaunchSpecForAccount(spec, chatHome).keepsEverySession) {
     return {
@@ -113,11 +209,17 @@ export async function acpTextTaskLaunch(
         prepareAcpLaunch(
           () => resolveAcpLaunchInvocation(spec, chatHome, invocation),
           closedBeforeSpawn
-        ),
+        ).catch((error: unknown) => {
+          if (isMissingLaunchCommandError(error)) {
+            reportSkip(deps.onSkip, 'launch-command-missing')
+          }
+          throw error
+        }),
       release: () => {}
     }
   }
   if (!spec.textTaskHome) {
+    reportSkip(deps.onSkip, 'no-text-task-home')
     return null
   }
   await mkdir(homesRoot(deps.dataDirectory, spec.agent), { recursive: true, mode: 0o700 })
@@ -139,9 +241,19 @@ export async function acpTextTaskLaunch(
     release()
     throw error
   }
-  const task = spec.textTaskHome(chatHome, home)
+  let homeSkipReason: AcpTextTaskSkipReason | undefined
+  const task = await withAcpTextTaskDiagnostics(
+    (reason) => {
+      homeSkipReason = reason
+      deps.onSkip?.(reason)
+    },
+    async () => spec.textTaskHome!(chatHome, home)
+  )
   if (!task) {
     release()
+    if (!homeSkipReason) {
+      reportSkip(deps.onSkip, 'no-text-task-home')
+    }
     return null
   }
   return {
@@ -149,8 +261,19 @@ export async function acpTextTaskLaunch(
       let declined = false
       const preparing = prepareAcpLaunch(async () => {
         const resolved = await resolveAcpLaunchInvocation(task.spec, task.home, invocation)
-        if (!(await task.admits(resolved))) {
+        let admitSkipReason: AcpTextTaskSkipReason | undefined
+        const admitted = await withAcpTextTaskDiagnostics(
+          (reason) => {
+            admitSkipReason = reason
+            deps.onSkip?.(reason)
+          },
+          () => task.admits(resolved)
+        )
+        if (!admitted) {
           declined = true
+          if (!admitSkipReason) {
+            reportSkip(deps.onSkip, 'admission-denied:unknown')
+          }
           throw new Error('The text task was declined')
         }
         return resolved
@@ -159,6 +282,9 @@ export async function acpTextTaskLaunch(
       return preparing.catch((error: unknown) => {
         if (declined) {
           return null
+        }
+        if (isMissingLaunchCommandError(error)) {
+          reportSkip(deps.onSkip, 'launch-command-missing')
         }
         throw error
       })

@@ -380,4 +380,64 @@ describe('structured-agent-session-status-feed mirrored receipt & disconnect obs
 
     release()
   })
+
+  it('tracks validated manualNamingOutcomes on snapshot, wakes session subscribers, and clears on removed/disconnect', async () => {
+    const target = { kind: 'local' as const }
+    const hostKey = structuredAgentSessionStatusFeedKey(target)
+    const feed = getStructuredAgentSessionStatusFeed(target)
+    const release = feed.activate()
+    await vi.waitFor(() => expect(streams.has(hostKey)).toBe(true))
+
+    const woke = vi.fn()
+    const unsub = feed.subscribeSession('sess-manual', woke)
+
+    streams.get(hostKey)!.onEvent({
+      type: 'snapshot',
+      sessions: [],
+      namingActiveSessionIds: [],
+      manualNamingOutcomes: {
+        'sess-manual': {
+          seq: 1,
+          kind: 'skipped',
+          reason: 'admission-denied:file-gateway-configured',
+          at: 100
+        },
+        'sess-unsafe': {
+          seq: 1,
+          kind: 'skipped',
+          // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: simulating malformed untrusted wire payload
+          reason: 'https://secret-gateway.invalid/token' as never,
+          at: 100
+        }
+      }
+    })
+
+    expect(woke).toHaveBeenCalledTimes(1)
+    expect(feed.getManualNamingOutcome('sess-manual')).toEqual({
+      seq: 1,
+      kind: 'skipped',
+      reason: 'admission-denied:file-gateway-configured',
+      at: 100
+    })
+    expect(feed.getManualNamingOutcome('sess-unsafe')).toBeNull()
+
+    streams.get(hostKey)!.onEvent({ type: 'removed', sessionIds: ['sess-manual'] })
+    expect(feed.getManualNamingOutcome('sess-manual')).toBeNull()
+
+    streams.get(hostKey)!.onEvent({
+      type: 'snapshot',
+      sessions: [],
+      namingActiveSessionIds: [],
+      manualNamingOutcomes: {
+        'sess-manual': { seq: 2, kind: 'unchanged', reason: 'same-title', at: 200 }
+      }
+    })
+    expect(feed.getManualNamingOutcome('sess-manual')?.seq).toBe(2)
+
+    streams.get(hostKey)!.onClose()
+    expect(feed.getManualNamingOutcome('sess-manual')).toBeNull()
+
+    unsub()
+    release()
+  })
 })

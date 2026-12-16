@@ -22,21 +22,27 @@ import { createStructuredChatProviderNamer } from './conversation-naming/structu
 import { recordStructuredChatNamingStage } from './conversation-naming/structured-chat-naming-telemetry'
 import {
   createStructuredChatNamingPolicy,
-  generateStructuredChatName,
   namingContextId as contextId
 } from './conversation-naming/structured-chat-naming-policy'
 import {
-  getKeyedSerializedQueueTail,
-  runKeyedSerializedOperation
-} from '../../shared/concurrency/keyed-serialized-operations'
+  createManualNamingTracker,
+  defaultManualConversationNameOutcomes,
+  logManualConversationNameDiagnostic
+} from './conversation-naming/structured-chat-manual-naming-diagnostics'
+import {
+  commitStructuredChatName,
+  executeStructuredChatNamingRequest,
+  settleManualRequestSkipped
+} from './conversation-naming/structured-chat-naming-execution'
+import { runKeyedSerializedOperation } from '../../shared/concurrency/keyed-serialized-operations'
 
 const waitFor = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
-type NamingStore = NonNullable<ReturnType<StructuredChatNamingDeps['getStore']>>
 export function createStructuredChatNamingHandler(deps: StructuredChatNamingDeps) {
   const policy = createStructuredChatNamingPolicy()
   const writes = new Map<string, Promise<void>>()
   const wait = deps.wait ?? waitFor
   const now = deps.now ?? Date.now
+  const outcomes = deps.manualOutcomes ?? defaultManualConversationNameOutcomes
   const hostStartedAt = now()
   const logger = neverThrowingStructuredAgentSessionLogger(deps.logger)
   const warn = (sessionId: string, error: unknown) =>
@@ -86,69 +92,34 @@ export function createStructuredChatNamingHandler(deps: StructuredChatNamingDeps
     policy.stop(sessionId)
     forget(sessionId)
   }
-  async function execute(request: NamingRequest, firstPrompt: string, current: () => boolean) {
-    const { record, attempt, seed } = request
-    const routeSettings = () => JSON.stringify(deps.getSettings().sourceControlAi)
-    const startRoute = attempt ? routeSettings() : undefined
-    let routeChanged = false
-    const stillCurrent = () =>
-      !routeChanged &&
-      current() &&
-      applicable(request) &&
-      (attempt
-        ? !!seed && keepsAutomaticGeneration(deps.getSettings(), record)
-        : !protectedChat(record))
-    try {
-      const afterWrites = () => getKeyedSerializedQueueTail(writes, record.sessionId)
-      await afterWrites()
-      const name = await generateStructuredChatName(record, firstPrompt, !!attempt, stillCurrent, {
-        generate: deps.generate,
-        fail,
-        warn,
-        wait: async (delay) => {
-          await wait(delay)
-          await afterWrites()
-          routeChanged = startRoute !== routeSettings()
-        }
-      })
-      if (name) {
-        const named = await runKeyedSerializedOperation(writes, record.sessionId, async () => {
-          const store = deps.getStore()
-          return store && stillCurrent() ? setName(store, record, name) : null
-        })
-        recordStructuredChatNamingStage(record.provider, named ? 'casApplied' : 'casSuperseded')
-      }
-    } finally {
-      if (attempt) {
-        policy.finish(attempt)
-      }
-    }
+  const executionContext = {
+    deps,
+    policy,
+    writes,
+    wait,
+    applicable,
+    protectedChat,
+    fail,
+    forget,
+    refresh,
+    warn
   }
-  async function setName(store: NamingStore, record: AgentSessionRecord, name: string) {
-    const named = await store.compareAndSetConversationName(
-      record.sessionId,
-      name,
-      record.conversationName ?? null,
-      contextId(record)
-    )
-    if (named) {
-      forget(record.sessionId)
-      refresh(named.location.workspaceId, named.sessionId)
-    }
-    return named
+  function execute(request: NamingRequest, firstPrompt: string, current: () => boolean) {
+    return executeStructuredChatNamingRequest(executionContext, request, firstPrompt, current)
   }
   async function prepare(
     request: NamingRequest,
     desiredRequest: () => NamingRequest | undefined
   ): Promise<NamingRequest | null> {
     const store = deps.getStore()
-    const { record, attempt } = request
+    const { record, attempt, manual } = request
     if (attempt && record.conversationName !== undefined) {
       policy.finish(attempt)
       return null
     }
     const current = () => desiredRequest() === request && applicable(request)
     if (!store || !current()) {
+      settleManualRequestSkipped(executionContext, manual, record, desiredRequest() === request)
       if (attempt && !attempt.finished && deps.getSettings().nativeChatAutoName === false) {
         recordStructuredChatNamingStage(record.provider, 'gateBlocked')
         policy.finish(attempt)
@@ -159,15 +130,21 @@ export function createStructuredChatNamingHandler(deps: StructuredChatNamingDeps
       const firstPrompt = clampConversationNameFirstPrompt(
         await deps.readJournalFirstPrompt(record.sessionId)
       )
-      return hasStructuredChatPromptText(firstPrompt) && current()
-        ? { ...request, firstPrompt }
-        : null
+      if (!hasStructuredChatPromptText(firstPrompt)) {
+        manual?.settle('skipped', 'no-first-prompt')
+        return null
+      }
+      if (!current()) {
+        settleManualRequestSkipped(executionContext, manual, record, desiredRequest() === request)
+        return null
+      }
+      return { ...request, firstPrompt }
     }
     const workerTask = !record.providerContextBoundary ? deps.workerTaskTitle(record) : null
     if (workerTask || protectedChat(record)) {
       policy.finish(attempt)
       if (workerTask?.title && !deps.isBotHomeChat?.(record)) {
-        await setName(store, record, workerTask.title)
+        await commitStructuredChatName(executionContext, store, record, workerTask.title)
       }
       return null
     }
@@ -255,10 +232,25 @@ export function createStructuredChatNamingHandler(deps: StructuredChatNamingDeps
     regenerate: (sessionId) => {
       const record = deps.getStore()?.getRecord(sessionId)
       if (!record || protectedChat(record)) {
+        logManualConversationNameDiagnostic(logger, {
+          sessionId,
+          route: 'none',
+          stage: 'completed',
+          outcome: 'skipped',
+          reason: record ? 'protected' : 'not-current'
+        })
         return false
       }
+      const tracker = createManualNamingTracker({
+        sessionId,
+        workspaceId: record.location.workspaceId,
+        outcomes,
+        now,
+        logger,
+        publish: refresh
+      })
       policy.stop(sessionId)
-      work.run(record)
+      work.run(record, undefined, tracker)
       return true
     },
     setUserName: async (sessionId, name, write, onApplied, expectation) => {
@@ -295,5 +287,5 @@ export function createStructuredChatNamingHandler(deps: StructuredChatNamingDeps
       runKeyedSerializedOperation(writes, sessionId, () => providerName(sessionId, name))
   }
   const providerName = createStructuredChatProviderNamer(deps, supersede, refresh)
-  return Object.assign(observe, naming)
+  return Object.assign(observe, naming, { manualOutcome: outcomes.get })
 }

@@ -3,7 +3,10 @@ import type { StructuredChatNamingInput } from '../../../shared/native-chat/tran
 import { hasStructuredChatPromptText } from '../../../shared/agent-session/requests/structured-agent-session-first-prompt'
 import { clampConversationNameFirstPrompt } from '../../../shared/source-control/ai/generation/conversation-name-generation'
 import { chatNamingFailure } from '../../../shared/text-generation/chat-naming-failure-copy'
-import type { StructuredChatNamingDeps } from './structured-chat-naming-types'
+import type {
+  StructuredChatNameGenerationObserver,
+  StructuredChatNamingDeps
+} from './structured-chat-naming-types'
 import type { NamingRunFailure } from './structured-chat-naming-work'
 import { recordStructuredChatNamingStage } from './structured-chat-naming-telemetry'
 
@@ -145,6 +148,7 @@ export async function generateStructuredChatName(
     wait: (ms: number) => Promise<void>
     warn: (sessionId: string, error: unknown) => void
     fail: (record: AgentSessionRecord, failure: NamingRunFailure) => void
+    observe?: StructuredChatNameGenerationObserver
   }
 ): Promise<string | null> {
   for (let round = 0; ; round += 1) {
@@ -154,7 +158,7 @@ export async function generateStructuredChatName(
     }
     let failure: NamingRunFailure
     try {
-      const result = await deps.generate(record, firstPrompt, current)
+      const result = await deps.generate(record, firstPrompt, current, deps.observe)
       if (!result) {
         return null
       }

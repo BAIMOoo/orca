@@ -11,7 +11,7 @@ import {
   writeFile
 } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ACP_PROTOCOL_VERSION } from '../acp/generated/acp-protocol.generated'
 import { FakeAcpChild } from '../acp/process/testing/acp-scripted-connection.test-fixture'
@@ -21,7 +21,14 @@ import { ANTIGRAVITY_ACP_HOME } from '../../shared/agent-session/lifecycle/provi
 import { agyCredentialPresence } from './agy-credential-presence'
 import { ANTIGRAVITY_LAUNCH_SPEC } from './antigravity-acp-launch-spec'
 import { antigravityAgyOrcaAccountHome } from './antigravity-agy-orca-home'
+import {
+  antigravityChatNamingHome,
+  evaluateAntigravityNamingAdmission,
+  evaluateAntigravityNamingHomeSupport
+} from './antigravity-chat-naming-home'
 import { antigravityHostAccountHome } from './antigravity-host-acp'
+import { antigravityKeyringFallbackMarker } from './native-credential-backend'
+import type { AcpTextTaskSkipReason } from '../acp/text-task/acp-text-task-launch'
 
 vi.mock('./agy-credential-presence', () => ({ agyCredentialPresence: vi.fn() }))
 
@@ -240,6 +247,155 @@ describe('Antigravity chat naming', () => {
       prompt: 'Name this chat'
     })
     expect(orcaTitle).toBeNull()
+    expect(connect).not.toHaveBeenCalled()
+  })
+
+  it('classifies all 8 admission denial branches without relaxing security and propagates reasons through AcpTextTasks', async () => {
+    const dataDirectory = await mkdtemp(join(tmpdir(), 'orca-agy-denials-data-'))
+    const user = await mkdtemp(join(tmpdir(), 'orca-agy-denials-user-'))
+    folders.push(dataDirectory, user)
+    const emptyEnvToDelete: string[] = []
+    const baseLaunch = {
+      env: { HOME: user, USERPROFILE: user },
+      envToDelete: emptyEnvToDelete,
+      antigravityChatAuth: { method: 'oauth-personal' as const }
+    }
+
+    // 1. unsupported-home
+    const foreignHome = { variable: 'OTHER_HOME', path: join(user, 'foreign') }
+    expect(evaluateAntigravityNamingHomeSupport(foreignHome)).toEqual({
+      supported: false,
+      reason: 'unsupported-home'
+    })
+    expect(
+      antigravityChatNamingHome(ANTIGRAVITY_LAUNCH_SPEC, foreignHome, dataDirectory)
+    ).toBeNull()
+
+    // 2. non-personal-auth-method
+    expect(
+      await evaluateAntigravityNamingAdmission(true, {
+        ...baseLaunch,
+        antigravityChatAuth: {
+          method: 'oauth-business',
+          gcpProject: 'proj-1',
+          gcpLocation: 'us-central1'
+        }
+      })
+    ).toEqual({ admitted: false, reason: 'non-personal-auth-method' })
+
+    // 3. sign-in-selector-stripped
+    expect(
+      await evaluateAntigravityNamingAdmission(true, {
+        ...baseLaunch,
+        envToDelete: ['AGY_ACCOUNT']
+      })
+    ).toEqual({ admitted: false, reason: 'sign-in-selector-stripped' })
+
+    // 4. non-personal-google-account
+    await mkdir(join(user, '.gemini', 'antigravity-cli'), { recursive: true })
+    await writeFile(
+      join(user, '.gemini', 'antigravity-cli', 'settings.json'),
+      JSON.stringify({ auth: { type: 'oauth-business' } })
+    )
+    expect(await evaluateAntigravityNamingAdmission(true, baseLaunch)).toEqual({
+      admitted: false,
+      reason: 'non-personal-google-account'
+    })
+
+    // Reset settings to personal Google for subsequent checks.
+    await writeFile(join(user, '.gemini', 'antigravity-cli', 'settings.json'), JSON.stringify({}))
+
+    // 5. file-gateway-configured
+    await mkdir(join(user, '.gemini', 'config'), { recursive: true })
+    const gatewayFile = join(user, '.gemini', 'config', 'config.json')
+    await writeFile(gatewayFile, JSON.stringify({ gateway: { url: 'http://127.0.0.1:4000' } }))
+    expect(await evaluateAntigravityNamingAdmission(true, baseLaunch)).toEqual({
+      admitted: false,
+      reason: 'file-gateway-configured'
+    })
+
+    // End-to-end propagation of file-gateway-configured through AcpTextTasks.
+    const connect = vi.fn()
+    const tasks = new AcpTextTasks({
+      spec: ANTIGRAVITY_LAUNCH_SPEC,
+      dataDirectory,
+      textTaskLaunch: {
+        resolveEnvironment: async () => ({ HOME: user, USERPROFILE: user, PATH: '' }),
+        resolveCommand: () => join(user, 'bin', 'agy'),
+        resolveCommandSettings: () => ({ antigravityChatAuth: { method: 'oauth-personal' } }),
+        dataDirectory
+      },
+      connect
+    })
+    const reasons: AcpTextTaskSkipReason[] = []
+    expect(
+      await tasks.generate({
+        agent: 'antigravity',
+        accountHome: antigravityHostAccountHome(user),
+        prompt: 'Name this chat',
+        onSkip: (reason) => reasons.push(reason)
+      })
+    ).toBeNull()
+    expect(reasons).toEqual(['admission-denied:file-gateway-configured'])
+    expect(connect).not.toHaveBeenCalled()
+
+    await unlink(gatewayFile)
+
+    // 6. keyring-fallback-marker
+    const marker = antigravityKeyringFallbackMarker(user)
+    await mkdir(dirname(marker), { recursive: true })
+    await writeFile(marker, 'fallback')
+    expect(await evaluateAntigravityNamingAdmission(true, baseLaunch)).toEqual({
+      admitted: false,
+      reason: 'keyring-fallback-marker'
+    })
+    await unlink(marker)
+
+    // 7. credentials-absent (with oauth-personal) & end-to-end propagation
+    vi.mocked(agyCredentialPresence).mockResolvedValueOnce('absent')
+    expect(await evaluateAntigravityNamingAdmission(true, baseLaunch)).toEqual({
+      admitted: false,
+      reason: 'credentials-absent'
+    })
+    vi.mocked(agyCredentialPresence).mockResolvedValueOnce('absent')
+    const absentReasons: AcpTextTaskSkipReason[] = []
+    expect(
+      await tasks.generate({
+        agent: 'antigravity',
+        accountHome: antigravityHostAccountHome(user),
+        prompt: 'Name this chat',
+        onSkip: (reason) => absentReasons.push(reason)
+      })
+    ).toBeNull()
+    expect(absentReasons).toEqual(['admission-denied:credentials-absent'])
+
+    // 8. credentials-locked
+    vi.mocked(agyCredentialPresence).mockResolvedValueOnce('locked')
+    expect(await evaluateAntigravityNamingAdmission(true, baseLaunch)).toEqual({
+      admitted: false,
+      reason: 'credentials-locked'
+    })
+
+    // Non-google auth with absent credentials remains admitted, preserving original semantics.
+    vi.mocked(agyCredentialPresence).mockResolvedValueOnce('absent')
+    expect(
+      await evaluateAntigravityNamingAdmission(true, {
+        ...baseLaunch,
+        antigravityChatAuth: { method: 'gemini-api-key' }
+      })
+    ).toEqual({ admitted: true })
+
+    // End-to-end propagation of unsupported-home through AcpTextTasks.
+    const unsupportedReasons: AcpTextTaskSkipReason[] = []
+    expect(
+      await tasks.generate({
+        agent: 'antigravity',
+        accountHome: foreignHome,
+        prompt: 'Name this chat',
+        onSkip: (reason) => unsupportedReasons.push(reason)
+      })
+    ).toBeNull()
+    expect(unsupportedReasons).toEqual(['admission-denied:unsupported-home'])
     expect(connect).not.toHaveBeenCalled()
   })
 })

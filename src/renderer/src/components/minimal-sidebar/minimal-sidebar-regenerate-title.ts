@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react'
-import { toast } from 'sonner'
 import { useTranslate, type Translate } from '@/i18n/use-translate'
+import { readBots } from '@/lib/bot-catalog'
 import { useAppStore } from '@/store/index'
 import type { AppState } from '@/store/types'
 import { useWorkspaceAgents } from '@/components/bots/bot-workspace'
@@ -12,7 +12,17 @@ import {
   useSharedBotHosts
 } from '@/runtime/hosts/shared-bot-hosts/shared-bot-host-catalog'
 import { useStructuredAgentSessionHostCapabilityState as useCap } from '@/runtime/native-chat/host-capabilities/structured-agent-session-host-capability'
-import { regenerateStructuredAgentSessionName } from '@/runtime/native-chat/naming/structured-agent-session-name-regeneration'
+import {
+  isChatTitleRegenerateInFlight,
+  REGENERATE_TITLE_OUTCOME_TIMEOUT_MS,
+  regenerateChatTitle,
+  requestChatTitleRegeneration,
+  resetChatTitleRegenerateInFlightForTests,
+  showRegenerateTitleInProgressToast,
+  showRegenerateTitleUnavailableToast,
+  subscribeChatTitleRegenerateInFlight,
+  type RequestChatTitleRegenerationOptions
+} from '@/runtime/native-chat/naming/manual-conversation-name-outcome-tracker'
 import {
   resolveStructuredAgentSessionOwner,
   structuredAgentSessionOwnerForTab,
@@ -34,11 +44,22 @@ import type { RuntimeClientTarget as Target } from '../../../../shared/remote-ru
 import { folderWorkspaceKey } from '../../../../shared/workspace/identity/workspace-scope'
 import type { MinimalSidebarRow } from './minimal-sidebar-types'
 
+export {
+  isChatTitleRegenerateInFlight,
+  REGENERATE_TITLE_OUTCOME_TIMEOUT_MS,
+  regenerateChatTitle,
+  requestChatTitleRegeneration,
+  resetChatTitleRegenerateInFlightForTests,
+  subscribeChatTitleRegenerateInFlight,
+  type RequestChatTitleRegenerationOptions
+}
+
 const [NOOP, ZERO] = [(): void => {}, (): number => 0]
 // Feed naming state: 0 unknown (pre-snapshot/disconnected), 1 idle, 2 active, 3 user-locked.
-const [UNKNOWN, IDLE, ACTIVE, LOCKED, IN_FLIGHT_MS] = [0, 1, 2, 3, 8_000]
+const [UNKNOWN, IDLE, ACTIVE, LOCKED] = [0, 1, 2, 3]
 type Feed = ReturnType<typeof getStructuredAgentSessionStatusFeed>
 type Opts = { active?: boolean; namingRegenerating?: boolean }
+export type StructuredSessionRegenerateBlockReason = 'busy' | 'unavailable'
 export type RegenerateTitleSource = {
   worktreeId: string
   sessionId: string | null | undefined
@@ -49,17 +70,11 @@ export type RegenerateTitleSource = {
   bot?: Bot | null
 }
 type Source = RegenerateTitleSource
-const [inFlight, listeners] = [new Map<string, () => void>(), new Set<() => void>()]
 const keyOf = (t: Target, id: string) => `${getRuntimeTargetHostId(t)}\0${id}`
-const notify = () => listeners.forEach((l) => l())
 const hasShareWsSync = (t: Target) =>
   t.kind === 'local'
     ? readLocalRuntimeCapabilitiesOrUnknown()?.includes(SHARE_WS_CAP) === true
     : readCachedRuntimeEnvironmentCapability(t.environmentId, SHARE_WS_CAP) === true
-const snapSig = (f: Feed, id: string) => {
-  const n = f.getNamingSnapshot().get(id)
-  return `${n?.conversationName ?? ''}\0${n?.conversationNameSource ?? ''}\0${n?.namingError?.failedAt ?? ''}`
-}
 const realId = (raw: string | null | undefined) => {
   const id = raw?.trim()
   return id && id !== OWNER_UNMADE_HOME_ID && botHomePlaceholderAccount(id) === null ? id : null
@@ -82,47 +97,6 @@ const feedStateOf = (f: Feed | null, id: string | null) => {
     return UNKNOWN
   }
   return f.getNamingSnapshot().get(id)?.conversationNameSource === 'user' ? LOCKED : 1 + Number(a)
-}
-function beginInFlight(target: Target, id: string) {
-  const key = keyOf(target, id)
-  if (inFlight.has(key)) {
-    return null
-  }
-  const feed = getStructuredAgentSessionStatusFeed(target)
-  const prevSig = snapSig(feed, id)
-  let [rpcDone, observed, release, unsub] = [false, false, NOOP, NOOP]
-  let timer: ReturnType<typeof setTimeout> | undefined
-  const clear = () => {
-    if (inFlight.get(key) === clear) {
-      inFlight.delete(key)
-      clearTimeout(timer)
-      unsub()
-      release()
-      notify()
-    }
-  }
-  const changed = () => feed.getNamingActive(id) === true || snapSig(feed, id) !== prevSig
-  inFlight.set(key, clear)
-  release = feed.activate()
-  unsub = feed.subscribeSession(id, () => {
-    observed ||= changed()
-    if (observed && rpcDone) {
-      clear()
-    }
-  })
-  notify()
-  return (accepted: boolean) => {
-    if (rpcDone || inFlight.get(key) !== clear) {
-      return
-    }
-    rpcDone = true
-    if (!accepted || observed || changed()) {
-      clear()
-      return
-    }
-    // Start silent-exit fallback only after acceptance so slow paired RPCs stay locked until settled.
-    timer = setTimeout(clear, IN_FLIGHT_MS)
-  }
 }
 export function minimalSidebarRowToRegenerateSource(row: MinimalSidebarRow): Source | null {
   const t = row.target
@@ -170,39 +144,49 @@ export function resolveRegenerateTitleTarget(src: Source | null, s: AppState, b:
   const sharedViewer = Boolean(wsBot?.shareViewer) || sharedBotHostFor(target) !== null
   return { sessionId: id, owner, target, sharedViewer }
 }
+export function getStructuredSessionRegenerateBlockReason(
+  t: Target,
+  id: string,
+  shared = false
+): StructuredSessionRegenerateBlockReason | null {
+  const state = feedStateOf(getStructuredAgentSessionStatusFeed(t), id)
+  if (isChatTitleRegenerateInFlight(t, id) || state === ACTIVE) {
+    return 'busy'
+  }
+  if (state !== IDLE || (shared && !hasShareWsSync(t))) {
+    return 'unavailable'
+  }
+  return null
+}
 export const isStructuredSessionBlockedFromRegenerate = (t: Target, id: string, shared = false) =>
-  feedStateOf(getStructuredAgentSessionStatusFeed(t), id) !== IDLE ||
-  inFlight.has(keyOf(t, id)) ||
-  (shared && !hasShareWsSync(t))
-export const isChatTitleRegenerateInFlight = (t: Target | null, id: string | null | undefined) =>
-  Boolean(t && id && inFlight.has(keyOf(t, id)))
-export const subscribeChatTitleRegenerateInFlight = (l: () => void) => {
-  listeners.add(l)
-  return () => void listeners.delete(l)
-}
-export async function requestChatTitleRegeneration(target: Target, id: string) {
-  if (getStructuredAgentSessionStatusFeed(target).getNamingActive(id) === true) {
-    return null
-  }
-  const finish = beginInFlight(target, id)
-  if (!finish) {
-    return null
-  }
-  const ok = await regenerateStructuredAgentSessionName(target, id).catch(() => false)
-  finish(ok)
-  return ok
-}
-export async function regenerateChatTitle(target: Target, id: string, t: Translate) {
-  const ok = await requestChatTitleRegeneration(target, id)
-  if (ok === null) {
+  getStructuredSessionRegenerateBlockReason(t, id, shared) !== null
+export async function regenerateMinimalSidebarRowTitle(
+  row: MinimalSidebarRow,
+  t: Translate
+): Promise<boolean> {
+  const resolved = resolveRegenerateTitleTarget(
+    minimalSidebarRowToRegenerateSource(row),
+    useAppStore.getState(),
+    readBots()
+  )
+  if (!resolved) {
+    showRegenerateTitleUnavailableToast(t)
     return false
   }
-  toast.info(
-    ok
-      ? t('minimalSidebar.regenerateTitleRequested', 'Title regeneration requested')
-      : t('minimalSidebar.regenerateTitleUnavailable', "Couldn't request title regeneration")
+  const blockReason = getStructuredSessionRegenerateBlockReason(
+    resolved.target,
+    resolved.sessionId,
+    resolved.sharedViewer
   )
-  return ok
+  if (blockReason === 'busy') {
+    showRegenerateTitleInProgressToast(t)
+    return false
+  }
+  if (blockReason === 'unavailable') {
+    showRegenerateTitleUnavailableToast(t)
+    return false
+  }
+  return regenerateChatTitle(resolved.target, resolved.sessionId, t)
 }
 export function useStructuredChatRegenerateTitle(src: Source | null, opts?: Opts) {
   const t = useTranslate()
@@ -236,7 +220,8 @@ export function useStructuredChatRegenerateTitle(src: Source | null, opts?: Opts
     [feed, sessionId]
   )
   const key = target && sessionId ? keyOf(target, sessionId) : null
-  const snap = () => (feedStateOf(feed, sessionId) << 1) | Number(Boolean(key && inFlight.has(key)))
+  const snap = () =>
+    (feedStateOf(feed, sessionId) << 1) | Number(isChatTitleRegenerateInFlight(target, sessionId))
   const packed = useSyncExternalStore(sub, snap, ZERO)
   const [state, pending] = [packed >> 1, (packed & 1) === 1]
   const shareOk = !shared || wsCap === 'supported'

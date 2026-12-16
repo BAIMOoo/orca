@@ -1,4 +1,6 @@
 import type { AgentSessionForkNaming } from './conversation-naming/agent-session-fork-name'
+import type { ManualConversationNameOutcome } from './conversation-naming/manual-conversation-name-outcome'
+export type * from './conversation-naming/manual-conversation-name-outcome'
 import type { AgentSessionContextUsage } from './conversation-context/agent-session-context-usage'
 import type { AgentSessionFrameFields } from './view/live-read/agent-session-frame-fields'
 import type { AgentSessionUsageLimitContinue } from './lifecycle/stopping/agent-session-usage-limit-continue-wire'
@@ -329,6 +331,8 @@ export type AgentSessionStatusEvent =
       sessions: AgentSessionStatusSummary[]
       namingActiveSessionIds?: string[]
       conversationNames?: AgentSessionConversationName[]
+      /** Latest explicit manual regenerateName outcome per session; memory-only, omitted by older hosts. */
+      manualNamingOutcomes?: Record<string, ManualConversationNameOutcome>
     }
   | { type: 'status'; session: AgentSessionStatusSummary }
   /** Deleted chats' sessions: readers drop their rows. Older hosts never send it; older readers

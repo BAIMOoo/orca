@@ -18,11 +18,12 @@ export type StructuredAgentSessionLogFields = {
 }
 
 export type StructuredAgentSessionLogger = {
+  info?: (message: string, fields: StructuredAgentSessionLogFields) => void
   warn: (message: string, fields: StructuredAgentSessionLogFields) => void
   error: (message: string, fields: StructuredAgentSessionLogFields) => void
 }
 
-type LogLevel = keyof StructuredAgentSessionLogger
+type LogLevel = 'info' | 'warn' | 'error'
 
 const guarded = new WeakSet<StructuredAgentSessionLogger>()
 
@@ -37,7 +38,7 @@ export function neverThrowingStructuredAgentSessionLogger(
     (level: LogLevel) =>
     (message: string, fields: StructuredAgentSessionLogFields): void => {
       try {
-        logger[level](message, fields)
+        logger[level]?.(message, fields)
       } catch (loggerError) {
         try {
           console.warn(`[agent-session] ${message}`, { ...fields, loggerError })
@@ -46,7 +47,11 @@ export function neverThrowingStructuredAgentSessionLogger(
         }
       }
     }
-  const safe: StructuredAgentSessionLogger = { warn: call('warn'), error: call('error') }
+  const safe: StructuredAgentSessionLogger = {
+    ...(logger.info ? { info: call('info') } : {}),
+    warn: call('warn'),
+    error: call('error')
+  }
   guarded.add(safe)
   return safe
 }
@@ -62,6 +67,7 @@ export function deferredStructuredAgentSessionLogger(
   resolve: () => StructuredAgentSessionLogger
 ): StructuredAgentSessionLogger {
   return {
+    info: (message, fields) => resolve().info?.(message, fields),
     warn: (message, fields) => resolve().warn(message, fields),
     error: (message, fields) => resolve().error(message, fields)
   }
@@ -104,7 +110,19 @@ export function createStructuredAgentSessionLogger(options?: {
         suppressed > 0 ? { ...fields, suppressed } : fields
       )
     }
-  return neverThrowingStructuredAgentSessionLogger({ warn: write('warn'), error: write('error') })
+  const writeInfo = (message: string, fields: StructuredAgentSessionLogFields): void => {
+    const { scope, error: _error, ...rest } = fields
+    const span = startSpan(`agentSession.${scope}`, {
+      attributes: { level: 'info', message, ...rest }
+    })
+    span.end()
+    console.info(`[agent-session] ${scope}: ${message}`, fields)
+  }
+  return neverThrowingStructuredAgentSessionLogger({
+    info: writeInfo,
+    warn: write('warn'),
+    error: write('error')
+  })
 }
 
 const MAX_LOGGED_CAUSES = 3

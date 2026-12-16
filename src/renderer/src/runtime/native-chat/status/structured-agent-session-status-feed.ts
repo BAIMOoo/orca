@@ -4,8 +4,10 @@ import { AGENT_SESSION_WORKSPACE_SLEEP_MARK_RUNTIME_CAPABILITY } from '../../../
 import type {
   AgentSessionConversationName,
   AgentSessionStatusEvent,
-  AgentSessionStatusSummary
+  AgentSessionStatusSummary,
+  ManualConversationNameOutcome
 } from '../../../../../shared/agent-session/agent-session-wire'
+import { applyManualConversationNameOutcomes } from '../../../../../shared/agent-session/conversation-naming/manual-conversation-name-outcome'
 import {
   applyAgentSessionConversationNames,
   type AgentSessionConversationNames
@@ -38,6 +40,7 @@ export type StructuredAgentSessionStatusFeedOwner = {
   getAssociationRevision: () => number
   getSessionSleepState: (sessionId: string) => number | null | undefined
   getNamingActive: (sessionId: string) => boolean | null
+  getManualNamingOutcome: (sessionId: string) => ManualConversationNameOutcome | null
   getSessionObservation: (sessionId: string) => 'live' | 'unverifiable'
   /** Host-wide readers; each update says which sessions it touched. */
   subscribe: (listener: (change: StructuredAgentSessionStatusChange) => void) => () => void
@@ -63,6 +66,7 @@ function createOwner(target: RuntimeClientTarget): OwnedStatusFeed {
   // Updated in place like a keyed entity store: one session's change must not copy every retained summary.
   const snapshot = new Map<string, AgentSessionStatusSummary>()
   const names = new Map<string, AgentSessionConversationName>()
+  const manualNamingOutcomes = new Map<string, ManualConversationNameOutcome>()
   let namingRevision = 0
   const associations = new AgentSessionAssociationObservation()
   let namingActiveSessionIds: Set<string> | null = null
@@ -109,15 +113,17 @@ function createOwner(target: RuntimeClientTarget): OwnedStatusFeed {
           touched.add(note.sessionId)
         }
       }
-      for (const session of event.sessions) {
-        observeSession(session)
-      }
+      applyManualConversationNameOutcomes(manualNamingOutcomes, event.manualNamingOutcomes).forEach(
+        (id) => touched.add(id)
+      )
+      event.sessions.forEach(observeSession)
     } else if (event.type === 'status') {
       observeSession(event.session)
     } else if (event.type === 'removed' && Array.isArray(event.sessionIds)) {
       for (const sessionId of event.sessionIds) {
         confirmedSessions.delete(sessionId)
         knownSleep.delete(sessionId)
+        manualNamingOutcomes.delete(sessionId)
         receipts.remove(sessionId)
       }
     } else {
@@ -165,6 +171,7 @@ function createOwner(target: RuntimeClientTarget): OwnedStatusFeed {
     }
     generation += 1
     namingActiveSessionIds = null
+    manualNamingOutcomes.clear()
     confirmedSessions.clear()
     revokeAgentSessionStatusLiveInPlace(snapshot)
     emit(null)
@@ -249,6 +256,7 @@ function createOwner(target: RuntimeClientTarget): OwnedStatusFeed {
     // Teardown has no active readers; next subscription owns re-confirmation.
     const observed = confirmedSessions.size > 0 || namingActiveSessionIds !== null
     namingActiveSessionIds = null
+    manualNamingOutcomes.clear()
     confirmedSessions.clear()
     // Readers that outlive activation (hooks that activate conditionally) must see lost observation too.
     if (revokeAgentSessionStatusLiveInPlace(snapshot).length > 0 || observed) {
@@ -279,6 +287,7 @@ function createOwner(target: RuntimeClientTarget): OwnedStatusFeed {
       return known !== undefined ? known : sleepResolved ? null : undefined
     },
     getNamingActive: (sessionId) => namingActiveSessionIds?.has(sessionId) ?? null,
+    getManualNamingOutcome: (sessionId) => manualNamingOutcomes.get(sessionId) ?? null,
     getSessionObservation: (sessionId) =>
       confirmedSessions.has(sessionId) ? 'live' : 'unverifiable',
     receiptFor: receipts.receiptFor,

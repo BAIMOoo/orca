@@ -2,7 +2,6 @@ import { useCallback } from 'react'
 import { toast } from 'sonner'
 import { useAppStore } from '@/store/index'
 import { useTranslate } from '@/i18n/use-translate'
-import { readBots } from '@/lib/bot-catalog'
 import { useConfirmationDialog } from '@/components/dismiss/confirmation/confirmation-dialog-context'
 import {
   useDeleteOrcaChat,
@@ -12,12 +11,7 @@ import { createWorkspaceTabCloseCommands } from '@/lib/workspace/tabs/close/work
 import { botChatOffersDelete } from '../../../../shared/bots/bot-chat-tree'
 import { parseWorkspaceKey } from '../../../../shared/workspace/identity/workspace-scope'
 import { forgetMinimalSidebarSession } from './minimal-sidebar-prefs'
-import {
-  isStructuredSessionBlockedFromRegenerate,
-  minimalSidebarRowToRegenerateSource,
-  regenerateChatTitle,
-  resolveRegenerateTitleTarget
-} from './minimal-sidebar-regenerate-title'
+import { regenerateMinimalSidebarRowTitle } from './minimal-sidebar-regenerate-title'
 import { minimalSidebarRowSettlementKey } from './minimal-sidebar-row-classification'
 import {
   closeMinimalSidebarTerminalSessionPane,
@@ -124,24 +118,7 @@ export function useMinimalSidebarSessionActions(input: {
   )
 
   const handleRegenerateSessionTitle = useCallback(
-    async (row: MinimalSidebarRow): Promise<boolean> => {
-      const resolved = resolveRegenerateTitleTarget(
-        minimalSidebarRowToRegenerateSource(row),
-        useAppStore.getState(),
-        readBots()
-      )
-      if (
-        !resolved ||
-        isStructuredSessionBlockedFromRegenerate(
-          resolved.target,
-          resolved.sessionId,
-          resolved.sharedViewer
-        )
-      ) {
-        return false
-      }
-      return regenerateChatTitle(resolved.target, resolved.sessionId, t)
-    },
+    (row: MinimalSidebarRow): Promise<boolean> => regenerateMinimalSidebarRowTitle(row, t),
     [t]
   )
 

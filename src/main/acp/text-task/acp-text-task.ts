@@ -1,6 +1,6 @@
 import { conversationNameTaskPrompt } from '../../../shared/source-control/ai/generation/conversation-name-generation'
 import { randomUUID } from 'node:crypto'
-import { mkdtemp, realpath, rm } from 'node:fs/promises'
+import { mkdtemp, realpath } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { waitForPromiseWithSignal } from '../../../shared/concurrency/abort-signal-reason'
@@ -9,7 +9,15 @@ import { ProviderAcquisitionStarts } from '../../provider-process/provider-acqui
 import { SOURCE_CONTROL_GENERATION_TIMEOUT_MS } from '../../text-generation/execution/source-control-generation-limits'
 import { acpPrivateTempConnect } from '../launch/acp-private-temp'
 import { resolveAcpTextTaskAskWrite } from '../launch/acp-launch-permission-modes'
-import { acpTextTaskLaunch } from './acp-text-task-launch'
+import {
+  acpTextTaskLaunch,
+  enterAcpTextTaskGate,
+  removeAcpTextTaskCwd,
+  reportAcpTextTaskAbortSkip,
+  reportAcpTextTaskSkipReason,
+  type AcpTextTaskSkipReason,
+  withAcpTextTaskDiagnostics
+} from './acp-text-task-launch'
 import { acpClientInfo } from '../launch/acp-client-info'
 import {
   acpTextTaskCompletion,
@@ -27,7 +35,9 @@ import type { AcpStructuredSessionAdapterDeps } from '../session/acp-structured-
 import { grokTextTaskPreservesAccount, runGrokTextTask } from '../../grok/grok-text-task'
 import { recordStructuredChatNamingStage } from '../../native-chat/conversation-naming/structured-chat-naming-telemetry'
 
-type TextInput = Parameters<NonNullable<StructuredAgentSessionAdapter['generateText']>>[0]
+type TextInput = Parameters<NonNullable<StructuredAgentSessionAdapter['generateText']>>[0] & {
+  onSkip?: (reason: AcpTextTaskSkipReason) => void
+}
 
 const NAMING_CLIENT_INFO = { name: 'orca-chat-naming', version: '1' }
 
@@ -45,17 +55,17 @@ export class AcpTextTasks {
   ) {}
 
   generate = async (input: TextInput): Promise<string | null> => {
-    const gate = this.deps.spec.launchGate?.enter(this.shutdown.signal)
-    let rootExited = Promise.resolve()
-    const task = this.run(input, gate?.signal ?? this.shutdown.signal, (connection) => {
-      rootExited = new Promise((resolve) => connection.onExit(() => resolve()))
-    })
-    this.pending.add(task)
-    const finalized = task.finally(() => {
-      this.pending.delete(task)
-      gate?.leave()
-    })
-    return input.shouldExecute ? finalized.finally(() => rootExited) : finalized
+    const run = async (): Promise<string | null> => {
+      const gate = enterAcpTextTaskGate(this.deps.spec.launchGate, this.shutdown.signal)
+      let rootExited = Promise.resolve()
+      const task = this.run(input, gate?.signal ?? this.shutdown.signal, (connection) => {
+        rootExited = new Promise((resolve) => connection.onExit(() => resolve()))
+      })
+      this.pending.add(task)
+      const finalized = task.finally(() => (this.pending.delete(task), gate?.leave()))
+      return input.shouldExecute ? finalized.finally(() => rootExited) : finalized
+    }
+    return input.onSkip ? withAcpTextTaskDiagnostics(input.onSkip, run) : run()
   }
 
   async closeAll(): Promise<boolean> {
@@ -105,22 +115,13 @@ export class AcpTextTasks {
       }
       disposed = true
       release()
-      if (!cwd) {
-        return
-      }
-      try {
-        await rm(cwd, { recursive: true, force: true })
-      } catch (error) {
-        this.deps.logger?.warn('Naming helper files could not be removed', {
-          scope: 'acp-text-task',
-          error
-        })
-      }
+      await removeAcpTextTaskCwd(cwd, this.deps.logger)
     }
     try {
       signal.throwIfAborted()
       const invocation = this.deps.textTaskLaunch
       if (!invocation) {
+        reportAcpTextTaskSkipReason('launch-command-missing')
         throw new Error('Native text task launch is unavailable')
       }
       const target = await acpTextTaskLaunch(spec, input.accountHome, this.deps)
@@ -173,18 +174,13 @@ export class AcpTextTasks {
         observeRoot(connection)
         this.children.retainFailed(promptId, connection)
         spec.launchGate?.retain(connection)
-        connection.onExit(() => {
-          void dispose()
-        })
+        connection.onExit(() => void dispose())
         return connection
       }
       const server = await waitForPromiseWithSignal(
         spec.privateTempDirectory
           ? acpPrivateTempConnect(this.deps, checkCurrent).then(spawn)
-          : Promise.resolve().then(() => {
-              checkCurrent()
-              return spawn(this.deps.connect)
-            }),
+          : Promise.resolve().then(() => (checkCurrent(), spawn(this.deps.connect))),
         signal
       )
       let output = ''
@@ -194,21 +190,19 @@ export class AcpTextTasks {
         if (params.sessionId !== sessionId) {
           return
         }
-        const update = params.update
-        if (isAcpToolWork(update)) {
+        if (isAcpToolWork(params.update)) {
           failed.abort(new Error('The naming agent attempted tool work'))
         }
         if (
           event.kind === 'known' &&
-          event.notification.update.sessionUpdate === 'agent_message_chunk'
+          event.notification.update.sessionUpdate === 'agent_message_chunk' &&
+          event.notification.update.content.type === 'text'
         ) {
-          const content = event.notification.update.content
-          if (content.type === 'text') {
-            if (output.length + content.text.length > 128_000) {
-              failed.abort(new Error('Chat name output exceeded its limit'))
-            } else {
-              output += content.text
-            }
+          const text = event.notification.update.content.text
+          if (output.length + text.length > 128_000) {
+            failed.abort(new Error('Chat name output exceeded its limit'))
+          } else {
+            output += text
           }
         }
       })
@@ -281,8 +275,14 @@ export class AcpTextTasks {
       return output
     } catch (error) {
       if (error === stale) {
+        reportAcpTextTaskSkipReason('stale-or-cancelled')
         return null
       }
+      reportAcpTextTaskAbortSkip(
+        deadline.signal.aborted,
+        this.shutdown.signal.aborted,
+        parent.aborted
+      )
       throw error
     } finally {
       clearTimeout(timer)

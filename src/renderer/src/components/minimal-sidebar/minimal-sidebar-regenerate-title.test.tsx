@@ -113,7 +113,9 @@ import { MinimalSidebarBotChatContextMenu } from './MinimalSidebarBotMenus'
 import { MinimalSidebarSessionContextMenu } from './MinimalSidebarContextMenus'
 import {
   minimalSidebarRowToRegenerateSource,
+  REGENERATE_TITLE_OUTCOME_TIMEOUT_MS,
   regenerateChatTitle,
+  resetChatTitleRegenerateInFlightForTests,
   resolveRegenerateTitleTarget,
   useStructuredChatRegenerateTitle
 } from './minimal-sidebar-regenerate-title'
@@ -355,6 +357,7 @@ describe('minimal-sidebar regenerate title eligibility and menu integration', ()
   })
 
   afterEach(() => {
+    resetChatTitleRegenerateInFlightForTests()
     cleanup()
     setLocalRuntimeCapabilitiesForTests(null)
     useAppStore.setState(useAppStore.getInitialState())
@@ -784,24 +787,19 @@ describe('minimal-sidebar regenerate title eligibility and menu integration', ()
       mocks.callRuntimeRpc.mockImplementationOnce(() => slowRpc.promise)
       act(() => void result.current.menu.regenerate())
       expect(lockPair(result)).toEqual([true, true])
-      act(() => {
-        result.current.failure?.regenerate()
-        void result.current.menu.regenerate()
-      })
+      act(() => (result.current.failure?.regenerate(), void result.current.menu.regenerate()))
       expect(mocks.callRuntimeRpc).toHaveBeenCalledTimes(1)
       await advance(12_000)
       expect(lockPair(result)).toEqual([true, true])
-      act(() => {
-        result.current.failure?.regenerate()
-        void result.current.menu.regenerate()
-      })
+      act(() => (result.current.failure?.regenerate(), void result.current.menu.regenerate()))
       expect(mocks.callRuntimeRpc).toHaveBeenCalledTimes(1)
       await resolveDeferred(slowRpc, { accepted: true })
       expect(lockPair(result)).toEqual([true, true])
-      await advance(7_999)
+      await advance(REGENERATE_TITLE_OUTCOME_TIMEOUT_MS - 1)
       expect(lockPair(result)).toEqual([true, true])
       await advance(1)
       expect(lockPair(result)).toEqual([false, false])
+      expect(mocks.toastError).toHaveBeenCalledWith('Title regeneration timed out (timeout)')
 
       // Reverse direction: failure card regenerate locks menu immediately without toast and blocks repeat RPC.
       mocks.toastInfo.mockClear()
@@ -816,12 +814,14 @@ describe('minimal-sidebar regenerate title eligibility and menu integration', ()
       await advance(12_000)
       expect(lockPair(result)).toEqual([true, true])
       await resolveDeferred(cardRpc, { accepted: true })
-      act(() => {
-        feed.activeIds.add('sess-slow-1')
-        feed.emit()
-        feed.activeIds.delete('sess-slow-1')
-        feed.emit()
-      })
+      act(
+        () => (
+          feed.activeIds.add('sess-slow-1'),
+          feed.emit(),
+          feed.activeIds.delete('sess-slow-1'),
+          feed.emit()
+        )
+      )
       expect(lockPair(result)).toEqual([false, false])
       expect(mocks.toastInfo).not.toHaveBeenCalled()
       unmount()
@@ -836,14 +836,15 @@ describe('minimal-sidebar regenerate title eligibility and menu integration', ()
       const { result, unmount } = mountLockPair('sess-counter-1', 'local')
       await flush()
 
-      // accepted=true with silent idle host clears at exact 8000ms.
+      // accepted=true with silent idle host clears at REGENERATE_TITLE_OUTCOME_TIMEOUT_MS with timeout toast.
       mocks.callRuntimeRpc.mockResolvedValueOnce({ accepted: true })
       await act(async () => void (await result.current.menu.regenerate()))
       expect(lockPair(result)).toEqual([true, true])
-      await advance(7_999)
+      await advance(REGENERATE_TITLE_OUTCOME_TIMEOUT_MS - 1)
       expect(result.current.menu.disabled).toBe(true)
       await advance(1)
       expect([...lockPair(result), vi.getTimerCount()]).toEqual([false, false, 0])
+      expect(mocks.toastError).toHaveBeenLastCalledWith('Title regeneration timed out (timeout)')
 
       // accepted=false and rejected RPC clear immediately with zero leftover timers.
       mocks.callRuntimeRpc.mockResolvedValueOnce({ accepted: false })

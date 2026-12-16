@@ -24,6 +24,11 @@ import { makeTestBot } from './bot.test-fixture'
 import { searchBotChats } from './bot-chat-search-host'
 import { readBotChatTree, readBotChatTreeParts, type BotChatTreeHost } from './bot-chat-tree-host'
 import { createBotChatTreeIndex } from './bot-chat-tree-index'
+import { createStructuredChatNamingHandler } from '../native-chat/structured-chat-naming'
+import { createStructuredAgentSessionLogger } from '../native-chat/agent-session-wire/host/structured-agent-session-logger'
+import { createManualConversationNameOutcomeStore } from '../native-chat/conversation-naming/structured-chat-manual-naming-diagnostics'
+import { compareAndSetAgentSessionRecordName } from '../runtime/agent-session/records/agent-session-record-conversation-name'
+import type { AgentSessionRecord } from '../../shared/agent-session/lifecycle/agent-session-record'
 
 const CHAT = testOrcaSessionId('parent-chat')
 const KEPT = testOrcaSessionId('kept-worker')
@@ -382,6 +387,157 @@ it('exposes persisted Topic Chat failure verdict and time from session record la
   const retriedTopic = afterRetry.chats.find((entry) => entry.chatId === CHAT)
   expect(retriedTopic?.turnVerdict).toBeUndefined()
   expect(retriedTopic?.turnVerdictAt).toBeUndefined()
+  expect(index.verify(bot.id).drift).toBe(false)
+  index.dispose()
+})
+
+it('refreshes a non-Home unlocked local folder Bot topic title in bot chat tree after manual regeneration writes a different title', async () => {
+  dir = mkdtempSync(join(tmpdir(), 'orca-bot-chat-tree-regen-'))
+  const orchestration = new OrchestrationDb(join(dir, 'orchestration.db'))
+  db = orchestration
+  const homeSession = testOrcaSessionId('bot-home-root')
+  const topicSession = testOrcaSessionId('bot-topic-item87')
+  const bot = makeTestBot({ chatSessionId: homeSession })
+  const homeWorkspace = folderWorkspaceKey(bot.folderWorkspaceId)
+  const homeRecord: AgentSessionRecord = {
+    ...agentSessionRecordFixture(agentSessionLeaseFixture({ sessionId: homeSession })),
+    location: {
+      workspaceKind: 'folder',
+      workspaceId: homeWorkspace,
+      executionHostId: 'local',
+      wslDistro: null
+    }
+  }
+  let topicRecord: AgentSessionRecord = {
+    ...agentSessionRecordFixture(agentSessionLeaseFixture({ sessionId: topicSession })),
+    provider: 'antigravity',
+    conversationName: '查看当前待办事项',
+    location: {
+      workspaceKind: 'folder',
+      workspaceId: homeWorkspace,
+      executionHostId: 'local',
+      wslDistro: null
+    }
+  }
+  let committed: (ids: readonly string[], tabsChanged: boolean) => void = () => {}
+  const changed = vi.fn()
+  const onNamed = vi.fn()
+  const reader = {
+    getRecord: (id: string) =>
+      id === topicSession
+        ? agentSessionConversationView(topicRecord)
+        : id === homeSession
+          ? agentSessionConversationView(homeRecord)
+          : null,
+    listRecords: () => [
+      agentSessionConversationView(homeRecord),
+      agentSessionConversationView(topicRecord)
+    ],
+    onRecordsChanged: (listener: (ids: readonly string[], tabsChanged: boolean) => void) => {
+      committed = listener
+      return () => {}
+    }
+  }
+  const index = createBotChatTreeIndex({
+    bots: () => [bot],
+    records: () => reader,
+    db: () => orchestration,
+    backgroundRuns: { botOfLook: () => null, botOfTidyUp: () => null },
+    inputs: () => ({
+      bot,
+      workspaceId: homeWorkspace,
+      links: [],
+      automationById: new Map(),
+      runs: []
+    }),
+    changed
+  })
+  let includeOpenTab = false
+  const host: BotChatTreeHost = {
+    bots: () => [bot],
+    externalConversations: () => [],
+    chatTabs: async () =>
+      includeOpenTab
+        ? [{ sessionId: topicSession, title: topicRecord.conversationName ?? '' }]
+        : [],
+    statusRows: () => [],
+    automations: () => [],
+    automationRuns: () => new Map(),
+    recordedWorkers: async () => [],
+    sessionRecords: async () => reader,
+    db: () => orchestration,
+    dispatchWorkers: async () => [],
+    backgroundRuns: { botOfLook: () => null, botOfTidyUp: () => null },
+    index
+  }
+  const outcomes = createManualConversationNameOutcomeStore()
+  let nextGenerated = '查看当前待办事项'
+  const naming = createStructuredChatNamingHandler({
+    getStore: () => ({
+      getRecord: (id) =>
+        id === topicSession ? topicRecord : id === homeSession ? homeRecord : null,
+      compareAndSetConversationName: (id, name, expected, contextId) =>
+        id !== topicSession
+          ? Promise.resolve(null)
+          : compareAndSetAgentSessionRecordName(
+              async (apply) => {
+                const previous = topicRecord
+                topicRecord = apply(topicRecord)
+                if (topicRecord !== previous) {
+                  committed([topicSession], false)
+                }
+                return topicRecord
+              },
+              name,
+              expected,
+              contextId
+            ),
+      setUserConversationName: async () => {
+        throw new Error('unused')
+      }
+    }),
+    getSettings: () => ({}),
+    readFirstPrompt: async () => '帮我看一下当前待办事项并整理优先级',
+    readJournalFirstPrompt: async () => '帮我看一下当前待办事项并整理优先级',
+    workerTaskTitle: () => null,
+    isBotHomeChat: (record) => record.sessionId === homeSession,
+    isWorkerChat: () => false,
+    generate: async () => ({ name: nextGenerated }),
+    onNamed,
+    logger: createStructuredAgentSessionLogger(),
+    manualOutcomes: outcomes
+  })
+
+  const beforeTree = await readBotChatTree(host, { botId: bot.id })
+  expect(beforeTree.chats.find((chat) => chat.chatId === topicSession)?.title).toBe(
+    '查看当前待办事项'
+  )
+
+  // 1. Same title -> unchanged outcome, no spurious chats invalidation, title kept.
+  expect(naming.regenerate(topicSession)).toBe(true)
+  await vi.waitFor(() => expect(outcomes.get(topicSession)?.seq).toBe(1))
+  expect(outcomes.get(topicSession)).toMatchObject({ kind: 'unchanged', reason: 'same-title' })
+  expect(changed).not.toHaveBeenCalled()
+
+  // 2. Different title -> updated outcome, onNamed called, BotChatTreeIndex emits chats change, tree refreshes.
+  nextGenerated = '整理待办事项与优先级'
+  expect(naming.regenerate(topicSession)).toBe(true)
+  await vi.waitFor(() => expect(outcomes.get(topicSession)?.seq).toBe(2))
+  expect(outcomes.get(topicSession)).toMatchObject({ kind: 'updated' })
+  expect(onNamed).toHaveBeenCalledWith(homeWorkspace, topicSession)
+  expect(changed).toHaveBeenCalledWith({ botIds: [bot.id], kinds: ['chats'] })
+
+  const afterClosedTabTree = await readBotChatTree(host, { botId: bot.id })
+  expect(afterClosedTabTree.chats.find((chat) => chat.chatId === topicSession)?.title).toBe(
+    '整理待办事项与优先级'
+  )
+
+  // With open tab overlay reading the retitled tab, Bot chat tree also shows the updated title.
+  includeOpenTab = true
+  const afterOpenTabTree = await readBotChatTree(host, { botId: bot.id })
+  expect(afterOpenTabTree.chats.find((chat) => chat.chatId === topicSession)?.title).toBe(
+    '整理待办事项与优先级'
+  )
   expect(index.verify(bot.id).drift).toBe(false)
   index.dispose()
 })
