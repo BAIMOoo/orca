@@ -9,6 +9,7 @@ import {
 } from './frontend-source'
 import { CUSTOM_FRONTEND_RESCUE_CSP, renderCustomFrontendRescuePage } from './frontend-pages'
 import { CUSTOM_FRONTEND_ORIGIN, isCustomFrontendEntryUrl } from './types'
+import { getFrontendDocument, isCustomFrontendSafeMode } from './frontend-document-state'
 
 export const CUSTOM_FRONTEND_CSP = [
   "default-src 'none'",
@@ -139,14 +140,39 @@ export async function serveCustomFrontendRequest(
   if (!context.isCurrent() || !context.isMainDocument || !isCustomFrontendEntryUrl(url)) {
     return notFound()
   }
-  return new Response(
-    head ? null : renderCustomFrontendRescuePage(approvedRealRoot, context.locale),
-    {
-      status: 503,
-      headers: {
-        ...responseHeaders(CUSTOM_FRONTEND_RESCUE_CSP),
-        'Content-Type': 'text/html; charset=utf-8'
-      }
-    }
+  return customFrontendRescueResponse(approvedRealRoot, head, context.locale)
+}
+
+export function serveActiveFrontendRequest(
+  request: Request,
+  document: ReturnType<typeof getFrontendDocument>,
+  directory: string | null
+): Promise<Response> {
+  // The default-session guard admits the entry URL only as a main-frame request.
+  const isMainDocument = isCustomFrontendEntryUrl(request.url)
+  const isCurrent = () => !isCustomFrontendSafeMode() && document === getFrontendDocument()
+  if (
+    document?.mode === 'unavailable' &&
+    isCurrent() &&
+    isMainDocument &&
+    (request.method === 'GET' || request.method === 'HEAD')
+  ) {
+    return Promise.resolve(customFrontendRescueResponse(directory ?? '', request.method === 'HEAD'))
+  }
+  return serveCustomFrontendRequest(
+    request,
+    document?.approvedRealRoot
+      ? { approvedRealRoot: document.approvedRealRoot, isMainDocument, isCurrent }
+      : null
   )
+}
+
+function customFrontendRescueResponse(directory: string, head: boolean, locale?: string): Response {
+  return new Response(head ? null : renderCustomFrontendRescuePage(directory, locale), {
+    status: 503,
+    headers: {
+      ...responseHeaders(CUSTOM_FRONTEND_RESCUE_CSP),
+      'Content-Type': 'text/html; charset=utf-8'
+    }
+  })
 }

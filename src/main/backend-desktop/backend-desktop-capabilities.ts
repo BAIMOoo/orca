@@ -14,6 +14,7 @@ import { isTelemetryEnabled } from '../telemetry/client'
 import { captureAgentTokenUsageDaily } from '../telemetry/agent-token-usage-capture'
 import type { UsageWorktreeSource } from '../usage/worktree-attribution/usage-worktree-metadata'
 import { desktopRendererHtmlPath } from '../window/desktop-bundle-paths'
+import { isAuthorizedCustomFrontendDocument } from '../window/custom-frontend/frontend-document-state'
 import { isRendererDocumentNavigation } from '../window/security/renderer-document-navigation'
 import {
   DESKTOP_SECRETS_SEAL_METHOD,
@@ -41,6 +42,9 @@ export function backendDocumentRole(contents: WebContents): BackendDocumentRole 
     return null
   }
   const url = contents.getURL()
+  if (isAuthorizedCustomFrontendDocument(contents, url)) {
+    return 'main'
+  }
   const roots = process.env.ELECTRON_RENDERER_URL
     ? [process.env.ELECTRON_RENDERER_URL]
     : ['index.html', 'space.html', 'popout.html'].map(
@@ -129,7 +133,12 @@ export function admitBackendPortRequest(
     throw new Error('Invalid backend connection request.')
   }
   const { sender, senderFrame } = event
-  const role = senderFrame && senderFrame === sender.mainFrame && backendDocumentRole(sender)
+  const role =
+    senderFrame &&
+    senderFrame === sender.mainFrame &&
+    (!/^orca-ui:/i.test(sender.getURL()) ||
+      isAuthorizedCustomFrontendDocument(sender, senderFrame.url)) &&
+    backendDocumentRole(sender)
   if (!senderFrame || !role) {
     throw new Error('This document cannot connect to Orca.')
   }

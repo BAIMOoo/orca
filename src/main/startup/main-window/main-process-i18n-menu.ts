@@ -28,10 +28,24 @@ export async function initializeMainProcessI18nAndMenu(): Promise<void> {
     throw new Error('Store must be initialized before menu')
   }
   await setMainUiLanguage(settingsSource.getSettings().uiLanguage)
+  const { getCustomFrontendState, createCustomFrontendMenu } =
+    await import('../../window/custom-frontend/frontend-runtime')
   logStartupMilestone('i18n-ready')
   registerAppMenu({
     appMenuLabel: state.devInstanceIdentity?.name ?? app.name,
     ...getAppMenuQuitHandlers(),
+    customFrontendItem: () =>
+      createCustomFrontendMenu({
+        getState: getCustomFrontendState,
+        hasMainWindow: () => state.mainWindow !== null && !state.mainWindow.isDestroyed(),
+        run: (action) => {
+          void import('../../window/custom-frontend/frontend-runtime')
+            .then(({ runCustomFrontendAction }) =>
+              runCustomFrontendAction(action, state.mainWindow)
+            )
+            .catch(console.error)
+        }
+      }),
     onCheckForUpdates: (options) => {
       runUserInitiatedUpdateCheck(options)
     },

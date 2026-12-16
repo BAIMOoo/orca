@@ -84,7 +84,11 @@ export function AppearancePane({
   )
   const isWebClient = isWebClientLocation()
   const cfShown = () => getCustomFrontendEntries({ showCustomFrontend: !isWebClient }).length > 0
-  useSyncExternalStore(subscribeCustomFrontendSupport, cfShown, () => false)
+  const customFrontendShown = useSyncExternalStore(
+    subscribeCustomFrontendSupport,
+    cfShown,
+    () => false
+  )
   // Windows web clients have no local system tray; require desktop Electron.
   const isDesktopWindows = getRendererAppPlatform() === 'win32' && !isWebClient
   const isDesktopMac = getRendererAppPlatform() === 'darwin' && !isWebClient
@@ -133,7 +137,7 @@ export function AppearancePane({
     ...getReduceVisualEffectsEntries(),
     ...getSystemTrayEntries({ showSystemTray: isDesktopWindows }),
     ...getMenuBarIconEntries({ showMenuBarIcon: isDesktopMac }),
-    ...getCustomFrontendEntries({ showCustomFrontend: !isWebClient })
+    ...getCustomFrontendEntries({ showCustomFrontend: customFrontendShown })
   ]
   const terminalSearchEntries = [
     { title: terminalTitle },

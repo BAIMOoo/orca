@@ -55,17 +55,25 @@ import { installNativeUnloadCoordinator } from './renderer-relays/native-unload-
 import { WEB_CONTENTS_MAX_LISTENERS_PER_EVENT } from './web-contents-listener-budget'
 import { setUnreadDockBadgeCount } from '../dock/unread-badge'
 
-export function loadMainWindow(mainWindow: BrowserWindow, observer?: MainWindowLoadObserver): void {
+export function getBundledMainWindowUrl(): string {
+  return !app.isPackaged && process.env.ELECTRON_RENDERER_URL
+    ? new URL(process.env.ELECTRON_RENDERER_URL).href
+    : pathToFileURL(desktopRendererHtmlPath('index.html')).href
+}
+
+export function loadMainWindow(
+  mainWindow: BrowserWindow,
+  observer?: MainWindowLoadObserver,
+  customDocumentUrl?: string
+): void {
   installRendererHangStackPolicy(
     mainWindow.webContents,
-    !app.isPackaged && process.env.ELECTRON_RENDERER_URL
-      ? process.env.ELECTRON_RENDERER_URL
-      : pathToFileURL(desktopRendererHtmlPath('index.html')).href
+    customDocumentUrl ?? getBundledMainWindowUrl()
   )
-  const load =
-    !app.isPackaged && process.env.ELECTRON_RENDERER_URL
-      ? mainWindow.loadURL(process.env.ELECTRON_RENDERER_URL)
-      : mainWindow.loadFile(desktopRendererHtmlPath('index.html'))
+  const url = customDocumentUrl ?? (!app.isPackaged && process.env.ELECTRON_RENDERER_URL)
+  const load = url
+    ? mainWindow.loadURL(url)
+    : mainWindow.loadFile(desktopRendererHtmlPath('index.html'))
   // Observe each load promise so failures cannot leave recovery waiting silently.
   load.then(
     () => observer?.onLoaded?.(),

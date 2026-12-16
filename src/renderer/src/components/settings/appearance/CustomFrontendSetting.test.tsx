@@ -121,11 +121,11 @@ function installDesktopBridge(initialState: CustomFrontendPublicState): MockBrid
 const originalWindowApiDescriptor = Object.getOwnPropertyDescriptor(window, 'api')
 
 function clearWindowOverrides(): void {
-  delete (window as unknown as { __ORCA_WEB_CLIENT__?: boolean }).__ORCA_WEB_CLIENT__
+  Reflect.deleteProperty(window, '__ORCA_WEB_CLIENT__')
   if (originalWindowApiDescriptor) {
     Object.defineProperty(window, 'api', originalWindowApiDescriptor)
   } else {
-    delete (window as unknown as { api?: unknown }).api
+    Reflect.deleteProperty(window, 'api')
   }
 }
 
@@ -387,7 +387,7 @@ describe('CustomFrontendSetting (desktop states)', () => {
 describe('CustomFrontendSetting (web-client & legacy host hiding)', () => {
   it('returns null in paired web-client without calling the desktop bridge', () => {
     const bridge = installDesktopBridge(createState({ mode: 'bundled' }))
-    ;(window as unknown as { __ORCA_WEB_CLIENT__?: boolean }).__ORCA_WEB_CLIENT__ = true
+    Reflect.set(window, '__ORCA_WEB_CLIENT__', true)
 
     const { container } = render(<CustomFrontendSetting />)
 

@@ -1,4 +1,9 @@
 import type { WebContents, Session } from 'electron'
+import {
+  CUSTOM_FRONTEND_ENTRY_URL,
+  getFrontendDocument,
+  isCustomFrontendEntryUrl
+} from '../window/custom-frontend/frontend-document-state'
 import { resolveObservabilityConsent } from '../observability'
 
 const owners = new WeakMap<Session, Map<number, string>>()
@@ -9,6 +14,18 @@ export function installRendererHangStackPolicy(contents: WebContents, documentUr
   } catch {
     // A rejected diagnostic policy must not prevent the main document from loading.
   }
+}
+
+function isOwnedDocument(owned: Map<number, string>, id: number, url: string): boolean {
+  if (isCustomFrontendEntryUrl(url)) {
+    const document = getFrontendDocument()
+    return (
+      document?.webContentsId === id &&
+      document.mode === 'custom' &&
+      owned.get(id) === CUSTOM_FRONTEND_ENTRY_URL
+    )
+  }
+  return owned.get(id) === url
 }
 
 function installPolicy(contents: WebContents, documentUrl: string): void {
@@ -22,13 +39,16 @@ function installPolicy(contents: WebContents, documentUrl: string): void {
     const owned = documents
     // The default session has one header owner; browser profile sessions use their own policy.
     session.webRequest.onHeadersReceived(
-      { urls: [documentUrl], types: ['mainFrame'] },
+      {
+        urls: ['file:///*', 'http://*/*', 'https://*/*', `${CUSTOM_FRONTEND_ENTRY_URL}*`],
+        types: ['mainFrame']
+      },
       (details, callback) => {
         if (
           !resolveObservabilityConsent().localFileEnabled ||
           details.resourceType !== 'mainFrame' ||
           details.webContentsId === undefined ||
-          owned.get(details.webContentsId) !== details.url
+          !isOwnedDocument(owned, details.webContentsId, details.url)
         ) {
           callback({})
           return

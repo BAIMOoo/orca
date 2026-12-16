@@ -1,5 +1,9 @@
 import { app, type BrowserWindow } from 'electron'
-import { createMainWindow, loadMainWindow } from '../../window/createMainWindow'
+import { createMainWindow } from '../../window/createMainWindow'
+import {
+  getFrontendDocument,
+  isCustomFrontendSafeMode
+} from '../../window/custom-frontend/frontend-document-state'
 import {
   recordCrashBreadcrumb,
   recordCoalescedCrashBreadcrumb
@@ -127,11 +131,20 @@ export async function openMainWindow(options: MainWindowOpenOptions = {}): Promi
         void recordRendererLaunchFailureProbe(details)
       }
     },
-    shouldRecoverRenderer: (details, webContentsId) =>
-      shouldRecoverRendererAfterProcessGone({
-        reason: details.reason,
-        expectedTeardown: getExpectedTeardownScope(webContentsId, false)
-      }),
+    shouldRecoverRenderer: (details, webContentsId) => {
+      const document = getFrontendDocument()
+      const customRecovery =
+        !isCustomFrontendSafeMode() &&
+        document?.webContentsId === webContentsId &&
+        (document.mode === 'custom' || document.mode === 'unavailable')
+      return (
+        !customRecovery &&
+        shouldRecoverRendererAfterProcessGone({
+          reason: details.reason,
+          expectedTeardown: getExpectedTeardownScope(webContentsId, false)
+        })
+      )
+    },
     onRendererRecoveryExhausted: ({ details, recentRecoveryCount, cause, lowCommit, retry }) => {
       // Name non-breaker failures separately so diagnostics do not misreport an opened breaker.
       recordDurableCrashBreadcrumb(
@@ -273,7 +286,11 @@ export async function openMainWindow(options: MainWindowOpenOptions = {}): Promi
       })
   })
   logStartupMilestone('load-start')
-  loadMainWindow(window, options.loadObserver)
-  hostInitialization.resolve()
+  try {
+    const { attachCustomFrontend } = await import('../../window/custom-frontend/frontend-runtime')
+    await attachCustomFrontend(window, options.loadObserver)
+  } finally {
+    hostInitialization.resolve()
+  }
   return window
 }

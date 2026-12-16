@@ -1,4 +1,10 @@
-import { ipcMain } from 'electron'
+import { ipcMain, type IpcMainEvent, type IpcMainInvokeEvent } from 'electron'
+import { isTrustedUIRendererMainFrame } from '../ipc/ui'
+import {
+  getFrontendDocument,
+  isAuthorizedCustomFrontendDocument,
+  matchesFrontendDocument
+} from '../window/custom-frontend/frontend-document-state'
 import { ORCA_LAYOUT_OWNER_IS_MAIN } from '../../shared/workspace-layout/layout-owner-switch'
 import { logStartupMilestone } from './diagnostics/startup-diagnostics'
 import { mainProcessState as state } from './main-process-state'
@@ -13,7 +19,71 @@ import {
 } from '../native-chat/agent-session-wire/host/structured-agent-session-registry'
 import { subscribeAgentSessionUploadRemoval } from '../native-chat/agent-session-attachments/agent-session-attachment-store-registry'
 
+function getCustomFrontendIpcDocument(event: IpcMainEvent | IpcMainInvokeEvent) {
+  const document = getFrontendDocument()
+  const { sender, senderFrame } = event
+  if (
+    !document ||
+    sender.id !== document.webContentsId ||
+    !state.mainWindow ||
+    state.mainWindow.isDestroyed() ||
+    sender !== state.mainWindow.webContents ||
+    !senderFrame ||
+    !isTrustedUIRendererMainFrame(event)
+  ) {
+    return null
+  }
+  const url = senderFrame.url
+  if (document.mode === 'custom') {
+    return isAuthorizedCustomFrontendDocument(sender, url) ? document : null
+  }
+  return document.mode !== 'unavailable' &&
+    matchesFrontendDocument(url, document.expectedDocumentUrl) &&
+    matchesFrontendDocument(sender.getURL(), document.expectedDocumentUrl)
+    ? document
+    : null
+}
+
+function registerCustomFrontendIpc(): void {
+  const requests = {
+    'app:custom-frontend:get-state': 'getState',
+    'app:custom-frontend:choose-directory': 'chooseDirectory',
+    'app:custom-frontend:reload': 'reload',
+    'app:custom-frontend:restore-bundled': 'restoreBundled'
+  } as const
+  for (const [channel, action] of Object.entries(requests)) {
+    ipcMain.handle(channel, async (event, ...args: unknown[]) => {
+      const document = getCustomFrontendIpcDocument(event)
+      if (!document || args.length !== 0) {
+        throw new Error('Custom frontend requests require the main window document')
+      }
+      const runtime = await import('../window/custom-frontend/frontend-runtime')
+      if (getCustomFrontendIpcDocument(event) !== document) {
+        throw new Error('The main window document changed')
+      }
+      return action === 'getState'
+        ? runtime.getCustomFrontendState()
+        : runtime.runCustomFrontendAction(action)
+    })
+  }
+  ipcMain.on('app:custom-frontend:report-ready', (event, ...args: unknown[]) => {
+    const document = getCustomFrontendIpcDocument(event)
+    const frame = event.senderFrame
+    if (document?.mode === 'custom' && frame && args.length === 0) {
+      const url = frame.url
+      void import('../window/custom-frontend/frontend-runtime')
+        .then(({ reportCustomFrontendReady }) => {
+          if (getCustomFrontendIpcDocument(event) === document && event.senderFrame === frame) {
+            reportCustomFrontendReady(event.sender, document.epoch, url)
+          }
+        })
+        .catch(console.error)
+    }
+  })
+}
+
 export function registerMainProcessIpcHandlers(): void {
+  registerCustomFrontendIpc()
   ipcMain.handle('app:awaitFirstWindowStartupServices', async () => {
     await Promise.all([
       state.firstWindowStartupServicesReady,

@@ -52,11 +52,7 @@ export function createCustomFrontendController(deps: CustomFrontendControllerDep
     return result(error)
   }
 
-  const canceled = (): CustomFrontendActionResult => ({
-    ok: false,
-    canceled: true,
-    state: { ...state }
-  })
+  const canceled = (): CustomFrontendActionResult => ({ ...result(), ok: false, canceled: true })
   const live = () => !safeMode && !disposed
 
   function transact(operation: Action): Promise<CustomFrontendActionResult> {
@@ -87,15 +83,20 @@ export function createCustomFrontendController(deps: CustomFrontendControllerDep
   const unsubscribeResume = deps.onResume(boot.resume)
 
   function reportRendererGone(id: number, epoch: number, reason: RecoveryReason = 'load_failed') {
-    if (!isCurrent(id, epoch) || recovering) {
+    const canRecover = () =>
+      live() &&
+      id === webContentsId &&
+      state.epoch === epoch &&
+      (state.mode === 'custom' || state.mode === 'unavailable')
+    if (!canRecover() || recovering) {
       return
     }
     recovering = true
     boot.stop()
-    update({ lastErrorCode: reason })
+    update({ lastErrorCode: reason === 'crashed' ? 'load_failed' : reason })
     void transact(async () => {
-      const choice = isCurrent(id, epoch) ? await deps.promptRecovery(reason) : null
-      switch (isCurrent(id, epoch) ? choice : null) {
+      const choice = canRecover() ? await deps.promptRecovery(reason) : null
+      switch (canRecover() ? choice : null) {
         case 'restore':
           return restore(true)
         case 'retry':
@@ -108,9 +109,7 @@ export function createCustomFrontendController(deps: CustomFrontendControllerDep
       }
     })
       .finally(() => {
-        if (state.epoch === epoch) {
-          recovering = false
-        }
+        recovering = recovering && state.epoch !== epoch
       })
       .catch(() => {})
   }
@@ -179,18 +178,16 @@ export function createCustomFrontendController(deps: CustomFrontendControllerDep
     reason: EnableReason,
     action: Action
   ): Promise<CustomFrontendActionResult> {
-    const managed =
-      safeMode ||
-      (await Promise.resolve()
-        .then(() => deps.isManaged())
-        .catch(() => true))
+    if (safeMode) {
+      return disable(reason)
+    }
+    const managed = await Promise.resolve()
+      .then(() => deps.isManaged())
+      .catch(() => true)
     if (disposed) {
       return canceled()
     }
-    if (safeMode || managed !== false) {
-      return disable(reason)
-    }
-    return action()
+    return safeMode || managed !== false ? disable(reason) : action()
   }
 
   async function start(): Promise<CustomFrontendActionResult> {
@@ -216,11 +213,9 @@ export function createCustomFrontendController(deps: CustomFrontendControllerDep
       return canceled()
     }
     const source = await validateFrontendSource(directory, proposed.approvedRealRoot)
-    if (!live()) {
-      return canceled()
-    }
-    if (!source.ok) {
-      return fail(source.errorCode)
+    if (!live() || !source.ok) {
+      deps.cancelCheckpoint?.()
+      return source.ok ? canceled() : fail(source.errorCode)
     }
     try {
       await preferences.save(profileId, {
@@ -229,6 +224,7 @@ export function createCustomFrontendController(deps: CustomFrontendControllerDep
         version: 1
       })
     } catch {
+      deps.cancelCheckpoint?.()
       return fail('persistence_failed')
     }
     return live() ? switchDocument('choose', source) : canceled()
@@ -239,14 +235,14 @@ export function createCustomFrontendController(deps: CustomFrontendControllerDep
     if (!directory) {
       return fail('invalid_directory')
     }
-    if (!(await deps.checkpoint({ reason: 'reload', force }))) {
-      return canceled()
-    }
     const source = await validateFrontendSource(directory, directory)
-    if (!live()) {
+    if (!source.ok) {
+      return fail(source.errorCode, true)
+    }
+    if (state.mode === 'custom' && !(await deps.checkpoint({ reason: 'reload', force }))) {
       return canceled()
     }
-    return source.ok ? switchDocument('reload', source) : fail(source.errorCode, true)
+    return live() ? switchDocument('reload', source) : canceled()
   }
 
   async function restore(force: boolean): Promise<CustomFrontendActionResult> {
@@ -289,12 +285,18 @@ export function createCustomFrontendController(deps: CustomFrontendControllerDep
     reloadCustomFrontend: (force = false) =>
       transact(() => withEnabled('reload', () => reload(force))),
     restoreBundled: (force = false) => transact(() => restore(force)),
-    disableForSafeMode() {
+    async disableForSafeMode() {
       safeMode = true
-      return transact(async () => {
-        await checkpointFallback('safe-mode', true)
-        return disposed ? canceled() : disable('safe-mode')
-      })
+      await checkpointFallback('safe-mode', true)
+      return disposed ? canceled() : disable('safe-mode')
+    },
+    reportUnavailable(id: number, epoch: number): void {
+      if (isCurrent(id, epoch)) {
+        boot.stop()
+        watcher?.dispose()
+        watcher = undefined
+        update({ mode: 'unavailable', directoryMissing: true, lastErrorCode: 'load_failed' })
+      }
     },
     reportReady(id: number, epoch: number, url: string): void {
       if (isCurrent(id, epoch) && isCustomFrontendEntryUrl(url)) {
@@ -307,9 +309,7 @@ export function createCustomFrontendController(deps: CustomFrontendControllerDep
         reportRendererGone(id, epoch)
       }
     },
-    reportRendererGone(id: number, epoch: number): void {
-      reportRendererGone(id, epoch)
-    },
+    reportRendererGone,
     dispose(): void {
       disposed = true
       watcher?.dispose()

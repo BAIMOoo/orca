@@ -1,7 +1,18 @@
 import type { WebContents } from 'electron'
+import {
+  isAuthorizedCustomFrontendDocument,
+  isControlledFrontendNavigation
+} from '../custom-frontend/frontend-document-state'
 
 /** Preload privilege boundary: exact file host/path (query/hash may vary), or same HTTP(S) origin. Broadening this grants foreign pages the Orca bridge. */
-export function isRendererDocumentNavigation(currentUrl: string, nextUrl: string): boolean {
+export function isRendererDocumentNavigation(
+  currentUrl: string,
+  nextUrl: string,
+  contents?: Pick<WebContents, 'id'>
+): boolean {
+  if (contents && isAuthorizedCustomFrontendDocument(contents, currentUrl)) {
+    return isAuthorizedCustomFrontendDocument(contents, nextUrl)
+  }
   try {
     const current = new URL(currentUrl)
     const next = new URL(nextUrl)
@@ -23,7 +34,7 @@ export function isRendererDocumentNavigation(currentUrl: string, nextUrl: string
 }
 
 export function registerRendererDocumentNavigation(
-  webContents: Pick<WebContents, 'getURL' | 'isLoadingMainFrame' | 'on'>,
+  webContents: Pick<WebContents, 'id' | 'getURL' | 'isLoadingMainFrame' | 'on'>,
   onStarted: () => (() => void) | void
 ): void {
   let documentGeneration = 0
@@ -45,7 +56,12 @@ export function registerRendererDocumentNavigation(
   }
   // Blocked external links also emit did-start-loading while the privileged document survives.
   webContents.on('did-start-navigation', (_event, url, isSameDocument, isMainFrame) => {
-    if (isMainFrame && !isSameDocument && isRendererDocumentNavigation(webContents.getURL(), url)) {
+    if (
+      isMainFrame &&
+      !isSameDocument &&
+      (isRendererDocumentNavigation(webContents.getURL(), url, webContents) ||
+        isControlledFrontendNavigation(webContents.id, url))
+    ) {
       if (!fenceActive) {
         fenceActive = true
         fenceGeneration = documentGeneration

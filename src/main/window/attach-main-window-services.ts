@@ -1,3 +1,5 @@
+import { consumeControlledFrontendPtyPreservation } from './custom-frontend/frontend-document-state'
+import { installMainWindowPermissions } from './custom-frontend/frontend-permissions'
 import { ipcMain, nativeTheme, type BrowserWindow, type IpcMainInvokeEvent } from 'electron'
 
 // oxlint-disable-next-line no-restricted-imports -- application handlers installed here move with the IPC registry, not the native window
@@ -23,10 +25,6 @@ import type {
 import { registerLazyDaemonManagementHandlers } from '../ipc/pty/ipc/lazy-pty-management-ipc'
 import { registerSshHandlers } from '../ipc/ssh/ssh'
 import { browserManager } from '../browser/guest-lifecycle/manager/browser-manager'
-import {
-  hasSystemMediaAccess,
-  requestSystemMediaAccess
-} from '../browser/site-settings/permissions/browser-media-access'
 import type { OrcaRuntimeService } from '../runtime/orca-runtime'
 import { hasWorkingUpdateAgents } from '../updater/lifecycle/update-agent-activity'
 import type { RuntimeWorktreeLifecycleEvent } from '../runtime/workspaces/lifecycle/worktree-lifecycle-event'
@@ -45,7 +43,6 @@ import { startLazyFolderRepoGitUpgradeWatch } from '../ipc/worktrees/listing/laz
 import { scheduleMainWindowAutoUpdaterSetup } from '../updater/lifecycle/main-window-updater'
 import { registerRuntimeWindowLifecycle } from './runtime-window-lifecycle'
 import { registerDroppedPathPreparation } from './file-drop/dropped-path-preparation-ipc'
-import { isPluginFramePermissionRequest } from './security/host-frame-permission-policy'
 import { installPluginDesktopFrameServices } from '../plugins/panels/desktop-actions/plugin-frame-desktop-services'
 
 let appReloadHandlerTokenCounter = 0
@@ -111,6 +108,8 @@ export async function attachMainWindowServices(
       awaitLocalPtyStartup: options?.awaitLocalPtyStartup,
       awaitLocalPtyProviderStartup: options?.awaitLocalPtyProviderStartup,
       isRecoveryReloadInFlight: options?.isRecoveryReloadInFlight,
+      consumeControlledFrontendPtyPreservation: () =>
+        consumeControlledFrontendPtyPreservation(mainWindow.webContents),
       onCodexHomePtySpawned: options?.onCodexHomePtySpawned,
       onPtyExit: options?.onPtyExit,
       systemPrefersDark: () => nativeTheme.shouldUseDarkColors
@@ -185,38 +184,7 @@ export async function attachMainWindowServices(
   registerRuntimeWindowLifecycle(mainWindow, runtime)
 
   installPluginDesktopFrameServices(mainWindow, store)
-  const allowedPermissions = new Set(['media', 'fullscreen', 'pointerLock'])
-  mainWindow.webContents.session.setPermissionRequestHandler(
-    (_webContents, permission, callback, details) => {
-      // Plugin srcdoc frames share this session but never the app's trust.
-      if (isPluginFramePermissionRequest(details)) {
-        callback(false)
-        return
-      }
-      if (permission === 'media') {
-        void requestSystemMediaAccess(details).then(callback, (error: unknown) => {
-          console.error('[permissions] Failed to request media access:', error)
-          callback(false)
-        })
-        return
-      }
-      callback(allowedPermissions.has(permission))
-    }
-  )
-  mainWindow.webContents.session.setPermissionCheckHandler(
-    (webContents, permission, _origin, details) => {
-      // Electron's typings omit 'local-fonts', which Chromium checks before queryLocalFonts().
-      const permissionName: string = permission
-      // Only the app frame's font picker may list fonts; not subframes or other default-session pages.
-      if (permissionName === 'local-fonts') {
-        return webContents?.id === mainWindow.webContents.id && details.isMainFrame === true
-      }
-      if (permission !== 'media') {
-        return allowedPermissions.has(permission)
-      }
-      return hasSystemMediaAccess(details?.mediaType)
-    }
-  )
+  installMainWindowPermissions(mainWindow)
 
   // A reloaded window starts with no tab muted; main's copy of its mutes follows.
   mainWindow.webContents.on('did-navigate', () => browserManager.windowPageRows.clearTabMutes())

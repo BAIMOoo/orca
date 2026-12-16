@@ -164,6 +164,31 @@ export function installNativeUnloadCoordinator(
   })
 }
 
+export async function checkpointForFrontendSwitch(
+  contents: WebContents,
+  force: boolean
+): Promise<boolean> {
+  if (contents.isDestroyed() || closesInFlight.has(contents) || updatesInFlight.has(contents)) {
+    return false
+  }
+  const coordinator = coordinators.get(contents)
+  const outcome = (await coordinator?.prepare()) ?? 'unreachable'
+  const canSwitch =
+    !contents.isDestroyed() &&
+    !closesInFlight.has(contents) &&
+    !updatesInFlight.has(contents) &&
+    outcome !== 'superseded' &&
+    (outcome === 'saved' || force)
+  if (!canSwitch) {
+    coordinator?.cancelPrepared()
+  }
+  return canSwitch
+}
+
+export function cancelFrontendSwitchCheckpoint(contents: WebContents): void {
+  coordinators.get(contents)?.cancelPrepared()
+}
+
 /** A background update requires the current document's durable checkpoint. */
 export async function prepareRendererForUpdate(
   contents: WebContents

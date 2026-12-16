@@ -47,6 +47,7 @@ type RegisterAppMenuOptions = AppMenuQuitHandlers & {
   ) => boolean
   // app.name stays stable for Keychain; menus use the per-branch development label.
   appMenuLabel?: string
+  customFrontendItem?: () => Electron.MenuItemConstructorOptions
 }
 
 function buildAndApplyMenu(options: RegisterAppMenuOptions): void {
@@ -275,7 +276,8 @@ function buildAndApplyMenu(options: RegisterAppMenuOptions): void {
       { type: 'separator' },
       labeledAppMenuRole('togglefullscreen', 'menu.toggleFullScreen', 'Toggle Full Screen'),
       { type: 'separator' },
-      appearanceSubmenu
+      appearanceSubmenu,
+      ...(options.customFrontendItem ? [options.customFrontendItem()] : [])
     ]
   }
 

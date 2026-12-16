@@ -17,7 +17,16 @@ export async function showRendererRecoveryPrompt(
   retry?: () => void,
   availableCommitMB?: number
 ): Promise<void> {
+  const { canRestoreBundledFrontend, runCustomFrontendAction } =
+    await import('../../window/custom-frontend/frontend-runtime')
   await presentRendererRecoveryPrompt({
+    ...(canRestoreBundledFrontend()
+      ? {
+          restoreBundled: async () => {
+            await runCustomFrontendAction('restoreBundled')
+          }
+        }
+      : {}),
     recentRecoveryCount,
     ...(failure ? { failure } : {}),
     ...(availableCommitMB === undefined ? {} : { availableCommitMB }),

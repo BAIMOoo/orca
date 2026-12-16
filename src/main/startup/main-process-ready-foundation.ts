@@ -2,7 +2,6 @@ import { app, session } from 'electron'
 import { configureMacMenuDeadKeyGuard } from '../menu/macos-menu-dead-key'
 import * as activation from '../window/activation/foreground-activation-policy'
 import { applyElectronProxySettings } from '../network/proxy-settings'
-import { installElectronProxyRequestGuard } from '../network/electron-proxy-request-guard'
 import { handleElectronProxyLogin } from '../network/electron-proxy-credentials'
 import { setNodeDistMirrorSettingReader } from '../node-runtime/node-dist-mirror-setting'
 import { handleBrowserGuestLogin } from '../browser/guest-lifecycle/prompts/browser-http-auth-prompt'
@@ -58,7 +57,7 @@ export async function initializeReadyFoundation(): Promise<void> {
     serveWithoutDesktopWindow: state.isServeMode,
     warn: console.warn
   })
-  installElectronProxyRequestGuard(session.defaultSession)
+  installPreviewProtocolHandlers()
   app.on('login', (event, webContents, details, authInfo, callback) => {
     handleElectronProxyLogin(
       event,
@@ -214,7 +213,6 @@ export async function initializeReadyFoundation(): Promise<void> {
       console.warn('[proxy] Failed to apply network proxy settings')
     }
   )
-  installElectronProxyRequestGuard(session.defaultSession)
   if (!state.isServeMode && process.platform === 'win32') {
     void state.initialProxyApplicationReady.then(async () => {
       const { startWslHostsPolicyLiveUpdates } =
@@ -301,7 +299,6 @@ export async function initializeReadyFoundation(): Promise<void> {
   }
   // Install the proxy resolver before partitions materialize.
   setBrowserNetworkProxySettingsResolver(() => nativeSettings.getSettings())
-  installPreviewProtocolHandlers()
   registerLazyDocPreviewGrantHandlers()
   // Session setup needs the extension support decision before loading profiles.
   await initializeBrowserExtensionSupportIfEnabled({

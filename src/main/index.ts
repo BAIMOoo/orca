@@ -71,6 +71,7 @@ import { installFatalSignalListenerGuard } from './crash-reporting/fatal-signal-
 import { installStdioWriteErrorSink } from './startup/process-failure/main-process-error-guards'
 import { installWorkerThreadDiagnostics } from './worker-threads/worker-thread-diagnostics'
 import { installNativeSha256Digest } from './startup/native-sha256'
+import { isDisableCustomFrontendArgv } from './window/custom-frontend/frontend-document-state'
 
 // Before anything spawns, so no daemon, PTY or agent inherits it outside e2e.
 dropE2eSpawnLogOutsideE2e()
@@ -116,6 +117,14 @@ function publishDeepLink(link: DeepLink): void {
 }
 
 function requestDesktopActivation(argv: readonly string[] = []): void {
+  if (isDisableCustomFrontendArgv(argv, {})) {
+    void app
+      .whenReady()
+      .then(() => import('./window/custom-frontend/frontend-runtime'))
+      .then(({ disableForSafeMode }) => disableForSafeMode())
+      .catch(console.error)
+    return
+  }
   state.deepLinks.capture(argv, publishDeepLink)
   state.pluginInstallLinks.capture(argv, (link) => {
     state.mainWindow?.webContents.send('ui:openPluginInstallLink', link)

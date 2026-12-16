@@ -17,6 +17,7 @@ export type RendererRecoveryPromptDeps = {
   probeLaunchCapacity?: () => Promise<RendererLaunchProbeResult>
   showMessageBox: (options: MessageBoxOptions) => Promise<MessageBoxReturnValue>
   copyToClipboard: (text: string) => void | Promise<void>
+  restoreBundled?: () => void | Promise<void>
   reload: () => void
   quit: () => void
 }
@@ -44,6 +45,12 @@ export async function presentRendererRecoveryPrompt(
     if (diagnosis) {
       buttons.push(translateMain('rendererRecovery.copyCommands', 'Copy Commands'))
     }
+    const restoreId = deps.restoreBundled ? buttons.length : -1
+    if (deps.restoreBundled) {
+      buttons.push(
+        translateMain('customFrontend.dialogs.recovery.restoreBundled', 'Restore Built-in Frontend')
+      )
+    }
     buttons.push(translateMain('rendererRecovery.quit', 'Quit'))
     const content = launchFailed
       ? describeLaunchFailure(deps.recentRecoveryCount, launchProbe, diagnosis)
@@ -65,6 +72,8 @@ export async function presentRendererRecoveryPrompt(
     }
     if (response === 0) {
       deps.reload()
+    } else if (response === restoreId) {
+      await deps.restoreBundled?.()
     } else if (response === buttons.length - 1) {
       deps.quit()
     }

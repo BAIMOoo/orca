@@ -50,7 +50,6 @@ import { createServeDesktopActivationGate } from './serve-launch/serve-desktop-a
 import {
   shouldBypassSingleInstanceLock,
   shouldSkipSingleInstanceLock,
-  acquireSingleInstanceLock,
   logSingleInstanceLockBypass,
   logSingleInstanceLockFailure
 } from './profile-startup/single-instance-lock'
@@ -97,6 +96,8 @@ import {
 } from './main-process-preflight-failure'
 import { ensureWindowsAppDataPath } from './windows-startup/windows-app-data-path'
 import { warnIfLayoutOwnerFlagMoved } from '../layout-owner/desktop-layout-owner-flag'
+
+import { acquireFrontendAwareInstanceLock } from '../window/custom-frontend/frontend-safe-mode-startup'
 
 export type MainProcessPreflightOptions = {
   focusExistingWindow: (request: { background?: boolean }) => void
@@ -250,7 +251,7 @@ function initializeMainProcessPreflight(options: MainProcessPreflightOptions): b
     // Allow diagnosis of false macOS lock loss before ordinary logs exist.
     logSingleInstanceLockBypass()
   }
-  const hasLock = skip || bypass || acquireSingleInstanceLock(app, options.requestDesktopActivation)
+  const hasLock = acquireFrontendAwareInstanceLock(app, skip || bypass, options)
   if (state.startupDiagnosticsEnabled) {
     logStartupDiagnostic('single-instance-lock-result', {
       acquired: hasLock,

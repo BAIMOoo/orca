@@ -19,7 +19,6 @@ import { createBackendTerminalForwarder } from '../ipc/runtime-client/backend-te
 import { sendToTrustedUIRenderer } from '../ipc/ui'
 import { configureMacMenuDeadKeyGuard } from '../menu/macos-menu-dead-key'
 import { handleElectronProxyLogin } from '../network/electron-proxy-credentials'
-import { installElectronProxyRequestGuard } from '../network/electron-proxy-request-guard'
 import { applyElectronProxySettings } from '../network/proxy-settings'
 import { ensureActiveOrcaProfile } from '../orca-profiles/profile-index-store'
 import { getCanonicalUserDataPath } from '../persistence/loading-store/user-data-path'
@@ -44,7 +43,7 @@ export async function initializeBackendOwnedMainProcessReady(
     serveWithoutDesktopWindow: false,
     warn: console.warn
   })
-  installElectronProxyRequestGuard(session.defaultSession)
+  installPreviewProtocolHandlers()
   app.on('login', (event, webContents, details, authInfo, callback) => {
     handleElectronProxyLogin(
       event,
@@ -96,7 +95,6 @@ export async function initializeBackendOwnedMainProcessReady(
     () => console.warn('[proxy] Failed to apply network proxy settings')
   )
   setBrowserNetworkProxySettingsResolver(() => nativeSettings.getSettings())
-  installPreviewProtocolHandlers()
   registerLazyDocPreviewGrantHandlers()
   browserSiteDisplayController.followZoomSettings(nativeSettings)
   browserManager.setSiteDisplayController(browserSiteDisplayController)

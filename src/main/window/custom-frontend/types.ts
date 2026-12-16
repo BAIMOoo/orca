@@ -1,14 +1,18 @@
 import type { CustomFrontendPreferences } from './frontend-preferences'
 import type { watchCustomFrontend } from './frontend-watch'
 
+export {
+  CUSTOM_FRONTEND_ENTRY_URL,
+  CUSTOM_FRONTEND_ORIGIN,
+  CUSTOM_FRONTEND_RESCUE_RETRY_URL,
+  CUSTOM_FRONTEND_RESCUE_RESTORE_URL,
+  DISABLE_CUSTOM_FRONTEND_FLAG,
+  isCustomFrontendEntryUrl,
+  isDisableCustomFrontendArgv
+} from './frontend-document-state'
+
 export const CUSTOM_FRONTEND_SCHEME = 'orca-ui'
 export const CUSTOM_FRONTEND_HOST = 'app'
-export const CUSTOM_FRONTEND_ORIGIN = `${CUSTOM_FRONTEND_SCHEME}://${CUSTOM_FRONTEND_HOST}`
-export const CUSTOM_FRONTEND_ENTRY_URL = `${CUSTOM_FRONTEND_ORIGIN}/index.html`
-export const CUSTOM_FRONTEND_RESCUE_RETRY_URL = `${CUSTOM_FRONTEND_ORIGIN}/__orca_rescue/retry`
-export const CUSTOM_FRONTEND_RESCUE_RESTORE_URL = `${CUSTOM_FRONTEND_ORIGIN}/__orca_rescue/restore`
-export const DISABLE_CUSTOM_FRONTEND_FLAG = '--disable-custom-frontend'
-export const DISABLE_CUSTOM_FRONTEND_ENV = 'ORCA_DISABLE_CUSTOM_FRONTEND'
 
 export const CUSTOM_FRONTEND_IPC = Object.freeze({
   getState: 'app:custom-frontend:get-state',
@@ -77,7 +81,7 @@ export type CustomFrontendPreferenceRecord = {
 }
 
 export type CustomFrontendErrorCode = NonNullable<CustomFrontendPublicState['lastErrorCode']>
-export type CustomFrontendRecoveryReason = 'boot_timeout' | 'load_failed'
+export type CustomFrontendRecoveryReason = 'boot_timeout' | 'load_failed' | 'crashed'
 export type CustomFrontendSwitchReason = 'startup' | 'choose' | 'reload' | 'restore' | 'safe-mode'
 
 export type CustomFrontendControllerDependencies = {
@@ -90,6 +94,7 @@ export type CustomFrontendControllerDependencies = {
   chooseDirectory(): Promise<string | null>
   confirmTrust(approvedRealRoot: string): Promise<boolean>
   checkpoint(options: { reason: CustomFrontendSwitchReason; force: boolean }): Promise<boolean>
+  cancelCheckpoint?(): void
   // Dispatch synchronously. The completion promise may outlive the transaction.
   navigate(
     snapshot: CustomFrontendDocumentSnapshot,
@@ -102,21 +107,4 @@ export type CustomFrontendControllerDependencies = {
   onResume(listener: () => void): () => void
   clock?: { now(): number; schedule(listener: () => void, delayMs: number): () => void }
   watch?: typeof watchCustomFrontend
-}
-
-export function isDisableCustomFrontendArgv(
-  argv: readonly string[],
-  env: NodeJS.ProcessEnv = process.env
-): boolean {
-  const endOfOptions = argv.indexOf('--')
-  return (
-    env[DISABLE_CUSTOM_FRONTEND_ENV] === '1' ||
-    (endOfOptions === -1 ? argv : argv.slice(0, endOfOptions)).includes(
-      DISABLE_CUSTOM_FRONTEND_FLAG
-    )
-  )
-}
-
-export function isCustomFrontendEntryUrl(url: string): boolean {
-  return url.split(/[?#]/, 1)[0] === CUSTOM_FRONTEND_ENTRY_URL
 }

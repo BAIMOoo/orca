@@ -246,8 +246,9 @@ const getCustomFrontendEntryCatalog = singleEntry(() => ({
     ),
     ...translateSearchKeyword('settings.appearance.customFrontend.keywords.renderer', 'renderer'),
     ...translateSearchKeyword('settings.appearance.customFrontend.keywords.bundled', 'bundled'),
-    ...translateSearchKeyword('settings.appearance.customFrontend.keywords.restore', 'restore'),
-    'orca-ui'
+    ...translateSearchKeyword('settings.appearance.customFrontend.keywords.restore', 'restore', {
+      aliases: ['orca-ui']
+    })
   ]
 }))
 

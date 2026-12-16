@@ -189,9 +189,10 @@ export function registerPtyHandlers(
   if (mainWindow && localProvider instanceof LocalPtyProvider) {
     const lp = localProvider
     const finishLoadHandler = () => {
+      const preserveForSwitch = options?.consumeControlledFrontendPtyPreservation?.()
       // Keep generations monotonic but skip recovery sweeps until restore re-adopts live PTYs (#5787).
       const generation = lp.advanceGeneration()
-      if (options?.isRecoveryReloadInFlight?.(mainWindow.webContents.id)) {
+      if (preserveForSwitch || options?.isRecoveryReloadInFlight?.(mainWindow.webContents.id)) {
         return
       }
       // The retained onExit callback releases ownership only after physical process exit.

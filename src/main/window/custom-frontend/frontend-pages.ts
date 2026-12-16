@@ -1,3 +1,4 @@
+import { mainI18n, translateMain } from '../../i18n/main-i18n'
 import { CUSTOM_FRONTEND_RESCUE_RESTORE_URL, CUSTOM_FRONTEND_RESCUE_RETRY_URL } from './types'
 
 export const CUSTOM_FRONTEND_RESCUE_CSP = [
@@ -30,31 +31,35 @@ const ESCAPED_HTML: Record<string, string> = {
   "'": '&#39;'
 }
 
-const RESCUE_COPY = {
-  en: {
-    title: 'The custom frontend is unavailable',
-    description: 'Retry loading the build or restore the bundled interface.',
-    retry: 'Retry custom frontend',
-    restore: 'Restore bundled frontend'
-  },
-  zh: {
-    title: '自定义前端暂不可用',
-    description: '可重试加载构建，或恢复内置界面。',
-    retry: '重试自定义前端',
-    restore: '恢复内置原版界面'
+export function renderCustomFrontendRescuePage(
+  directory: string,
+  locale = mainI18n.language
+): string {
+  const language = /^[a-z]{2,3}(?:-[a-z0-9]+)*$/i.test(locale) ? locale : 'en'
+  const escape = (value: string) =>
+    value.replace(/[&<>"']/g, (character) => ESCAPED_HTML[character])
+  const copy = {
+    title: translateMain('customFrontend.rescuePage.title', 'Custom Frontend Unavailable'),
+    heading: translateMain('customFrontend.rescuePage.heading', 'Could not load custom frontend'),
+    description: translateMain(
+      'customFrontend.rescuePage.description',
+      'The approved build folder is missing, unreadable, or its resolved path changed.'
+    ),
+    directory: translateMain('customFrontend.rescuePage.directoryLabel', 'Approved folder'),
+    retry: translateMain('customFrontend.rescuePage.retry', 'Retry Loading'),
+    restore: translateMain('customFrontend.rescuePage.restoreBundled', 'Restore Built-in Frontend'),
+    hint: translateMain(
+      'customFrontend.rescuePage.safeModeHint',
+      'Emergency shortcut: {{shortcut}} · CLI safe mode: --disable-custom-frontend',
+      { shortcut: process.platform === 'darwin' ? '⌘⌥⇧R' : 'Ctrl+Alt+Shift+R' }
+    )
   }
-}
-
-export function renderCustomFrontendRescuePage(directory: string, locale = 'en'): string {
-  const language = /^zh(?:-|$)/i.test(locale) ? 'zh' : 'en'
-  const copy = RESCUE_COPY[language]
-  const escaped = directory.replace(/[&<>"']/g, (character) => ESCAPED_HTML[character])
   return `<!doctype html>
 <html lang="${language}">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>${copy.title}</title>
+  <title>${escape(copy.title)}</title>
   <style>
     :root { color-scheme: light dark }
     body { font: 0.875rem/1.5 Geist, sans-serif; margin: 0; color: CanvasText; background: Canvas }
@@ -67,13 +72,14 @@ export function renderCustomFrontendRescuePage(directory: string, locale = 'en')
 </head>
 <body>
   <main>
-    <h1>${copy.title}</h1>
-    <p>${copy.description}</p>
-    <code dir="auto">${escaped}</code>
+    <h1>${escape(copy.heading)}</h1>
+    <p>${escape(copy.description)}</p>
+    <p>${escape(copy.directory)} <code dir="auto">${escape(directory)}</code></p>
     <nav>
-      <a href="${CUSTOM_FRONTEND_RESCUE_RESTORE_URL}">${copy.restore}</a>
-      <a href="${CUSTOM_FRONTEND_RESCUE_RETRY_URL}">${copy.retry}</a>
+      <a href="${CUSTOM_FRONTEND_RESCUE_RESTORE_URL}">${escape(copy.restore)}</a>
+      <a href="${CUSTOM_FRONTEND_RESCUE_RETRY_URL}">${escape(copy.retry)}</a>
     </nav>
+    <p>${escape(copy.hint)}</p>
   </main>
 </body>
 </html>`

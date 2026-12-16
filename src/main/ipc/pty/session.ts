@@ -55,6 +55,7 @@ export type PtyIpcSessionOptions = {
   awaitLocalPtyProviderStartup?: () => Promise<void>
   // Recovery reload must preserve live in-process PTYs until restore re-adopts them (#5787).
   isRecoveryReloadInFlight?: (webContentsId: number) => boolean
+  consumeControlledFrontendPtyPreservation?: () => boolean
   onCodexHomePtySpawned?: (args: CodexHomePtySpawnedLifecycleArgs) => void
   onPtyExit?: (id: string, exitSequence: number) => void
   /** The OS appearance, for a 'system' theme; absent on a host with no display. */

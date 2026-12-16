@@ -1,4 +1,5 @@
 import type { WebContents } from 'electron'
+import { isAuthorizedCustomFrontendDocument } from '../../window/custom-frontend/frontend-document-state'
 
 export type MainRendererSender = Pick<WebContents, 'id' | 'isDestroyed' | 'getType' | 'getURL'>
 
@@ -10,7 +11,11 @@ export function isTrustedMainRendererSender(
     return false
   }
   if (pinnedWebContentsId != null) {
-    return sender.id === pinnedWebContentsId
+    return (
+      sender.id === pinnedWebContentsId &&
+      (!/^orca-ui:/i.test(sender.getURL()) ||
+        isAuthorizedCustomFrontendDocument(sender, sender.getURL()))
+    )
   }
 
   const rendererUrl = process.env.ELECTRON_RENDERER_URL

@@ -1,5 +1,5 @@
 import type React from 'react'
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { AlertCircle, AlertTriangle, FolderOpen, Loader2, RefreshCw, RotateCcw } from 'lucide-react'
 import type {
   CustomFrontendActionResult,
@@ -89,11 +89,9 @@ function NoticeBanner({
 }
 
 function ActionIcon({ pending, Icon }: { pending: boolean; Icon: typeof FolderOpen }) {
-  return pending ? (
-    <Loader2 aria-hidden="true" className="size-3.5 animate-spin motion-reduce:animate-none" />
-  ) : (
-    <Icon aria-hidden="true" className="size-3.5" />
-  )
+  const Glyph = pending ? Loader2 : Icon
+  const className = pending ? 'size-3.5 animate-spin motion-reduce:animate-none' : 'size-3.5'
+  return <Glyph aria-hidden="true" className={className} />
 }
 
 function getErrorMessage(code: DisplayErrorCode, t: Translate): string {
@@ -153,8 +151,7 @@ function getErrorMessage(code: DisplayErrorCode, t: Translate): string {
 
 export function CustomFrontendSetting({ forceVisible = false }: { forceVisible?: boolean }) {
   const t = useTranslate()
-  const isWebClient = isWebClientLocation()
-  const appApi = !isWebClient && typeof window !== 'undefined' ? window.api?.app : undefined
+  const appApi = isWebClientLocation() ? undefined : globalThis.window?.api?.app
   const getState = appApi?.getCustomFrontendState
   const onStateChanged = appApi?.onCustomFrontendStateChanged
 
@@ -163,44 +160,48 @@ export function CustomFrontendSetting({ forceVisible = false }: { forceVisible?:
   const [actionErrorCode, setActionErrorCode] = useState<DisplayErrorCode | null>(null)
   const mountedRef = useRef(true)
   const actionInFlightRef = useRef(false)
-  const cursorRef = useRef({ state: null as CustomFrontendPublicState | null, pushSeq: 0 })
+  const cursorRef = useRef<{ state: CustomFrontendPublicState | null; pushSeq: number }>({
+    state: null,
+    pushSeq: 0
+  })
 
-  const commitState = (next: CustomFrontendPublicState, seq?: number): boolean => {
-    const { state: prev, pushSeq: p } = cursorRef.current
-    if (prev && (next.epoch < prev.epoch || (next.epoch === prev.epoch && p > (seq ?? p)))) {
-      return false
-    }
-    cursorRef.current = { state: next, pushSeq: seq === undefined ? p + 1 : p }
-    setState(next)
-    recordCustomFrontendSupport(getState, next.supported === true)
-    return true
-  }
+  const commitState = useCallback(
+    (next: CustomFrontendPublicState, seq?: number): boolean => {
+      const { state: prev, pushSeq: p } = cursorRef.current
+      if (prev && (next.epoch < prev.epoch || (next.epoch === prev.epoch && p > (seq ?? p)))) {
+        return false
+      }
+      cursorRef.current = { state: next, pushSeq: seq === undefined ? p + 1 : p }
+      setState(next)
+      recordCustomFrontendSupport(getState, next.supported === true)
+      return true
+    },
+    [getState]
+  )
 
   useEffect(() => {
     mountedRef.current = true
     cursorRef.current = { state: null, pushSeq: 0 }
-    if (!getState) {
-      return
-    }
     let active = true
-    void getState().then(
+    void getState?.().then(
       (next) => active && commitState(next, 0),
       () => active && !cursorRef.current.state && recordCustomFrontendSupport(getState, false)
     )
-    const unsubscribe = onStateChanged?.((next) => {
-      if (active && commitState(next)) {
-        setActionErrorCode(null)
-      }
-    })
+    const unsubscribe =
+      getState &&
+      onStateChanged?.((next) => {
+        if (active && commitState(next)) {
+          setActionErrorCode(null)
+        }
+      })
     return () => {
       active = false
       mountedRef.current = false
       unsubscribe?.()
     }
-    // oxlint-disable-next-line react-hooks/exhaustive-deps -- commitState only uses stable refs/setters and getState.
-  }, [getState, onStateChanged])
+  }, [commitState, getState, onStateChanged])
 
-  if (isWebClient || !getState || !state || !state.supported) {
+  if (!getState || !state?.supported) {
     return null
   }
 
@@ -215,38 +216,40 @@ export function CustomFrontendSetting({ forceVisible = false }: { forceVisible?:
     const seq = cursorRef.current.pushSeq
     setPendingAction(action)
     setActionErrorCode(null)
-    try {
-      const result = await invoke()
-      if (!mountedRef.current) {
-        return
-      }
-      const committed = result?.state
-        ? commitState(result.state, seq)
-        : cursorRef.current.pushSeq === seq
-      if (result?.canceled || (result?.ok !== false && committed)) {
-        setActionErrorCode(null)
-      } else if (result?.ok === false) {
-        const nextErr = committed
-          ? (result.errorCode ?? result.state?.lastErrorCode ?? 'unknown')
-          : result.errorCode &&
-              (!result.state || result.state.epoch >= (cursorRef.current.state?.epoch ?? 0))
-            ? result.errorCode
-            : null
-        if (nextErr) {
-          setActionErrorCode(nextErr)
+    return (async () => invoke())()
+      .then((result) => {
+        if (!mountedRef.current) {
+          return
         }
-      }
-    } catch {
-      const stale = cursorRef.current.pushSeq !== seq && cursorRef.current.state?.lastErrorCode
-      if (mountedRef.current && !stale) {
-        setActionErrorCode('unknown')
-      }
-    } finally {
-      actionInFlightRef.current = false
-      if (mountedRef.current) {
-        setPendingAction(null)
-      }
-    }
+        const committed = result?.state
+          ? commitState(result.state, seq)
+          : cursorRef.current.pushSeq === seq
+        if (result?.canceled || (result?.ok !== false && committed)) {
+          setActionErrorCode(null)
+        } else if (result?.ok === false) {
+          const nextErr = committed
+            ? (result.errorCode ?? result.state?.lastErrorCode ?? 'unknown')
+            : result.errorCode &&
+                (!result.state || result.state.epoch >= (cursorRef.current.state?.epoch ?? 0))
+              ? result.errorCode
+              : null
+          if (nextErr) {
+            setActionErrorCode(nextErr)
+          }
+        }
+      })
+      .catch(() => {
+        const stale = cursorRef.current.pushSeq !== seq && cursorRef.current.state?.lastErrorCode
+        if (mountedRef.current && !stale) {
+          setActionErrorCode('unknown')
+        }
+      })
+      .finally(() => {
+        actionInFlightRef.current = false
+        if (mountedRef.current) {
+          setPendingAction(null)
+        }
+      })
   }
 
   const entry = getCustomFrontendEntries({ showCustomFrontend: true })[0]
@@ -256,7 +259,6 @@ export function CustomFrontendSetting({ forceVisible = false }: { forceVisible?:
     'Load a locally built renderer directory in the main window.'
   )
   const badge = getModeBadge(state.mode, t)
-  const busy = pendingAction !== null
   const policyLocked = state.mode === 'disabled-by-policy'
   const safeModeLocked = state.mode === 'disabled-by-safe-mode'
   const canChoose =
@@ -268,12 +270,11 @@ export function CustomFrontendSetting({ forceVisible = false }: { forceVisible?:
       (safeModeLocked && state.directory !== null)) &&
     typeof appApi?.restoreBundledFrontend === 'function'
 
-  const rawErrorCode: DisplayErrorCode | null = actionErrorCode ?? state.lastErrorCode
+  const stateErrorCode = state.lastErrorCode
   const isRedundantModeError =
-    actionErrorCode === null &&
-    ((policyLocked && rawErrorCode === 'managed_disabled') ||
-      (safeModeLocked && rawErrorCode === 'safe_mode_disabled'))
-  const visibleErrorCode = isRedundantModeError ? null : rawErrorCode
+    (policyLocked && stateErrorCode === 'managed_disabled') ||
+    (safeModeLocked && stateErrorCode === 'safe_mode_disabled')
+  const visibleErrorCode = actionErrorCode ?? (isRedundantModeError ? null : stateErrorCode)
 
   const reloadButton = canReload ? (
     <Button
@@ -282,7 +283,7 @@ export function CustomFrontendSetting({ forceVisible = false }: { forceVisible?:
       size="sm"
       variant={state.updateAvailable ? 'default' : 'outline'}
       className={ACTION_BTN_CLASS}
-      disabled={busy}
+      disabled={pendingAction !== null}
       onClick={() => void runAction('reload', appApi?.reloadCustomFrontend)}
     >
       <ActionIcon pending={pendingAction === 'reload'} Icon={RefreshCw} />
@@ -305,8 +306,7 @@ export function CustomFrontendSetting({ forceVisible = false }: { forceVisible?:
         'The approved build folder is temporarily unavailable (for example, while rebuilding). Your current window stays usable until you reload or restore.'
       )
     : null
-  const liveParts = [updateText, missingText].filter(Boolean)
-  const liveStatusText = liveParts.length > 0 ? `${title}: ${liveParts.join(' ')}` : ''
+  const liveStatusText = [updateText, missingText].filter(Boolean).join(' ')
 
   return (
     <SearchableSetting
@@ -319,7 +319,7 @@ export function CustomFrontendSetting({ forceVisible = false }: { forceVisible?:
     >
       {/* ARIA22: pre-mount empty polite live region so first background update announces cleanly. */}
       <div role="status" aria-live="polite" aria-atomic="true" className="sr-only">
-        {liveStatusText}
+        {liveStatusText ? `${title}: ${liveStatusText}` : ''}
       </div>
       <div className="space-y-1">
         <div className="flex flex-wrap items-center gap-2">
@@ -381,7 +381,7 @@ export function CustomFrontendSetting({ forceVisible = false }: { forceVisible?:
           size="sm"
           variant="outline"
           className={ACTION_BTN_CLASS}
-          disabled={busy || !canChoose}
+          disabled={pendingAction !== null || !canChoose}
           onClick={() => void runAction('choose', appApi?.chooseCustomFrontendDirectory)}
         >
           <ActionIcon pending={pendingAction === 'choose'} Icon={FolderOpen} />
@@ -402,7 +402,7 @@ export function CustomFrontendSetting({ forceVisible = false }: { forceVisible?:
             size="sm"
             variant="outline"
             className={ACTION_BTN_CLASS}
-            disabled={busy}
+            disabled={pendingAction !== null}
             onClick={() => void runAction('restore', appApi?.restoreBundledFrontend)}
           >
             <ActionIcon pending={pendingAction === 'restore'} Icon={RotateCcw} />
