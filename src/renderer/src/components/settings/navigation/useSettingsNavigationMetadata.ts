@@ -3,7 +3,7 @@ import { getProjectGroupingSettings } from '../../../../../shared/project/groupi
 import { useUserManagedRepos } from '@/store/repos/user-managed-repos'
 import { useAppStoreWithHostStatuses } from '@/store/slices/runtime-status/views/use-runtime-status-view'
 import { useSupportedGroupHookSettings } from '../repository/hooks/use-supported-group-hook-settings'
-import { useMemo } from 'react'
+import { useMemo, useSyncExternalStore } from 'react'
 import {
   getRuntimeEnvironmentsSearchEntry,
   getWebRuntimeEnvironmentsSearchEntry
@@ -56,6 +56,10 @@ import type { RuntimeClientTarget } from '../../../../../shared/remote-runtime/h
 import { useTranslate, type Translate } from '@/i18n/use-translate'
 import type { SettingsNavSection } from '@/components/settings/navigation/settings-navigation-types'
 import type { Repo } from '../../../../../shared/repository/repo-types'
+import {
+  getCustomFrontendEntries,
+  subscribeCustomFrontendSupport
+} from '../appearance/appearance-search'
 import type { SettingsNavigationBuildOptions } from './settings-navigation-build-options'
 
 export function buildSettingsNavigationMetadata(
@@ -185,6 +189,12 @@ export function useSettingsNavigationMetadata(
   const isMac = isMacUserAgent()
   const isWindows = isWindowsUserAgent()
   const isWebClient = isWebClientLocation()
+  const customFrontendAvailable = useSyncExternalStore(
+    subscribeCustomFrontendSupport,
+    () =>
+      enabled && !isWebClient && getCustomFrontendEntries({ showCustomFrontend: true }).length > 0,
+    () => false
+  )
   const isLinearConnected = useLinearProviderConnected()
   const accountSelfDeleteAvailable = useAppStore(
     (state) => !isWebClient && isOrcaAccountSelfDeleteAvailable(state.orcaProfileAuthStatus)
@@ -249,13 +259,14 @@ export function useSettingsNavigationMetadata(
             t
           )
         : NO_SETTINGS_NAV_SECTIONS,
-    // oxlint-disable-next-line react-hooks/exhaustive-deps -- translate() inside buildSettingsNavigationMetadata reads the UI language and catalogs implicitly.
+    // oxlint-disable-next-line react-hooks/exhaustive-deps -- translate() and custom frontend support are read implicitly inside buildSettingsNavigationMetadata.
     [
       isMac,
       isWindows,
       isLocalWindowsHost,
       isWindowsTerminalHost,
       isWebClient,
+      customFrontendAvailable,
       botsEnabled,
       hostQueuesMessages,
       typedChatPermissions,

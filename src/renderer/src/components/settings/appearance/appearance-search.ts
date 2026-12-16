@@ -272,8 +272,8 @@ export const getCustomFrontendEntries = (opts: { showCustomFrontend?: boolean } 
   const ok = cf.map.get(fn)
   if (ok === undefined) {
     cf.map.set(fn, 'pending')
-    const probe = async () => recordCustomFrontendSupport(fn, (await fn())?.supported === true)
-    void probe().catch(() => recordCustomFrontendSupport(fn, false))
+    const put = (v: boolean) => cf.map.get(fn) === 'pending' && recordCustomFrontendSupport(fn, v)
+    void (async () => (await fn())?.supported === true)().then(put, () => put(false))
   }
   return ok === true ? getCustomFrontendEntryCatalog() : []
 }

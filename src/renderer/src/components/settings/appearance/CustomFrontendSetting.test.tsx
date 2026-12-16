@@ -10,9 +10,15 @@ import { i18n } from '@/i18n/i18n'
 import zhLocale from '@/i18n/locales/zh.json'
 import { matchesSettingsSearch } from '../search/settings-search'
 import {
+  buildSettingsSearchResults,
+  rankSettingsSearchResults
+} from '../navigation/settings-search-results'
+import { useSettingsNavigationMetadata } from '../navigation/useSettingsNavigationMetadata'
+import {
   CUSTOM_FRONTEND_SETTING_ID,
   getAppearancePaneSearchEntries,
   getCustomFrontendEntries,
+  recordCustomFrontendSupport,
   subscribeCustomFrontendSupport
 } from './appearance-search'
 import { CustomFrontendSetting } from './CustomFrontendSetting'
@@ -23,9 +29,13 @@ const { mockState } = vi.hoisted(() => ({
   }
 }))
 
-vi.mock('@/store/retained-views/app-state-view', () => ({
-  useAppStateValue: (selector: (state: typeof mockState) => unknown) => selector(mockState)
-}))
+vi.mock('@/store/retained-views/app-state-view', async (importOriginal) => {
+  const actual = await importOriginal<Record<string, unknown>>()
+  return {
+    ...actual,
+    useAppStateValue: (selector: (state: typeof mockState) => unknown) => selector(mockState)
+  }
+})
 
 function createState(
   overrides: Partial<CustomFrontendPublicState> = {}
@@ -670,7 +680,10 @@ describe('CustomFrontendSetting (R1 regressions: B1-B6)', () => {
 
     const reloadBtnBefore = await screen.findByRole('button', { name: 'Safe reload now' })
     expect(reloadBtnBefore.getAttribute('data-variant')).toBe('outline')
-    expect(screen.queryAllByRole('status')).toHaveLength(0)
+    const statusRegionsBefore = screen.getAllByRole('status')
+    expect(statusRegionsBefore).toHaveLength(1)
+    expect(statusRegionsBefore[0].getAttribute('aria-live')).toBe('polite')
+    expect(statusRegionsBefore[0].textContent).toBe('')
 
     reloadBtnBefore.focus()
     expect(document.activeElement).toBe(reloadBtnBefore)
@@ -693,12 +706,11 @@ describe('CustomFrontendSetting (R1 regressions: B1-B6)', () => {
     expect(reloadBtnAfter.getAttribute('data-variant')).toBe('default')
 
     const statusRegions = screen.getAllByRole('status')
-    expect(statusRegions).toHaveLength(2)
-    for (const region of statusRegions) {
-      expect(region.getAttribute('aria-live')).toBe('polite')
-    }
-    expect(statusRegions.some((r) => r.textContent?.includes('New build detected'))).toBe(true)
-    expect(statusRegions.some((r) => r.textContent?.includes('temporarily unavailable'))).toBe(true)
+    expect(statusRegions).toHaveLength(1)
+    expect(statusRegions[0]).toBe(statusRegionsBefore[0])
+    expect(statusRegions[0].getAttribute('aria-live')).toBe('polite')
+    expect(statusRegions[0].textContent).toContain('New build detected')
+    expect(statusRegions[0].textContent).toContain('temporarily unavailable')
 
     fireEvent.click(reloadBtnAfter)
     await waitFor(() => {
@@ -727,5 +739,151 @@ describe('CustomFrontendSetting (R1 regressions: B1-B6)', () => {
     expect(chooseBtn.className).toContain('max-w-full')
     expect(chooseBtn.className).toContain('whitespace-normal')
     expect(chooseBtn.className).toContain('[overflow-wrap:anywhere]')
+  })
+})
+
+describe('CustomFrontendSetting (R2 regressions: B1, B2, B5)', () => {
+  it('keeps pushed realpath_changed error when stale same-epoch or lower-epoch action fails, while showing fresh action errors', async () => {
+    const base = { mode: 'custom' as const, directory: '/builds/v1' }
+    const bridge = installDesktopBridge(createState({ ...base, epoch: 4, lastErrorCode: null }))
+    const emit = (patch: Partial<CustomFrontendPublicState>) =>
+      act(() => bridge.emitState(createState({ ...base, ...patch })))
+    let resolveSame!: (res: CustomFrontendActionResult) => void
+    let resolveHigher!: (res: CustomFrontendActionResult) => void
+    bridge.chooseCustomFrontendDirectory
+      .mockImplementationOnce(() => new Promise((r) => (resolveSame = r)))
+      .mockImplementationOnce(() => new Promise((r) => (resolveHigher = r)))
+
+    render(<CustomFrontendSetting />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Change folder…' }))
+
+    emit({ directoryMissing: true, lastErrorCode: 'realpath_changed', epoch: 4 })
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('resolved path'))
+    await act(async () =>
+      resolveSame({
+        ok: false,
+        state: createState({ ...base, lastErrorCode: 'missing_index_html', epoch: 4 })
+      })
+    )
+    expect(screen.getByRole('alert').textContent).toContain('resolved path')
+    expect(screen.getByRole('alert').textContent).not.toContain('index.html')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Change folder…' }))
+    emit({
+      mode: 'unavailable',
+      directoryMissing: true,
+      lastErrorCode: 'realpath_changed',
+      epoch: 5
+    })
+    await act(async () =>
+      resolveHigher({
+        ok: false,
+        errorCode: 'missing_index_html',
+        state: createState({ ...base, lastErrorCode: 'missing_index_html', epoch: 4 })
+      })
+    )
+    expect(screen.getByRole('alert').textContent).toContain('resolved path')
+    expect(screen.getByRole('alert').textContent).not.toContain('index.html')
+
+    // Opposite case: fresh failed action displays its error, and a later push clears it.
+    emit({ directory: '/builds/v2', epoch: 6 })
+    await waitFor(() => expect(screen.queryByRole('alert')).toBeNull())
+    bridge.chooseCustomFrontendDirectory.mockResolvedValueOnce({
+      ok: false,
+      state: createState({
+        ...base,
+        directory: '/builds/v2',
+        lastErrorCode: 'missing_index_html',
+        epoch: 6
+      })
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Change folder…' }))
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('index.html'))
+    emit({ mode: 'unavailable', directory: '/builds/v2', lastErrorCode: 'load_failed', epoch: 6 })
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('Failed to load'))
+  })
+
+  it('refreshes useSettingsNavigationMetadata search results when support resolves true, removes on revoke, and ignores late probe rejection', async () => {
+    let resolveProbe!: (state: CustomFrontendPublicState) => void
+    const bridge = installDesktopBridge(createState({ supported: true, mode: 'bundled' }))
+    bridge.getCustomFrontendState.mockImplementation(() => new Promise((r) => (resolveProbe = r)))
+
+    function NavSearchProbe() {
+      const sections = useSettingsNavigationMetadata()
+      const hits = rankSettingsSearchResults(
+        'custom frontend',
+        buildSettingsSearchResults(sections, () => undefined)
+      )
+      return <output data-testid="nav-targets">{hits.map((h) => h.targetId).join(',')}</output>
+    }
+
+    const { unmount } = render(<NavSearchProbe />)
+    const targets = () => screen.getByTestId('nav-targets').textContent ?? ''
+    expect(targets()).not.toContain(CUSTOM_FRONTEND_SETTING_ID)
+
+    await act(async () => resolveProbe(createState({ supported: true, mode: 'bundled' })))
+    await waitFor(() => expect(targets()).toContain(CUSTOM_FRONTEND_SETTING_ID))
+
+    act(() => recordCustomFrontendSupport(bridge.getCustomFrontendState, false))
+    await waitFor(() => expect(targets()).not.toContain(CUSTOM_FRONTEND_SETTING_ID))
+    unmount()
+
+    let rejectLate!: (reason: unknown) => void
+    const late = installDesktopBridge(createState({ supported: true, mode: 'bundled' }))
+    late.getCustomFrontendState.mockImplementation(
+      () => new Promise((_, rej) => (rejectLate = rej))
+    )
+    expect(getCustomFrontendEntries({ showCustomFrontend: true })).toEqual([])
+    recordCustomFrontendSupport(late.getCustomFrontendState, true)
+    expect(getCustomFrontendEntries({ showCustomFrontend: true })).toHaveLength(1)
+    await act(async () => {
+      rejectLate(new Error('late probe timeout'))
+      await Promise.resolve()
+    })
+    expect(getCustomFrontendEntries({ showCustomFrontend: true })).toHaveLength(1)
+  })
+
+  it('pre-mounts an empty polite status region on mount and updates the same node in place for updateAvailable and directoryMissing', async () => {
+    const base = { mode: 'custom' as const, directory: '/builds/aria22', epoch: 1 }
+    const bridge = installDesktopBridge(createState({ ...base }))
+    const emit = (patch: Partial<CustomFrontendPublicState>) =>
+      act(() => bridge.emitState(createState({ ...base, ...patch })))
+    const updateCopy =
+      'New build detected in this folder. Reload safely to apply it without stopping local terminals.'
+    const missingCopy =
+      'The approved build folder is temporarily unavailable (for example, while rebuilding). Your current window stays usable until you reload or restore.'
+
+    render(<CustomFrontendSetting />)
+    await screen.findByRole('button', { name: 'Safe reload now' })
+
+    const statusBefore = screen.getByRole('status')
+    expect(statusBefore.getAttribute('aria-live')).toBe('polite')
+    expect(statusBefore.getAttribute('aria-atomic')).toBe('true')
+    expect(statusBefore.className).toContain('sr-only')
+    expect(statusBefore.textContent).toBe('')
+
+    emit({ updateAvailable: true })
+    await waitFor(() => {
+      expect(screen.getByRole('status')).toBe(statusBefore)
+      expect(statusBefore.textContent).toContain('New build detected')
+    })
+    expect(screen.getByText(updateCopy).closest('div')?.getAttribute('role')).toBeNull()
+    expect(screen.getByText(updateCopy).closest('div')?.getAttribute('aria-live')).toBeNull()
+
+    emit({ updateAvailable: true, directoryMissing: true })
+    await waitFor(() => {
+      expect(screen.getByRole('status')).toBe(statusBefore)
+      expect(statusBefore.textContent).toContain('New build detected')
+      expect(statusBefore.textContent).toContain('temporarily unavailable')
+    })
+    expect(screen.getByText(missingCopy).closest('div')?.getAttribute('role')).toBeNull()
+    expect(screen.getByText(missingCopy).closest('div')?.getAttribute('aria-live')).toBeNull()
+
+    emit({ mode: 'unavailable', lastErrorCode: 'load_failed', epoch: 2 })
+    await waitFor(() => {
+      expect(screen.getByRole('status')).toBe(statusBefore)
+      expect(statusBefore.textContent).toBe('')
+      expect(screen.getByRole('alert').textContent).toContain('Failed to load')
+    })
   })
 })

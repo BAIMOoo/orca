@@ -59,13 +59,11 @@ function getModeBadge(
 
 function NoticeBanner({
   tone,
-  live,
   children
 }: {
   tone: 'warning' | 'muted' | 'error'
-  live?: boolean
   children: React.ReactNode
-}): React.JSX.Element {
+}) {
   if (tone === 'muted') {
     return (
       <div className="min-w-0 max-w-full rounded-md border border-border bg-muted/40 px-3 py-2 text-xs text-muted-foreground break-words [overflow-wrap:anywhere]">
@@ -74,33 +72,23 @@ function NoticeBanner({
     )
   }
   const isError = tone === 'error'
+  const Icon = isError ? AlertCircle : AlertTriangle
   return (
     <div
-      role={isError ? 'alert' : live ? 'status' : undefined}
-      aria-live={live ? 'polite' : undefined}
+      role={isError ? 'alert' : undefined}
       className={
         isError
           ? 'flex min-w-0 max-w-full items-start gap-2 rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-[color-mix(in_srgb,var(--destructive)_75%,var(--foreground))]'
           : 'flex min-w-0 max-w-full items-start gap-2 rounded-md border border-status-warning-border bg-status-warning-background px-3 py-2 text-xs text-status-warning-text'
       }
     >
-      {isError ? (
-        <AlertCircle aria-hidden="true" className="mt-0.5 size-3.5 shrink-0" />
-      ) : (
-        <AlertTriangle aria-hidden="true" className="mt-0.5 size-3.5 shrink-0" />
-      )}
+      <Icon aria-hidden="true" className="mt-0.5 size-3.5 shrink-0" />
       <p className="min-w-0 flex-1 select-text break-words [overflow-wrap:anywhere]">{children}</p>
     </div>
   )
 }
 
-function ActionIcon({
-  pending,
-  Icon
-}: {
-  pending: boolean
-  Icon: typeof FolderOpen
-}): React.JSX.Element {
+function ActionIcon({ pending, Icon }: { pending: boolean; Icon: typeof FolderOpen }) {
   return pending ? (
     <Loader2 aria-hidden="true" className="size-3.5 animate-spin motion-reduce:animate-none" />
   ) : (
@@ -232,18 +220,25 @@ export function CustomFrontendSetting({ forceVisible = false }: { forceVisible?:
       if (!mountedRef.current) {
         return
       }
-      if (result?.state) {
-        commitState(result.state, seq)
-      }
-      if (result?.canceled) {
+      const committed = result?.state
+        ? commitState(result.state, seq)
+        : cursorRef.current.pushSeq === seq
+      if (result?.canceled || (result?.ok !== false && committed)) {
         setActionErrorCode(null)
       } else if (result?.ok === false) {
-        setActionErrorCode(result.errorCode ?? result.state?.lastErrorCode ?? 'unknown')
-      } else {
-        setActionErrorCode(null)
+        const nextErr = committed
+          ? (result.errorCode ?? result.state?.lastErrorCode ?? 'unknown')
+          : result.errorCode &&
+              (!result.state || result.state.epoch >= (cursorRef.current.state?.epoch ?? 0))
+            ? result.errorCode
+            : null
+        if (nextErr) {
+          setActionErrorCode(nextErr)
+        }
       }
     } catch {
-      if (mountedRef.current) {
+      const stale = cursorRef.current.pushSeq !== seq && cursorRef.current.state?.lastErrorCode
+      if (mountedRef.current && !stale) {
         setActionErrorCode('unknown')
       }
     } finally {
@@ -297,6 +292,22 @@ export function CustomFrontendSetting({ forceVisible = false }: { forceVisible?:
     </Button>
   ) : null
 
+  const updateText =
+    state.mode === 'custom' && state.updateAvailable
+      ? t(
+          'settings.appearance.customFrontend.banners.updateAvailable',
+          'New build detected in this folder. Reload safely to apply it without stopping local terminals.'
+        )
+      : null
+  const missingText = state.directoryMissing
+    ? t(
+        'settings.appearance.customFrontend.banners.directoryMissing',
+        'The approved build folder is temporarily unavailable (for example, while rebuilding). Your current window stays usable until you reload or restore.'
+      )
+    : null
+  const liveParts = [updateText, missingText].filter(Boolean)
+  const liveStatusText = liveParts.length > 0 ? `${title}: ${liveParts.join(' ')}` : ''
+
   return (
     <SearchableSetting
       id={CUSTOM_FRONTEND_SETTING_ID}
@@ -306,6 +317,10 @@ export function CustomFrontendSetting({ forceVisible = false }: { forceVisible?:
       forceVisible={forceVisible}
       className="space-y-3 py-3"
     >
+      {/* ARIA22: pre-mount empty polite live region so first background update announces cleanly. */}
+      <div role="status" aria-live="polite" aria-atomic="true" className="sr-only">
+        {liveStatusText}
+      </div>
       <div className="space-y-1">
         <div className="flex flex-wrap items-center gap-2">
           <Label className="select-text">{title}</Label>
@@ -325,23 +340,8 @@ export function CustomFrontendSetting({ forceVisible = false }: { forceVisible?:
         </div>
       ) : null}
 
-      {state.mode === 'custom' && state.updateAvailable ? (
-        <NoticeBanner tone="warning" live>
-          {t(
-            'settings.appearance.customFrontend.banners.updateAvailable',
-            'New build detected in this folder. Reload safely to apply it without stopping local terminals.'
-          )}
-        </NoticeBanner>
-      ) : null}
-
-      {state.directoryMissing ? (
-        <NoticeBanner tone="warning" live>
-          {t(
-            'settings.appearance.customFrontend.banners.directoryMissing',
-            'The approved build folder is temporarily unavailable (for example, while rebuilding). Your current window stays usable until you reload or restore.'
-          )}
-        </NoticeBanner>
-      ) : null}
+      {updateText ? <NoticeBanner tone="warning">{updateText}</NoticeBanner> : null}
+      {missingText ? <NoticeBanner tone="warning">{missingText}</NoticeBanner> : null}
 
       {policyLocked ? (
         <NoticeBanner tone="muted">
