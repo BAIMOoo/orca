@@ -16,8 +16,9 @@ import {
   isClosedSessionExcludedOrOpen
 } from './minimal-sidebar-project-tree-rows'
 import {
+  dedupeProjectSessionRows,
   resolvePrimaryBotProject,
-  uniqueProjectSessionRows
+  type MinimalSidebarSessionTabBinding
 } from './minimal-sidebar-project-membership'
 import { matchesMinimalSidebarQuery } from './minimal-sidebar-search'
 import type {
@@ -83,6 +84,10 @@ export function buildProjectTreeView(input: {
   readonly personalProjectSessions: readonly MinimalSidebarRow[]
   readonly unboundBotSessions: readonly MinimalSidebarRow[]
   readonly allScopedActiveRows: readonly MinimalSidebarRow[]
+  readonly sessionTabBindingsBySettlementKey: ReadonlyMap<
+    string,
+    readonly MinimalSidebarSessionTabBinding[]
+  >
 } {
   const queryTrimmed = input.query.trim()
   const catalogByKey = new Map(input.catalog.map((project) => [project.projectKey, project]))
@@ -104,7 +109,10 @@ export function buildProjectTreeView(input: {
     }
   }
 
-  for (const rawRow of uniqueProjectSessionRows(input.sessionRows)) {
+  const { rows: uniqueSessionRows, sessionTabBindingsBySettlementKey } = dedupeProjectSessionRows(
+    input.sessionRows
+  )
+  for (const rawRow of uniqueSessionRows) {
     if (input.activeDevice !== 'all' && rawRow.hostId !== input.activeDevice) {
       continue
     }
@@ -284,6 +292,7 @@ export function buildProjectTreeView(input: {
       unboundBotSessions,
       input.manualOrder?.unboundBotSessions ?? []
     ),
-    allScopedActiveRows
+    allScopedActiveRows,
+    sessionTabBindingsBySettlementKey
   }
 }

@@ -10,7 +10,13 @@ import {
   terminalTabActivityToAgentDotState,
   type TerminalTabActivityStatus
 } from './terminal-tab-activity-status'
-import { useTranslate } from '@/i18n/use-translate'
+import { MinimalStatusDot } from '@/components/minimal-sidebar/MinimalStatusDot'
+import type {
+  MinimalSidebarTabDisplayStatus,
+  MinimalTabStatusQuery
+} from '@/components/minimal-sidebar/minimal-sidebar-tab-status'
+import { useMinimalSidebarTabStatus } from '@/components/minimal-sidebar/use-minimal-sidebar-tab-status'
+import { useTranslate, type Translate } from '@/i18n/use-translate'
 
 type TerminalTabLeadingIconProps = {
   agent: TerminalAgent | null
@@ -22,6 +28,8 @@ type TerminalTabLeadingIconProps = {
   progress?: number
   /** Shown in place of the agent's icon: a bot's tabs show the bot's picture. */
   identity?: React.ReactNode
+  /** Live lookup keys so resting tabs, hover cards, and drag previews stay synced with minimal-sidebar status. */
+  minimalStatusLookup?: MinimalTabStatusQuery | null
 }
 
 type TerminalTabAgentIdentityIconProps = {
@@ -46,16 +54,19 @@ function TerminalTabAgentIdentityIcon({
   )
 }
 
-export function TerminalTabLeadingIcon({
-  agent,
-  activityStatus,
-  shell,
-  showUnreadActivity,
-  isActive,
-  progress,
-  identity
-}: TerminalTabLeadingIconProps): React.JSX.Element {
-  const t = useTranslate()
+function renderTerminalTabLeadingIcon(
+  {
+    agent,
+    activityStatus,
+    shell,
+    showUnreadActivity,
+    isActive,
+    progress,
+    identity
+  }: Omit<TerminalTabLeadingIconProps, 'minimalStatusLookup'>,
+  minimalStatus: MinimalSidebarTabDisplayStatus | null,
+  t: Translate
+): React.JSX.Element {
   const identityIcon = identity ? (
     <span className={cn('inline-flex', !isActive && 'opacity-70')} aria-hidden>
       {identity}
@@ -63,6 +74,26 @@ export function TerminalTabLeadingIcon({
   ) : agent ? (
     <TerminalTabAgentIdentityIcon agent={agent} isActive={isActive} />
   ) : null
+  if (minimalStatus !== null) {
+    const minimalIdentity = identityIcon ?? (
+      <span
+        className={cn('inline-flex', !isActive && 'opacity-70')}
+        data-shell-icon={shell ?? 'generic'}
+        aria-hidden
+      >
+        <ShellIcon shell={shell} size={12} />
+      </span>
+    )
+    return (
+      <span
+        data-testid="tab-minimal-status-indicator"
+        className="mr-1 inline-flex shrink-0 items-center gap-0.5"
+      >
+        <MinimalStatusDot status={minimalStatus} scoped />
+        {minimalIdentity}
+      </span>
+    )
+  }
   if (showUnreadActivity) {
     return (
       <span
@@ -115,4 +146,27 @@ export function TerminalTabLeadingIcon({
       <ShellIcon shell={shell} size={12} />
     </span>
   )
+}
+
+function LiveMinimalTabLeadingIcon({
+  minimalStatusLookup,
+  t,
+  ...props
+}: Omit<TerminalTabLeadingIconProps, 'minimalStatusLookup'> & {
+  minimalStatusLookup: MinimalTabStatusQuery
+  t: Translate
+}): React.JSX.Element {
+  const minimalStatus = useMinimalSidebarTabStatus(minimalStatusLookup)
+  return renderTerminalTabLeadingIcon(props, minimalStatus, t)
+}
+
+export function TerminalTabLeadingIcon({
+  minimalStatusLookup,
+  ...props
+}: TerminalTabLeadingIconProps): React.JSX.Element {
+  const t = useTranslate()
+  if (minimalStatusLookup) {
+    return <LiveMinimalTabLeadingIcon {...props} minimalStatusLookup={minimalStatusLookup} t={t} />
+  }
+  return renderTerminalTabLeadingIcon(props, null, t)
 }

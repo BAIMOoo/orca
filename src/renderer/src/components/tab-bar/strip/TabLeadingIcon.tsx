@@ -10,6 +10,7 @@ import type { TerminalTabActivityStatus } from '../terminal-tabs/terminal-tab-ac
 import type { TerminalAgent } from '../../../../../shared/agent-status/identity/terminal-agent'
 import type { TerminalTab } from '../../../../../shared/workspace-layout/terminal-tab-types'
 import type { OpenFile } from '../../../store/slices/editor/types/open-file'
+import type { MinimalTabStatusQuery } from '@/components/minimal-sidebar/minimal-sidebar-tab-status'
 import type { TabDragItemData } from '../../tab-group/drag/tab-drag-data'
 
 export type TabLeadingIconSpec =
@@ -21,6 +22,7 @@ export type TabLeadingIconSpec =
       showUnreadActivity: boolean
       progress?: number
       identity?: React.ReactNode
+      minimalStatusLookup?: MinimalTabStatusQuery | null
     }
   | {
       kind: 'browser'
@@ -74,6 +76,7 @@ export function TabLeadingIcon({
         isActive={isActive}
         progress={spec.progress}
         identity={spec.identity}
+        minimalStatusLookup={spec.minimalStatusLookup}
       />
     )
   }
@@ -160,6 +163,15 @@ export function resolveTabDragLeadingIconSpec(drag: TabDragItemData): TabLeading
     kind: 'terminal',
     agent: drag.agent ?? null,
     activityStatus: 'inactive',
-    showUnreadActivity: false
+    showUnreadActivity: false,
+    minimalStatusLookup:
+      drag.tabType === 'terminal'
+        ? {
+            worktreeId: drag.worktreeId,
+            tabType: 'terminal',
+            unifiedTabId: drag.unifiedTabId,
+            entityId: drag.visibleTabId
+          }
+        : null
   }
 }

@@ -1,6 +1,6 @@
 import React from 'react'
 import { Archive, Check, Pin, RotateCcw } from 'lucide-react'
-import { useTranslate, type Translate } from '@/i18n/use-translate'
+import { useTranslate } from '@/i18n/use-translate'
 import { cn } from '@/lib/class-names'
 import {
   formatCompactRelativeTime,
@@ -9,68 +9,19 @@ import {
 } from './minimal-sidebar-model'
 import { MinimalSidebarPixelAvatar } from './MinimalSidebarPixelAvatar'
 import { canDragSettleRow } from './minimal-sidebar-settlement'
-import type {
-  MinimalSidebarAttributedItem,
-  MinimalSidebarRow,
-  MinimalSidebarStatus
-} from './minimal-sidebar-types'
+import { conversationDisplayState } from './minimal-sidebar-tab-status'
+import {
+  MinimalStatusDot,
+  minimalSidebarConversationStatusLabel,
+  minimalSidebarStatusAccessibleLabel,
+  statusDotClassName
+} from './MinimalStatusDot'
+import type { MinimalSidebarAttributedItem, MinimalSidebarRow } from './minimal-sidebar-types'
 
-export function statusDotClassName(status: MinimalSidebarStatus): string {
-  switch (status) {
-    case 'failed':
-      return 'is-failed'
-    case 'needs_you':
-      return 'is-needs-you'
-    case 'done_unread':
-      return 'is-done-unread'
-    case 'working':
-      return 'is-working'
-    case 'idle':
-      return 'is-idle'
-  }
-}
-
-export function minimalSidebarStatusAccessibleLabel(
-  row: Pick<MinimalSidebarRow, 'status' | 'settledState'>,
-  t: Translate
-): string {
-  if (row.settledState === 'settled') {
-    return t('minimalSidebar.statusSettled', 'Settled')
-  }
-  switch (row.status) {
-    case 'needs_you':
-      return t('minimalSidebar.statusNeedsYou', 'Needs you')
-    case 'failed':
-      return t('minimalSidebar.statusFailed', 'Error')
-    case 'working':
-      return t('minimalSidebar.statusWorking', 'Working')
-    case 'done_unread':
-      return t('minimalSidebar.statusDoneUnread', 'Done · unread')
-    case 'idle':
-      return t('minimalSidebar.statusIdle', 'Idle')
-  }
-}
-
-function conversationDisplayState(
-  row: MinimalSidebarRow
-): Pick<MinimalSidebarRow, 'status' | 'settledState'> {
-  if (row.settledState === 'settled' || row.kind === 'closed_session') {
-    return { status: 'idle', settledState: 'settled' }
-  }
-  if (row.status === 'done_unread' && !row.unread) {
-    return { status: 'idle' }
-  }
-  return {
-    status: row.status,
-    ...(row.status === 'done_unread' && row.unread ? { settledState: 'unread' } : {})
-  }
-}
-
-export function minimalSidebarConversationStatusLabel(
-  row: MinimalSidebarRow,
-  t: Translate
-): string {
-  return minimalSidebarStatusAccessibleLabel(conversationDisplayState(row), t)
+export {
+  minimalSidebarConversationStatusLabel,
+  minimalSidebarStatusAccessibleLabel,
+  statusDotClassName
 }
 
 function attributedBadgeToneClass(items: readonly MinimalSidebarAttributedItem[]): string {
@@ -182,8 +133,7 @@ export const MinimalSidebarRowItem = React.memo(function MinimalSidebarRowItem({
     isMuted && 'is-muted',
     indented && 'is-indent'
   )
-  const isSettled = settledState === 'settled'
-  const dotClass = cn('orca-ms-dot', isSettled ? 'is-settled' : statusDotClassName(status))
+  const displayStatus = settledState === 'settled' ? 'settled' : status
   const attributedItemsLabel = t('minimalSidebar.attributedItemsCount', '{{count}} linked items', {
     count: attributedItems.length
   })
@@ -194,13 +144,7 @@ export const MinimalSidebarRowItem = React.memo(function MinimalSidebarRowItem({
 
   const rowLeadAndMeta = (
     <>
-      <span
-        aria-hidden="true"
-        className={dotClass}
-        data-minimal-settled-symbol={isSettled ? 'check' : undefined}
-      >
-        {isSettled ? <Check className="orca-ms-settled-check" aria-hidden="true" /> : null}
-      </span>
+      <MinimalStatusDot status={displayStatus} />
       <span className="sr-only">{statusAccessibleLabel}: </span>
       {row.isFusedBot && row.botId ? (
         <span className="orca-ms-fused-avatar" data-fused-bot-avatar={row.botId}>
