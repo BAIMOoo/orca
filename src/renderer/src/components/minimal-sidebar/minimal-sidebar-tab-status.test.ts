@@ -113,7 +113,8 @@ const tabAria = (...args: Parameters<typeof renderTypedTab>) => {
 const assertTightMinimalTab = (root: HTMLElement) => {
   expect(root.className).toContain('orca-ms-tab-compact')
   expect(root.className).toContain('px-[3px]')
-  expect(root.querySelector('[data-shell-icon="generic"]')).toBeTruthy()
+  const leading = root.querySelector('[data-testid="tab-minimal-status-indicator"]')
+  expect(leading?.querySelector('[data-shell-icon="generic"]')).toBeTruthy()
   expect(root.querySelector('[data-tab-close-button="true"]')).toBeTruthy()
   expect(root.querySelector('.tab-label')?.className).toContain('mr-px')
   const dotCls = root.querySelector('[data-tab-color-dot]')?.className ?? ''
