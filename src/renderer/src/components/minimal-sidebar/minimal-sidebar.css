@@ -1,3 +1,4 @@
+.orca-ms-status-scope,
 .orca-ms-root {
   --ms-sidebar: var(--worktree-sidebar, #f5f5f5);
   --ms-ink: var(--worktree-sidebar-foreground, var(--foreground, #0a0a0a));
@@ -50,7 +51,9 @@
   --mo-red-bg: color-mix(in srgb, var(--mo-red) 12%, var(--ms-sidebar));
   --mo-red-border: color-mix(in srgb, var(--mo-red) 34%, var(--ms-sidebar));
   --mo-red-glow: color-mix(in srgb, var(--mo-red) 26%, transparent);
+}
 
+.orca-ms-root {
   display: flex;
   flex-direction: column;
   flex: 1 1 auto;
@@ -64,6 +67,7 @@
   -webkit-font-smoothing: antialiased;
 }
 
+.dark .orca-ms-status-scope,
 .dark .orca-ms-root {
   --ms-sidebar: var(--worktree-sidebar, #2a2a2a);
   --ms-ink: var(--worktree-sidebar-foreground, var(--foreground, #f0f0f0));
@@ -684,6 +688,19 @@
     border-bottom-color: color-mix(in srgb, var(--mo-blue) 26%, transparent);
     opacity: 1;
   }
+}
+
+.orca-ms-tab-status-slot {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 12px;
+  height: 12px;
+  flex: 0 0 12px;
+}
+
+.orca-ms-tab-status-slot > .orca-ms-dot {
+  margin-inline: 0;
 }
 
 .orca-ms-row {

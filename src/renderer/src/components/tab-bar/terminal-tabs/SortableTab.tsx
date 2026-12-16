@@ -33,6 +33,11 @@ import { CLOSE_ALL_CONTEXT_MENUS_EVENT } from '@/lib/overlay-interaction/close-a
 
 import { useNativeChatNamingFailure } from '../session-actions/use-native-chat-naming-failure'
 import { ForkMarkedName } from '../../native-chat/fork/ForkMarkedName'
+import { useSortableTabMinimalStatus } from '@/components/minimal-sidebar/use-minimal-sidebar-tab-status'
+import {
+  MinimalStatusDot,
+  minimalSidebarDisplayStatusLabel
+} from '@/components/minimal-sidebar/MinimalStatusDot'
 
 import {
   LazyNativeChatNamingErrorBlock,
@@ -100,6 +105,13 @@ export default function SortableTab({
     title: signalTitle ?? tab.title,
     launchAgent: tab.launchAgent
   })
+  const minimalTabStatus = useSortableTabMinimalStatus(
+    dragData.tabType,
+    tab.worktreeId,
+    unifiedTabId,
+    tab.id,
+    nativeChat?.sessionId
+  )
 
   // Why: shellOverride is stamped at create time, so changing the default shell later won't repaint existing tabs.
   const shellForIcon = tab.shellOverride
@@ -142,8 +154,14 @@ export default function SortableTab({
   })
   // Why: a live working/needs-input state is newer than a prior-turn unread, so it owns the icon until the turn ends.
   const showUnreadActivity =
-    hasUnreadActivity && !isEditing && !isTerminalTabActivityLive(activityStatus)
+    minimalTabStatus === null &&
+    hasUnreadActivity &&
+    !isEditing &&
+    !isTerminalTabActivityLive(activityStatus)
 
+  const minimalStatusLabel = minimalTabStatus
+    ? minimalSidebarDisplayStatusLabel(minimalTabStatus, t)
+    : null
   const leadingIcon: TabLeadingIconSpec = {
     kind: 'terminal',
     agent: tabAgent,
@@ -151,7 +169,10 @@ export default function SortableTab({
     shell: shellForIcon,
     showUnreadActivity,
     progress: programProgress,
-    identity: identityIcon
+    identity: identityIcon,
+    statusOverride: minimalTabStatus ? (
+      <MinimalStatusDot status={minimalTabStatus} scoped />
+    ) : undefined
   }
   // Why: carry the tab's resolved leading icon into the drag overlay so dragged tabs match their resting avatar and status.
   const { attributes, listeners, setNodeRef } = useSortableTabDrag(tab.id, {
@@ -189,6 +210,10 @@ export default function SortableTab({
   const handleMenuOpenChange = useTabContextMenuOpening(setMenuOpen, retirePendingActivation)
   const slotProps = useTabStripSlotProps(tab.id, isActive)
   const tabTitle = tab.customTitle ?? tab.title
+  const tabAriaLabel =
+    identityDetail || minimalStatusLabel
+      ? [tabTitle, identityDetail, minimalStatusLabel].filter(Boolean).join(', ')
+      : undefined
   const titleNode = fork ? <ForkMarkedName name={displayTitle} iconMark /> : displayTitle
   const tabRoot = (
     <div
@@ -200,9 +225,10 @@ export default function SortableTab({
       // Expose rendered selection so E2E catches visual regressions missed by store-only assertions.
       data-active={isActive ? 'true' : 'false'}
       data-agent-activity-status={activityStatus}
+      data-minimal-tab-status={minimalTabStatus ?? undefined}
       data-bot-home={isBotHome ? '' : undefined}
       // The drag handle's describedby owns the description, so the names join the tab's name.
-      aria-label={identityDetail ? `${tabTitle}, ${identityDetail}` : undefined}
+      aria-label={tabAriaLabel}
       {...attributes}
       {...dragListeners}
       className={`w-full group relative flex items-center h-pill px-2 text-xs cursor-pointer select-none ${getDropIndicatorClasses(dropIndicator ?? null)} ${getTabRootStateClasses(isActive)}`}

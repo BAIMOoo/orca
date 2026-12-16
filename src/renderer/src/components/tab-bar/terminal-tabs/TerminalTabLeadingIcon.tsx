@@ -22,6 +22,8 @@ type TerminalTabLeadingIconProps = {
   progress?: number
   /** Shown in place of the agent's icon: a bot's tabs show the bot's picture. */
   identity?: React.ReactNode
+  /** Replaces native bell/activity dot when an external projection owns this tab's status slot. */
+  statusOverride?: React.ReactNode
 }
 
 type TerminalTabAgentIdentityIconProps = {
@@ -53,7 +55,8 @@ export function TerminalTabLeadingIcon({
   showUnreadActivity,
   isActive,
   progress,
-  identity
+  identity,
+  statusOverride
 }: TerminalTabLeadingIconProps): React.JSX.Element {
   const t = useTranslate()
   const identityIcon = identity ? (
@@ -63,6 +66,17 @@ export function TerminalTabLeadingIcon({
   ) : agent ? (
     <TerminalTabAgentIdentityIcon agent={agent} isActive={isActive} />
   ) : null
+  if (statusOverride !== undefined && statusOverride !== null) {
+    return (
+      <span
+        data-testid="tab-minimal-status-indicator"
+        className="mr-1 inline-flex shrink-0 items-center gap-1"
+      >
+        {statusOverride}
+        {identityIcon}
+      </span>
+    )
+  }
   if (showUnreadActivity) {
     return (
       <span

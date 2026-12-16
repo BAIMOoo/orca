@@ -10,16 +10,23 @@ import {
   useSyncExternalStore,
   type PropsWithChildren
 } from 'react'
-import {
-  closeCanvas,
-  useCanvasOpen
-} from '@/components/global-canvas/core/global-canvas-visibility-store'
+import { closeCanvas } from '@/components/global-canvas/core/global-canvas-visibility-store'
 import { MinimalSidebarBotSubscriptions } from './MinimalSidebarBotSubscriptions'
+import {
+  buildMinimalTabStatusIndex,
+  type MinimalSidebarTabStatusIndex
+} from './minimal-sidebar-tab-status'
+import {
+  MinimalTabStatusContext,
+  useMinimalTabStatusInputs,
+  type MinimalTabStatusSource
+} from './use-minimal-sidebar-tab-status'
 import { useMinimalSidebarController } from './use-minimal-sidebar-controller'
 
 type Controller = ReturnType<typeof useMinimalSidebarController>
 type SharedOwner = {
   controller: Controller
+  tabStatuses: MinimalSidebarTabStatusIndex
   rootRef: React.RefObject<HTMLDivElement | null>
   searchInputRef: React.RefObject<HTMLInputElement | null>
   bindOpenTarget: (callback: () => void) => () => void
@@ -28,17 +35,32 @@ type SharedOwner = {
 function createSidebarOwnerSource() {
   let value: SharedOwner | null = null
   const listeners = new Set<() => void>()
+  const tabStatusListeners = new Set<() => void>()
   return {
     getSnapshot: () => value,
     subscribe(listener: () => void): () => void {
       listeners.add(listener)
       return () => listeners.delete(listener)
     },
+    tabStatusSource: {
+      getSnapshot: () => value?.tabStatuses ?? null,
+      subscribe(listener: () => void): () => void {
+        tabStatusListeners.add(listener)
+        return () => tabStatusListeners.delete(listener)
+      }
+    } satisfies MinimalTabStatusSource,
     publish(next: SharedOwner | null): void {
       if (next !== value) {
+        const previousTabStatuses = value?.tabStatuses ?? null
+        const nextTabStatuses = next?.tabStatuses ?? null
         value = next
         for (const listener of listeners) {
           listener()
+        }
+        if (nextTabStatuses !== previousTabStatuses) {
+          for (const listener of tabStatusListeners) {
+            listener()
+          }
         }
       }
     }
@@ -115,9 +137,26 @@ function RunningOwner({
     callback?.()
   }, [onOpenTarget])
   const ctrl = useMinimalSidebarController(notifyOpenTarget, rootRef, searchInputRef, sidebarOpen)
+  const { unifiedTabsByWorktree, ownerState } = useMinimalTabStatusInputs()
+  const tabStatuses = useMemo(
+    () =>
+      buildMinimalTabStatusIndex({
+        activeRows: ctrl.allActiveRows,
+        settledRows: ctrl.settledRows,
+        unifiedTabsByWorktree,
+        ownerState
+      }),
+    [ctrl.allActiveRows, ctrl.settledRows, unifiedTabsByWorktree, ownerState]
+  )
+  const { hidePeekImmediate } = ctrl.peekControls
+  useEffect(() => {
+    if (!sidebarOpen) {
+      hidePeekImmediate()
+    }
+  }, [hidePeekImmediate, sidebarOpen])
   const owner = useMemo(
-    () => ({ controller: ctrl, rootRef, searchInputRef, bindOpenTarget }),
-    [ctrl, bindOpenTarget]
+    () => ({ controller: ctrl, tabStatuses, rootRef, searchInputRef, bindOpenTarget }),
+    [ctrl, tabStatuses, bindOpenTarget]
   )
   useLayoutEffect(() => {
     source.publish(owner)
@@ -140,17 +179,12 @@ export function MinimalSidebarOwner({
   const [source] = useState(createSidebarOwnerSource)
   return (
     <SidebarOwnerContext.Provider value={source}>
-      <RunningOwner source={source} {...props} />
-      {children}
+      <MinimalTabStatusContext.Provider value={source.tabStatusSource}>
+        <RunningOwner source={source} {...props} />
+        {children}
+      </MinimalTabStatusContext.Provider>
     </SidebarOwnerContext.Provider>
   )
-}
-
-function EnabledOwner(
-  props: OwnerProps & { source: SidebarOwnerSource }
-): React.JSX.Element | null {
-  const canvasOpen = useCanvasOpen()
-  return props.sidebarOpen || canvasOpen ? <RunningOwner {...props} /> : null
 }
 
 export function MinimalSidebarSharedOwnerProvider({
@@ -166,8 +200,10 @@ export function MinimalSidebarSharedOwnerProvider({
   }, [minimalSidebarEnabled])
   return (
     <SidebarOwnerContext.Provider value={source}>
-      {minimalSidebarEnabled ? <EnabledOwner source={source} {...props} /> : null}
-      {children}
+      <MinimalTabStatusContext.Provider value={source.tabStatusSource}>
+        {minimalSidebarEnabled ? <RunningOwner source={source} {...props} /> : null}
+        {children}
+      </MinimalTabStatusContext.Provider>
     </SidebarOwnerContext.Provider>
   )
 }
