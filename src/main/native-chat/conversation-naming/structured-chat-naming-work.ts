@@ -100,15 +100,8 @@ export function createStructuredChatNamingWork(deps: {
   warnManual: (sessionId: string, reason?: ManualConversationNameReason) => void
 }) {
   const jobs = new Map<string, NamingJob>()
-  const isManualActive = (
-    candidate: NamingRequest | undefined,
-    record: AgentSessionRecord
-  ): boolean =>
-    Boolean(
-      candidate?.manual &&
-      namingContextId(candidate.record) === namingContextId(record) &&
-      deps.applicable(candidate)
-    )
+  const isManualActive = (candidate: NamingRequest | undefined): boolean =>
+    Boolean(candidate?.manual && !candidate.manual.settled)
   const drain = (sessionId: string, job: NamingJob) => {
     const request = job.desired
     if (!job.executing && request?.firstPrompt !== undefined) {
@@ -138,7 +131,7 @@ export function createStructuredChatNamingWork(deps: {
   return {
     isManualPending(record: AgentSessionRecord): boolean {
       const job = jobs.get(record.sessionId)
-      return isManualActive(job?.desired, record) || isManualActive(job?.executing, record)
+      return isManualActive(job?.desired) || isManualActive(job?.executing)
     },
     run(
       record: AgentSessionRecord,
@@ -147,10 +140,7 @@ export function createStructuredChatNamingWork(deps: {
     ) {
       const { sessionId } = record
       const job: NamingJob = jobs.get(sessionId) ?? { preparing: false }
-      if (
-        manual &&
-        (isManualActive(job.desired, record) || isManualActive(job.executing, record))
-      ) {
+      if (manual && (isManualActive(job.desired) || isManualActive(job.executing))) {
         return
       }
       const pending = job.desired ?? job.executing

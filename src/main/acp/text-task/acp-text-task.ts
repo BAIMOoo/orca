@@ -47,6 +47,7 @@ export class AcpTextTasks {
   private readonly children = new ProviderAcquisitionStarts<AcpStructuredConnection>()
   private readonly shutdown = new AbortController()
   private readonly pending = new Set<Promise<string | null>>()
+  private readonly unproven = new Set<AcpStructuredConnection>()
 
   constructor(
     private readonly deps: Pick<
@@ -55,20 +56,33 @@ export class AcpTextTasks {
     >
   ) {}
 
+  private safeLog = (msg?: string): AcpStructuredSessionAdapterDeps['logger'] =>
+    this.deps.logger && {
+      warn: (f, { scope }) => this.deps.logger?.warn(msg ?? f, { scope }),
+      error: (f, { scope }) => this.deps.logger?.error(msg ?? f, { scope })
+    }
+
+  private async reapUnproven(): Promise<boolean> {
+    for (const conn of this.unproven) {
+      if (conn.exited || (await conn.close().catch(() => false), conn.exited)) {
+        this.unproven.delete(conn)
+      }
+    }
+    return this.unproven.size === 0
+  }
+
   generate = async (input: TextInput): Promise<string | null> => {
     const run = async (): Promise<string | null> => {
       const gate = enterAcpTextTaskGate(this.deps.spec.launchGate, this.shutdown.signal)
-      let observed: AcpStructuredConnection | undefined
-      let rootExited = Promise.resolve()
-      const task = this.run(input, gate?.signal ?? this.shutdown.signal, (connection) => {
-        observed = connection
-        rootExited = new Promise((resolve) => connection.onExit(() => resolve()))
-      })
+      const root: { conn?: AcpStructuredConnection; defer?: boolean; exited: Promise<void> } = {
+        exited: Promise.resolve()
+      }
+      const task = this.run(input, gate?.signal ?? this.shutdown.signal, root)
       this.pending.add(task)
       const finalized = task.finally(() => (this.pending.delete(task), gate?.leave()))
-      // Settle unproven closes now; connection.onExit runs deferred home/cwd disposal.
+      // Only timeout/cancel settles unproven closes now; onExit completes deferred disposal.
       return input.shouldExecute
-        ? finalized.finally(() => (observed && !observed.exited ? undefined : rootExited))
+        ? finalized.finally(() => (root.defer && !root.conn?.exited ? undefined : root.exited))
         : finalized
     }
     return input.onSkip ? withAcpTextTaskDiagnostics(input.onSkip, run) : run()
@@ -77,26 +91,23 @@ export class AcpTextTasks {
   async closeAll(): Promise<boolean> {
     this.shutdown.abort()
     await Promise.allSettled(this.pending)
-    return (
-      await Promise.all(this.children.failedSessionIds().map((id) => this.children.stopFailed(id)))
-    ).every(Boolean)
+    const ids = this.children.failedSessionIds()
+    return (await Promise.all(ids.map((id) => this.children.stopFailed(id)))).every(Boolean)
   }
 
   private async run(
     input: TextInput,
     parent: AbortSignal,
-    observeRoot: (connection: AcpStructuredConnection) => void
+    root: { conn?: AcpStructuredConnection; defer?: boolean; exited: Promise<void> }
   ): Promise<string | null> {
     const { spec } = this.deps
     const taskPrompt = conversationNameTaskPrompt(input.prompt)
     // Escape commands in the entire naming prompt, including the quoted request (d7326997751).
     const namingPrompt = spec.dialect.escapeContextCommands?.(taskPrompt) ?? taskPrompt
-    const deadlineAt = Date.now() + SOURCE_CONTROL_GENERATION_TIMEOUT_MS
+    const timeoutMs = SOURCE_CONTROL_GENERATION_TIMEOUT_MS
+    const deadlineAt = Date.now() + timeoutMs
     const deadline = new AbortController()
-    const timer = setTimeout(
-      () => deadline.abort(new Error('Chat naming timed out')),
-      SOURCE_CONTROL_GENERATION_TIMEOUT_MS
-    )
+    const timer = setTimeout(() => deadline.abort(new Error('Chat naming timed out')), timeoutMs)
     const signal = AbortSignal.any([parent, deadline.signal])
     const stale = Symbol('stale naming task')
     const checkCurrent = (): void => {
@@ -107,21 +118,17 @@ export class AcpTextTasks {
     }
     let connection: AcpStructuredConnection | undefined
     let cwd: string | undefined
-    let release = (): void => {}
     let sessionId = ''
-    let completed = false
-    let headless = false
-    let starting = false
-    let done = false
-    let disposed = false
-    let unsubscribe = (): void => {}
+    let [completed, headless, starting, done, disposed] = [false, false, false, false, false]
+    let [release, unsubscribe] = [(): void => {}, (): void => {}]
+    const cleanLog = this.safeLog('ACP text task cleanup failed')
     const dispose = async (): Promise<void> => {
       if (starting || !done || disposed || (connection && !connection.exited)) {
         return
       }
       disposed = true
       release()
-      await removeAcpTextTaskCwd(cwd, this.deps.logger)
+      await removeAcpTextTaskCwd(cwd, cleanLog)
     }
     try {
       signal.throwIfAborted()
@@ -129,6 +136,11 @@ export class AcpTextTasks {
       if (!invocation) {
         reportAcpTextTaskSkipReason('launch-command-missing')
         throw new Error('Native text task launch is unavailable')
+      }
+      checkCurrent()
+      if (this.unproven.size && !(await waitForPromiseWithSignal(this.reapUnproven(), signal))) {
+        reportAcpTextTaskSkipReason('launch-gate-rejected')
+        return null
       }
       const target = await acpTextTaskLaunch(spec, input.accountHome, this.deps)
       if (!target) {
@@ -143,9 +155,7 @@ export class AcpTextTasks {
         return null
       }
       cwd = await mkdtemp(join(tmpdir(), 'orca-chat-name-'))
-      if (spec.agent === 'grok') {
-        cwd = await realpath(cwd)
-      }
+      cwd = spec.agent === 'grok' ? await realpath(cwd) : cwd
       checkCurrent()
       const failed = new AbortController()
       const taskSignal = AbortSignal.any([signal, failed.signal])
@@ -158,16 +168,15 @@ export class AcpTextTasks {
           terminal.resolve(completion)
         }
       }
+      const taskLaunch = {
+        ...launch,
+        env: acpTextTaskEnv(spec.agent, launch.env),
+        envToDelete: [...launch.envToDelete, ...TASK_ENV_TO_DELETE]
+      }
       const spawn = (connect: typeof this.deps.connect): AcpStructuredConnection => {
         recordStructuredChatNamingStage(spec.agent, 'launchAdmitted')
         connection = connect(
-          {
-            ...launch,
-            env: acpTextTaskEnv(spec.agent, launch.env),
-            cwd,
-            args: acpTextTaskArgs(launch.spec),
-            envToDelete: [...launch.envToDelete, ...TASK_ENV_TO_DELETE]
-          },
+          { ...taskLaunch, cwd, args: acpTextTaskArgs(launch.spec) },
           {
             clientInfo: acpClientInfo(launch.spec, NAMING_CLIENT_INFO),
             signIn: spec.signIn,
@@ -177,7 +186,8 @@ export class AcpTextTasks {
             onExtensionNotification: notification
           }
         )
-        observeRoot(connection)
+        root.conn = connection
+        root.exited = new Promise((resolve) => connection?.onExit(() => resolve()))
         this.children.retainFailed(promptId, connection)
         spec.launchGate?.retain(connection)
         connection.onExit(() => void dispose())
@@ -185,7 +195,7 @@ export class AcpTextTasks {
       }
       const server = await waitForPromiseWithSignal(
         spec.privateTempDirectory
-          ? acpPrivateTempConnect(this.deps, checkCurrent).then(spawn)
+          ? acpPrivateTempConnect({ ...this.deps, logger: cleanLog }, checkCurrent).then(spawn)
           : Promise.resolve().then(() => (checkCurrent(), spawn(this.deps.connect))),
         signal
       )
@@ -199,16 +209,12 @@ export class AcpTextTasks {
         if (isAcpToolWork(params.update)) {
           failed.abort(new Error('The naming agent attempted tool work'))
         }
-        if (
-          event.kind === 'known' &&
-          event.notification.update.sessionUpdate === 'agent_message_chunk' &&
-          event.notification.update.content.type === 'text'
-        ) {
-          const text = event.notification.update.content.text
-          if (output.length + text.length > 128_000) {
+        const update = event.kind === 'known' ? event.notification.update : null
+        if (update?.sessionUpdate === 'agent_message_chunk' && update.content.type === 'text') {
+          if (output.length + update.content.text.length > 128_000) {
             failed.abort(new Error('Chat name output exceeded its limit'))
           } else {
-            output += text
+            output += update.content.text
           }
         }
       })
@@ -226,12 +232,7 @@ export class AcpTextTasks {
         }
         checkCurrent()
         return await runGrokTextTask({
-          launch: {
-            ...launch,
-            args: [],
-            env: acpTextTaskEnv(spec.agent, launch.env),
-            envToDelete: [...launch.envToDelete, ...TASK_ENV_TO_DELETE]
-          },
+          launch: { ...taskLaunch, args: [] },
           cwd,
           prompt: namingPrompt,
           sessionId,
@@ -253,17 +254,12 @@ export class AcpTextTasks {
             sessionId = started.sessionId
             return resolveAcpTextTaskAskWrite(spec, started.response.configOptions)
           })
-          .finally(() => {
-            starting = false
-            void dispose()
-          }),
+          .finally(() => ((starting = false), void dispose())),
         taskSignal
       )
       if (askPermissionWrite) {
-        await waitForPromiseWithSignal(
-          server.setConfigOption(askPermissionWrite.configId, askPermissionWrite.value),
-          taskSignal
-        )
+        const { configId, value } = askPermissionWrite
+        await waitForPromiseWithSignal(server.setConfigOption(configId, value), taskSignal)
       }
       checkCurrent()
       const response = await waitForPromiseWithSignal(
@@ -281,6 +277,7 @@ export class AcpTextTasks {
       return output
     } catch (error) {
       if (error === stale) {
+        root.defer = true
         reportAcpTextTaskSkipReason('stale-or-cancelled')
         return null
       }
@@ -289,19 +286,26 @@ export class AcpTextTasks {
     } finally {
       clearTimeout(timer)
       unsubscribe()
+      root.defer ||= deadline.signal.aborted || parent.aborted || this.shutdown.signal.aborted
       deadline.abort()
       if (connection && sessionId) {
         const server = connection
         if (!completed && !headless) {
-          await cleanupAcpTextTaskProtocol(() => server.cancel(), this.deps.logger)
+          const cancelLog = this.safeLog('ACP text task cancel failed')
+          await cleanupAcpTextTaskProtocol(() => server.cancel(), cancelLog)
         }
         if (spec.agent === 'grok') {
-          await cleanupGrokTextTaskSession(server, sessionId, cwd, this.deps.logger)
+          await cleanupGrokTextTaskSession(server, sessionId, cwd, cleanLog)
         }
       }
-      await closeAcpTextTaskConnection(connection, this.deps.logger)
+      await closeAcpTextTaskConnection(connection, this.safeLog())
       done = true
       await dispose()
+      if (connection && !connection.exited) {
+        const lingering = connection
+        this.unproven.add(lingering)
+        lingering.onExit(() => this.unproven.delete(lingering))
+      }
     }
   }
 }

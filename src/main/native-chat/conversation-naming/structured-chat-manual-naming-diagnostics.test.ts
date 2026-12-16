@@ -595,4 +595,94 @@ describe('manual conversation naming outcomes, isolation, redaction, and status 
     expect(releaseManualSpans[1]?.attributes.route).toBe('native-acp')
     releaseRig.unsubscribe()
   })
+
+  it('b3-reaccept-after-settle: rejects concurrent manual regenerate after mid-flight provider rename until first settles seq, then accepts a fresh manual request', async () => {
+    const firstEntered = Promise.withResolvers<void>()
+    const firstFinish = Promise.withResolvers<{ name: string }>()
+    let calls = 0
+    const rig = makeRig(
+      {
+        generate: async (_record, _prompt, _shouldExecute, observe) => {
+          calls += 1
+          observe?.onRoute?.('native-acp')
+          if (calls === 1) {
+            firstEntered.resolve()
+            return firstFinish.promise
+          }
+          return { name: 'Fresh Manual Title' }
+        }
+      },
+      'Initial Title'
+    )
+
+    // 1. First manual request starts executing.
+    expect(rig.naming.regenerate(SESSION)).toBe(true)
+    await firstEntered.promise
+
+    // 2. Provider renames the session mid-flight (applicable(req1) becomes false), yet req1 has not settled seq.
+    expect(await rig.naming.setProviderName(SESSION, 'Provider Renamed Title')).toBe(true)
+    expect(rig.getRecord().conversationName).toBe('Provider Renamed Title')
+
+    // Concurrent second manual request must be rejected while req1's seq is still unsettled.
+    expect(rig.naming.regenerate(SESSION)).toBe(false)
+    expect(rig.outcomes.get(SESSION)).toBeUndefined()
+
+    // 3. First manual request settles seq=1 cleanly without overwriting the provider title.
+    firstFinish.resolve({ name: 'Stale First Title' })
+    await vi.waitFor(() => expect(rig.outcomes.get(SESSION)?.seq).toBe(1))
+    expect(rig.outcomes.get(SESSION)).toMatchObject({
+      seq: 1,
+      kind: 'skipped',
+      reason: 'cas-superseded'
+    })
+    expect(rig.getRecord().conversationName).toBe('Provider Renamed Title')
+
+    // 4. Counterexample (S2): once seq=1 has settled, a new manual request is accepted and produces seq=2.
+    expect(rig.naming.regenerate(SESSION)).toBe(true)
+    await vi.waitFor(() => expect(rig.outcomes.get(SESSION)?.seq).toBe(2))
+    expect(rig.outcomes.get(SESSION)).toMatchObject({ seq: 2, kind: 'updated' })
+    expect(rig.getRecord().conversationName).toBe('Fresh Manual Title')
+    expect(calls).toBe(2)
+    rig.unsubscribe()
+
+    // 5. Same invariant while first manual request is still in prepare when provider renames.
+    const prepEntered = Promise.withResolvers<void>()
+    const prepPrompt = Promise.withResolvers<string>()
+    let prepReads = 0
+    const prepRig = makeRig(
+      {
+        readJournalFirstPrompt: async () => {
+          prepReads += 1
+          if (prepReads === 1) {
+            prepEntered.resolve()
+            return prepPrompt.promise
+          }
+          return 'Second prompt'
+        },
+        generate: async (_record, _prompt, _shouldExecute, observe) => {
+          observe?.onRoute?.('native-acp')
+          return { name: 'After Prepare Settle Title' }
+        }
+      },
+      'Before Mid-Prepare Rename'
+    )
+    expect(prepRig.naming.regenerate(SESSION)).toBe(true)
+    await prepEntered.promise
+    expect(await prepRig.naming.setProviderName(SESSION, 'Provider Mid-Prepare Title')).toBe(true)
+    expect(prepRig.naming.regenerate(SESSION)).toBe(false)
+
+    prepPrompt.resolve('First prompt')
+    await vi.waitFor(() => expect(prepRig.outcomes.get(SESSION)?.seq).toBe(1))
+    expect(prepRig.outcomes.get(SESSION)).toMatchObject({
+      seq: 1,
+      kind: 'skipped',
+      reason: 'not-current'
+    })
+
+    expect(prepRig.naming.regenerate(SESSION)).toBe(true)
+    await vi.waitFor(() => expect(prepRig.outcomes.get(SESSION)?.seq).toBe(2))
+    expect(prepRig.outcomes.get(SESSION)).toMatchObject({ seq: 2, kind: 'updated' })
+    expect(prepRig.getRecord().conversationName).toBe('After Prepare Settle Title')
+    prepRig.unsubscribe()
+  })
 })
