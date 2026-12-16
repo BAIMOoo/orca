@@ -178,7 +178,7 @@ export async function checkpointForFrontendSwitch(
     !closesInFlight.has(contents) &&
     !updatesInFlight.has(contents) &&
     outcome !== 'superseded' &&
-    (outcome === 'saved' || force)
+    (outcome === 'saved' || outcome === 'unreachable' || force)
   if (!canSwitch) {
     coordinator?.cancelPrepared()
   }

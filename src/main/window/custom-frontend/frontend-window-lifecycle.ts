@@ -63,7 +63,7 @@ export function installFrontendWindowLifecycle(
     if (
       !canRestore() ||
       input.type !== 'keyDown' ||
-      input.key.toLowerCase() !== 'r' ||
+      (input.code !== 'KeyR' && input.key.toLowerCase() !== 'r') ||
       !input.alt ||
       !input.shift ||
       (process.platform === 'darwin' ? !input.meta || input.control : !input.control || input.meta)
