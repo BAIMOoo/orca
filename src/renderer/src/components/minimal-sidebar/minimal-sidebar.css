@@ -691,12 +691,23 @@
 }
 
 .orca-ms-tab-status-slot {
+  /* WCAG 1.4.11 >= 3.0:1 across light active pill (~#dddddd, 4.46:1) and collapsed-sidebar active pill (~#d4d4d4, 4.11:1). */
+  --ms-idle-ring: color-mix(in srgb, var(--foreground, #0a0a0a) 64%, var(--background, #ffffff));
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 12px;
+  width: 11px;
   height: 12px;
-  flex: 0 0 12px;
+  flex: 0 0 11px;
+}
+
+.dark .orca-ms-tab-status-slot {
+  /* WCAG 1.4.11 >= 3.0:1 across dark active pill (#383838, 5.69:1) and collapsed-sidebar active pill (#525252, 3.82:1). */
+  --ms-idle-ring: color-mix(
+    in srgb,
+    var(--foreground, #f0f0f0) 70%,
+    var(--worktree-sidebar, #2a2a2a)
+  );
 }
 
 .orca-ms-tab-status-slot > .orca-ms-dot {

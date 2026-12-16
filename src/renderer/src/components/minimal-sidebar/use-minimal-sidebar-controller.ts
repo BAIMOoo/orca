@@ -271,6 +271,7 @@ export function useMinimalSidebarController(
     ...publicView,
     allActiveRows: view.allActiveRows,
     settledRows: view.allProjectTree.settledRows,
+    sessionTabBindingsBySettlementKey: view.allProjectTree.sessionTabBindingsBySettlementKey,
     canvasHosts: data.canvasHosts,
     liveCache,
     prefs,

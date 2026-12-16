@@ -1,32 +1,34 @@
 import { isExecutionHostForWorktree } from '@/lib/workspace/ownership/qualified-worktree-execution-owner'
-import {
-  hostlessChatsAreLocal,
-  recordedWorkspaceOwner
-} from '@/lib/workspace/ownership/recorded-workspace-owner'
+import { hostlessChatsAreLocal } from '@/lib/workspace/ownership/recorded-workspace-owner'
 import type { WorktreeRuntimeOwnerState } from '@/lib/workspace/ownership/worktree-runtime-owner-state'
-import { structuredAgentSessionTargetForHost } from '@/runtime/native-chat/session-ownership/structured-agent-session-owner'
 import { OWNER_UNMADE_HOME_ID } from '../../../../shared/bots/bot-chat-tree-homes'
 import { botHomePlaceholderAccount } from '../../../../shared/bots/bot-home-of'
 import { isHostedBotChatTab } from '../../../../shared/bots/bot-home-tab'
-import {
-  LOCAL_EXECUTION_HOST_ID,
-  type ExecutionHostId
-} from '../../../../shared/execution-host/execution-host'
+import type { ExecutionHostId } from '../../../../shared/execution-host/execution-host'
 import { folderWorkspaceKey } from '../../../../shared/workspace/identity/workspace-scope'
+import type { MinimalSidebarSessionTabBinding } from './minimal-sidebar-project-membership'
 import {
-  parseLegacyNumericPaneKey,
-  parsePaneKey
-} from '../../../../shared/workspace-layout/stable-pane-id'
-import type { Tab } from '../../../../shared/workspace-layout/tab-groups/tab-types'
-import { isMinimalSidebarHomeChat } from './minimal-sidebar-row-classification'
+  isMinimalSidebarHomeChat,
+  minimalSidebarRowSettlementKey
+} from './minimal-sidebar-row-classification'
+import {
+  getOrCreate,
+  indexWorkspaceTabs,
+  matchAutomationRunTerminal,
+  resolveVerifiedTabHost,
+  type MinimalTabStatusTab,
+  type MinimalTabStatusTabType,
+  type MinimalTabStatusTerminalLayouts,
+  type WorkspaceTabBucket
+} from './minimal-sidebar-tab-status-targets'
 import type { MinimalSidebarRow, MinimalSidebarStatus } from './minimal-sidebar-types'
 
+export type {
+  MinimalTabStatusTab,
+  MinimalTabStatusTabType
+} from './minimal-sidebar-tab-status-targets'
+
 export type MinimalSidebarTabDisplayStatus = MinimalSidebarStatus | 'settled'
-export type MinimalTabStatusTabType = 'agent-session' | 'terminal'
-export type MinimalTabStatusTab = Pick<
-  Tab,
-  'id' | 'entityId' | 'contentType' | 'worktreeId' | 'executionHostId'
->
 export type MinimalTabStatusQuery = {
   readonly worktreeId: string
   readonly tabType: MinimalTabStatusTabType
@@ -44,6 +46,11 @@ export type MinimalTabStatusIndexInput = {
   readonly activeRows: readonly MinimalSidebarRow[]
   readonly settledRows: readonly MinimalSidebarRow[]
   readonly unifiedTabsByWorktree: Readonly<Record<string, readonly MinimalTabStatusTab[]>>
+  readonly terminalLayoutsByTabId?: MinimalTabStatusTerminalLayouts
+  readonly sessionTabBindingsBySettlementKey?: ReadonlyMap<
+    string,
+    readonly MinimalSidebarSessionTabBinding[]
+  >
   readonly ownerState: WorktreeRuntimeOwnerState
 }
 
@@ -90,89 +97,26 @@ function realBotSessionId(value: string | null | undefined): string | null {
   return id && id !== OWNER_UNMADE_HOME_ID && botHomePlaceholderAccount(id) === null ? id : null
 }
 
-function getOrCreate<K, V>(map: Map<K, V>, key: K, create: () => V): V {
-  const existing = map.get(key)
-  if (existing !== undefined) {
-    return existing
-  }
-  const created = create()
-  map.set(key, created)
-  return created
+type WinningRunPane = {
+  readonly bucket: WorkspaceTabBucket
+  readonly tab: MinimalTabStatusTab
+  readonly status: MinimalSidebarTabDisplayStatus
+  readonly lastActiveAt: number
+  readonly lastActivityAt: number
+  readonly runId: string
 }
 
-type TypeBucket = {
-  readonly byTabId: Map<string, MinimalTabStatusTab[]>
-  readonly byEntityId: Map<string, MinimalTabStatusTab[]>
-}
-type WorkspaceTabBucket = Record<MinimalTabStatusTabType, TypeBucket> & {
-  readonly ambiguousTabs: WeakSet<MinimalTabStatusTab>
-}
-
-function indexWorkspaceTabs(
-  unifiedTabsByWorktree: Readonly<Record<string, readonly MinimalTabStatusTab[]>>
-): Map<string, WorkspaceTabBucket> {
-  const buckets = new Map<string, WorkspaceTabBucket>()
-  for (const [workspaceId, tabs] of Object.entries(unifiedTabsByWorktree)) {
-    if (!tabs?.length) {
-      continue
-    }
-    const bucket: WorkspaceTabBucket = {
-      'agent-session': { byTabId: new Map(), byEntityId: new Map() },
-      terminal: { byTabId: new Map(), byEntityId: new Map() },
-      ambiguousTabs: new WeakSet()
-    }
-    let hasEligible = false
-    for (const tab of tabs) {
-      if (
-        tab.worktreeId !== workspaceId ||
-        (tab.contentType !== 'agent-session' && tab.contentType !== 'terminal')
-      ) {
-        continue
-      }
-      hasEligible = true
-      const typed = bucket[tab.contentType]
-      const byId = getOrCreate(typed.byTabId, tab.id, () => [])
-      // Reject colliding (contentType, id, entityId) entries inside one workspace so hosts never alias.
-      for (const prior of byId) {
-        if (prior.entityId === tab.entityId) {
-          bucket.ambiguousTabs.add(prior)
-          bucket.ambiguousTabs.add(tab)
-        }
-      }
-      byId.push(tab)
-      if (tab.entityId) {
-        getOrCreate(typed.byEntityId, tab.entityId, () => []).push(tab)
-      }
-    }
-    if (hasEligible) {
-      buckets.set(workspaceId, bucket)
-    }
+function isNewerRunPane(candidate: WinningRunPane, previous: WinningRunPane | undefined): boolean {
+  if (!previous) {
+    return true
   }
-  return buckets
-}
-
-function resolveVerifiedTabHost(
-  ownerState: WorktreeRuntimeOwnerState,
-  tab: MinimalTabStatusTab,
-  cache: Map<string, ExecutionHostId | null>
-): ExecutionHostId | null {
-  if (tab.executionHostId) {
-    return tab.executionHostId
+  if (candidate.lastActiveAt !== previous.lastActiveAt) {
+    return candidate.lastActiveAt > previous.lastActiveAt
   }
-  let recorded = cache.get(tab.worktreeId)
-  if (recorded === undefined) {
-    const owner = recordedWorkspaceOwner(ownerState, tab.worktreeId)
-    const restored = ownerState.restoredRuntimeHostIdByWorkspaceSessionKey?.[tab.worktreeId]
-    recorded =
-      owner === LOCAL_EXECUTION_HOST_ID && restored && restored !== LOCAL_EXECUTION_HOST_ID
-        ? null
-        : owner
-    cache.set(tab.worktreeId, recorded)
+  if (candidate.lastActivityAt !== previous.lastActivityAt) {
+    return candidate.lastActivityAt > previous.lastActivityAt
   }
-  return !recorded ||
-    (tab.contentType === 'agent-session' && !structuredAgentSessionTargetForHost(recorded))
-    ? null
-    : recorded
+  return candidate.runId > previous.runId
 }
 
 export function buildMinimalTabStatusIndex(
@@ -185,6 +129,8 @@ export function buildMinimalTabStatusIndex(
   }
   const ownerCache = new Map<string, ExecutionHostId | null>()
   const hostlessCache = new Map<string, () => boolean>()
+  const winningRunByPane = new Map<string, WinningRunPane>()
+
   const recordTab = (
     bucket: WorkspaceTabBucket,
     tab: MinimalTabStatusTab,
@@ -201,6 +147,7 @@ export function buildMinimalTabStatusIndex(
     const byEntity = getOrCreate(byTabId, tab.id, () => new Map())
     byEntity.set(tab.entityId, mergeMinimalTabDisplayStatus(byEntity.get(tab.entityId), status))
   }
+
   const hostMatches = (
     worktreeId: string,
     rowHostId: ExecutionHostId,
@@ -212,6 +159,7 @@ export function buildMinimalTabStatusIndex(
       isExecutionHostForWorktree(input.ownerState, worktreeId, rowHostId, tabHost)
     )
   }
+
   const matchBotSession = (
     bot: Extract<MinimalSidebarRow['target'], { kind: 'bot_home' | 'chat' }>['bot'],
     sessionId: string | null,
@@ -240,17 +188,22 @@ export function buildMinimalTabStatusIndex(
     }
     const status = minimalSidebarRowDisplayStatus(row)
     if (target.kind === 'session') {
-      const bucket = buckets.get(target.worktreeId)
-      const candidates = !bucket
-        ? undefined
-        : target.isStructuredChat
-          ? target.sessionId
-            ? bucket['agent-session'].byEntityId.get(target.sessionId)
-            : bucket['agent-session'].byTabId.get(target.tabId)
-          : bucket.terminal.byTabId.get(target.tabId)
-      for (const tab of candidates ?? []) {
-        if (bucket && hostMatches(target.worktreeId, target.hostId, tab)) {
-          recordTab(bucket, tab, status)
+      const bindings = input.sessionTabBindingsBySettlementKey?.get(
+        minimalSidebarRowSettlementKey(row)
+      ) ?? [target]
+      for (const binding of bindings) {
+        const bucket = buckets.get(binding.worktreeId)
+        const candidates = !bucket
+          ? undefined
+          : binding.isStructuredChat
+            ? binding.sessionId
+              ? bucket['agent-session'].byEntityId.get(binding.sessionId)
+              : bucket['agent-session'].byTabId.get(binding.tabId)
+            : bucket.terminal.byTabId.get(binding.tabId)
+        for (const tab of candidates ?? []) {
+          if (bucket && hostMatches(binding.worktreeId, binding.hostId, tab)) {
+            recordTab(bucket, tab, status)
+          }
         }
       }
       continue
@@ -277,26 +230,34 @@ export function buildMinimalTabStatusIndex(
       matchBotSession(bot, sessionId, status)
     }
     if (chat.run?.worktreeId && chat.run.paneKey) {
-      const pane = parsePaneKey(chat.run.paneKey) ?? parseLegacyNumericPaneKey(chat.run.paneKey)
-      const runBucket = pane ? buckets.get(chat.run.worktreeId) : undefined
-      if (!pane || !runBucket) {
-        continue
-      }
-      const seen = new Set<MinimalTabStatusTab>()
-      const matched = [
-        ...(runBucket.terminal.byEntityId.get(pane.tabId) ?? []),
-        ...(runBucket.terminal.byTabId.get(pane.tabId) ?? [])
-      ].filter((tab) => {
-        if (seen.has(tab)) {
-          return false
-        }
-        seen.add(tab)
-        return hostMatches(chat.run!.worktreeId!, bot.hostId, tab)
+      const matchedRun = matchAutomationRunTerminal({
+        worktreeId: chat.run.worktreeId,
+        paneKey: chat.run.paneKey,
+        botHostId: bot.hostId,
+        buckets,
+        terminalLayoutsByTabId: input.terminalLayoutsByTabId,
+        ownerState: input.ownerState,
+        ownerCache
       })
-      if (matched.length === 1) {
-        recordTab(runBucket, matched[0]!, status)
+      if (matchedRun) {
+        const { bucket, tab, leafId } = matchedRun
+        const paneKey = `${tab.worktreeId}\u0000${tab.id}\u0000${tab.entityId}\u0000${leafId}`
+        const candidate: WinningRunPane = {
+          bucket,
+          tab,
+          status,
+          lastActiveAt: chat.lastActiveAt,
+          lastActivityAt: row.lastActivityAt,
+          runId: chat.run.runId
+        }
+        if (isNewerRunPane(candidate, winningRunByPane.get(paneKey))) {
+          winningRunByPane.set(paneKey, candidate)
+        }
       }
     }
+  }
+  for (const winning of winningRunByPane.values()) {
+    recordTab(winning.bucket, winning.tab, winning.status)
   }
   return { byWorkspace }
 }

@@ -137,16 +137,25 @@ function RunningOwner({
     callback?.()
   }, [onOpenTarget])
   const ctrl = useMinimalSidebarController(notifyOpenTarget, rootRef, searchInputRef, sidebarOpen)
-  const { unifiedTabsByWorktree, ownerState } = useMinimalTabStatusInputs()
+  const { unifiedTabsByWorktree, terminalLayoutsByTabId, ownerState } = useMinimalTabStatusInputs()
   const tabStatuses = useMemo(
     () =>
       buildMinimalTabStatusIndex({
         activeRows: ctrl.allActiveRows,
         settledRows: ctrl.settledRows,
         unifiedTabsByWorktree,
+        terminalLayoutsByTabId,
+        sessionTabBindingsBySettlementKey: ctrl.sessionTabBindingsBySettlementKey,
         ownerState
       }),
-    [ctrl.allActiveRows, ctrl.settledRows, unifiedTabsByWorktree, ownerState]
+    [
+      ctrl.allActiveRows,
+      ctrl.settledRows,
+      ctrl.sessionTabBindingsBySettlementKey,
+      unifiedTabsByWorktree,
+      terminalLayoutsByTabId,
+      ownerState
+    ]
   )
   const { hidePeekImmediate } = ctrl.peekControls
   useEffect(() => {

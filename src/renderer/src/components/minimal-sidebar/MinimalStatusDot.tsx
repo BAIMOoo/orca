@@ -45,6 +45,27 @@ export function minimalSidebarDisplayStatusLabel(
   }
 }
 
+export function formatMinimalTabAriaLabel(args: {
+  readonly tabTitle: string
+  readonly displayTitle: string
+  readonly isFork: boolean
+  readonly identityDetail?: string
+  readonly status: MinimalSidebarTabDisplayStatus | null
+  readonly t: Translate
+}): string | undefined {
+  const statusLabel = args.status ? minimalSidebarDisplayStatusLabel(args.status, args.t) : null
+  if (!args.identityDetail && !statusLabel) {
+    return undefined
+  }
+  const title = args.isFork
+    ? args.t('components.native-chat.fork.accessibleName', 'Fork: {{name}}', {
+        name: args.displayTitle,
+        interpolation: { escapeValue: false }
+      })
+    : args.tabTitle
+  return [title, args.identityDetail, statusLabel].filter(Boolean).join(', ')
+}
+
 export function minimalSidebarStatusAccessibleLabel(
   row: Pick<MinimalSidebarRow, 'status' | 'settledState'>,
   t: Translate
@@ -68,7 +89,7 @@ export function MinimalStatusDot({
   className
 }: {
   status: MinimalSidebarTabDisplayStatus
-  /** Wrap in a fixed 12px token scope when rendered outside `.orca-ms-root`. */
+  /** Wrap in a fixed 11px×12px token scope when rendered outside `.orca-ms-root`. */
   scoped?: boolean
   className?: string
 }): React.JSX.Element {

@@ -33,11 +33,8 @@ import { CLOSE_ALL_CONTEXT_MENUS_EVENT } from '@/lib/overlay-interaction/close-a
 
 import { useNativeChatNamingFailure } from '../session-actions/use-native-chat-naming-failure'
 import { ForkMarkedName } from '../../native-chat/fork/ForkMarkedName'
-import { useSortableTabMinimalStatus } from '@/components/minimal-sidebar/use-minimal-sidebar-tab-status'
-import {
-  MinimalStatusDot,
-  minimalSidebarDisplayStatusLabel
-} from '@/components/minimal-sidebar/MinimalStatusDot'
+import { useSortableTabMinimalStatusLookup } from '@/components/minimal-sidebar/use-minimal-sidebar-tab-status'
+import { formatMinimalTabAriaLabel } from '@/components/minimal-sidebar/MinimalStatusDot'
 
 import {
   LazyNativeChatNamingErrorBlock,
@@ -105,13 +102,14 @@ export default function SortableTab({
     title: signalTitle ?? tab.title,
     launchAgent: tab.launchAgent
   })
-  const minimalTabStatus = useSortableTabMinimalStatus(
-    dragData.tabType,
-    tab.worktreeId,
-    unifiedTabId,
-    tab.id,
-    nativeChat?.sessionId
-  )
+  const { lookup: minimalStatusLookup, status: minimalTabStatus } =
+    useSortableTabMinimalStatusLookup(
+      dragData.tabType,
+      tab.worktreeId,
+      unifiedTabId,
+      tab.id,
+      nativeChat?.sessionId
+    )
 
   // Why: shellOverride is stamped at create time, so changing the default shell later won't repaint existing tabs.
   const shellForIcon = tab.shellOverride
@@ -153,26 +151,18 @@ export default function SortableTab({
     isNativeChat: nativeChat !== undefined
   })
   // Why: a live working/needs-input state is newer than a prior-turn unread, so it owns the icon until the turn ends.
-  const showUnreadActivity =
-    minimalTabStatus === null &&
-    hasUnreadActivity &&
-    !isEditing &&
-    !isTerminalTabActivityLive(activityStatus)
-
-  const minimalStatusLabel = minimalTabStatus
-    ? minimalSidebarDisplayStatusLabel(minimalTabStatus, t)
-    : null
+  const nativeShowUnreadActivity =
+    hasUnreadActivity && !isEditing && !isTerminalTabActivityLive(activityStatus)
+  const showUnreadActivity = minimalTabStatus === null && nativeShowUnreadActivity
   const leadingIcon: TabLeadingIconSpec = {
     kind: 'terminal',
     agent: tabAgent,
     activityStatus,
     shell: shellForIcon,
-    showUnreadActivity,
+    showUnreadActivity: nativeShowUnreadActivity,
     progress: programProgress,
     identity: identityIcon,
-    statusOverride: minimalTabStatus ? (
-      <MinimalStatusDot status={minimalTabStatus} scoped />
-    ) : undefined
+    minimalStatusLookup
   }
   // Why: carry the tab's resolved leading icon into the drag overlay so dragged tabs match their resting avatar and status.
   const { attributes, listeners, setNodeRef } = useSortableTabDrag(tab.id, {
@@ -210,11 +200,21 @@ export default function SortableTab({
   const handleMenuOpenChange = useTabContextMenuOpening(setMenuOpen, retirePendingActivation)
   const slotProps = useTabStripSlotProps(tab.id, isActive)
   const tabTitle = tab.customTitle ?? tab.title
-  const tabAriaLabel =
-    identityDetail || minimalStatusLabel
-      ? [tabTitle, identityDetail, minimalStatusLabel].filter(Boolean).join(', ')
-      : undefined
+  const tabAriaLabel = formatMinimalTabAriaLabel({
+    tabTitle,
+    displayTitle,
+    isFork: Boolean(fork),
+    identityDetail,
+    status: minimalTabStatus,
+    t
+  })
   const titleNode = fork ? <ForkMarkedName name={displayTitle} iconMark /> : displayTitle
+  const compactMinimal = minimalTabStatus !== null && (Boolean(tab.color) || isExpanded)
+  const pillPadding = compactMinimal
+    ? tab.color && isExpanded && canClose
+      ? 'px-1'
+      : 'px-1.5'
+    : 'px-2'
   const tabRoot = (
     <div
       ref={setNodeRef}
@@ -231,7 +231,7 @@ export default function SortableTab({
       aria-label={tabAriaLabel}
       {...attributes}
       {...dragListeners}
-      className={`w-full group relative flex items-center h-pill px-2 text-xs cursor-pointer select-none ${getDropIndicatorClasses(dropIndicator ?? null)} ${getTabRootStateClasses(isActive)}`}
+      className={`w-full group relative flex items-center h-pill ${pillPadding} text-xs cursor-pointer select-none ${getDropIndicatorClasses(dropIndicator ?? null)} ${getTabRootStateClasses(isActive)}`}
       onDoubleClick={(e) => {
         if (isEditing) {
           return
@@ -293,20 +293,22 @@ export default function SortableTab({
           onAuxClick={(event) => event.stopPropagation()}
         />
       ) : (
-        <span className={`${TAB_LABEL_WIDTH_CLASSES} mr-1 ${isBotHome ? 'font-semibold' : ''}`}>
+        <span
+          className={`${TAB_LABEL_WIDTH_CLASSES} ${compactMinimal ? 'mr-0.5' : 'mr-1'} ${isBotHome ? 'font-semibold' : ''}`}
+        >
           {titleNode}
         </span>
       )}
       {tab.color && !isEditing && (
         <span
           data-tab-color-dot=""
-          className="mr-1.5 size-2 rounded-full shrink-0"
+          className={`${compactMinimal ? 'mr-0.5' : 'mr-1.5'} size-2 rounded-full shrink-0`}
           style={{ backgroundColor: tab.color }}
         />
       )}
       {isExpanded && !isEditing && (
         <button
-          className={`mr-1 flex items-center justify-center w-4 h-4 rounded-sm shrink-0 ${
+          className={`${compactMinimal ? 'mr-0.5' : 'mr-1'} flex items-center justify-center w-4 h-4 rounded-sm shrink-0 ${
             isActive
               ? 'text-muted-foreground hover:text-foreground hover:bg-muted'
               : 'text-transparent group-hover:text-muted-foreground hover:!text-foreground hover:!bg-muted'
