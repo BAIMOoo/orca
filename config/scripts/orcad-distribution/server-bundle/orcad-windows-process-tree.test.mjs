@@ -15,6 +15,7 @@ afterEach(() => {
 const WALK_COMPLETION = 'windows process walk stopped before the end of the list'
 const SNAPSHOT_CREATION_TIMES = 'NtQuerySystemInformation'
 const SNAPSHOT_GETTER = 'getSnapshotProcessCreationTime'
+const SNAPSHOT_PROBE = 'probeSnapshotProcess'
 
 /** An x64 PE image carrying the strings the patched addon's checks look for, minus `omit`. */
 function fakeAddon(path, omit) {
@@ -30,7 +31,8 @@ function fakeAddon(path, omit) {
     'spawnSuspendedInJob',
     WALK_COMPLETION,
     SNAPSHOT_CREATION_TIMES,
-    SNAPSHOT_GETTER
+    SNAPSHOT_GETTER,
+    SNAPSHOT_PROBE
   ].filter((text) => text !== omit)
   mkdirSync(dirname(path), { recursive: true })
   writeFileSync(path, Buffer.concat([header, Buffer.from(strings.join('\0'), 'latin1')]))
@@ -91,6 +93,12 @@ it.each(branches)('refuses to stage a $name built before snapshot creation times
 it.each(branches)('refuses to stage a $name built before the snapshot getter', (branch) => {
   const { stage, staged } = stageFrom(branch, SNAPSHOT_GETTER)
   expect(stage).toThrow(/snapshot getter patch/)
+  expect(existsSync(staged)).toBe(false)
+})
+
+it.each(branches)('refuses to stage a $name built before the snapshot probe', (branch) => {
+  const { stage, staged } = stageFrom(branch, SNAPSHOT_PROBE)
+  expect(stage).toThrow(/snapshot probe patch/)
   expect(existsSync(staged)).toBe(false)
 })
 

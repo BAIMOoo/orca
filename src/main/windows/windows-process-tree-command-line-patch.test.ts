@@ -12,10 +12,16 @@ type AddonRow = {
   creationTimeMs?: number
 }
 
+type SnapshotProbe =
+  | { status: 'present'; creationTimeMs?: number }
+  | { status: 'absent' }
+  | { status: 'unavailable' }
+
 type Addon = {
   getProcessList: (callback: (rows: AddonRow[] | undefined) => void, flags: number) => void
   getProcessCreationTime: (pid: number) => number | undefined
   getSnapshotProcessCreationTime: (pid: number) => number | undefined
+  probeSnapshotProcess: (pid: number) => SnapshotProbe
 }
 
 const addonRequire = createRequire(import.meta.url)
@@ -100,12 +106,16 @@ describe.runIf(process.platform === 'win32')('windows-process-tree command line 
 
     const self = byPid.get(process.pid)
     expect(self?.ppid).toBe(process.ppid)
-    expect(self?.name.toLowerCase()).toMatch(/^(node|electron)\.exe$/)
+    expect(self?.name.toLowerCase()).toMatch(/^(node|electron|bun)\.exe$/)
     for (const pid of [process.pid, child.pid!]) {
       const created = byPid.get(pid)?.creationTimeMs
       expect(created).toBeGreaterThan(0)
       expect(created).toBe(addon.getProcessCreationTime(pid))
       expect(addon.getSnapshotProcessCreationTime(pid)).toBe(created)
+      expect(addon.probeSnapshotProcess(pid)).toEqual({
+        status: 'present',
+        creationTimeMs: created
+      })
     }
     // #61561: the snapshot getter also reads another account's process (lsass runs as SYSTEM).
     const lsass = rows.find((row) => row.name.toLowerCase() === 'lsass.exe')
@@ -113,6 +123,23 @@ describe.runIf(process.platform === 'win32')('windows-process-tree command line 
       throw new Error('lsass.exe missing from the process snapshot')
     }
     expect(addon.getSnapshotProcessCreationTime(lsass.pid)).toBe(lsass.creationTimeMs)
+    expect(addon.probeSnapshotProcess(lsass.pid)).toEqual({
+      status: 'present',
+      creationTimeMs: lsass.creationTimeMs
+    })
+    // System (PID 4) is present in the snapshot even when its creation time is 0/omitted.
+    const systemProbe = addon.probeSnapshotProcess(4)
+    expect(systemProbe.status).toBe('present')
+    // A PID absent from a complete snapshot containing self is reported absent, never unavailable.
+    let absentPid = 0xfffffffc
+    while (byPid.has(absentPid)) {
+      absentPid -= 4
+    }
+    expect(addon.probeSnapshotProcess(absentPid)).toEqual({ status: 'absent' })
+    // Invalid PIDs fail closed as unavailable rather than absent.
+    for (const invalid of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, 0x1_0000_0000]) {
+      expect(addon.probeSnapshotProcess(invalid)).toEqual({ status: 'unavailable' })
+    }
     // Other accounts' processes (lsass, services) included; System's time is not guaranteed.
     expect(rows.filter((row) => row.pid !== 4 && !((row.creationTimeMs ?? 0) > 0))).toEqual([])
   })

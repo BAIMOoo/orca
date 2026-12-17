@@ -2,11 +2,16 @@ import { readFileSync, statSync } from 'node:fs'
 import { runProcessSync } from '@orca/process-host'
 import {
   parseLinuxBootTimeSeconds,
-  parseLinuxProcStartTicks
+  parseLinuxProcStartTicks,
+  START_TIME_TOLERANCE_MS,
+  startTimesWithinTolerance
 } from '../../../daemon/endpoint/identity/daemon-process-start-time'
 import { getPsProcessIdentity } from '../../../daemon/endpoint/identity/daemon-process-identity-query'
 import { loadWindowsNativeRegistry, WINDOWS_REG_SZ } from '../../../windows/windows-native-registry'
-import { readWindowsProcessCreationTimeAnyOwner } from '../../../windows/windows-process-table'
+import {
+  probeWindowsProcessSnapshot,
+  readWindowsProcessCreationTime
+} from '../../../windows/windows-process-table'
 
 let bootIdentity: string | null | undefined
 let machineIdentity: string | null | undefined
@@ -87,35 +92,81 @@ export function profileStateAccessBootIdentity(): string | null {
   return bootIdentity
 }
 
+export type ProfileStateAccessProcessProbe =
+  | { status: 'present'; identity: string | null }
+  | { status: 'absent' }
+  | { status: 'unavailable' }
+
 export function profileStateAccessProcessIdentity(pid: number): string | null {
-  if (pid !== process.pid) {
-    return readProcessIdentity(pid)
+  if (pid === process.pid && ownProcessIdentity !== undefined) {
+    return ownProcessIdentity
   }
-  if (ownProcessIdentity === undefined) {
-    ownProcessIdentity = readProcessIdentity(pid)
+  const probe = inspectProfileStateAccessProcess(pid)
+  const identity = probe.status === 'present' ? probe.identity : null
+  if (pid === process.pid) {
+    ownProcessIdentity = identity
   }
-  return ownProcessIdentity
+  return identity
 }
 
-function readProcessIdentity(pid: number): string | null {
+export function inspectProfileStateAccessProcess(
+  pid: number,
+  options: { permissionDenied?: boolean } = {}
+): ProfileStateAccessProcessProbe {
   if (process.platform === 'win32') {
-    const startedAtMs = readWindowsProcessCreationTimeAnyOwner(pid)
-    return startedAtMs === null ? null : `win32-creation-ms:${startedAtMs}`
+    if (options.permissionDenied) {
+      const probe = probeWindowsProcessSnapshot(pid)
+      if (probe.kind === 'absent') {
+        return { status: 'absent' }
+      }
+      if (probe.kind !== 'present') {
+        return { status: 'unavailable' }
+      }
+      return {
+        status: 'present',
+        identity: probe.creationTimeMs === null ? null : `win32-creation-ms:${probe.creationTimeMs}`
+      }
+    }
+    const startedAtMs = readWindowsProcessCreationTime(pid, { allowSnapshotFallback: true })
+    return startedAtMs === null
+      ? { status: 'unavailable' }
+      : { status: 'present', identity: `win32-creation-ms:${startedAtMs}` }
   }
   if (process.platform === 'linux') {
     try {
       const ticks = parseLinuxProcStartTicks(readFileSync(`/proc/${pid}/stat`, 'utf8'))
-      return Number.isSafeInteger(ticks) && ticks >= 0 ? `linux-start-ticks:${ticks}` : null
+      return Number.isSafeInteger(ticks) && ticks >= 0
+        ? { status: 'present', identity: `linux-start-ticks:${ticks}` }
+        : { status: 'unavailable' }
     } catch {
-      return null
+      return { status: 'unavailable' }
     }
   }
   if (process.platform !== 'darwin') {
-    return null
+    return { status: 'unavailable' }
   }
   const startedAtMs = getPsProcessIdentity(pid, { utc: true })?.startedAtMs
   // Local wall times are ambiguous during daylight-saving transitions.
-  return startedAtMs == null ? null : `darwin-utc-start-ms:${startedAtMs}`
+  return startedAtMs == null
+    ? { status: 'unavailable' }
+    : { status: 'present', identity: `darwin-utc-start-ms:${startedAtMs}` }
+}
+
+export function profileStateStartIdentityDiffers(
+  actualStart: string,
+  recordedStart: string
+): boolean {
+  const actualPrefix = actualStart.split(':')[0]
+  if (actualPrefix !== recordedStart.split(':')[0]) {
+    return false
+  }
+  return actualPrefix === 'darwin-utc-start-ms'
+    ? !startTimesWithinTolerance(
+        Number(actualStart.split(':')[1]),
+        Number(recordedStart.split(':')[1]),
+        START_TIME_TOLERANCE_MS
+      )
+    : actualStart !== recordedStart
 }
 
 /** Null where boot start is unknown, which keeps every record judged as before. */

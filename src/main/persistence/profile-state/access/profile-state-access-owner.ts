@@ -20,14 +20,12 @@ import {
 import '../../../filesystem/atomic-file-publication'
 import { renameFileWithWindowsRetry } from '../../../../shared/file-write/windows-retry-file-operations'
 import {
-  START_TIME_TOLERANCE_MS,
-  startTimesWithinTolerance
-} from '../../../daemon/endpoint/identity/daemon-process-start-time'
-import {
+  inspectProfileStateAccessProcess,
   profileStateAccessBootIdentity,
   profileStateAccessMachineIdentity,
   profileStateAccessProcessIdentity,
-  profileStateAccessWrittenThisBoot
+  profileStateAccessWrittenThisBoot,
+  profileStateStartIdentityDiffers
 } from './profile-state-access-identity'
 
 export type ProfileStateAccessPaths = ReturnType<typeof profileStateAccessPaths>
@@ -155,32 +153,37 @@ function ownerExited(owner: AccessOwner, path: string): boolean {
   ) {
     return false
   }
+  let permissionDenied = false
   try {
     process.kill(owner.pid, 0)
   } catch (error) {
-    // EPERM is a live process this one may not signal; its start time can still prove PID reuse.
+    // EPERM is a live process this one may not signal, or a Windows zombie EPROCESS.
     if (!hasCode(error, 'EPERM')) {
       return hasCode(error, 'ESRCH')
     }
+    permissionDenied = true
   }
   const recordedStart = owner.processStartIdentity
   // Absolute Windows creation times also detect PID reuse across reboots, including legacy null-machineIdentity records.
   const canCompareStart =
     sameBoot ||
     (process.platform === 'win32' && sameHost && (sameMachine || owner.machineIdentity == null))
-  const actualStart =
-    !canCompareStart || recordedStart == null ? null : profileStateAccessProcessIdentity(owner.pid)
+  if (!canCompareStart) {
+    return false
+  }
+  const winEperm = process.platform === 'win32' && permissionDenied
+  if (!winEperm && recordedStart == null) {
+    return false
+  }
+  const probe = inspectProfileStateAccessProcess(owner.pid, { permissionDenied })
+  if (probe.status === 'absent') {
+    return winEperm
+  }
+  const actualStart = probe.status === 'present' ? probe.identity : null
   return (
     actualStart !== null &&
     recordedStart != null &&
-    actualStart.split(':')[0] === recordedStart.split(':')[0] &&
-    (actualStart.startsWith('darwin-utc-start-ms:')
-      ? !startTimesWithinTolerance(
-          Number(actualStart.split(':')[1]),
-          Number(recordedStart.split(':')[1]),
-          START_TIME_TOLERANCE_MS
-        )
-      : actualStart !== recordedStart)
+    profileStateStartIdentityDiffers(actualStart, recordedStart)
   )
 }
 
@@ -262,10 +265,7 @@ export function publishAccessOwner(paths: ProfileStateAccessPaths, exclusive: bo
         machineIdentity: profileStateAccessMachineIdentity(),
         processStartIdentity: profileStateAccessProcessIdentity(process.pid)
       }),
-      {
-        flag: 'wx',
-        mode: 0o600
-      }
+      { flag: 'wx', mode: 0o600 }
     )
     fsyncFileSync(join(candidate, entry))
     bestEffortFsyncDirectorySync(candidate)

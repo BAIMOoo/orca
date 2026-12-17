@@ -10,8 +10,8 @@ import {
 import { execFileSync, spawnSync } from 'node:child_process'
 import {
   ensureWindowsProcessTreeCommandLinePatch,
-  inspectWindowsProcessTreeAddon,
   stageWindowsProcessTreeNodeAddonApiHeaders,
+  windowsProcessTreeAddonDefect,
   windowsProcessTreeAddonPath
 } from '../windows/windows-process-tree-gyp-rebuild.mjs'
 import { disableMsbuildFileTrackingOnWindows } from '../windows/msbuild-file-tracking.mjs'
@@ -188,7 +188,7 @@ try {
   process.exit(1)
 }
 
-// Validate addon copied into packaged node_modules; runtime/relay gates inspect other artifacts. After successful rebuild, anything but clean (including missing) must fail.
+// Validate addon copied into packaged node_modules; runtime/relay gates inspect other artifacts. After successful rebuild, anything defective (including missing or stale exports) must fail.
 function assertWindowsProcessTreeAddonIsPatched() {
   if (
     rebuildPlatform !== 'win32' ||
@@ -197,18 +197,13 @@ function assertWindowsProcessTreeAddonIsPatched() {
   ) {
     return
   }
-  const addonPath = windowsProcessTreeAddonPath()
-  const state = inspectWindowsProcessTreeAddon(addonPath)
-  if (state === 'clean') {
+  const addonPath = windowsProcessTreeAddonPath(undefined, rebuildArch)
+  const defect = windowsProcessTreeAddonDefect(addonPath, rebuildArch)
+  if (defect === null) {
     return
   }
   throw new Error(
-    state === 'missing'
-      ? `the rebuild reported success but ${addonPath} is not there, so the packaged app would ` +
-          'ship no windows-process-tree addon at all.'
-      : `${addonPath} still imports ReadProcessMemory, so it was not built from the patched ` +
-          'command-line reader. The packaged app would carry the primitive MDE scores as ' +
-          'credential dumping.'
+    `the rebuilt @vscode/windows-process-tree addon at ${addonPath} cannot ship: ${defect}.`
   )
 }
 

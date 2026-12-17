@@ -15,10 +15,10 @@ import {
 import { nativeBuildEntryDir } from './native-build-entry.cjs'
 import {
   ensureWindowsProcessTreeCommandLinePatch,
-  inspectWindowsProcessTreeAddon,
   nodeGypRebuildInvocation,
   nodeGypRebuildTimeoutMs,
-  stageWindowsProcessTreeNodeAddonApiHeaders
+  stageWindowsProcessTreeNodeAddonApiHeaders,
+  windowsProcessTreeAddonDefect
 } from '../windows/windows-process-tree-gyp-rebuild.mjs'
 
 const require = createRequire(import.meta.url)
@@ -42,11 +42,14 @@ export function nativeBuildEnvironment(env = process.env, platform = process.pla
 
 // Fresh Node/Electron-as-Node load is the usability proof; return failure reason or null.
 export function checkNativeBuildDirLoads(moduleName, dir, { executable = process.execPath } = {}) {
-  if (
-    moduleName === '@vscode/windows-process-tree' &&
-    inspectWindowsProcessTreeAddon(join(dir, 'windows_process_tree.node')) !== 'clean'
-  ) {
-    return `${dir} has no addon built from the patched command-line reader`
+  if (moduleName === '@vscode/windows-process-tree') {
+    const defect = windowsProcessTreeAddonDefect(
+      join(dir, 'windows_process_tree.node'),
+      process.arch
+    )
+    if (defect !== null) {
+      return `${dir} has an unusable windows-process-tree addon: ${defect}`
+    }
   }
   let result
   try {
@@ -66,6 +69,11 @@ export function checkNativeBuildDirLoads(moduleName, dir, { executable = process
 
 /** For a cross-host target nothing here can load: the artifacts must exist and match the arch. */
 export function checkNativeBuildDirArtifacts(moduleName, dir, { platform, arch }) {
+  if (moduleName === '@vscode/windows-process-tree' && platform === 'win32') {
+    const addonPath = join(dir, 'windows_process_tree.node')
+    const defect = windowsProcessTreeAddonDefect(addonPath, arch)
+    return defect === null ? null : `${addonPath} is unusable: ${defect}`
+  }
   const files =
     moduleName === '@vscode/windows-process-tree'
       ? ['windows_process_tree.node']

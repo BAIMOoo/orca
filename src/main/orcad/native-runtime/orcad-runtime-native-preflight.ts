@@ -13,8 +13,8 @@ import { isWatcherProcessFailure } from '../../ipc/filesystem/watcher-process/pa
 import { resolveWatcherProcessEntryPath } from '../../ipc/filesystem/watcher-process/parcel-watcher-entry-path'
 import { resolveOrcadInstallRoot } from '../host-runtime/orcad-app-paths'
 import {
-  isWindowsProcessTableAvailable,
   isWindowsProcessStartTimeAvailable,
+  probeWindowsProcessSnapshot,
   readWindowsProcessCreationTime,
   readWindowsProcessIdentityTableFresh
 } from '../../windows/windows-process-table'
@@ -122,8 +122,18 @@ async function probePtySpawn(): Promise<void> {
 }
 
 async function preflightWindowsProcessIdentity(): Promise<void> {
-  if (!isWindowsProcessTableAvailable() || !isWindowsProcessStartTimeAvailable()) {
+  if (!isWindowsProcessStartTimeAvailable()) {
     throw new Error('The bundled Windows process table must support process creation times')
+  }
+  const snapshotProbe = probeWindowsProcessSnapshot(process.pid)
+  if (
+    snapshotProbe.kind !== 'present' ||
+    snapshotProbe.creationTimeMs === null ||
+    !Number.isFinite(snapshotProbe.creationTimeMs) ||
+    snapshotProbe.creationTimeMs <= 0 ||
+    snapshotProbe.creationTimeMs > Date.now()
+  ) {
+    throw new Error('The bundled Windows process table must support atomic snapshot probes')
   }
   let created: number | null | undefined
   try {

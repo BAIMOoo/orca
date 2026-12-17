@@ -27,6 +27,7 @@ import {
   KILL_ON_CLOSE_JOB_EXPORT,
   RELEASE_JOB_EXPORT,
   SNAPSHOT_CREATION_TIME_EXPORT,
+  SNAPSHOT_PROBE_EXPORT,
   SPAWN_IN_JOB_EXPORT,
   WINDOWS_PROCESS_TREE_PACKAGE_DIR as INSTALLED_PACKAGE_DIR
 } from './windows-process-tree-gyp-rebuild.mjs'
@@ -105,10 +106,12 @@ function assertPatchApplied() {
     ['src/addon.cc', 'exports.Set("supportedProcessDataFlags"'],
     ['src/addon.cc', 'exports.Set("getProcessCreationTime"'],
     ['src/addon.cc', `exports.Set("${SNAPSHOT_CREATION_TIME_EXPORT}"`],
+    ['src/addon.cc', `exports.Set("${SNAPSHOT_PROBE_EXPORT}"`],
     ['lib/index.js', '["CreationTime"] = 4'],
     ['lib/index.js', 'exports.supportedProcessDataFlags'],
     ['lib/index.js', 'exports.getProcessCreationTime'],
     ['lib/index.js', `exports.${SNAPSHOT_CREATION_TIME_EXPORT}`],
+    ['lib/index.js', `exports.${SNAPSHOT_PROBE_EXPORT}`],
     ['lib/index.js', 'creationTimeMs,'],
     ['lib/index.ts', 'CreationTime = 4'],
     ['lib/index.ts', 'export const supportedProcessDataFlags'],

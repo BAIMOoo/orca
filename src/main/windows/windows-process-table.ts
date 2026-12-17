@@ -39,6 +39,17 @@ type NativeProcessInfo = {
 /** node-addon-api's default OnError hands the callback an Error (e.g. bad_alloc) instead of rows. */
 type NativeProcessSnapshot = NativeProcessInfo[] | Error | undefined
 
+type NativeSnapshotProcessProbe =
+  | { status: 'present'; creationTimeMs?: number }
+  | { status: 'absent' }
+  | { status: 'unavailable' }
+
+/** Result of probing one Windows PID in a single self-verified SystemProcessInformation snapshot. */
+export type WindowsProcessSnapshotProbe =
+  | { kind: 'present'; creationTimeMs: number | null }
+  | { kind: 'absent' }
+  | { kind: 'unavailable' }
+
 type WindowsProcessTreeModule = Partial<WindowsJobObjectApi> & {
   ProcessDataFlag: {
     None: number
@@ -49,6 +60,7 @@ type WindowsProcessTreeModule = Partial<WindowsJobObjectApi> & {
   supportedProcessDataFlags?: number
   getProcessCreationTime?: (pid: number) => number | undefined
   getSnapshotProcessCreationTime?: (pid: number) => number | undefined
+  probeSnapshotProcess?: (pid: number) => NativeSnapshotProcessProbe | undefined
   getAllProcesses: (callback: (processes: NativeProcessSnapshot) => void, flags?: number) => void
 }
 
@@ -66,6 +78,7 @@ let requireNative: NativeRequire = requireFromMain
 type WindowsProcessTreeAddon = {
   getProcessCreationTime?: (pid: number) => number | undefined
   getSnapshotProcessCreationTime?: (pid: number) => number | undefined
+  probeSnapshotProcess?: (pid: number) => NativeSnapshotProcessProbe | undefined
   getProcessList: (callback: (processes: NativeProcessSnapshot) => void, flags: number) => void
   supportedProcessDataFlags?: number
 }
@@ -324,31 +337,54 @@ export function isWindowsProcessStartTimeAvailable(): boolean {
   )
 }
 
-/** Fresh identity for synchronous profile admission; opens one PID without taking a table snapshot. */
-export function readWindowsProcessCreationTime(pid: number): number | null {
-  if (process.platform !== 'win32' || !Number.isSafeInteger(pid) || pid <= 0 || pid > 0xffffffff) {
-    return null
-  }
-  try {
-    const value = moduleLoader()?.getProcessCreationTime?.(pid)
-    return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : null
-  } catch {
-    return null
-  }
+function normalizeCreationTimeMs(value: unknown): number | null {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : null
 }
 
-/** Same identity, falling back to one system snapshot when the PID's owner (a service, an elevated process) denies the open. */
-export function readWindowsProcessCreationTimeAnyOwner(pid: number): number | null {
+/** Fresh identity for synchronous profile admission; opens one PID, optionally falling back to a snapshot getter for non-EPERM compatibility reads. */
+export function readWindowsProcessCreationTime(
+  pid: number,
+  options: { allowSnapshotFallback?: boolean } = {}
+): number | null {
   if (process.platform !== 'win32' || !Number.isSafeInteger(pid) || pid <= 0 || pid > 0xffffffff) {
     return null
   }
   try {
     const native = moduleLoader()
-    const value =
-      native?.getProcessCreationTime?.(pid) ?? native?.getSnapshotProcessCreationTime?.(pid)
-    return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : null
+    const direct = normalizeCreationTimeMs(native?.getProcessCreationTime?.(pid))
+    if (direct !== null || !options.allowSnapshotFallback) {
+      return direct
+    }
+    return normalizeCreationTimeMs(native?.getSnapshotProcessCreationTime?.(pid))
   } catch {
     return null
+  }
+}
+
+/** Probe one PID in a single self-verified SystemProcessInformation snapshot; fails closed when the binary lacks probeSnapshotProcess. */
+export function probeWindowsProcessSnapshot(pid: number): WindowsProcessSnapshotProbe {
+  if (process.platform !== 'win32' || !Number.isSafeInteger(pid) || pid <= 0 || pid > 0xffffffff) {
+    return { kind: 'unavailable' }
+  }
+  try {
+    const native = moduleLoader()
+    if (typeof native?.probeSnapshotProcess !== 'function') {
+      return { kind: 'unavailable' }
+    }
+    const probe: unknown = native.probeSnapshotProcess(pid)
+    if (!probe || typeof probe !== 'object' || !('status' in probe)) {
+      return { kind: 'unavailable' }
+    }
+    if (probe.status === 'absent' && !('creationTimeMs' in probe)) {
+      return { kind: 'absent' }
+    }
+    if (probe.status === 'present') {
+      const created = 'creationTimeMs' in probe ? probe.creationTimeMs : undefined
+      return { kind: 'present', creationTimeMs: normalizeCreationTimeMs(created) }
+    }
+    return { kind: 'unavailable' }
+  } catch {
+    return { kind: 'unavailable' }
   }
 }
 

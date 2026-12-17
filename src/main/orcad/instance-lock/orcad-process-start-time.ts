@@ -6,7 +6,11 @@ import {
   START_TIME_TOLERANCE_MS,
   startTimesWithinTolerance
 } from '../../daemon/endpoint/identity/daemon-process-start-time'
-import { readWindowsProcessCreationTime } from '../../windows/windows-process-table'
+import {
+  probeWindowsProcessSnapshot,
+  readWindowsProcessCreationTime,
+  type WindowsProcessSnapshotProbe
+} from '../../windows/windows-process-table'
 
 export type OrcadProcessIncarnation = { linuxStartTicks: string; bootId: string }
 
@@ -19,14 +23,17 @@ export type OrcadRecordedIdentity = {
   identity?: string
 }
 
-/** Only differs proves PID reuse; unproven means wall-clock drift may explain the mismatch. */
-export type OrcadProcessIdentityVerdict = 'matches' | 'differs' | 'unknown' | 'unproven'
+/** Only differs or absent proves the recorded holder is gone; unproven means wall-clock drift may explain the mismatch. */
+export type OrcadProcessIdentityVerdict = 'matches' | 'differs' | 'absent' | 'unknown' | 'unproven'
 
 export type OrcadProcessIdentityReaders = {
   startedAtMs?: (pid: number) => number | null
   incarnation?: (pid: number) => OrcadProcessIncarnation | null
   ownerUid?: (pid: number) => number | null
   platform?: NodeJS.Platform
+  /** Set when process.kill(pid, 0) threw EPERM, so Windows queries one atomic system snapshot. */
+  permissionDenied?: boolean
+  windowsSnapshotProbe?: (pid: number) => WindowsProcessSnapshotProbe
 }
 
 export function readOrcadProcessStartedAtMs(pid: number): number | null {
@@ -71,15 +78,6 @@ export function readOrcadProcessName(pid: number): string | null {
   }
 }
 
-function readLinuxOverflowUid(): number {
-  try {
-    const uid = Number(readFileSync('/proc/sys/kernel/overflowuid', 'utf8').trim())
-    return Number.isSafeInteger(uid) ? uid : 65534
-  } catch {
-    return 65534
-  }
-}
-
 /** Different uid proves reuse except root/overflow, which may mask non-dumpable or unmapped owners. */
 function ownerProvesAnotherProcess(
   pid: number,
@@ -90,12 +88,19 @@ function ownerProvesAnotherProcess(
     return false
   }
   const owner = (readers.ownerUid ?? readOrcadProcessOwnerUid)(pid)
-  return (
-    owner !== null &&
-    owner !== 0 &&
-    owner !== Number(recorded.identity) &&
-    owner !== readLinuxOverflowUid()
-  )
+  if (owner === null || owner === 0 || owner === Number(recorded.identity)) {
+    return false
+  }
+  let overflowUid = 65534
+  try {
+    const parsed = Number(readFileSync('/proc/sys/kernel/overflowuid', 'utf8').trim())
+    if (Number.isSafeInteger(parsed)) {
+      overflowUid = parsed
+    }
+  } catch {
+    // Fall back to the Linux default overflowuid.
+  }
+  return owner !== overflowUid
 }
 
 export function recordedOrcadProcessIncarnation(
@@ -121,6 +126,27 @@ export function compareOrcadProcessIdentity(
       ? 'matches'
       : 'differs'
   }
+  const platform = readers.platform ?? process.platform
+  if (platform === 'win32' && readers.permissionDenied) {
+    const probe = (readers.windowsSnapshotProbe ?? probeWindowsProcessSnapshot)(pid)
+    if (probe.kind === 'absent') {
+      return 'absent'
+    }
+    if (
+      probe.kind !== 'present' ||
+      probe.creationTimeMs === null ||
+      recorded.startedAtMs === null
+    ) {
+      return 'unknown'
+    }
+    return startTimesWithinTolerance(
+      probe.creationTimeMs,
+      recorded.startedAtMs,
+      START_TIME_TOLERANCE_MS
+    )
+      ? 'matches'
+      : 'differs'
+  }
   const actual = (readers.startedAtMs ?? readOrcadProcessStartedAtMs)(pid)
   if (actual === null || recorded.startedAtMs === null) {
     return 'unknown'
@@ -129,7 +155,7 @@ export function compareOrcadProcessIdentity(
     return 'matches'
   }
   // Only Linux recomputes creation time from a drifting btime.
-  if ((readers.platform ?? process.platform) !== 'linux') {
+  if (platform !== 'linux') {
     return 'differs'
   }
   return ownerProvesAnotherProcess(pid, recorded, readers) ? 'differs' : 'unproven'

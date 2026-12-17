@@ -6,17 +6,30 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { acquireProfileStateMaintenance } from './profile-state-access'
 import { profileStateAccessPidNamespace } from './profile-state-access-owner'
 
+import type * as ProfileStateAccessIdentity from './profile-state-access-identity'
+import type { ProfileStateAccessProcessProbe } from './profile-state-access-identity'
+
 const identity = vi.hoisted(() => ({
   boot: vi.fn<() => string | null>(() => 'boot-a'),
   machine: vi.fn<() => string | null>(() => 'machine-a'),
-  process: vi.fn<(pid: number) => string | null>()
+  process: vi.fn<(pid: number) => string | null>(),
+  inspect:
+    vi.fn<
+      (pid: number, options?: { permissionDenied?: boolean }) => ProfileStateAccessProcessProbe
+    >()
 }))
-vi.mock('./profile-state-access-identity', () => ({
-  profileStateAccessBootIdentity: identity.boot,
-  profileStateAccessMachineIdentity: identity.machine,
-  profileStateAccessProcessIdentity: identity.process,
-  profileStateAccessWrittenThisBoot: () => true
-}))
+vi.mock('./profile-state-access-identity', async (importOriginal) => {
+  const actual = await importOriginal<typeof ProfileStateAccessIdentity>()
+  return {
+    ...actual,
+    profileStateAccessBootIdentity: identity.boot,
+    profileStateAccessMachineIdentity: identity.machine,
+    profileStateAccessProcessIdentity: identity.process,
+    inspectProfileStateAccessProcess: (pid: number, options?: { permissionDenied?: boolean }) =>
+      identity.inspect(pid, options),
+    profileStateAccessWrittenThisBoot: () => true
+  }
+})
 
 const OWNER_PID = 424_242
 const RECORDED_START = 'linux-start-ticks:1800000000000'
@@ -31,6 +44,11 @@ beforeEach(() => {
   identity.boot.mockReturnValue('boot-a')
   identity.machine.mockReturnValue('machine-a')
   identity.process.mockReset()
+  identity.inspect.mockReset()
+  identity.inspect.mockImplementation((pid) => {
+    const value = identity.process(pid)
+    return value === null ? { status: 'unavailable' } : { status: 'present', identity: value }
+  })
   vi.spyOn(process, 'kill').mockImplementation(() => {
     throw Object.assign(new Error('operation not permitted'), { code: 'EPERM' })
   })
@@ -171,6 +189,86 @@ it('still blocks a Windows owner that recorded a machineIdentity when the curren
     processStartIdentity: WIN32_RECORDED_START
   })
   identity.process.mockReturnValue(WIN32_REUSED_START)
+
+  expect(() => acquireProfileStateMaintenance(root).release()).toThrow(
+    'Profile state is in use or its owner is unverifiable'
+  )
+  expect(existsSync(path)).toBe(true)
+})
+
+it('b2_missing_machine_guid_preserve_owner: blocks a Windows EPERM owner with machineIdentity when current MachineGuid is null even if snapshot reports absent', () => {
+  mockWindowsHost(null)
+  const path = writeParticipant({
+    platform: 'win32',
+    pidNamespace: null,
+    bootIdentity: null,
+    machineIdentity: WIN32_MACHINE_GUID,
+    processStartIdentity: WIN32_RECORDED_START
+  })
+  identity.inspect.mockReturnValue({ status: 'absent' })
+
+  expect(() => acquireProfileStateMaintenance(root).release()).toThrow(
+    'Profile state is in use or its owner is unverifiable'
+  )
+  expect(existsSync(path)).toBe(true)
+})
+
+it('reclaims a Windows EPERM owner when a verified snapshot proves its PID absent (zombie EPROCESS)', () => {
+  mockWindowsHost()
+  const path = writeParticipant({
+    platform: 'win32',
+    pidNamespace: null,
+    bootIdentity: null,
+    machineIdentity: WIN32_MACHINE_GUID,
+    processStartIdentity: WIN32_RECORDED_START
+  })
+  identity.inspect.mockImplementation((_pid, options) =>
+    options?.permissionDenied ? { status: 'absent' } : { status: 'unavailable' }
+  )
+
+  acquireProfileStateMaintenance(root).release()
+
+  expect(existsSync(path)).toBe(false)
+})
+
+it('reclaims a legacy null-machineIdentity Windows EPERM owner when a verified snapshot proves its PID absent', () => {
+  mockWindowsHost(null)
+  const path = writeParticipant({
+    platform: 'win32',
+    pidNamespace: null,
+    bootIdentity: null,
+    machineIdentity: null,
+    processStartIdentity: WIN32_RECORDED_START
+  })
+  identity.inspect.mockImplementation((_pid, options) =>
+    options?.permissionDenied ? { status: 'absent' } : { status: 'unavailable' }
+  )
+
+  acquireProfileStateMaintenance(root).release()
+
+  expect(existsSync(path)).toBe(false)
+})
+
+it.each([
+  { label: 'unavailable snapshot', probe: { status: 'unavailable' } as const },
+  {
+    label: 'present PID without creation time',
+    probe: { status: 'present', identity: null } as const
+  },
+  {
+    label: 'present PID matching recorded start time',
+    probe: { status: 'present', identity: WIN32_RECORDED_START } as const
+  }
+])('still blocks a Windows EPERM owner on $label', ({ probe }) => {
+  mockWindowsHost()
+  const path = writeParticipant({
+    platform: 'win32',
+    pidNamespace: null,
+    bootIdentity: null,
+    machineIdentity: WIN32_MACHINE_GUID,
+    processStartIdentity: WIN32_RECORDED_START
+  })
+  identity.inspect.mockReturnValue(probe)
 
   expect(() => acquireProfileStateMaintenance(root).release()).toThrow(
     'Profile state is in use or its owner is unverifiable'

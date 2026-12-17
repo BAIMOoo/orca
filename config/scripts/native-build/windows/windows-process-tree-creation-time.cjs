@@ -15,7 +15,8 @@ function assertWindowsProcessTreeCreationTime({ module, platform = process.platf
     typeof supported === 'number' &&
     (supported & CREATION_TIME_FLAG) !== 0 &&
     typeof module?.getProcessCreationTime === 'function' &&
-    typeof module?.getSnapshotProcessCreationTime === 'function'
+    typeof module?.getSnapshotProcessCreationTime === 'function' &&
+    typeof module?.probeSnapshotProcess === 'function'
   ) {
     return
   }

@@ -20,6 +20,7 @@ import {
   type OrcadInstanceLockHooks
 } from './orcad-instance-lock'
 import { readOrcadInstanceLockRecord, type OrcadLockRecord } from './orcad-instance-lock-record'
+import { orcadLockRecoveryPrefix } from './orcad-instance-lock-reclaim'
 
 // Inject a contender immediately after canonical-lock rename.
 const afterLockRename = vi.hoisted((): { next: (() => void) | null; failNext: boolean } => ({
@@ -96,6 +97,7 @@ function persistedRecord(overrides: Partial<OrcadLockRecord> = {}): OrcadLockRec
 afterEach(() => {
   afterLockRename.next = null
   afterLockRename.failNext = false
+  vi.restoreAllMocks()
   for (const root of roots.splice(0)) {
     rmSync(root, { recursive: true, force: true })
   }
@@ -319,6 +321,190 @@ describe('acquireOrcadInstanceLock', () => {
       expect(statSync(root).mode & 0o777).toBe(0o755)
     }
   )
+
+  describe('Windows EPERM snapshot resolution', () => {
+    const RECORDED_STARTED_AT_MS = 1_700_000_000_000
+    const HOLDER_PID = 717_492
+
+    function setupWindowsEpermLock(recordOverrides: Partial<OrcadLockRecord> = {}): {
+      root: string
+      lockPath: string
+    } {
+      const root = makeRoot()
+      const lockPath = join(root, ORCAD_LOCK_FILE_NAME)
+      writeFileSync(
+        lockPath,
+        JSON.stringify(
+          persistedRecord({
+            pid: HOLDER_PID,
+            startedAtMs: RECORDED_STARTED_AT_MS,
+            ...recordOverrides
+          })
+        )
+      )
+      vi.spyOn(process, 'kill').mockImplementation(() => {
+        throw Object.assign(new Error('operation not permitted'), { code: 'EPERM' })
+      })
+      return { root, lockPath }
+    }
+
+    function winEpermHooks(overrides: OrcadInstanceLockHooks = {}): OrcadInstanceLockHooks {
+      return hooks({
+        platform: 'win32',
+        enforcePrivateDataRoot: false,
+        processIsAlive: undefined,
+        holderIdentity: undefined,
+        startedAtMs: (pid) => (pid === process.pid ? RECORDED_STARTED_AT_MS + 60_000 : null),
+        ...overrides
+      })
+    }
+
+    it('win_eperm_same_process: refuses reclaim when EPERM holder matches creation time in snapshot', () => {
+      const { root, lockPath } = setupWindowsEpermLock()
+      expect(() =>
+        acquireOrcadInstanceLock(
+          root,
+          winEpermHooks({
+            windowsSnapshotProbe: () => ({
+              kind: 'present',
+              creationTimeMs: RECORDED_STARTED_AT_MS + 500
+            })
+          })
+        )
+      ).toThrow(expect.objectContaining({ code: 'orcad_instance_lock_held' }))
+      expect(readOrcadInstanceLockRecord(lockPath)?.nonce).toBe('stale')
+    })
+
+    it('win_eperm_pid_reused: reclaims lock when EPERM PID is reused by another process in snapshot', () => {
+      const { root, lockPath } = setupWindowsEpermLock()
+      const lock = acquireOrcadInstanceLock(
+        root,
+        winEpermHooks({
+          windowsSnapshotProbe: () => ({
+            kind: 'present',
+            creationTimeMs: RECORDED_STARTED_AT_MS + 900_000
+          })
+        })
+      )
+      expect(lock.record.nonce).not.toBe('stale')
+      expect(readOrcadInstanceLockRecord(lockPath)?.nonce).toBe(lock.record.nonce)
+      lock.release()
+    })
+
+    it('win_eperm_zombie_eprocess: reclaims lock when EPERM PID is verified absent from snapshot', () => {
+      const { root, lockPath } = setupWindowsEpermLock()
+      const lock = acquireOrcadInstanceLock(
+        root,
+        winEpermHooks({
+          windowsSnapshotProbe: () => ({ kind: 'absent' })
+        })
+      )
+      expect(lock.record.nonce).not.toBe('stale')
+      expect(readOrcadInstanceLockRecord(lockPath)?.nonce).toBe(lock.record.nonce)
+      lock.release()
+    })
+
+    it('win_eperm_snapshot_unverified_fail_closed: refuses reclaim when snapshot is unavailable or lacks creationTimeMs', () => {
+      const { root, lockPath } = setupWindowsEpermLock()
+      for (const probeResult of [
+        { kind: 'unavailable' as const },
+        { kind: 'present' as const, creationTimeMs: null }
+      ]) {
+        expect(() =>
+          acquireOrcadInstanceLock(
+            root,
+            winEpermHooks({
+              windowsSnapshotProbe: () => probeResult
+            })
+          )
+        ).toThrow(expect.objectContaining({ code: 'orcad_instance_lock_held' }))
+        expect(readOrcadInstanceLockRecord(lockPath)?.nonce).toBe('stale')
+      }
+    })
+
+    it('fails closed when EPERM PID is present in snapshot but recorded lock has null startedAtMs, yet reclaims when absent', () => {
+      const { root, lockPath } = setupWindowsEpermLock({ startedAtMs: null })
+      expect(() =>
+        acquireOrcadInstanceLock(
+          root,
+          winEpermHooks({
+            windowsSnapshotProbe: () => ({
+              kind: 'present',
+              creationTimeMs: RECORDED_STARTED_AT_MS + 900_000
+            })
+          })
+        )
+      ).toThrow(expect.objectContaining({ code: 'orcad_instance_lock_held' }))
+      expect(readOrcadInstanceLockRecord(lockPath)?.nonce).toBe('stale')
+
+      const lock = acquireOrcadInstanceLock(
+        root,
+        winEpermHooks({
+          windowsSnapshotProbe: () => ({ kind: 'absent' })
+        })
+      )
+      expect(lock.record.nonce).not.toBe('stale')
+      lock.release()
+    })
+
+    it('reclaims past an abandoned recovery owner whose Windows PID is a zombie EPROCESS, and refuses when probe is unavailable', () => {
+      const { root, lockPath } = setupWindowsEpermLock()
+      const inspectedContents = readFileSync(lockPath, 'utf8')
+      const recoveryDir = `${orcadLockRecoveryPrefix(lockPath, inspectedContents)}0`
+      mkdirSync(recoveryDir)
+      writeFileSync(
+        join(recoveryDir, 'owner'),
+        JSON.stringify(
+          persistedRecord({
+            pid: 766_988,
+            startedAtMs: RECORDED_STARTED_AT_MS + 10_000,
+            nonce: 'abandoned-reclaimer'
+          })
+        )
+      )
+
+      expect(() =>
+        acquireOrcadInstanceLock(
+          root,
+          winEpermHooks({
+            windowsSnapshotProbe: (pid) =>
+              pid === HOLDER_PID ? { kind: 'absent' } : { kind: 'unavailable' }
+          })
+        )
+      ).toThrow(expect.objectContaining({ code: 'orcad_instance_lock_held' }))
+      expect(readOrcadInstanceLockRecord(lockPath)?.nonce).toBe('stale')
+
+      const lock = acquireOrcadInstanceLock(
+        root,
+        winEpermHooks({
+          windowsSnapshotProbe: () => ({ kind: 'absent' })
+        })
+      )
+      expect(lock.record.nonce).not.toBe('stale')
+      expect(readOrcadInstanceLockRecord(lockPath)?.nonce).toBe(lock.record.nonce)
+      lock.release()
+    })
+
+    it('keeps POSIX EPERM behavior unchanged without invoking Windows snapshot probe', () => {
+      const { root, lockPath } = setupWindowsEpermLock()
+      const probeSpy = vi.fn(() => ({ kind: 'absent' as const }))
+      expect(() =>
+        acquireOrcadInstanceLock(
+          root,
+          hooks({
+            platform: 'linux',
+            enforcePrivateDataRoot: false,
+            processIsAlive: undefined,
+            holderIdentity: undefined,
+            startedAtMs: (pid) => (pid === process.pid ? RECORDED_STARTED_AT_MS + 60_000 : null),
+            windowsSnapshotProbe: probeSpy
+          })
+        )
+      ).toThrow(expect.objectContaining({ code: 'orcad_instance_lock_held' }))
+      expect(probeSpy).not.toHaveBeenCalled()
+      expect(readOrcadInstanceLockRecord(lockPath)?.nonce).toBe('stale')
+    })
+  })
 })
 
 describe('instance lock heartbeat', () => {

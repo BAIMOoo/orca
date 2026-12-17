@@ -20,8 +20,9 @@ import {
 } from './orcad-data-root-privacy'
 import {
   hasErrorCode,
-  isProcessAlive
+  inspectProcessSignal
 } from '../../daemon/endpoint/identity/daemon-process-inspection'
+import type { WindowsProcessSnapshotProbe } from '../../windows/windows-process-table'
 import { profileStateAccessMachineIdentity } from '../../persistence/profile-state/access/profile-state-access-identity'
 import { orcadDataRootIsOnLocalDisk } from './orcad-data-root-locality'
 import type { OrcadReclaimHintRuntime } from '../../../shared/remote-runtime/orcad-lifecycle/orcad-stale-lock-reclaim'
@@ -64,8 +65,9 @@ export type OrcadInstanceLockHooks = OrcadDataRootPrivacyHooks & {
   incarnation?: (pid: number) => OrcadProcessIncarnation | null
   ownerUid?: (pid: number) => number | null
   processName?: (pid: number) => string | null
-  /** Only differs can reject a live PID’s identity. */
+  /** Only differs or absent can reject a live or EPERM PID’s identity. */
   holderIdentity?: (record: OrcadLockRecord) => OrcadProcessIdentityVerdict
+  windowsSnapshotProbe?: (pid: number) => WindowsProcessSnapshotProbe
   /** Desktop callers must first hold Electron’s single-instance lock to reclaim desktop records. */
   role?: 'orcad' | 'desktop'
   /** Tighten and verify data-root permissions; defaults to on for the orcad role only. */
@@ -94,18 +96,33 @@ export function acquireOrcadInstanceLock(
   hooks: OrcadInstanceLockHooks = {}
 ): OrcadInstanceLock {
   const identity = (hooks.identity ?? defaultIdentity)()
-  const isAlive = hooks.processIsAlive ?? isProcessAlive
+  const isAliveHook = hooks.processIsAlive
   const readStartedAt = hooks.startedAtMs ?? readOrcadProcessStartedAtMs
   const readIncarnation = hooks.incarnation ?? readOrcadProcessIncarnation
-  const holderIdentity =
-    hooks.holderIdentity ??
-    ((holder: OrcadLockRecord) =>
-      compareOrcadProcessIdentity(holder.pid, holder, {
-        startedAtMs: readStartedAt,
-        incarnation: readIncarnation,
-        ownerUid: hooks.ownerUid,
-        platform: hooks.platform
-      }))
+  const holderIdentity = (
+    holder: OrcadLockRecord,
+    permissionDenied = false
+  ): OrcadProcessIdentityVerdict =>
+    hooks.holderIdentity
+      ? hooks.holderIdentity(holder)
+      : compareOrcadProcessIdentity(holder.pid, holder, {
+          startedAtMs: readStartedAt,
+          incarnation: readIncarnation,
+          ownerUid: hooks.ownerUid,
+          platform: hooks.platform,
+          permissionDenied,
+          windowsSnapshotProbe: hooks.windowsSnapshotProbe
+        })
+  const inspectHolder = (holder: OrcadLockRecord): OrcadProcessIdentityVerdict | null => {
+    if (isAliveHook) {
+      return isAliveHook(holder.pid) ? holderIdentity(holder) : null
+    }
+    const signal = inspectProcessSignal(holder.pid)
+    if (signal !== 'occupied' && signal !== 'permission_denied') {
+      return null
+    }
+    return holderIdentity(holder, signal === 'permission_denied')
+  }
 
   try {
     mkdirSync(dataRoot, { recursive: true, mode: 0o700 })
@@ -193,12 +210,11 @@ export function acquireOrcadInstanceLock(
     record: serialized,
     exited: (ownerRecord) => {
       const owner = parseOrcadInstanceLockRecord(ownerRecord)
-      return Boolean(
-        owner &&
-        owner.identity === identity &&
-        judgedHere(owner, 'recovery-owner') &&
-        (!isAlive(owner.pid) || holderIdentity(owner) === 'differs')
-      )
+      if (!owner || owner.identity !== identity || !judgedHere(owner, 'recovery-owner')) {
+        return false
+      }
+      const ownerVerdict = inspectHolder(owner)
+      return ownerVerdict === null || ownerVerdict === 'differs' || ownerVerdict === 'absent'
     }
   }
 
@@ -253,11 +269,11 @@ export function acquireOrcadInstanceLock(
   }
   // Electron’s already-held lock proves other desktop instances absent despite PID reuse.
   const staleDesktopRecord = hooks.role === 'desktop' && existing.role === 'desktop'
-  const verdict = staleDesktopRecord || !isAlive(existing.pid) ? null : holderIdentity(existing)
+  const verdict = staleDesktopRecord ? null : inspectHolder(existing)
   if (verdict === 'unproven' && !existing.bootId) {
     throw possiblyReusedPidError(lockPath, existing, hooks.processName ?? readOrcadProcessName)
   }
-  if (verdict !== null && verdict !== 'differs') {
+  if (verdict !== null && verdict !== 'differs' && verdict !== 'absent') {
     throw new OrcadInstanceLockError(
       'orcad_instance_lock_held',
       `${describeLockHolder(existing)} (pid ${existing.pid}, started ` +

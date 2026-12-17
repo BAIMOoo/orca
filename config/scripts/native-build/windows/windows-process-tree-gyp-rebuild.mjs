@@ -30,6 +30,9 @@ const SNAPSHOT_CREATION_TIME_MARKER = 'NtQuerySystemInformation'
 /** Only an addon built with the snapshot getter registers this (profile-state recovery needs it). */
 export const SNAPSHOT_CREATION_TIME_EXPORT = 'getSnapshotProcessCreationTime'
 
+/** Only an addon built with the atomic snapshot probe registers this (zombie EPERM recovery needs it). */
+export const SNAPSHOT_PROBE_EXPORT = 'probeSnapshotProcess'
+
 const CREATION_TIME_PATCH_MARKERS = [
   ['src/process.h', 'CREATIONTIME = 4'],
   ['src/process.h', 'ULONGLONG creationTimeMs'],
@@ -43,9 +46,11 @@ const CREATION_TIME_PATCH_MARKERS = [
   ['src/process_worker.cc', 'SetError("windows process walk stopped'],
   ['src/addon.cc', 'exports.Set("getProcessCreationTime"'],
   ['src/addon.cc', `exports.Set("${SNAPSHOT_CREATION_TIME_EXPORT}"`],
+  ['src/addon.cc', `exports.Set("${SNAPSHOT_PROBE_EXPORT}"`],
   ['lib/index.js', '["CreationTime"] = 4'],
   ['lib/index.js', 'exports.getProcessCreationTime'],
   ['lib/index.js', `exports.${SNAPSHOT_CREATION_TIME_EXPORT}`],
+  ['lib/index.js', `exports.${SNAPSHOT_PROBE_EXPORT}`],
   ['lib/index.ts', 'CreationTime = 4'],
   ['lib/index.ts', 'export const getProcessCreationTime'],
   ['typings/windows-process-tree.d.ts', 'creationTimeMs?: number'],
@@ -80,9 +85,12 @@ export function nodeGypRebuildTimeoutMs(
 }
 
 /** The binary the addon actually loads: the patched lib/index.js prefers a published entry. */
-export function windowsProcessTreeAddonPath(packageDir = WINDOWS_PROCESS_TREE_PACKAGE_DIR) {
+export function windowsProcessTreeAddonPath(
+  packageDir = WINDOWS_PROCESS_TREE_PACKAGE_DIR,
+  arch = process.arch
+) {
   return join(
-    loadedNativeBuildDir(packageDir, '@vscode/windows-process-tree', { platform: 'win32' }),
+    loadedNativeBuildDir(packageDir, '@vscode/windows-process-tree', { platform: 'win32', arch }),
     'windows_process_tree.node'
   )
 }
@@ -152,9 +160,12 @@ export function windowsProcessTreeAddonDefect(addonPath, arch) {
   const { PE_MACHINE, describePeMachine, readPeMachine } = createRequire(import.meta.url)(
     './windows-pe-machine.cjs'
   )
+  const expectedMachine = PE_MACHINE[arch]
   const machine = readPeMachine(addonPath)
-  if (machine !== PE_MACHINE[arch]) {
-    return `it is ${describePeMachine(machine)}, not ${arch} (0x${PE_MACHINE[arch].toString(16)})`
+  if (expectedMachine === undefined || machine !== expectedMachine) {
+    const expected =
+      expectedMachine === undefined ? arch : `${arch} (0x${expectedMachine.toString(16)})`
+    return `it is ${describePeMachine(machine)}, not ${expected}`
   }
   const binary = readFileSync(addonPath)
   if (!binary.includes(RELAY_LAUNCHER_EXPORT)) {
@@ -173,6 +184,9 @@ export function windowsProcessTreeAddonDefect(addonPath, arch) {
   }
   if (!binary.includes(SNAPSHOT_CREATION_TIME_EXPORT)) {
     return `it does not export ${SNAPSHOT_CREATION_TIME_EXPORT}, so it predates the snapshot getter patch`
+  }
+  if (!binary.includes(SNAPSHOT_PROBE_EXPORT)) {
+    return `it does not export ${SNAPSHOT_PROBE_EXPORT}, so it predates the snapshot probe patch`
   }
   return null
 }
