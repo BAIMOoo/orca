@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
@@ -21,7 +21,16 @@ it('drops packaged native build intermediates and compile cache while preserving
       '@orca/windows-registry/build/registry.vcxproj',
       '@orca/windows-registry/build/Release/registry.lib',
       '@orca/windows-registry/build/Release/registry.exp',
-      '@orca/windows-registry/build/Release/registry.obj'
+      '@orca/windows-registry/build/Release/registry.obj',
+      '@orca/windows-registry/build/Release/obj/registry.node.recipe',
+      '@orca/windows-registry/build/Release/obj/registry.tlog/registry.lastbuildstate',
+      '@orca/windows-registry/build/binding.sln',
+      '@orca/windows-registry/build/.forge-meta',
+      '@vscode/windows-process-tree/build/Release/obj/tree.iobj',
+      '@vscode/windows-process-tree/build/Release/obj/tree.ipdb',
+      '@vscode/windows-process-tree/build/Release/obj/tree.nativecodeanalysis.sarif',
+      '@vscode/windows-process-tree/build/Release/obj/tree.nativecodeanalysis.xml',
+      '@vscode/windows-process-tree/build/Release/obj/tree.lastcodeanalysissucceeded'
     ].map((file) => join(modules, file))
     const preserved = [
       'node-pty/build/Release/pty.node',
@@ -29,6 +38,7 @@ it('drops packaged native build intermediates and compile cache while preserving
       'node-pty/build/Release/conpty/OpenConsole.exe',
       'node-pty/build/Release/driver.vcxproj.js',
       'node-pty/build/Release/driver.json',
+      'node-pty/build/Release/local/driver.nativecodeanalysis.json',
       '@orca/windows-registry/build/LICENSE',
       '@orca/windows-registry/keep.lib',
       'other/build/keep.pdb'
@@ -39,7 +49,8 @@ it('drops packaged native build intermediates and compile cache while preserving
       await mkdir(dirname(file), { recursive: true })
       await writeFile(file, 'fixture')
     }
-    await symlink(external, join(modules, 'node-pty', 'build', 'external'), 'junction')
+    const linkedDir = join(modules, 'node-pty', 'build', 'external.tlog')
+    await symlink(external, linkedDir, 'junction')
 
     cleanup.pruneFriendNativeBuildFiles(resourcesDir)
     for (const file of removed) {
@@ -48,6 +59,14 @@ it('drops packaged native build intermediates and compile cache while preserving
     for (const file of preserved) {
       expect(await readFile(file, 'utf8')).toBe('fixture')
     }
+    for (const dir of [
+      'node-pty/build/Release/obj',
+      '@orca/windows-registry/build/Release/obj',
+      '@vscode/windows-process-tree/build/Release/obj'
+    ]) {
+      await expect(lstat(join(modules, dir))).rejects.toMatchObject({ code: 'ENOENT' })
+    }
+    expect((await lstat(linkedDir)).isSymbolicLink()).toBe(true)
 
     const cacheDir = join(resourcesDir, 'node-compile-cache')
     await mkdir(cacheDir)

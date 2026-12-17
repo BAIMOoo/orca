@@ -1,8 +1,8 @@
-const { lstatSync, readdirSync, unlinkSync } = require('node:fs')
+const { lstatSync, readdirSync, rmdirSync, unlinkSync } = require('node:fs')
 const { join } = require('node:path')
 
 const BUILD_INTERMEDIATE =
-  /\.(?:gypi|vcxproj(?:\.(?:filters|user|filelistabsolute\.txt))?|tlog|pdb|obj|lib|exp)$/i
+  /\.(?:gypi|vcxproj(?:\.(?:filters|user|filelistabsolute\.txt))?|tlog|pdb|obj|lib|exp|recipe|lastbuildstate|sln|iobj|ipdb|nativecodeanalysis\.(?:sarif|xml)|lastcodeanalysissucceeded|forge-meta)$/i
 
 function isDirectory(path) {
   // lstat keeps dependency symlinks and Windows junctions outside the traversal.
@@ -12,8 +12,11 @@ function isDirectory(path) {
 function pruneBuildDirectory(path) {
   for (const entry of readdirSync(path, { withFileTypes: true })) {
     const child = join(path, entry.name)
-    if (entry.isDirectory()) {
+    if (!entry.isSymbolicLink() && entry.isDirectory()) {
       pruneBuildDirectory(child)
+      if (readdirSync(child).length === 0) {
+        rmdirSync(child)
+      }
     } else if (entry.isFile() && BUILD_INTERMEDIATE.test(entry.name)) {
       unlinkSync(child)
     }
@@ -30,7 +33,7 @@ function pruneFriendNativeBuildFiles(resourcesDir) {
     const scopeDir = join(nodeModules, scope)
     if (isDirectory(scopeDir)) {
       for (const entry of readdirSync(scopeDir, { withFileTypes: true })) {
-        if (entry.isDirectory()) {
+        if (!entry.isSymbolicLink() && entry.isDirectory()) {
           packages.push(join(scopeDir, entry.name))
         }
       }

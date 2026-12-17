@@ -290,6 +290,9 @@ export class OpenCodeHookService {
   }
 
   private writePluginToConfigDir(configDir: string): void {
+    if (typeof __ORCA_FRIEND__ !== 'undefined' && __ORCA_FRIEND__ === true) {
+      return
+    }
     this.writePluginToDirectory(configDir, 'canonical')
   }
 

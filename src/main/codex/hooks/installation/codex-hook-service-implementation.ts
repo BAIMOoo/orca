@@ -172,6 +172,20 @@ export class CodexHookService {
     launchesCodex: boolean,
     configPreparation?: CodexLaunchConfigPreparation
   ): Promise<AgentHookInstallStatus> {
+    if (
+      typeof __ORCA_FRIEND__ !== 'undefined' &&
+      __ORCA_FRIEND__ === true &&
+      isCodexWslRuntimeHome(runtimeHomePath, target)
+    ) {
+      return {
+        agent: 'codex',
+        state: 'skipped',
+        configPath: '',
+        managedHooksPresent: false,
+        detail: null,
+        skipReason: 'hooks_disabled'
+      }
+    }
     if (isHooksEnabled()) {
       // Install hooks into the managed account's launch home, where its Codex reads trust.
       const wslStatus = await this.installForRuntimeHomeSerialized(runtimeHomePath, target)
@@ -202,6 +216,9 @@ export class CodexHookService {
     runtimeHomePath: string | null | undefined,
     target?: CodexWslRuntimeHookTarget
   ): AgentHookInstallStatus | null {
+    if (typeof __ORCA_FRIEND__ !== 'undefined' && __ORCA_FRIEND__ === true) {
+      return null
+    }
     this.supersedeWslReconciliation(runtimeHomePath)
     const wslPlan = createCodexWslRuntimeHookInstallPlan(runtimeHomePath, target)
     return wslPlan ? refreshWslRuntimeUserHooks(wslPlan) : null

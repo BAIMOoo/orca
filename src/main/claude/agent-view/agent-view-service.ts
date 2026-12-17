@@ -66,6 +66,9 @@ export class ClaudeAgentViewService {
   ) {}
 
   reconcile(settings: NavigationSettings): Promise<void> {
+    if (typeof __ORCA_FRIEND__ !== 'undefined' && __ORCA_FRIEND__ === true) {
+      return Promise.resolve()
+    }
     const enabled =
       settings.claudeSubagentNavigationEnabled !== false &&
       isAgentStatusHooksEnabledForAgent(settings, 'claude')
@@ -109,6 +112,9 @@ export class ClaudeAgentViewService {
   }
 
   prepareProfile(configDir: string): Promise<void> {
+    if (typeof __ORCA_FRIEND__ !== 'undefined' && __ORCA_FRIEND__ === true) {
+      return Promise.resolve()
+    }
     const dir = resolve(configDir)
     if (this.configs.has(dir)) {
       return this.tail
