@@ -1,4 +1,4 @@
-import type { EventEmitter } from 'node:events'
+import { EventEmitter } from 'node:events'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const state = await vi.hoisted(async () => {
@@ -139,6 +139,7 @@ import { BackendSupervisor } from './backend-supervisor'
 import type { UsageWorktreeSource } from '../usage/worktree-attribution/usage-worktree-metadata'
 import {
   BACKEND_CONNECTION_CHANGED,
+  BACKEND_PORT_REQUEST,
   BACKEND_STALL_REPORT,
   type BackendConnectionState
 } from '../../shared/backend/backend-service-contract'
@@ -255,6 +256,171 @@ describe('BackendSupervisor crash detection without idle heartbeat', () => {
   })
 })
 
+function serveUsage(child: (typeof state.children)[number], incarnation: string) {
+  const port = child.posted[0]?.ports[0]
+  if (!isBootstrapPort(port)) {
+    throw new Error('Expected bootstrap port to be transferred to backend child.')
+  }
+  port.on('message', ({ data }: { data: { id?: string } }) => {
+    if (data.id) {
+      port.postMessage({
+        id: data.id,
+        ok: true,
+        result: incarnation,
+        _meta: { runtimeId: incarnation }
+      })
+    }
+  })
+  child.emit('message', { type: 'ready', protocol: 1, capabilities: ['usage'], incarnation })
+  return port
+}
+
+describe('BackendSupervisor usage idle drain', () => {
+  let supervisor: BackendSupervisor
+
+  beforeEach(() => {
+    vi.useFakeTimers()
+    state.children.length = 0
+    state.ipcHandlers.clear()
+    state.breadcrumbs.length = 0
+    supervisor = new BackendSupervisor(emptyStore, { role: 'usage', forceKillPid: () => {} })
+  })
+
+  afterEach(() => {
+    vi.unstubAllEnvs()
+    vi.useRealTimers()
+  })
+
+  async function startIdleDrain() {
+    const call = supervisor.callControl('claudeUsage:getSummary', {})
+    const child = state.children[0]
+    let controlClosed = false
+    serveUsage(child, 'old').once('close', () => {
+      controlClosed = true
+    })
+    await expect(call).resolves.toBe('old')
+    await vi.advanceTimersByTimeAsync(120_000)
+    expect(controlClosed).toBe(true)
+    expect(child.kill).not.toHaveBeenCalled()
+    return child
+  }
+
+  it('idle_graceful_exit releases the child as an expected exit without killing or restarting it', async () => {
+    const child = await startIdleDrain()
+    child.emit('exit', 0)
+    await vi.advanceTimersByTimeAsync(20_000)
+    expect(child.kill).not.toHaveBeenCalled()
+    expect(state.children).toHaveLength(1)
+    expect(state.breadcrumbs).toContainEqual({
+      name: 'backend_process_exited',
+      data: { pid: child.pid, incarnation: 'old', exitCode: 0, expected: true }
+    })
+    expect(supervisor.getConnectionState().phase).toBe('stopped')
+    await supervisor.stop()
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('idle_timeout_escalation kills a wedged child only after the grace period and awaits exit', async () => {
+    const child = await startIdleDrain()
+    child.kill.mockImplementation(() => true)
+    const stop = supervisor.stop()
+    const settled = vi.fn()
+    void stop.then(settled, settled)
+    await vi.advanceTimersByTimeAsync(15_999)
+    expect(child.kill).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(child.kill).toHaveBeenCalledTimes(1)
+    expect(settled).not.toHaveBeenCalled()
+    child.emit('exit', 1)
+    await stop
+    expect(state.breadcrumbs).toContainEqual({
+      name: 'backend_process_exited',
+      data: { pid: child.pid, incarnation: 'old', exitCode: 1, expected: true }
+    })
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('bounds the wait for a missing exit event and keeps the child fenced until it exits', async () => {
+    const child = await startIdleDrain()
+    child.kill.mockImplementation(() => true)
+    const warn = vi.spyOn(console, 'warn').mockImplementationOnce(() => {})
+    try {
+      const demand = expect(supervisor.restart()).rejects.toThrow('exit could not be confirmed')
+      await vi.advanceTimersByTimeAsync(17_000)
+      await demand
+      await expect(supervisor.restart()).rejects.toThrow('exit could not be confirmed')
+      expect(state.children).toHaveLength(1)
+      expect(vi.getTimerCount()).toBe(0)
+      child.emit('exit', 1)
+      const replacement = supervisor.restart()
+      serveUsage(state.children[1], 'new')
+      await replacement
+      const stop = supervisor.stop()
+      state.children[1].emit('exit', 0)
+      await stop
+    } finally {
+      warn.mockRestore()
+    }
+  })
+
+  it('demand_during_idle_drain shares one replacement across restart, control, and document requests', async () => {
+    const oldChild = await startIdleDrain()
+    const restart = supervisor.restart()
+    const call = supervisor.callControl('claudeUsage:getSummary', {})
+    const url = 'http://127.0.0.1:5173/index.html'
+    vi.stubEnv('ELECTRON_RENDERER_URL', url)
+    const frame = { url, postMessage: vi.fn() }
+    const sender = Object.assign(new EventEmitter(), {
+      id: 17,
+      mainFrame: frame,
+      getURL: () => url,
+      getType: () => 'window',
+      isDestroyed: () => false
+    })
+    const requestPort = state.ipcHandlers.get(BACKEND_PORT_REQUEST)
+    if (!requestPort) {
+      throw new Error('Expected backend port request handler.')
+    }
+    const token = '1487d126-d542-4284-b102-e36e4831344d'
+    const document = requestPort({ sender, senderFrame: frame }, token, 'demand')
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(state.children).toHaveLength(1)
+
+    oldChild.emit('exit', 0)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(state.children).toHaveLength(2)
+    const replacement = state.children[1]
+    serveUsage(replacement, 'new')
+    await expect(restart).resolves.toBeUndefined()
+    await expect(call).resolves.toBe('new')
+    await expect(document).resolves.toBe(token)
+    await vi.advanceTimersByTimeAsync(20_000)
+    expect(oldChild.kill).not.toHaveBeenCalled()
+    expect(replacement.kill).not.toHaveBeenCalled()
+    expect(supervisor.getConnectionState().incarnation).toBe('new')
+    const stop = supervisor.stop()
+    replacement.emit('exit', 0)
+    await stop
+  })
+
+  it('app_stop_during_idle_drain waits for that child and prevents queued demand from spawning', async () => {
+    const child = await startIdleDrain()
+    const demand = expect(supervisor.restart()).rejects.toThrow('Orca is shutting down.')
+    const stop = supervisor.stop()
+    const settled = vi.fn()
+    void stop.then(settled, settled)
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(settled).not.toHaveBeenCalled()
+    expect(state.children).toHaveLength(1)
+    child.emit('exit', 0)
+    await stop
+    await demand
+    expect(state.children).toHaveLength(1)
+    expect(child.kill).not.toHaveBeenCalled()
+    expect(vi.getTimerCount()).toBe(0)
+  })
+})
+
 function createFakeTrustedWindow(id: number) {
   const posted: { channel: string; data: unknown }[] = []
   const frame = {
@@ -350,7 +516,7 @@ describe('BackendSupervisor runtime role state machine', () => {
     ])
     expect(transitions.at(-1)?.phase).toBe('ready')
 
-    // Complete a control call to exercise scheduleIdleStopIfUnused(), then verify runtime never idle-stops.
+    // Complete a control call, then verify runtime never idle-stops.
     const bootstrapPort = child.posted[0]?.ports[0]
     if (isBootstrapPort(bootstrapPort)) {
       bootstrapPort.on('message', (event: { data: { id?: string } }) => {

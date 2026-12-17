@@ -9,6 +9,7 @@ import { pathToFileURL } from 'node:url'
 import { agentTokenUsageDailySchema } from '../../shared/telemetry/schemas/telemetry-agent-token-usage-schema'
 import { claudeProfileTranscriptDirs } from '../claude-usage/transcript-file-discovery'
 import { managedOpenCodeAccountDataDirs } from '../opencode/accounts/opencode-managed-account-data-dirs'
+import { ORCAD_SHUTDOWN_DEADLINE_MS } from '../orcad/host-lifecycle/managed-stop/orcad-stop-deadlines'
 import { readUsageWorktreeCatalog } from '../usage/worktree-attribution/usage-worktree-metadata'
 import { isTelemetryEnabled } from '../telemetry/client'
 import { captureAgentTokenUsageDaily } from '../telemetry/agent-token-usage-capture'
@@ -147,18 +148,36 @@ export function admitBackendPortRequest(
 
 export const BACKEND_IDLE_STOP_MS = 2 * 60_000
 
-/** Schedules one-shot idle teardown when no renderer documents or control calls remain. */
-export class BackendIdleStopTimer {
+export class BackendIdleStop {
   private timer: ReturnType<typeof setTimeout> | undefined
+  // A timeout leaves the child fenced until its exit arrives.
+  private drain?: Promise<void>
 
-  constructor(private readonly delayMs = BACKEND_IDLE_STOP_MS) {}
+  constructor(
+    private readonly isUnused: () => boolean,
+    private readonly stop: () => Promise<void>
+  ) {}
 
-  schedule(onIdle: () => void): void {
+  get pending(): Promise<void> | undefined {
+    return this.drain
+  }
+
+  schedule(): void {
+    if (this.drain || !this.isUnused()) {
+      return
+    }
     this.clear()
     this.timer = setTimeout(() => {
       this.timer = undefined
-      onIdle()
-    }, this.delayMs)
+      if (!this.isUnused()) {
+        return
+      }
+      const drain: Promise<void> = Promise.resolve().then(() =>
+        this.drain === drain ? this.stop() : undefined
+      )
+      this.drain = drain
+      void drain.catch((error: unknown) => console.warn('[backend] Idle shutdown failed.', error))
+    }, BACKEND_IDLE_STOP_MS)
     this.timer.unref?.()
   }
 
@@ -168,33 +187,62 @@ export class BackendIdleStopTimer {
       this.timer = undefined
     }
   }
+
+  finishDrain(): boolean {
+    const retired = this.drain !== undefined
+    this.drain = undefined
+    return retired
+  }
+
+  async waitForDocument(event: IpcMainInvokeEvent, token: unknown): Promise<void> {
+    const { senderFrame: frame } = admitBackendPortRequest(event, token, 'demand')
+    const frameToken = frame.frameToken
+    await this.drain
+    if (frame !== event.senderFrame || frameToken !== frame.frameToken) {
+      throw new Error('The document was replaced before Orca connected.')
+    }
+  }
 }
 
 /** Cleanly closes the control RPC channel and kills the backend child if it does not exit in time. */
-export async function stopBackendUtilityChild(args: {
-  child: UtilityProcess | null
-  control: { close(): void } | null
-  exited: Promise<void>
-  isCurrentChild: (child: UtilityProcess) => boolean
-  deadlineMs: number
-}): Promise<void> {
-  if (!args.child) {
+export async function stopBackendUtilityChild(
+  backend: { child: UtilityProcess; control: { close(): void }; exited: Promise<void> } | null,
+  isCurrentChild: (child: UtilityProcess) => boolean,
+  forceKillPid = forceKillBackendPid
+): Promise<void> {
+  if (!backend) {
     return
   }
-  const child = args.child
-  const deadline = setTimeout(() => {
-    if (args.isCurrentChild(child)) {
-      try {
-        child.kill()
-      } catch {}
-      if (child.pid !== undefined) {
-        forceKillBackendPid(child.pid)
-      }
+  const { child, control, exited } = backend
+  let deadline: ReturnType<typeof setTimeout> | undefined
+  try {
+    const timedOut = new Promise<never>((_resolve, reject) => {
+      deadline = setTimeout(() => {
+        deadline = setTimeout(
+          () => reject(new Error('Orca backend exit could not be confirmed.')),
+          1_000
+        )
+        if (isCurrentChild(child)) {
+          try {
+            child.kill()
+          } catch {}
+        }
+        if (isCurrentChild(child) && child.pid !== undefined) {
+          try {
+            forceKillPid(child.pid)
+          } catch {}
+        }
+      }, ORCAD_SHUTDOWN_DEADLINE_MS + 1_000)
+    })
+    try {
+      control.close()
+    } catch {
+      // The deadline still applies if the control transport fails to close.
     }
-  }, args.deadlineMs)
-  args.control?.close()
-  await args.exited
-  clearTimeout(deadline)
+    await Promise.race([exited, timedOut])
+  } finally {
+    clearTimeout(deadline)
+  }
 }
 
 export function isBackendProcessAlive(pid: number): boolean {
