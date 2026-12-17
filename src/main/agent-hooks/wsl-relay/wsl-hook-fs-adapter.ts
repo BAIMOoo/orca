@@ -25,6 +25,9 @@ export async function installWslGuestHooks(options: {
   /** Canonical runtime-host installer for redirected Codex homes. */
   installCodex: (runtimeHomePath: string, distro: string) => Promise<AgentHookInstallStatus | null>
 }): Promise<void> {
+  if (typeof __ORCA_FRIEND__ !== 'undefined' && __ORCA_FRIEND__ === true) {
+    return
+  }
   const { mux, guestHome, codexHomePath, distro, installHooks, settings, warn, installCodex } =
     options
   let agents

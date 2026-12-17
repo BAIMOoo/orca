@@ -61,6 +61,9 @@ export class CodexHookService {
     runtimeHomePath: string | null | undefined,
     target?: CodexWslRuntimeHookTarget
   ): Promise<AgentHookInstallStatus | null> {
+    if (typeof __ORCA_FRIEND__ !== 'undefined' && __ORCA_FRIEND__ === true) {
+      return null
+    }
     const generation = this.supersedeWslReconciliation(runtimeHomePath)
     let installedTrustConfigPath: string | null = null
     let installSucceeded = false

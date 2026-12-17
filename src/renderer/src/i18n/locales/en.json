@@ -1,4 +1,12 @@
 {
+  "friendEdition": {
+    "cliDisabled": "Global CLI installation and removal are disabled in the Friends Preview.",
+    "close": "Close",
+    "localDiagnostics": "Local app diagnostics",
+    "reportingDisabled": "Sending feedback and reports is disabled in the Friends Preview.",
+    "uninstallDisabled": "To remove the Friends Preview, quit Orca and delete the extracted app folder.",
+    "updatesDisabled": "Online updates are disabled in the Friends Preview. Ask the person who shared it for a newer build."
+  },
   "pixelAvatars": {
     "openStudio": "Pixel avatar",
     "exportFailed": "Could not export the pixel avatar file.",

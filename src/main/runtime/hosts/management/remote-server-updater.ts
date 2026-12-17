@@ -63,6 +63,9 @@ export function configureRemoteServerUpdater(
   advertisesCapability = true,
   fetchFn: HostUpdatePolicyFetch = globalThis.fetch
 ): void {
+  if (typeof __ORCA_FRIEND__ !== 'undefined' && __ORCA_FRIEND__ === true) {
+    return
+  }
   adapter = next
   configuredInstallMode = installMode
   configured = advertisesCapability
@@ -87,6 +90,9 @@ function currentHostAppVersion(): string {
 export async function getRemoteServerUpdaterSnapshot(
   runtimeId: string
 ): Promise<RemoteServerUpdaterSnapshot> {
+  if (typeof __ORCA_FRIEND__ !== 'undefined' && __ORCA_FRIEND__ === true) {
+    return unavailableSnapshot(runtimeId)
+  }
   let snapshot: RemoteServerUpdaterSnapshot
   try {
     snapshot = await adapter.getSnapshot(runtimeId)
@@ -114,6 +120,9 @@ export async function checkRemoteServerUpdater(
   runtimeId: string,
   options?: UpdateCheckOptions
 ): Promise<RemoteServerUpdaterSnapshot> {
+  if (typeof __ORCA_FRIEND__ !== 'undefined' && __ORCA_FRIEND__ === true) {
+    throw new Error('remote_update_manual_required')
+  }
   await assertHostUpdateAllowed(currentHostAppVersion(), options?.targetTag, {
     fetch: configuredFetch
   })
@@ -123,6 +132,9 @@ export async function checkRemoteServerUpdater(
 export async function downloadRemoteServerUpdater(
   runtimeId: string
 ): Promise<RemoteServerUpdaterSnapshot> {
+  if (typeof __ORCA_FRIEND__ !== 'undefined' && __ORCA_FRIEND__ === true) {
+    throw new Error('remote_update_manual_required')
+  }
   return await adapter.download(runtimeId)
 }
 
@@ -130,6 +142,9 @@ export async function installRemoteServerUpdater(
   runtimeId: string,
   options?: RemoteServerUpdateInstallOptions
 ): Promise<RemoteServerUpdateInstallResult> {
+  if (typeof __ORCA_FRIEND__ !== 'undefined' && __ORCA_FRIEND__ === true) {
+    throw new Error('remote_update_manual_required')
+  }
   await assertHostUpdateAllowed(currentHostAppVersion(), options?.expectedVersion, {
     fetch: configuredFetch
   })

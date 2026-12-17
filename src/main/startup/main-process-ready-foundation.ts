@@ -31,6 +31,7 @@ import * as LazyWslHookRelay from '../agent-hooks/wsl-relay/lazy-wsl-hook-relay'
 import { applyAppIcon } from '../window/desktop-integration/app-icon'
 import { setBrowserNetworkProxySettingsResolver } from '../browser/sessions/proxy/browser-session-proxy'
 import { installPreviewProtocolHandlers } from './preview-protocol-handlers'
+import { shouldReconcileManagedWslCli } from './configure-process'
 import { registerLazyDocPreviewGrantHandlers } from '../ipc/register-lazy-doc-preview-grant-handlers'
 import {
   initializeBrowserSessionsForApp,
@@ -47,6 +48,7 @@ import { agentHookServer } from '../agent-hooks/server/agent-hook-server'
 import { isAgentStatusHooksEnabled } from '../../shared/agent-hook-listener/configuration/agent-status-hooks-setting'
 import { reportProfileStateWriteFailure } from './profile-startup/profile-state-write-failure'
 import { reportProfileStateSaveDelay } from './profile-startup/profile-state-save-delay'
+import { configureWindowsAppUserModelId } from './profile-startup/dev-instance-identity'
 import { loadWslMappedDriveStartup } from '../wsl/filesystem/wsl-mapped-drive-startup'
 
 export async function initializeReadyFoundation(): Promise<void> {
@@ -91,9 +93,7 @@ export async function initializeReadyFoundation(): Promise<void> {
   if (!identity) {
     throw new Error('Development identity is unavailable')
   }
-  if (process.platform === 'win32') {
-    app.setAppUserModelId(app.isPackaged ? identity.appUserModelId : process.execPath)
-  }
+  configureWindowsAppUserModelId(app, identity.appUserModelId)
   // Post-ready naming preserves packaged Keychain identity; dev already renamed before ready.
   app.setName(identity.appName)
   // Older builds put an unread count on the dock icon; clear any that is still showing.
@@ -109,7 +109,7 @@ export async function initializeReadyFoundation(): Promise<void> {
     })
   }
   // Managed WSL launchers live outside the bundle; reconcile launcher/bridge compatibility after app updates.
-  if (process.platform === 'win32' && app.isPackaged) {
+  if (shouldReconcileManagedWslCli()) {
     state.managedWslCliReconciliationStatus = 'pending'
     state.managedWslCliReconciliationReady =
       import('../cli/wsl/wsl-cli-registration-reconciliation')

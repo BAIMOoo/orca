@@ -12,7 +12,7 @@ import {
   uploadDiagnosticBundle,
   type DiagnosticsStatus
 } from '../observability'
-import { translateMain } from '../i18n/main-i18n'
+import { friendEditionReportingMessage, translateMain } from '../i18n/main-i18n'
 import { diagnosticsBundleFailure } from '../../shared/diagnostics/bundles/diagnostics-bundle-failure-copy'
 import type { CollectedBundle } from '../observability/bundle'
 import type { UploadBundleResult } from '../observability/diagnostic-bundle-upload'
@@ -236,6 +236,9 @@ export function registerDiagnosticsHandlers(ipc: IpcHandleRegistrar = ipcMain): 
   ipc.handle(
     'diagnostics:uploadBundle',
     async (_event, bundleSubmissionId: unknown): Promise<UploadBundleIpcResult> => {
+      if (typeof __ORCA_FRIEND__ !== 'undefined' && __ORCA_FRIEND__ === true) {
+        throw new Error(friendEditionReportingMessage())
+      }
       // Accept only main-retained payload IDs, never renderer-supplied bytes.
       const pendingForConfirmation = getPendingBundleForUpload(bundleSubmissionId)
       // Recheck consent in case it changed after collection.
@@ -285,6 +288,9 @@ export function registerDiagnosticsHandlers(ipc: IpcHandleRegistrar = ipcMain): 
   })
 
   ipc.handle('diagnostics:deleteBundle', async (_event, ticketId: unknown): Promise<void> => {
+    if (typeof __ORCA_FRIEND__ !== 'undefined' && __ORCA_FRIEND__ === true) {
+      throw new Error(friendEditionReportingMessage())
+    }
     if (!isTicketId(ticketId)) {
       throw new Error('ticketId has invalid format')
     }

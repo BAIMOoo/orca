@@ -48,6 +48,9 @@ export function startCodexHooks({
   /** Hold background work for host readiness or first paint; launches never wait on it. */
   startAfter?: Promise<unknown>
 }): void {
+  if (typeof __ORCA_FRIEND__ !== 'undefined' && __ORCA_FRIEND__ === true) {
+    return
+  }
   const pathReady = hydrating.catch(() => {})
   config = appConfig
   const released = Promise.withResolvers<void>()

@@ -1,4 +1,5 @@
 import { ipcMain } from 'electron'
+import { translateMain } from '../i18n/main-i18n'
 import type { IpcHandleRegistrar } from './lazy-ipc-handle-group'
 import type { CliInstallStatus } from '../../shared/cli/cli-install-types'
 import { resolveAppImageCacheKey } from '../../shared/desktop-distribution/appimage/appimage-cache-identity'
@@ -102,8 +103,20 @@ export async function readLocalCliInstallStatus(): Promise<CliInstallStatus> {
 }
 
 export async function removeLocalCliRegistration(): Promise<CliInstallStatus> {
+  assertCliRegistrationAllowed()
   await hydrateLocalShellPathForCli()
   return runLocalCliRegistrationOperation(() => new CliInstaller().remove())
+}
+
+function assertCliRegistrationAllowed(): void {
+  if (typeof __ORCA_FRIEND__ !== 'undefined' && __ORCA_FRIEND__ === true) {
+    throw new Error(
+      translateMain(
+        'friendEdition.cliDisabled',
+        'Global CLI installation and removal are disabled in the Friends Preview.'
+      )
+    )
+  }
 }
 
 export function registerCliHandlers(ipc: IpcHandleRegistrar = ipcMain): void {
@@ -116,6 +129,9 @@ export function registerCliHandlers(ipc: IpcHandleRegistrar = ipcMain): void {
     await hydrateLocalShellPathForCli()
     const installer = new CliInstaller()
     const status = await installer.getStatus()
+    if (typeof __ORCA_FRIEND__ !== 'undefined' && __ORCA_FRIEND__ === true) {
+      return status
+    }
     // AppImage updates replace the outer file while managed links can retain the old extracted payload.
     const repairKey = resolveStaleAppImageRepairKey(status)
     if (!repairKey || installer.isAppImageRegistrationOwnedBySibling(status)) {
@@ -151,6 +167,7 @@ export function registerCliHandlers(ipc: IpcHandleRegistrar = ipcMain): void {
   })
 
   ipc.handle('cli:install', async (): Promise<CliInstallStatus> => {
+    assertCliRegistrationAllowed()
     await hydrateLocalShellPathForCli(true)
     return runLocalCliRegistrationOperation(() => new CliInstaller().install())
   })
@@ -188,6 +205,7 @@ export function registerCliHandlers(ipc: IpcHandleRegistrar = ipcMain): void {
   ipc.handle(
     'cli:installWsl',
     async (_event, args?: { distro?: string | null }): Promise<CliInstallStatus> => {
+      assertCliRegistrationAllowed()
       const distro = resolveWslCliDistro(args)
       return runWslCliRegistrationOperation(distro, async () => {
         const status = await new WslCliInstaller({ distro }).install()
@@ -205,6 +223,7 @@ export function registerCliHandlers(ipc: IpcHandleRegistrar = ipcMain): void {
   ipc.handle(
     'cli:removeWsl',
     async (_event, args?: { distro?: string | null }): Promise<CliInstallStatus> => {
+      assertCliRegistrationAllowed()
       const distro = resolveWslCliDistro(args)
       return runWslCliRegistrationOperation(distro, async () => {
         let status: CliInstallStatus

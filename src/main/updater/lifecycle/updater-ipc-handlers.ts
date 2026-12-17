@@ -10,6 +10,7 @@ import { updaterErrorMessage } from './updater-coded-error'
 import { updaterCodedMessage } from '../../../shared/updater/updater-failure-copy'
 import { getLoadedUpdateStatus, loadUpdaterService } from '../updater-service-slot'
 import { ensureAutoUpdaterConfigured } from './main-window-updater'
+import { friendEditionUpdatesMessage } from '../../i18n/main-i18n'
 
 const UPDATER_IPC_CHANNELS = [
   'updater:getStatus',
@@ -30,8 +31,37 @@ export function registerUpdaterHandlers(): void {
     ipcMain.removeHandler(channel)
   }
 
-  ipcMain.handle('updater:getStatus', () => getLoadedUpdateStatus())
   ipcMain.handle('updater:getVersion', () => app.getVersion())
+  if (typeof __ORCA_FRIEND__ !== 'undefined' && __ORCA_FRIEND__ === true) {
+    ipcMain.handle('updater:getStatus', () => ({ state: 'idle' }))
+    ipcMain.handle('updater:check', () => ({
+      disabled: true,
+      message: friendEditionUpdatesMessage()
+    }))
+    ipcMain.handle(
+      'updater:listBuilds',
+      (_event, channel: ReleaseChannel): ReleaseBuildListResult => ({
+        ok: true,
+        channel,
+        builds: []
+      })
+    )
+    for (const channel of [
+      'updater:download',
+      'updater:quitAndInstall',
+      'updater:dismissNudge',
+      'updater:dismissAvailableUpdate',
+      'updater:snoozeRequiredUpdate',
+      'updater:showLinuxPackage'
+    ]) {
+      ipcMain.handle(channel, () => {})
+    }
+    ipcMain.handle('updater:getLinuxPackageInstallInstructions', () => {
+      throw new Error(friendEditionUpdatesMessage())
+    })
+    return
+  }
+  ipcMain.handle('updater:getStatus', () => getLoadedUpdateStatus())
   ipcMain.handle('updater:check', async (_event, options?: UpdateCheckOptions) => {
     await ensureAutoUpdaterConfigured()
     return (await loadUpdaterService()).checkForUpdatesFromMenu(options)

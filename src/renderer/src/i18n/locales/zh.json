@@ -1,4 +1,12 @@
 {
+  "friendEdition": {
+    "cliDisabled": "朋友尝鲜版不支持全局安装或移除命令行工具。",
+    "close": "关闭",
+    "localDiagnostics": "本地应用诊断",
+    "reportingDisabled": "朋友尝鲜版已关闭反馈和报告发送。",
+    "uninstallDisabled": "要移除朋友尝鲜版，请退出 Orca，然后删除解压出的应用文件夹。",
+    "updatesDisabled": "朋友尝鲜版不支持在线更新，请向分享者获取新版。"
+  },
   "pixelAvatars": {
     "openStudio": "像素头像",
     "exportFailed": "无法导出像素头像文件。",

@@ -23,6 +23,7 @@ import {
   getUpdateCheckHint
 } from '@/app-shell/updates/update-check-click-options'
 import { openHelpLink } from './help-link-open'
+import { toast } from 'sonner'
 import type { HelpMenuDividers, SetupMilestones } from './help-menu-controller'
 
 const DOCS_URL = 'https://orca.dev/docs'
@@ -117,11 +118,12 @@ export function HelpMenuItems({
   lastShowOnboardingAtRef: React.RefObject<number>
 }): React.JSX.Element {
   const t = useTranslate()
+  const friendEdition = typeof __ORCA_FRIEND__ !== 'undefined' && __ORCA_FRIEND__ === true
   const openSettingsPage = useAppStore((s) => s.openSettingsPage)
   const openSettingsTarget = useAppStore((s) => s.openSettingsTarget)
   const updateStatus = useAppStore((s) => s.updateStatus)
   const updateCheckModifiersRef = React.useRef(NO_UPDATE_CHECK_MODIFIERS)
-  const updateCheckHint = getUpdateCheckHint()
+  const updateCheckHint = friendEdition ? undefined : getUpdateCheckHint()
 
   const handleShowOnboarding = (): void => {
     const now = Date.now()
@@ -149,6 +151,15 @@ export function HelpMenuItems({
   const handleCheckForUpdates = (): void => {
     const modifiers = updateCheckModifiersRef.current
     updateCheckModifiersRef.current = NO_UPDATE_CHECK_MODIFIERS
+    if (friendEdition) {
+      toast.info(
+        t(
+          'friendEdition.updatesDisabled',
+          'Online updates are disabled in the Friends Preview. Ask the person who shared it for a newer build.'
+        )
+      )
+      return
+    }
     void window.api.updater.check(getUpdateCheckClickOptions(modifiers))
   }
 
@@ -161,11 +172,15 @@ export function HelpMenuItems({
         <Keyboard className="size-3.5" />
         {t('auto.components.sidebar.SidebarSettingsHelpMenu.e565171a7c', 'Keyboard Shortcuts')}
       </DropdownMenuItem>
-      {innerSeparator}
-      <DropdownMenuItem onSelect={onOpenFeedback}>
-        <MessageSquareText className="size-3.5" />
-        {t('auto.components.sidebar.SidebarSettingsHelpMenu.4cf5b868d7', 'Send Feedback')}
-      </DropdownMenuItem>
+      {!friendEdition ? (
+        <>
+          {innerSeparator}
+          <DropdownMenuItem onSelect={onOpenFeedback}>
+            <MessageSquareText className="size-3.5" />
+            {t('auto.components.sidebar.SidebarSettingsHelpMenu.4cf5b868d7', 'Send Feedback')}
+          </DropdownMenuItem>
+        </>
+      ) : null}
       {milestones ? <MilestonesMenuItemContent milestones={milestones} /> : null}
       <DropdownMenuItem
         className="whitespace-nowrap"
@@ -180,11 +195,13 @@ export function HelpMenuItems({
         url={DOCS_URL}
         icon={<BookOpen className="size-3.5" />}
       />
-      <ExternalMenuItem
-        label={t('auto.components.sidebar.SidebarSettingsHelpMenu.5f83d86d92', 'Changelog')}
-        url={CHANGELOG_URL}
-        icon={<ScrollText className="size-3.5" />}
-      />
+      {!friendEdition ? (
+        <ExternalMenuItem
+          label={t('auto.components.sidebar.SidebarSettingsHelpMenu.5f83d86d92', 'Changelog')}
+          url={CHANGELOG_URL}
+          icon={<ScrollText className="size-3.5" />}
+        />
+      ) : null}
       {innerSeparator}
       <ExternalMenuItem
         label={t('auto.components.sidebar.SidebarSettingsHelpMenu.5687ab246a', 'GitHub')}

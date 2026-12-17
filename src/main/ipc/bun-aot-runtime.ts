@@ -9,6 +9,7 @@ import {
   initializeInstalledBunAotRuntime
 } from '../runtime/bun-aot-runtime-manager'
 import { isTrustedUIRenderer } from './ui'
+import { friendEditionUpdatesMessage } from '../i18n/main-i18n'
 
 export function registerBunAotRuntimeHandlers(store: Store): void {
   const userDataPath = app.getPath('userData')
@@ -39,6 +40,9 @@ export function registerBunAotRuntimeHandlers(store: Store): void {
   ipcMain.handle('app:bunAotRuntime:install', (event) => {
     if (!isTrustedUIRenderer(event.sender)) {
       throw new Error('Unauthorized renderer')
+    }
+    if (typeof __ORCA_FRIEND__ !== 'undefined' && __ORCA_FRIEND__ === true) {
+      throw new Error(friendEditionUpdatesMessage())
     }
     return manager.install()
   })

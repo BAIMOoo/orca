@@ -17,12 +17,14 @@ export const updaterApi = {
   showLinuxPackage: () => ipcRenderer.invoke('updater:showLinuxPackage'),
   listBuilds: (channel, options) => ipcRenderer.invoke('updater:listBuilds', channel, options),
   quitAndInstall: (): Promise<void> =>
-    prepareAndInvokeUpdaterInstall(
-      window,
-      updaterQuitAbortRelay,
-      () => ipcRenderer.invoke('updater:quitAndInstall'),
-      awaitBeforeUnloadCheckpoint
-    ),
+    typeof __ORCA_FRIEND__ !== 'undefined' && __ORCA_FRIEND__ === true
+      ? Promise.resolve()
+      : prepareAndInvokeUpdaterInstall(
+          window,
+          updaterQuitAbortRelay,
+          () => ipcRenderer.invoke('updater:quitAndInstall'),
+          awaitBeforeUnloadCheckpoint
+        ),
 
   onStatus: (callback) => {
     const listener = (_event: Electron.IpcRendererEvent, status: UpdateStatus) => callback(status)

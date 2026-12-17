@@ -258,9 +258,20 @@ export function configureOrcaUserDataPathEnv(): void {
 }
 
 export function shouldInstallManagedHooks(isDev: boolean): boolean {
+  if (typeof __ORCA_FRIEND__ !== 'undefined' && __ORCA_FRIEND__ === true) {
+    return false
+  }
   void isDev
   // Codex hooks now target Orca-owned homes; retain installation until every agent has its own seam.
   return true
+}
+
+export function shouldReconcileManagedWslCli(): boolean {
+  return (
+    !(typeof __ORCA_FRIEND__ !== 'undefined' && __ORCA_FRIEND__ === true) &&
+    process.platform === 'win32' &&
+    app.isPackaged
+  )
 }
 
 export function installDevParentDisconnectQuit(isDev: boolean): void {

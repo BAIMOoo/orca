@@ -1,5 +1,6 @@
 import os from 'node:os'
 import { app, ipcMain } from 'electron'
+import { friendEditionReportingMessage } from '../../i18n/main-i18n'
 import type { IpcHandleRegistrar } from '../lazy-ipc-handle-group'
 import { readFeedbackImagesDelivered, validateFeedbackImages } from './feedback-image-attachments'
 import type {
@@ -174,6 +175,9 @@ async function submitFeedbackWithDiagnosticBundle(
 export async function submitFeedback(
   args: InternalFeedbackSubmitArgs
 ): Promise<FeedbackSubmitResult> {
+  if (typeof __ORCA_FRIEND__ !== 'undefined' && __ORCA_FRIEND__ === true) {
+    return { ok: false, status: null, error: friendEditionReportingMessage() }
+  }
   // Ignore discarded crash-lane images instead of rejecting over unused attachments.
   if (args.submissionType !== 'crash' && args.images !== undefined) {
     const imageError = validateFeedbackImages(args.images)
@@ -216,6 +220,9 @@ export function registerFeedbackHandlers(ipc: IpcHandleRegistrar = ipcMain): voi
     ipcMain.removeHandler('feedback:submit')
   }
   ipc.handle('feedback:submit', (_event, args: FeedbackSubmitArgs) => {
+    if (typeof __ORCA_FRIEND__ !== 'undefined' && __ORCA_FRIEND__ === true) {
+      return { ok: false, status: null, error: friendEditionReportingMessage() }
+    }
     // Validate before typed-array normalization can expand hostile renderer input.
     if (args.images !== undefined) {
       const imageError = validateFeedbackImages(args.images)

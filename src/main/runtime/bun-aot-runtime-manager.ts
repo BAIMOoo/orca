@@ -22,6 +22,9 @@ function resolveTarget(
   platform: NodeJS.Platform = process.platform,
   arch: string = process.arch
 ): { platform: SupportedPlatform; arch: SupportedArch } | null {
+  if (typeof __ORCA_FRIEND__ !== 'undefined' && __ORCA_FRIEND__ === true) {
+    return null
+  }
   if (platform !== 'darwin' && platform !== 'linux' && platform !== 'win32') {
     return null
   }
@@ -279,6 +282,9 @@ export class BunAotRuntimeManager {
   }
 
   cancel(): BunAotRuntimeStatus {
+    if (typeof __ORCA_FRIEND__ !== 'undefined' && __ORCA_FRIEND__ === true) {
+      return this.current
+    }
     this.abortController?.abort()
     return this.publish({
       state: 'not-installed',
@@ -290,6 +296,9 @@ export class BunAotRuntimeManager {
   }
 
   async remove(): Promise<BunAotRuntimeStatus> {
+    if (typeof __ORCA_FRIEND__ !== 'undefined' && __ORCA_FRIEND__ === true) {
+      return this.current
+    }
     this.cancel()
     const installPath = bunAotRuntimeInstallPath(this.userDataPath, this.appVersion)
     await rm(installPath, { force: true }).catch(() => {})

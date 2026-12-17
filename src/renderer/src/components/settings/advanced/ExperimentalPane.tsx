@@ -232,7 +232,9 @@ export function ExperimentalPane({
 
         <EphemeralVmsExperimentalSetting settings={settings} updateSettings={updateSettings} />
 
-        <BunAotRuntimeExperimentalSetting settings={settings} updateSettings={updateSettings} />
+        {!(typeof __ORCA_FRIEND__ !== 'undefined' && __ORCA_FRIEND__ === true) ? (
+          <BunAotRuntimeExperimentalSetting settings={settings} updateSettings={updateSettings} />
+        ) : null}
       </SettingsGroup>
 
       {hiddenExperimentalUnlocked ? <HiddenExperimentalGroup /> : null}

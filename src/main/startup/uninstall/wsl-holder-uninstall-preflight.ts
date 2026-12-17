@@ -47,6 +47,10 @@ export function runWslHolderUninstallPreflight(argv: readonly string[] = process
   if (!argv.includes(WSL_HOLDER_UNINSTALL_FLAG)) {
     return false
   }
+  if (typeof __ORCA_FRIEND__ !== 'undefined' && __ORCA_FRIEND__ === true) {
+    app.exit(1)
+    return true
+  }
   // Armed first: nothing below may leave the uninstaller waiting on an error box.
   const timeout = setTimeout(() => app.exit(1), UNINSTALL_RELEASE_TIMEOUT_MS)
   let holder: WslDistroHolder

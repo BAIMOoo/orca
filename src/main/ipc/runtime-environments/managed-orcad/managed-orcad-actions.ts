@@ -25,6 +25,7 @@ import {
   resumeRuntimeEnvironmentStatus
 } from '../../ssh/ssh-host-user-disconnect'
 import { releaseUnlinkedHostTransport } from '../../ssh/ssh-session-teardown'
+import { friendEditionUpdatesMessage } from '../../../i18n/main-i18n'
 import { forgetWslHostEnvironment } from '../../wsl/wsl-host-forget'
 import type { ManagedServerActions } from '../../../runtime/hosts/management/managed-server-actions-registry'
 import {
@@ -60,8 +61,11 @@ export function createManagedOrcadActions(
   return {
     status: (selector, options) =>
       getManagedOrcadRuntimeStatus(userDataPath(), selector, undefined, options),
-    update: (selector, force, pastLiveTerminals, endInProcessTerminals) =>
-      asExplicitServerAction(userDataPath(), selector, async () => {
+    update: async (selector, force, pastLiveTerminals, endInProcessTerminals) => {
+      if (typeof __ORCA_FRIEND__ !== 'undefined' && __ORCA_FRIEND__ === true) {
+        throw new Error(friendEditionUpdatesMessage())
+      }
+      return asExplicitServerAction(userDataPath(), selector, async () => {
         const result = await updateManagedOrcadEnvironment(userDataPath(), {
           selector,
           force,
@@ -78,7 +82,8 @@ export function createManagedOrcadActions(
           }
         }
         return result
-      }),
+      })
+    },
     rollback: (selector) =>
       asExplicitServerAction(userDataPath(), selector, async () => {
         const result = await rollbackManagedOrcadEnvironment(userDataPath(), { selector })

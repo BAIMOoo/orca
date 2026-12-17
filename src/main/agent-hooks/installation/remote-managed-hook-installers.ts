@@ -105,6 +105,9 @@ export async function installRemoteManagedAgentHooks(
   remoteHome: string,
   options?: RemoteManagedHookInstallOptions
 ): Promise<AgentHookInstallStatus[]> {
+  if (typeof __ORCA_FRIEND__ !== 'undefined' && __ORCA_FRIEND__ === true) {
+    return []
+  }
   // An empty allowlist must not create config homes for uninstalled CLIs.
   const allowedAgents = new Set(options?.agents ?? [])
   if (allowedAgents.size === 0) {

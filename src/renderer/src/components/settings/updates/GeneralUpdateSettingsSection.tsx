@@ -26,7 +26,15 @@ export function GeneralUpdateSettingsSection({
   headerAction
 }: { headerAction?: React.ReactNode } = {}): React.JSX.Element {
   const t = useTranslate()
-  const updateStatus = useAppStore((s) => s.updateStatus)
+  const friendEdition = typeof __ORCA_FRIEND__ !== 'undefined' && __ORCA_FRIEND__ === true
+  const previewNotice = friendEdition
+    ? t(
+        'friendEdition.updatesDisabled',
+        'Online updates are disabled in the Friends Preview. Ask the person who shared it for a newer build.'
+      )
+    : null
+  const observedStatus = useAppStore((s) => s.updateStatus)
+  const updateStatus = friendEdition ? { state: 'idle' as const } : observedStatus
   // Why: searching the card's name (or its old About name) means the whole card, not rows that also match.
   const searchQuery = useAppStore((s) => s.settingsSearchQuery)
   const showAllRows = matchesSettingsSearch(searchQuery, getGeneralUpdatesTitleSearchEntries())
@@ -121,7 +129,7 @@ export function GeneralUpdateSettingsSection({
     showManualRestart,
     retainedVersion: nextRetainedVersion,
     canSkipDelay: teamDelayDays === undefined,
-    updatesDisabledByTeam,
+    updatesDisabledByTeam: !friendEdition && updatesDisabledByTeam,
     now
   })
 
@@ -136,7 +144,7 @@ export function GeneralUpdateSettingsSection({
       onHeaderClick={(event) => {
         // Only the title reveals channels; an Option-click on the header's Star must stay a star.
         const onAction = event.target instanceof Element && event.target.closest('button')
-        if (event.altKey && !onAction) {
+        if (!friendEdition && event.altKey && !onAction) {
           setChannelSwitcherRevealed((revealed) => !revealed)
         }
       }}
@@ -146,11 +154,18 @@ export function GeneralUpdateSettingsSection({
           'auto.components.settings.GeneralUpdateSettingsSection.6d27bd46e3',
           'Check for updates'
         )}
-        description={t(
-          'auto.components.settings.GeneralUpdateSettingsSection.ceb579abaf',
-          'Check for app updates and install a newer Orca version.'
-        )}
-        keywords={['about', 'update', 'version', 'release notes', 'download']}
+        description={
+          previewNotice ??
+          t(
+            'auto.components.settings.GeneralUpdateSettingsSection.ceb579abaf',
+            'Check for app updates and install a newer Orca version.'
+          )
+        }
+        keywords={
+          friendEdition
+            ? ['about', 'update', 'version']
+            : ['about', 'update', 'version', 'release notes', 'download']
+        }
         forceVisible={showAllRows}
       >
         <UpdateStatusRow
@@ -161,13 +176,16 @@ export function GeneralUpdateSettingsSection({
           onDownload={handleDownload}
           onRestart={handleRestartToUpdate}
         />
+        {previewNotice ? (
+          <p className="text-settings-detail text-muted-foreground">{previewNotice}</p>
+        ) : null}
       </SearchableSetting>
-      {isWebClientLocation() ? null : (
+      {friendEdition || isWebClientLocation() ? null : (
         <AutomaticUpdatesSetting appVersion={appVersion} forceVisible={showAllRows} />
       )}
-      {showUpdateDelay ? <UpdateDelaySetting forceVisible={showAllRows} /> : null}
-      {channelSwitcherRevealed ? <ReleaseChannelSection /> : null}
-      <GeneralRemoteServerUpdates forceVisible={showAllRows} />
+      {!friendEdition && showUpdateDelay ? <UpdateDelaySetting forceVisible={showAllRows} /> : null}
+      {!friendEdition && channelSwitcherRevealed ? <ReleaseChannelSection /> : null}
+      {!friendEdition ? <GeneralRemoteServerUpdates forceVisible={showAllRows} /> : null}
     </SettingsGroup>
   )
 }

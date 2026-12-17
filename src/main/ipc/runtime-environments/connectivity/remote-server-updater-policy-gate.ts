@@ -33,6 +33,7 @@ import {
 import { isPinnedInstallAllowedByDelay } from '../../../updater/releases/updater-pinned-remote-target'
 import { getRuntimeEnvironmentStatusSnapshot } from '../connections/runtime-environment-request-connections'
 import { callRuntimeEnvironment } from '../requests/runtime-environment-transport-routing'
+import { friendEditionUpdatesMessage } from '../../../i18n/main-i18n'
 
 export type RemoteServerUpdaterPolicyMethod =
   | 'updater.check'
@@ -53,8 +54,11 @@ const fail = (
   response: { id: method, ok: false, error: { code, message }, _meta: { runtimeId } }
 })
 
-const blockedByPolicy = (method: string, runtimeId: string | null) =>
-  fail(method, 'remote_update_policy_blocked', updaterFailureText('teamUpdatePolicy'), runtimeId)
+const blockedByPolicy = (
+  method: string,
+  runtimeId: string | null,
+  message = updaterFailureText('teamUpdatePolicy')
+) => fail(method, 'remote_update_policy_blocked', message, runtimeId)
 
 const cancelled = (method: string, runtimeId: string | null) =>
   fail(method, 'remote_runtime_unavailable', 'The update request was cancelled.', runtimeId)
@@ -94,6 +98,9 @@ export async function enforceRemoteServerUpdaterPolicy(options: {
   deps?: RemoteServerReleaseDeps
 }): Promise<RemoteServerUpdaterPolicyDecision> {
   const { method, runtimeId, signal } = options
+  if (typeof __ORCA_FRIEND__ !== 'undefined' && __ORCA_FRIEND__ === true) {
+    return blockedByPolicy(method, runtimeId, friendEditionUpdatesMessage())
+  }
   if (signal?.aborted) {
     return cancelled(method, runtimeId)
   }
@@ -108,12 +115,7 @@ export async function enforceRemoteServerUpdaterPolicy(options: {
       return blockedByPolicy(method, runtimeId)
     }
     return managesUpdates(team)
-      ? fail(
-          method,
-          'remote_update_policy_blocked',
-          'Could not verify server update policy support.',
-          runtimeId
-        )
+      ? blockedByPolicy(method, runtimeId, 'Could not verify server update policy support.')
       : { kind: 'forward', params: options.params }
   }
 
@@ -178,11 +180,10 @@ export async function enforceRemoteServerUpdaterPolicy(options: {
     return fail(method, 'invalid_argument', 'Invalid updater.check parameters.', hostRuntimeId)
   }
   if (!isValidVersion(currentVersion)) {
-    return fail(
+    return blockedByPolicy(
       method,
-      'remote_update_policy_blocked',
-      'Could not determine the server version for update policy checks.',
-      hostRuntimeId
+      hostRuntimeId,
+      'Could not determine the server version for update policy checks.'
     )
   }
 
@@ -193,11 +194,7 @@ export async function enforceRemoteServerUpdaterPolicy(options: {
       hostPlatform: hostStatus.hostPlatform,
       installMode: hostStatus.remoteUpdateSupport?.installMode
     },
-    {
-      includePrerelease: parsed.data.includePrerelease,
-      includePerfPrerelease: parsed.data.includePerfPrerelease,
-      ignoreUpdateDelay: parsed.data.ignoreUpdateDelay
-    },
+    parsed.data,
     policyContext,
     { ...options.deps, signal }
   )

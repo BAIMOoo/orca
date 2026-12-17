@@ -41,6 +41,20 @@ export const mainI18n: I18nInstance = orcaI18n.i18n
 export const translateMain = orcaI18n.translate
 export const setMainPluginLanguagePacks = orcaI18n.setPluginLanguagePacks
 
+export function friendEditionUpdatesMessage(): string {
+  return translateMain(
+    'friendEdition.updatesDisabled',
+    'Online updates are disabled in the Friends Preview. Ask the person who shared it for a newer build.'
+  )
+}
+
+export function friendEditionReportingMessage(): string {
+  return translateMain(
+    'friendEdition.reportingDisabled',
+    'Sending feedback and reports is disabled in the Friends Preview.'
+  )
+}
+
 export function getMainSystemLocale(): string {
   return getSystemLanguageDetection()?.locale ?? DEFAULT_UI_LOCALE
 }

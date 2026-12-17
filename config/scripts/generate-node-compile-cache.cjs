@@ -374,6 +374,10 @@ async function generateNodeCompileCache({
   killEscalationMs = KILL_ESCALATION_MS
 }) {
   const cacheDir = join(resourcesDir, COMPILE_CACHE_DIRNAME)
+  if (process.env.ORCA_FRIEND_EDITION === '1') {
+    removeCompileCacheDir(cacheDir)
+    return { skipped: true }
+  }
   const prefix = resolveGenerationCommandPrefix(platform, arch)
   if (!prefix) {
     removeCompileCacheDir(cacheDir)

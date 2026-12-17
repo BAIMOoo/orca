@@ -1,5 +1,6 @@
 import os from 'node:os'
 import { app } from 'electron'
+import { friendEditionReportingMessage } from '../../i18n/main-i18n'
 import type { CrashReportDiagnosticBundle } from '../../../shared/crash-reporting/crash-reporting-diagnostic-bundle'
 import {
   type CrashReportSubmitArgs,
@@ -43,6 +44,9 @@ export async function submitCrashReport(
   store: CrashReportStore,
   args: CrashReportSubmitArgs
 ): Promise<CrashReportSubmitResult> {
+  if (typeof __ORCA_FRIEND__ !== 'undefined' && __ORCA_FRIEND__ === true) {
+    return { ok: false, status: null, error: friendEditionReportingMessage(), report: null }
+  }
   // Keep feedback.ts out of the boot module graph; crash submission is the only eager importer.
   const { submitFeedback } = await import('../feedback/feedback')
   const report = await getRequestedCrashReport(store, args)

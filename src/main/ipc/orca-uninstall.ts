@@ -28,6 +28,7 @@ import {
 import { stopTerminalDaemonsForUninstall } from '../daemon/providers/lifecycle/daemon-uninstall-shutdown'
 import { isLocalTerminalDaemonLive } from '../daemon/launch/local-terminal-daemon-stop'
 import { readLocalCliInstallStatus, removeLocalCliRegistration } from './cli'
+import { translateMain } from '../i18n/main-i18n'
 
 async function createHost(store: Store): Promise<OrcaUninstallHost> {
   const userDataPath = app.getPath('userData')
@@ -78,6 +79,20 @@ export function registerOrcaUninstallHandlers(
   store: Store,
   ipc: IpcHandleRegistrar = ipcMain
 ): void {
+  if (typeof __ORCA_FRIEND__ !== 'undefined' && __ORCA_FRIEND__ === true) {
+    const showPortableUninstallMessage = (): never => {
+      throw new Error(
+        translateMain(
+          'friendEdition.uninstallDisabled',
+          'To remove the Friends Preview, quit Orca and delete the extracted app folder.'
+        )
+      )
+    }
+    ipc.handle('orcaUninstall:getPlan', showPortableUninstallMessage)
+    ipc.handle('orcaUninstall:runStep', showPortableUninstallMessage)
+    ipc.handle('orcaUninstall:finish', showPortableUninstallMessage)
+    return
+  }
   // Steps update the plan the renderer last read, so retries keep earlier results.
   let current: OrcaUninstallPlan | null = null
 

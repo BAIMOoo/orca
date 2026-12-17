@@ -37,6 +37,7 @@ export default defineConfig({
     createViteCacheRetentionPlugin()
   ],
   define: {
+    __ORCA_FRIEND__: JSON.stringify(process.env.ORCA_FRIEND_EDITION === '1'),
     ORCA_BUILD_COMMIT: JSON.stringify(resolveBuildSourceCommit()),
     ...darkBuildDefinesWithFold()
   },

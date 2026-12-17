@@ -184,35 +184,62 @@ export const getGeneralCliSearchEntries = createLocalizedCatalog(() => [
   }
 ])
 
-export const getGeneralUpdateSearchEntries = createLocalizedCatalog(() => [
-  ...(isWebClientLocation() ? [] : [getAutomaticUpdatesSettingCopy()]),
-  {
-    title: translate('auto.components.settings.general.search.0504f69ba0', 'Check for updates'),
-    description: translate(
-      'auto.components.settings.general.search.79ff46776e',
-      'Check for app updates and install a newer Orca version.'
-    ),
-    keywords: [
-      ...translateSearchKeyword('settings.general.search.keywords.about', 'about'),
-      ...translateSearchKeyword('auto.components.settings.general.search.f89a94773c', 'update'),
-      ...translateSearchKeyword('auto.components.settings.general.search.9e86ccd05c', 'version'),
-      ...translateSearchKeyword(
-        'auto.components.settings.general.search.c9d8c1ce66',
-        'release notes'
-      ),
-      ...translateSearchKeyword('auto.components.settings.general.search.e49e739a59', 'download')
-    ]
-  },
-  {
-    title: getUpdateDelayTitle(),
-    description: getUpdateDelayDescription(),
-    keywords: [
-      ...translateSearchKeyword('settings.updateDelay.keywordDelay', 'delay'),
-      ...translateSearchKeyword('settings.updateDelay.keywordCooldown', 'cooldown'),
-      ...translateSearchKeyword('settings.updateDelay.keywordSecurity', 'security')
-    ]
-  }
-])
+export const getGeneralUpdateSearchEntries = createLocalizedCatalog(() =>
+  typeof __ORCA_FRIEND__ !== 'undefined' && __ORCA_FRIEND__ === true
+    ? [
+        {
+          title: translate(
+            'auto.components.settings.general.search.0504f69ba0',
+            'Check for updates'
+          ),
+          description: translate(
+            'friendEdition.updatesDisabled',
+            'Online updates are disabled in the Friends Preview. Ask the person who shared it for a newer build.'
+          )
+        }
+      ]
+    : [
+        ...(isWebClientLocation() ? [] : [getAutomaticUpdatesSettingCopy()]),
+        {
+          title: translate(
+            'auto.components.settings.general.search.0504f69ba0',
+            'Check for updates'
+          ),
+          description: translate(
+            'auto.components.settings.general.search.79ff46776e',
+            'Check for app updates and install a newer Orca version.'
+          ),
+          keywords: [
+            ...translateSearchKeyword('settings.general.search.keywords.about', 'about'),
+            ...translateSearchKeyword(
+              'auto.components.settings.general.search.f89a94773c',
+              'update'
+            ),
+            ...translateSearchKeyword(
+              'auto.components.settings.general.search.9e86ccd05c',
+              'version'
+            ),
+            ...translateSearchKeyword(
+              'auto.components.settings.general.search.c9d8c1ce66',
+              'release notes'
+            ),
+            ...translateSearchKeyword(
+              'auto.components.settings.general.search.e49e739a59',
+              'download'
+            )
+          ]
+        },
+        {
+          title: getUpdateDelayTitle(),
+          description: getUpdateDelayDescription(),
+          keywords: [
+            ...translateSearchKeyword('settings.updateDelay.keywordDelay', 'delay'),
+            ...translateSearchKeyword('settings.updateDelay.keywordCooldown', 'cooldown'),
+            ...translateSearchKeyword('settings.updateDelay.keywordSecurity', 'security')
+          ]
+        }
+      ]
+)
 
 type GeneralPaneSearchOptions = {
   includeProjectRuntime?: boolean

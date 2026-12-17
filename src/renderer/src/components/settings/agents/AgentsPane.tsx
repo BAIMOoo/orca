@@ -133,6 +133,9 @@ function renderAgentPermissions(props: AgentPermissionsSettingProps): React.Reac
 function AgentStatusHooksSetting({ settings, updateSettings }: AgentSettingProps) {
   const t = useTranslate()
   const enabled = settings.agentStatusHooksEnabled !== false
+  if (typeof __ORCA_FRIEND__ !== 'undefined' && __ORCA_FRIEND__ === true) {
+    return null
+  }
   return (
     <SettingsSwitchRow
       label={getAgentStatusHooksTitle(t)}

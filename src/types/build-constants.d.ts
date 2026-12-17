@@ -7,5 +7,7 @@ declare const ORCA_POSTHOG_WRITE_KEY: string | null
 // ORCA_DIAGNOSTICS_TOKEN_URL overrides it for developers testing packaged builds against staging.
 declare const ORCA_DIAGNOSTICS_TOKEN_URL: string | null
 
+declare const __ORCA_FRIEND__: boolean
+
 // Full commit the build was made from (`git rev-parse HEAD`); official skill installs pin to it.
 declare const ORCA_BUILD_COMMIT: string

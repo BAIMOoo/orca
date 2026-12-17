@@ -45,7 +45,8 @@ export function PrivacyDiagnosticBundleControls({
   readonly onDismissTicket: () => void
 }): React.JSX.Element {
   const t = useTranslate()
-  if (ticketId) {
+  const friendEdition = typeof __ORCA_FRIEND__ !== 'undefined' && __ORCA_FRIEND__ === true
+  if (ticketId && !friendEdition) {
     return (
       <>
         <Button
@@ -95,25 +96,27 @@ export function PrivacyDiagnosticBundleControls({
             'Open review file'
           )}
         </Button>
-        <Button
-          size="sm"
-          title={
-            previewOpened
-              ? undefined
-              : t(
-                  'auto.components.settings.PrivacyDiagnosticBundleControls.d8be621237',
-                  'Open the review file first.'
-                )
-          }
-          disabled={!previewOpened || uploading}
-          onClick={() => void onUpload()}
-        >
-          <ActionIcon busy={uploading} icon={<UploadCloud className="size-3.5" />} />
-          {t(
-            'auto.components.settings.PrivacyDiagnosticBundleControls.aca2c8a367',
-            'Send to support'
-          )}
-        </Button>
+        {friendEdition ? null : (
+          <Button
+            size="sm"
+            title={
+              previewOpened
+                ? undefined
+                : t(
+                    'auto.components.settings.PrivacyDiagnosticBundleControls.d8be621237',
+                    'Open the review file first.'
+                  )
+            }
+            disabled={!previewOpened || uploading}
+            onClick={() => void onUpload()}
+          >
+            <ActionIcon busy={uploading} icon={<UploadCloud className="size-3.5" />} />
+            {t(
+              'auto.components.settings.PrivacyDiagnosticBundleControls.aca2c8a367',
+              'Send to support'
+            )}
+          </Button>
+        )}
         <Button variant="ghost" size="sm" disabled={discarding} onClick={() => void onDiscard()}>
           <ActionIcon busy={discarding} icon={<X className="size-3.5" />} />
           {t('auto.components.settings.PrivacyDiagnosticBundleControls.a5acaffdb6', 'Discard')}

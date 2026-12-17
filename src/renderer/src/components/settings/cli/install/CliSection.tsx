@@ -63,6 +63,7 @@ export function CliSection({
   wslCapabilitiesLoading = false
 }: CliSectionProps): React.JSX.Element {
   const t = useTranslate()
+  const friendEdition = typeof __ORCA_FRIEND__ !== 'undefined' && __ORCA_FRIEND__ === true
   const [status, setStatus] = useState<CliInstallStatus | null>(null)
   const [loading, setLoading] = useState(true)
   const [dialogOpen, setDialogOpen] = useState(false)
@@ -169,18 +170,23 @@ export function CliSection({
               <p
                 className={`text-xs ${pathStatusUnknown ? 'text-amber-600 dark:text-amber-400' : 'text-muted-foreground'}`}
               >
-                {loading
+                {friendEdition
                   ? t(
-                      'auto.components.settings.CliSection.d363e5929b',
-                      'Checking CLI registration…'
+                      'friendEdition.cliDisabled',
+                      'Global CLI installation and removal are disabled in the Friends Preview.'
                     )
-                  : showDiagnostics
-                    ? formatCliUserFacingDetail(status?.detail) ||
-                      getInstallDescription(currentPlatform)
-                    : t(
-                        'settings.general.cli.description',
-                        'Orca’s own terminals already have it.'
-                      )}
+                  : loading
+                    ? t(
+                        'auto.components.settings.CliSection.d363e5929b',
+                        'Checking CLI registration…'
+                      )
+                    : showDiagnostics
+                      ? formatCliUserFacingDetail(status?.detail) ||
+                        getInstallDescription(currentPlatform)
+                      : t(
+                          'settings.general.cli.description',
+                          'Orca’s own terminals already have it.'
+                        )}
               </p>
             </div>
             <div className="flex items-center gap-2">
@@ -205,7 +211,7 @@ export function CliSection({
                   </TooltipContent>
                 </Tooltip>
               </TooltipProvider>
-              {!isBrowserManaged ? (
+              {!isBrowserManaged && !friendEdition ? (
                 <Switch
                   aria-label={shellCommandLabel}
                   checked={isEnabled}
@@ -316,7 +322,7 @@ export function CliSection({
           </div>
         ) : null}
 
-        <WslCliRegistration currentPlatform={currentPlatform} />
+        {!friendEdition ? <WslCliRegistration currentPlatform={currentPlatform} /> : null}
       </SettingsGroup>
 
       <CliRegistrationDialog

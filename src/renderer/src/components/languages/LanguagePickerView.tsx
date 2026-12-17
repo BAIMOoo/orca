@@ -75,10 +75,15 @@ export function LanguagePickerView(props: LanguagePickerViewProps): React.JSX.El
         </DialogTitle>
         <DialogDescription>
           {requesting
-            ? t(
-                'languages.requestDescription',
-                'Tell us which language to add. Anyone can also publish a community translation.'
-              )
+            ? typeof __ORCA_FRIEND__ !== 'undefined' && __ORCA_FRIEND__ === true
+              ? t(
+                  'friendEdition.reportingDisabled',
+                  'Sending feedback and reports is disabled in the Friends Preview.'
+                )
+              : t(
+                  'languages.requestDescription',
+                  'Tell us which language to add. Anyone can also publish a community translation.'
+                )
             : t(
                 'languages.description',
                 'Built-in languages and community translations. Untranslated text stays in English.'

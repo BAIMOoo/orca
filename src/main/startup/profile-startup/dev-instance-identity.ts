@@ -1,10 +1,26 @@
 import { createHash } from 'node:crypto'
 import path from 'node:path'
+import type { App } from 'electron'
 import type { AppIdentity } from '../../../shared/app-lifecycle/identity/app-identity'
 
 const BASE_APP_NAME = 'Orca'
 const BASE_APP_USER_MODEL_ID = 'com.stablyai.orca'
 const MAX_LABEL_LENGTH = 80
+
+export function configureWindowsAppUserModelId(
+  app: Pick<App, 'isPackaged' | 'setAppUserModelId'>,
+  appUserModelId: string
+): void {
+  if (process.platform === 'win32') {
+    app.setAppUserModelId(
+      typeof __ORCA_FRIEND__ !== 'undefined' && __ORCA_FRIEND__ === true
+        ? 'com.orca.community.friend-preview'
+        : app.isPackaged
+          ? appUserModelId
+          : process.execPath
+    )
+  }
+}
 
 export type DevInstanceIdentity = AppIdentity & {
   appUserModelId: string

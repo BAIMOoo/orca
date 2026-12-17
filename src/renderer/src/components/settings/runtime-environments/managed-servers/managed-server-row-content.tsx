@@ -299,13 +299,15 @@ export function ManagedServerMenuItems({
         <RefreshCw />
         {t('auto.components.settings.managedServers.row.refresh', 'Refresh status')}
       </DropdownMenuItem>
-      <DropdownMenuItem disabled={disabled} onSelect={() => void run('update')}>
-        <ArrowUpCircle />
-        {t(
-          'auto.components.settings.managedServers.row.updateOrcaOnHost',
-          'Update Orca on this host'
-        )}
-      </DropdownMenuItem>
+      {!(typeof __ORCA_FRIEND__ !== 'undefined' && __ORCA_FRIEND__ === true) ? (
+        <DropdownMenuItem disabled={disabled} onSelect={() => void run('update')}>
+          <ArrowUpCircle />
+          {t(
+            'auto.components.settings.managedServers.row.updateOrcaOnHost',
+            'Update Orca on this host'
+          )}
+        </DropdownMenuItem>
+      ) : null}
       {status?.rollbackAvailable ? (
         <DropdownMenuItem disabled={disabled} onSelect={() => void run('rollback')}>
           <RotateCcw />

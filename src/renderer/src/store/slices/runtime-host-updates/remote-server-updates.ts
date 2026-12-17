@@ -101,6 +101,9 @@ export const createRemoteServerUpdatesSlice: StateCreator<
     })),
 
   refreshRemoteServerUpdates: async (options, behavior) => {
+    if (typeof __ORCA_FRIEND__ !== 'undefined' && __ORCA_FRIEND__ === true) {
+      return
+    }
     if (get().remoteServerUpdatesChecking || get().remoteServerUpdatesRunning) {
       return
     }
@@ -181,6 +184,9 @@ export const createRemoteServerUpdatesSlice: StateCreator<
   },
 
   startRemoteServerUpdates: async (environmentIds, expectedCheck) => {
+    if (typeof __ORCA_FRIEND__ !== 'undefined' && __ORCA_FRIEND__ === true) {
+      return
+    }
     // A check in flight is about to replace the targets; starting now would act on a stale cohort.
     const state = get()
     if (

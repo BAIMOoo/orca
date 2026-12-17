@@ -94,6 +94,31 @@ class TestHostUpdater extends UpdaterRemoteStatus {
 }
 
 describe('enforceRemoteServerUpdaterPolicy', () => {
+  it('blocks Friends Preview update commands before contacting the remote host', async () => {
+    vi.stubGlobal('__ORCA_FRIEND__', true)
+    try {
+      for (const method of ['updater.check', 'updater.download', 'updater.install'] as const) {
+        const unreachable = (): never => {
+          throw new Error('Unexpected host or policy lookup')
+        }
+        await expect(
+          enforceRemoteServerUpdaterPolicy({
+            method,
+            params: {},
+            runtimeId: 'rt_host',
+            getPolicyContext: unreachable,
+            getHostStatus: unreachable
+          })
+        ).resolves.toMatchObject({
+          kind: 'respond',
+          response: { ok: false, error: { code: 'remote_update_policy_blocked' } }
+        })
+      }
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('pins updater.check to the policy-resolved targetTag and strips overridden caller flags', async () => {
     const decision = await enforceRemoteServerUpdaterPolicy({
       method: 'updater.check',

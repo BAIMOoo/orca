@@ -308,6 +308,9 @@ export async function createOrcadRemoteUpdaterController(
 export async function configureOrcadRemoteUpdater(
   options: OrcadRemoteUpdaterSetupOptions
 ): Promise<void> {
+  if (typeof __ORCA_FRIEND__ !== 'undefined' && __ORCA_FRIEND__ === true) {
+    return
+  }
   configureRemoteServerUpdater(
     await createOrcadRemoteUpdaterController(options),
     SUPPORT.installMode,

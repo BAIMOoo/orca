@@ -4,6 +4,15 @@ import type { UpdateCheckOptions } from '../../../../../shared/updater/update-st
 
 /** Starts an updater check from About; a rejected request is reported instead of being dropped. */
 export function runUpdateCheck(options?: UpdateCheckOptions): void {
+  if (typeof __ORCA_FRIEND__ !== 'undefined' && __ORCA_FRIEND__ === true) {
+    toast.info(
+      translate(
+        'friendEdition.updatesDisabled',
+        'Online updates are disabled in the Friends Preview. Ask the person who shared it for a newer build.'
+      )
+    )
+    return
+  }
   void window.api.updater.check(options).catch((error: unknown) => {
     toast.error(
       translate('auto.components.UpdateCard.checkFailed', 'Could not check for updates.'),

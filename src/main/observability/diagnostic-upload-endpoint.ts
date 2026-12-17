@@ -1,4 +1,7 @@
 export function resolveDiagnosticBuildTokenEndpoint(): string | null {
+  if (typeof __ORCA_FRIEND__ !== 'undefined' && __ORCA_FRIEND__ === true) {
+    return null
+  }
   const endpoint =
     typeof ORCA_DIAGNOSTICS_TOKEN_URL !== 'undefined'
       ? ORCA_DIAGNOSTICS_TOKEN_URL
@@ -8,6 +11,9 @@ export function resolveDiagnosticBuildTokenEndpoint(): string | null {
 }
 
 export function resolveDiagnosticBuildIdentity(): 'stable' | 'rc' | null {
+  if (typeof __ORCA_FRIEND__ !== 'undefined' && __ORCA_FRIEND__ === true) {
+    return null
+  }
   const ident =
     typeof ORCA_BUILD_IDENTITY !== 'undefined'
       ? ORCA_BUILD_IDENTITY
@@ -17,6 +23,9 @@ export function resolveDiagnosticBuildIdentity(): 'stable' | 'rc' | null {
 }
 
 export function resolveDiagnosticTokenEndpoint(): string | null {
+  if (typeof __ORCA_FRIEND__ !== 'undefined' && __ORCA_FRIEND__ === true) {
+    return null
+  }
   const buildEndpoint = resolveDiagnosticBuildTokenEndpoint()
   // Pin official builds to the support endpoint named by the UI, regardless of user environment.
   if (resolveDiagnosticBuildIdentity()) {

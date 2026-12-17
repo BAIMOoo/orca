@@ -51,6 +51,7 @@ export function CrashReportDialogSurface({
   onReportChange
 }: CrashReportDialogSurfaceProps): React.JSX.Element {
   const t = useTranslate()
+  const friendEdition = typeof __ORCA_FRIEND__ !== 'undefined' && __ORCA_FRIEND__ === true
   const intlLocale = useIntlLocale()
   const mountedRef = useMountedRef()
   const [notes, setNotes] = useState('')
@@ -97,8 +98,10 @@ export function CrashReportDialogSurface({
       return
     }
     setIncludeDiagnosticLogs(true)
-    loadViewerForOpenDialog()
-  }, [clearViewer, loadViewerForOpenDialog, open])
+    if (!friendEdition) {
+      loadViewerForOpenDialog()
+    }
+  }, [clearViewer, friendEdition, loadViewerForOpenDialog, open])
 
   const showSubmitFailure = (
     error: unknown,
@@ -200,10 +203,17 @@ export function CrashReportDialogSurface({
       <DialogContent size="form" busy={submitting}>
         <DialogHeader>
           <DialogTitle>{getDialogTitle(report, t)}</DialogTitle>
-          <DialogDescription>{getDialogDescription(report, t)}</DialogDescription>
+          <DialogDescription>
+            {friendEdition
+              ? t(
+                  'friendEdition.reportingDisabled',
+                  'Sending feedback and reports is disabled in the Friends Preview.'
+                )
+              : getDialogDescription(report, t)}
+          </DialogDescription>
         </DialogHeader>
 
-        {report ? null : (
+        {report || friendEdition ? null : (
           <p className="text-[13px] text-muted-foreground">
             {loading
               ? t(
@@ -238,23 +248,25 @@ export function CrashReportDialogSurface({
             </div>
           ) : null}
         </div>
-        <div className="flex items-start gap-2">
-          <Checkbox
-            id="crash-report-attach-diagnostics"
-            checked={includeDiagnosticLogs}
-            onCheckedChange={(checked) => setIncludeDiagnosticLogs(checked === true)}
-            disabled={submitting}
-            className="mt-0.5"
-          />
-          <Label htmlFor="crash-report-attach-diagnostics" variant="dialog">
-            {isFreezeReport
-              ? t(
-                  'crashReport.freeze.includeRedacted',
-                  'Include the saved freeze report and recent logs (redacted)'
-                )
-              : t('crashReport.includeRecentLogsRedacted', 'Include recent logs (redacted)')}
-          </Label>
-        </div>
+        {friendEdition ? null : (
+          <div className="flex items-start gap-2">
+            <Checkbox
+              id="crash-report-attach-diagnostics"
+              checked={includeDiagnosticLogs}
+              onCheckedChange={(checked) => setIncludeDiagnosticLogs(checked === true)}
+              disabled={submitting}
+              className="mt-0.5"
+            />
+            <Label htmlFor="crash-report-attach-diagnostics" variant="dialog">
+              {isFreezeReport
+                ? t(
+                    'crashReport.freeze.includeRedacted',
+                    'Include the saved freeze report and recent logs (redacted)'
+                  )
+                : t('crashReport.includeRecentLogsRedacted', 'Include recent logs (redacted)')}
+            </Label>
+          </div>
+        )}
         {report ? (
           <DialogDisclosure label={t('crashReport.details', 'Details')} variant="code">
             <div className="text-foreground">{formatSummary(report, t)}</div>
@@ -287,12 +299,18 @@ export function CrashReportDialogSurface({
             </Button>
           }
         >
-          <DialogCancel>{t('crashReport.dontSend', 'Don’t send')}</DialogCancel>
-          <Button type="button" size="sm" onClick={handleSubmit} disabled={loading || submitting}>
-            {submitting
-              ? t('crashReport.sending', 'Sending…')
-              : t('crashReport.sendReport', 'Send report')}
-          </Button>
+          <DialogCancel>
+            {friendEdition
+              ? t('friendEdition.close', 'Close')
+              : t('crashReport.dontSend', 'Don’t send')}
+          </DialogCancel>
+          {friendEdition ? null : (
+            <Button type="button" size="sm" onClick={handleSubmit} disabled={loading || submitting}>
+              {submitting
+                ? t('crashReport.sending', 'Sending…')
+                : t('crashReport.sendReport', 'Send report')}
+            </Button>
+          )}
         </DialogFooter>
       </DialogContent>
     </Dialog>

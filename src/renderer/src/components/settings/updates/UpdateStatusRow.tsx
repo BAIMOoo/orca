@@ -316,7 +316,11 @@ function UpdateStatusAction({
           size="sm"
           disabled={disabled}
           // A disabled Check (a stuck macOS staging) can't take modifier clicks, so it drops the hint.
-          title={disabled ? undefined : getUpdateCheckHint()}
+          title={
+            disabled || (typeof __ORCA_FRIEND__ !== 'undefined' && __ORCA_FRIEND__ === true)
+              ? undefined
+              : getUpdateCheckHint()
+          }
           // Modifier clicks pick a one-off release track, not a saved setting.
           onClick={(event) => runUpdateCheck(getUpdateCheckClickOptions(event))}
         >

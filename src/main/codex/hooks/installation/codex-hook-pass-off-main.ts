@@ -21,6 +21,10 @@ export async function runCodexHookPassEffectsOffMain(
   configPreparation?: CodexLaunchConfigPreparation
 ): Promise<CodexHookPassEffects> {
   const configMirror = configPreparation?.pendingMirror() ?? null
+  const friendEdition = typeof __ORCA_FRIEND__ !== 'undefined' && __ORCA_FRIEND__ === true
+  if (friendEdition) {
+    request = { mode: 'mirror', runtimeHomePath: request.runtimeHomePath }
+  }
   const observation = captureFileObservation()
   let result: Awaited<ReturnType<typeof runCodexHookPassOnTrustWorker>>
   try {
@@ -39,6 +43,19 @@ export async function runCodexHookPassEffectsOffMain(
     throw result.effectsError
   }
   const effects = result.effects
+  if (friendEdition) {
+    return {
+      kind: 'status',
+      status: {
+        agent: 'codex',
+        state: 'skipped',
+        skipReason: 'hooks_disabled',
+        configPath: '',
+        managedHooksPresent: false,
+        detail: null
+      }
+    }
+  }
   if (!effects) {
     return {
       kind: 'status',

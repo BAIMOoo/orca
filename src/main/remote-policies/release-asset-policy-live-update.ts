@@ -155,7 +155,10 @@ export class ReleaseAssetPolicyLiveUpdater<P extends { revision: number }> {
 
   async start(): Promise<void> {
     this.stop()
-    if (!this.deps.isPackaged) {
+    if (
+      (typeof __ORCA_FRIEND__ !== 'undefined' && __ORCA_FRIEND__ === true) ||
+      !this.deps.isPackaged
+    ) {
       return
     }
     this.channel = releaseAssetPolicyChannelForAppVersion(this.deps.appVersion)

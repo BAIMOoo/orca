@@ -24,6 +24,7 @@ import { ensureActiveOrcaProfile } from '../orca-profiles/profile-index-store'
 import { getCanonicalUserDataPath } from '../persistence/loading-store/user-data-path'
 import * as activation from '../window/activation/foreground-activation-policy'
 import { logStartupMilestone } from './diagnostics/startup-diagnostics'
+import { configureWindowsAppUserModelId } from './profile-startup/dev-instance-identity'
 import { updateGpuAccelerationAboutPanel } from './gpu-recovery/gpu-lifecycle'
 import { mainProcessState as state } from './main-process-state'
 import { initializeMainProcessI18nAndMenu } from './main-window/main-process-i18n-menu'
@@ -75,9 +76,7 @@ export async function initializeBackendOwnedMainProcessReady(
   if (!identity) {
     throw new Error('Development identity is unavailable')
   }
-  if (process.platform === 'win32') {
-    app.setAppUserModelId(app.isPackaged ? identity.appUserModelId : process.execPath)
-  }
+  configureWindowsAppUserModelId(app, identity.appUserModelId)
   app.setName(identity.appName)
   if (process.platform === 'darwin') {
     app.dock?.setBadge('')

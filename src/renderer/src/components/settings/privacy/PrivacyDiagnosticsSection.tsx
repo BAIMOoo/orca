@@ -16,6 +16,7 @@ import { diagnosticsErrorText } from './diagnostics-bundle-error-copy'
 import { PRIVACY_SETTING_ANCHORS } from './privacy-search'
 
 export function PrivacyDiagnosticsSection(): React.JSX.Element {
+  const friendEdition = typeof __ORCA_FRIEND__ !== 'undefined' && __ORCA_FRIEND__ === true
   const t = useTranslate()
   const [status, setStatus] = useState<DiagnosticsStatusPayload | null>(null)
   const [bundle, setBundle] = useState<DiagnosticsBundlePayload | null>(null)
@@ -272,11 +273,22 @@ export function PrivacyDiagnosticsSection(): React.JSX.Element {
       ) : null}
       <PrivacyDiagnosticsRow
         icon={<FileText className="size-4" />}
-        title={t(
-          'auto.components.settings.PrivacyDiagnosticsSection.af2fc82cde',
-          'Send app diagnostics to support'
-        )}
-        description={getDiagnosticBundleDescription({ bundle, previewOpened, ticketId }, t)}
+        title={
+          friendEdition
+            ? t('friendEdition.localDiagnostics', 'Local app diagnostics')
+            : t(
+                'auto.components.settings.PrivacyDiagnosticsSection.af2fc82cde',
+                'Send app diagnostics to support'
+              )
+        }
+        description={
+          friendEdition
+            ? t(
+                'friendEdition.reportingDisabled',
+                'Sending feedback and reports is disabled in the Friends Preview.'
+              )
+            : getDiagnosticBundleDescription({ bundle, previewOpened, ticketId }, t)
+        }
       >
         <PrivacyDiagnosticBundleControls
           status={status}

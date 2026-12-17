@@ -23,6 +23,9 @@ function getElectronUpdaterSession(): Session {
 export async function applyProxyToElectronUpdaterSession(
   settings: NetworkProxySettings
 ): Promise<void> {
+  if (typeof __ORCA_FRIEND__ !== 'undefined' && __ORCA_FRIEND__ === true) {
+    return
+  }
   try {
     await applyElectronProxySettings(settings, { proxySession: getElectronUpdaterSession() })
   } catch {

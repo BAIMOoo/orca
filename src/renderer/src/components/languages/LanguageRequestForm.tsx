@@ -28,6 +28,16 @@ export function LanguageRequestForm({
   const [status, setStatus] = useState<'idle' | 'pending' | 'error' | 'success'>('idle')
   const pending = useRef(false)
   const input = useRef<HTMLInputElement>(null)
+  if (typeof __ORCA_FRIEND__ !== 'undefined' && __ORCA_FRIEND__ === true) {
+    return (
+      <div className={LANGUAGE_PICKER_FOOTER_CLASS}>
+        <Button type="button" size="sm" variant="ghost" className="-ml-2.5" onClick={onBack}>
+          <ArrowLeft />
+          {t('onboarding.language.back', 'Languages')}
+        </Button>
+      </div>
+    )
+  }
   const submit = async (): Promise<void> => {
     const request = draft.trim()
     if (!request) {

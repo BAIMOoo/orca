@@ -41,6 +41,7 @@ import { isHoldingForNewerProtocolDaemon } from '../../daemon/providers/routing/
 import { getDaemonProvider } from '../../daemon/providers/lifecycle/daemon-provider-state'
 import type { MainWindowOpenOptions } from '../../window/main-window/main-window-contracts'
 import type { DesktopActivationRequest } from '../serve-launch/serve-desktop-activation'
+import { friendEditionUpdatesMessage } from '../../i18n/main-i18n'
 
 // Inject the opener to avoid an actions/lifecycle import cycle.
 let openWindow: (options?: MainWindowOpenOptions) => BrowserWindow | Promise<BrowserWindow>
@@ -218,6 +219,13 @@ export async function quitAfterRendererStoppedAllSessions(
 }
 
 export function runUserInitiatedUpdateCheck(options?: UpdateCheckOptions): void {
+  if (typeof __ORCA_FRIEND__ !== 'undefined' && __ORCA_FRIEND__ === true) {
+    void showMessageBoxOnMainWindow({
+      type: 'info',
+      message: friendEditionUpdatesMessage()
+    }).catch((error: unknown) => console.warn('[updater] menu notice failed:', error))
+    return
+  }
   void ensureAutoUpdaterConfigured()
     .then(() => loadUpdaterService())
     .then((updaterService) => updaterService.checkForUpdatesFromMenu(options))

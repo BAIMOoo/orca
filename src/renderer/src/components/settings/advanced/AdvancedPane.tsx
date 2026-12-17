@@ -160,7 +160,16 @@ export function AdvancedPane({ settings, updateSettings }: AdvancedPaneProps): R
             : 'hidden'
         }
       >
-        <OrcaUninstallSection />
+        {typeof __ORCA_FRIEND__ !== 'undefined' && __ORCA_FRIEND__ === true ? (
+          <p className="py-2 text-settings-detail text-muted-foreground">
+            {t(
+              'friendEdition.uninstallDisabled',
+              'To remove the Friends Preview, quit Orca and delete the extracted app folder.'
+            )}
+          </p>
+        ) : (
+          <OrcaUninstallSection />
+        )}
       </SettingsGroup>
 
       {showAccountDeletion ? (

@@ -9,7 +9,7 @@ import type { ReleaseChannel } from '../../../shared/updater/release-channel'
 export type UpdaterApi = {
   getVersion: () => Promise<string>
   getStatus: () => Promise<UpdateStatus>
-  check: (options?: UpdateCheckOptions) => Promise<void>
+  check: (options?: UpdateCheckOptions) => Promise<void | { disabled: true; message: string }>
   download: () => Promise<void>
   quitAndInstall: () => Promise<void>
   dismissNudge: () => Promise<void>

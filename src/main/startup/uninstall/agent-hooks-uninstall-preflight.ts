@@ -51,6 +51,10 @@ export function runAgentHooksUninstallPreflight(argv: readonly string[] = proces
   if (!argv.includes(AGENT_HOOKS_UNINSTALL_FLAG)) {
     return false
   }
+  if (typeof __ORCA_FRIEND__ !== 'undefined' && __ORCA_FRIEND__ === true) {
+    app.exit(1)
+    return true
+  }
   // Armed first: nothing below may leave the uninstaller waiting on an error box.
   const timeout = setTimeout(() => app.exit(1), UNINSTALL_HOOK_REMOVAL_TIMEOUT_MS)
   try {
