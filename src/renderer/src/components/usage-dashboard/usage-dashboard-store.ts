@@ -75,17 +75,37 @@ export function peekUsageDashboardReturnFocus(): HTMLElement | null {
   return returnFocusTarget
 }
 
+export function isUsageDashboardFocusLost(
+  active: Element | null = typeof document === 'undefined' ? null : document.activeElement
+): boolean {
+  return (
+    active === null ||
+    active === document.body ||
+    active === document.documentElement ||
+    !active.isConnected ||
+    active.closest('[data-ud-modal]') !== null
+  )
+}
+
+export function canFocusUsageDashboardReturnTarget(target: HTMLElement): boolean {
+  return (
+    target.isConnected &&
+    !target.matches(':disabled') &&
+    target.getAttribute('aria-disabled') !== 'true' &&
+    target.closest('[inert], [hidden], [aria-hidden="true"]') === null
+  )
+}
+
 export function restoreUsageDashboardReturnFocus(): boolean {
   const target = returnFocusTarget
   if (!target) {
     return false
   }
   returnFocusTarget = null
-  if (
-    !target.isConnected ||
-    target.matches(':disabled') ||
-    target.closest('[inert], [hidden], [aria-hidden="true"]') !== null
-  ) {
+  if (typeof document === 'undefined' || !isUsageDashboardFocusLost(document.activeElement)) {
+    return false
+  }
+  if (!canFocusUsageDashboardReturnTarget(target)) {
     return false
   }
   target.focus({ preventScroll: true })

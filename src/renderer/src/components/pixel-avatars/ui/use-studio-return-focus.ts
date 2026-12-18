@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef } from 'react'
+import { useEffect, useId, useLayoutEffect, useRef } from 'react'
 
 const TRANSIENT_MENU_SELECTOR =
   '[role="menu"], [role="menubar"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], [data-slot="context-menu-content"], [data-slot="context-menu-sub-content"], [data-slot="dropdown-menu-content"], [data-slot="dropdown-menu-sub-content"]'
@@ -11,72 +11,85 @@ const FOCUSABLE_SELECTOR =
 
 const CONTEXT_MENU_MAX_AGE_MS = 60_000
 
+type TrackedTarget = {
+  readonly element: HTMLElement
+  readonly seq: number
+  readonly recordedAt: number
+  claimedBy: string | null
+}
+
+type BotIdentity = { readonly botKey: string; readonly botId: string; readonly refKey: string }
+
 let trackerSubscribers = 0
-let lastStableFocusElement: HTMLElement | null = null
-let lastContextMenuTarget: { element: HTMLElement; recordedAt: number } | null = null
+let interactionSeq = 0
+let lastStableFocus: TrackedTarget | null = null
+let lastContextMenuTarget: TrackedTarget | null = null
 
-function isTransientMenuElement(element: Element | null): boolean {
-  return element !== null && element.closest(TRANSIENT_MENU_SELECTOR) !== null
-}
+const isTransientOrModal = (el: Element | null): boolean =>
+  el !== null &&
+  (el.closest(TRANSIENT_MENU_SELECTOR) !== null || el.closest('[data-pa-modal]') !== null)
 
-function isInsideStudioModal(element: Element | null): boolean {
-  return element !== null && element.closest('[data-pa-modal]') !== null
-}
+// Capture ignores temporary ancestor `aria-hidden="true"` imposed by an exiting Radix Dialog.
+const isCapturableTarget = (target: HTMLElement | null): target is HTMLElement =>
+  target !== null &&
+  target.isConnected &&
+  target !== document.body &&
+  target !== document.documentElement &&
+  !target.matches(':disabled') &&
+  target.getAttribute('aria-disabled') !== 'true' &&
+  !isTransientOrModal(target)
 
-function isPotentiallyFocusable(target: HTMLElement | null): target is HTMLElement {
-  if (!target || !target.isConnected) {
-    return false
-  }
-  if (target.matches(':disabled') || target.getAttribute('aria-disabled') === 'true') {
-    return false
-  }
-  if (isTransientMenuElement(target) || isInsideStudioModal(target)) {
-    return false
-  }
-  return target.closest('[inert], [hidden], [aria-hidden="true"]') === null
-}
+const isFocusableNow = (target: HTMLElement | null): target is HTMLElement =>
+  isCapturableTarget(target) && target.closest('[inert], [hidden], [aria-hidden="true"]') === null
 
-function resolveFocusableFromTrigger(trigger: HTMLElement | null): HTMLElement | null {
-  if (!trigger || !trigger.isConnected || isInsideStudioModal(trigger)) {
+const isFocusLost = (active: Element | null): boolean =>
+  active === null ||
+  active === document.body ||
+  active === document.documentElement ||
+  !active.isConnected ||
+  isTransientOrModal(active)
+
+const hasActiveReplacementStudio = (): boolean =>
+  typeof document !== 'undefined' && document.querySelector('[data-pa-modal]:not([inert])') !== null
+
+const trackTarget = (element: HTMLElement): TrackedTarget => ({
+  element,
+  seq: ++interactionSeq,
+  recordedAt: Date.now(),
+  claimedBy: null
+})
+
+function resolveTriggerAnchor(trigger: HTMLElement | null): HTMLElement | null {
+  if (!trigger || !trigger.isConnected || isTransientOrModal(trigger)) {
     return null
   }
-  if (trigger.matches(FOCUSABLE_SELECTOR) && isPotentiallyFocusable(trigger)) {
+  if (trigger.matches(FOCUSABLE_SELECTOR) && isCapturableTarget(trigger)) {
     return trigger
   }
-  const primaryBotButton = trigger.querySelector<HTMLElement>('.orca-ms-bot-main')
-  if (isPotentiallyFocusable(primaryBotButton)) {
-    return primaryBotButton
-  }
-  for (const candidate of trigger.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)) {
-    if (isPotentiallyFocusable(candidate)) {
-      return candidate
-    }
-  }
-  return null
+  const botButton = trigger.querySelector<HTMLElement>('.orca-ms-bot-main')
+  return isCapturableTarget(botButton)
+    ? botButton
+    : (Array.from(trigger.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).find(
+        isCapturableTarget
+      ) ?? null)
 }
 
 function handleDocumentFocusIn(event: FocusEvent): void {
-  const target = event.target
-  if (
-    target instanceof HTMLElement &&
-    target !== document.body &&
-    target !== document.documentElement &&
-    !isTransientMenuElement(target) &&
-    !isInsideStudioModal(target)
-  ) {
-    lastStableFocusElement = target
+  if (event.target instanceof HTMLElement && isCapturableTarget(event.target)) {
+    lastStableFocus = trackTarget(event.target)
   }
 }
 
 function handleDocumentContextMenu(event: MouseEvent): void {
-  const target = event.target
-  if (!(target instanceof Element)) {
+  if (!(event.target instanceof Element) || isTransientOrModal(event.target)) {
     return
   }
-  const trigger = target.closest<HTMLElement>('[data-slot="context-menu-trigger"]')
-  const focusable = resolveFocusableFromTrigger(trigger)
-  if (focusable) {
-    lastContextMenuTarget = { element: focusable, recordedAt: Date.now() }
+  const trigger =
+    event.target.closest<HTMLElement>('[data-slot="context-menu-trigger"]') ??
+    event.target.closest<HTMLElement>('.orca-ms-bot-main')
+  const anchor = resolveTriggerAnchor(trigger)
+  if (anchor) {
+    lastContextMenuTarget = trackTarget(anchor)
   }
 }
 
@@ -94,132 +107,139 @@ function subscribeStudioFocusTracker(): () => void {
     if (trackerSubscribers === 0) {
       document.removeEventListener('focusin', handleDocumentFocusIn, true)
       document.removeEventListener('contextmenu', handleDocumentContextMenu, true)
+      lastStableFocus = null
+      lastContextMenuTarget = null
     }
   }
 }
 
-export function captureStudioReturnFocusCandidates(): HTMLElement[] {
+function parseBotIdentity(sessionKey?: string): BotIdentity | null {
+  const botKey = sessionKey?.includes(':') ? sessionKey.slice(sessionKey.indexOf(':') + 1) : ''
+  if (!botKey) {
+    return null
+  }
+  const hostSep =
+    botKey.startsWith('ssh:') || botKey.startsWith('runtime:')
+      ? botKey.indexOf(':', botKey.indexOf(':') + 1)
+      : botKey.indexOf(':')
+  if (hostSep > 0 && hostSep + 1 < botKey.length) {
+    const botId = botKey.slice(hostSep + 1)
+    return { botKey, botId, refKey: `${botKey.slice(0, hostSep)}\u0000${botId}` }
+  }
+  return { botKey, botId: botKey, refKey: botKey }
+}
+
+const readTracked = (
+  entry: TrackedTarget | null,
+  claimKey?: string,
+  maxAgeMs?: number
+): TrackedTarget | null =>
+  entry &&
+  isCapturableTarget(entry.element) &&
+  (maxAgeMs === undefined || Date.now() - entry.recordedAt <= maxAgeMs) &&
+  (entry.claimedBy === null || (claimKey !== undefined && entry.claimedBy === claimKey))
+    ? entry
+    : null
+
+export function captureStudioReturnFocusCandidates(claimKey?: string): HTMLElement[] {
   if (typeof document === 'undefined') {
     return []
   }
-  const candidates: HTMLElement[] = []
-  const pushUnique = (element: HTMLElement | null): void => {
-    if (
-      element &&
-      element.isConnected &&
-      element !== document.body &&
-      element !== document.documentElement &&
-      !isTransientMenuElement(element) &&
-      !isInsideStudioModal(element) &&
-      !candidates.includes(element)
-    ) {
-      candidates.push(element)
-    }
-  }
-
   const active = document.activeElement instanceof HTMLElement ? document.activeElement : null
-  const activeIsTransient =
-    active === null ||
-    active === document.body ||
-    active === document.documentElement ||
-    isTransientMenuElement(active) ||
-    isInsideStudioModal(active)
+  const activeCapturable = isCapturableTarget(active) ? active : null
+  const freshMenu = readTracked(lastContextMenuTarget, claimKey, CONTEXT_MENU_MAX_AGE_MS)
+  const freshFocus = readTracked(lastStableFocus, claimKey)
+  const menuIsCurrent =
+    freshMenu !== null &&
+    (freshFocus === null ||
+      freshMenu.seq >= freshFocus.seq ||
+      freshMenu.element === freshFocus.element)
 
-  if (!activeIsTransient) {
-    pushUnique(active)
+  let raw: HTMLElement[] = []
+  if (!activeCapturable || menuIsCurrent) {
+    raw = menuIsCurrent
+      ? [freshMenu.element]
+      : Array.from(document.querySelectorAll<HTMLElement>(OPEN_MENU_TRIGGER_SELECTOR))
+          .map(resolveTriggerAnchor)
+          .filter(isCapturableTarget)
+    if (raw.length === 0) {
+      raw = [activeCapturable, freshFocus?.element ?? null].filter(isCapturableTarget)
+    }
+  } else {
+    raw = [activeCapturable]
   }
 
-  for (const trigger of document.querySelectorAll<HTMLElement>(OPEN_MENU_TRIGGER_SELECTOR)) {
-    pushUnique(resolveFocusableFromTrigger(trigger))
-  }
-
-  if (
-    lastContextMenuTarget &&
-    Date.now() - lastContextMenuTarget.recordedAt <= CONTEXT_MENU_MAX_AGE_MS
-  ) {
-    pushUnique(lastContextMenuTarget.element)
-  }
-
-  pushUnique(lastStableFocusElement)
-  return candidates
-}
-
-function findStableSidebarFallback(botName?: string): HTMLElement | null {
-  if (typeof document === 'undefined') {
-    return null
-  }
-  const sidebar = document.querySelector<HTMLElement>('[data-minimal-sidebar]')
-  if (!sidebar) {
-    return null
-  }
-  if (botName) {
-    for (const button of sidebar.querySelectorAll<HTMLElement>('.orca-ms-bot-main')) {
-      if (button.textContent?.includes(botName) && isPotentiallyFocusable(button)) {
-        return button
+  // Bind pre-existing interactions to this session so later sessions never inherit stale triggers.
+  if (claimKey !== undefined) {
+    for (const entry of [lastContextMenuTarget, lastStableFocus]) {
+      if (entry?.claimedBy === null) {
+        entry.claimedBy = claimKey
       }
     }
   }
-  const activeBot = sidebar.querySelector<HTMLElement>('.orca-ms-bot-main[aria-current="page"]')
-  if (isPotentiallyFocusable(activeBot)) {
-    return activeBot
+  return Array.from(new Set(raw))
+}
+
+function findBotSidebarAnchor(identity: BotIdentity | null): HTMLElement | null {
+  const sidebar =
+    typeof document !== 'undefined' && identity
+      ? document.querySelector<HTMLElement>('[data-minimal-sidebar]')
+      : null
+  if (!sidebar || !identity) {
+    return null
   }
-  const firstBot = sidebar.querySelector<HTMLElement>('.orca-ms-bot-main')
-  if (isPotentiallyFocusable(firstBot)) {
-    return firstBot
+  const byRef = Array.from(sidebar.querySelectorAll<HTMLElement>('[data-bot-conversations]'))
+    .filter((el) => el.getAttribute('data-bot-conversations') === identity.refKey)
+    .map((el) => el.previousElementSibling?.querySelector<HTMLElement>('.orca-ms-bot-main') ?? null)
+    .find(isFocusableNow)
+  if (byRef) {
+    return byRef
   }
-  for (const candidate of sidebar.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)) {
-    if (isPotentiallyFocusable(candidate)) {
-      return candidate
-    }
-  }
-  return null
+  const byAvatar = Array.from(sidebar.querySelectorAll<HTMLElement>('[data-pixel-avatar]'))
+    .filter((el) => el.getAttribute('data-pixel-avatar') === identity.botId)
+    .map((el) => el.closest<HTMLElement>('.orca-ms-bot-main, button'))
+    .filter(isFocusableNow)
+  return byAvatar.length === 1 ? byAvatar[0]! : null
 }
 
 function tryFocusElement(target: HTMLElement | null): boolean {
-  if (!isPotentiallyFocusable(target)) {
+  if (!isFocusableNow(target)) {
     return false
   }
   target.focus({ preventScroll: true })
   return document.activeElement === target
 }
 
-function hasActiveReplacementStudio(): boolean {
-  return (
-    typeof document !== 'undefined' &&
-    document.querySelector('[data-pa-modal]:not([inert])') !== null
-  )
-}
-
-function isFocusLost(active: Element | null): boolean {
-  return (
-    active === null ||
-    active === document.body ||
-    active === document.documentElement ||
-    !active.isConnected ||
-    isTransientMenuElement(active) ||
-    isInsideStudioModal(active)
-  )
-}
-
 export function restoreStudioReturnFocus(
   candidates: readonly HTMLElement[],
-  botName?: string
+  sessionKey?: string
 ): boolean {
-  if (hasActiveReplacementStudio()) {
-    return false
-  }
-  for (const candidate of candidates) {
-    if (tryFocusElement(candidate)) {
-      return true
-    }
-  }
-  return tryFocusElement(findStableSidebarFallback(botName))
+  return (
+    !hasActiveReplacementStudio() &&
+    (candidates.some((candidate) => tryFocusElement(candidate)) ||
+      tryFocusElement(findBotSidebarAnchor(parseBotIdentity(sessionKey))))
+  )
 }
 
 export type StudioReturnFocusSnapshot = {
   readonly sessionKey: string
+  readonly botKey: string | null
   readonly candidates: readonly HTMLElement[]
-  readonly botName?: string
+}
+
+function scheduleStudioRestore(
+  snapshot: StudioReturnFocusSnapshot,
+  isCancelled: () => boolean
+): void {
+  const attempt = (): boolean =>
+    isCancelled() || hasActiveReplacementStudio() || !isFocusLost(document.activeElement)
+      ? true
+      : restoreStudioReturnFocus(snapshot.candidates, snapshot.sessionKey)
+  if (!attempt()) {
+    queueMicrotask(() => {
+      attempt()
+    })
+  }
 }
 
 /**
@@ -233,9 +253,9 @@ export function useStudioReturnFocus(options: {
   readonly botName?: string
   readonly disabled?: boolean
 }): void {
-  const { open, present, sessionKey, botName, disabled = false } = options
+  const { open, present, sessionKey, disabled = false } = options
+  const hostId = useId()
   const snapshotRef = useRef<StudioReturnFocusSnapshot | null>(null)
-  const pendingRestoreRef = useRef(false)
   const restoreSeqRef = useRef(0)
 
   useEffect(() => (disabled ? undefined : subscribeStudioFocusTracker()), [disabled])
@@ -245,64 +265,37 @@ export function useStudioReturnFocus(options: {
       return
     }
     restoreSeqRef.current += 1
-    pendingRestoreRef.current = true
-    if (snapshotRef.current?.sessionKey !== sessionKey) {
-      snapshotRef.current = {
-        sessionKey,
-        candidates: captureStudioReturnFocusCandidates(),
-        botName
-      }
-    } else if (botName && snapshotRef.current.botName !== botName) {
-      snapshotRef.current = { ...snapshotRef.current, botName }
+    const previous = snapshotRef.current
+    if (previous?.sessionKey !== sessionKey) {
+      const botKey = parseBotIdentity(sessionKey)?.botKey ?? null
+      const captured = captureStudioReturnFocusCandidates(`${hostId}:${sessionKey}`)
+      const candidates =
+        captured.length > 0 || !previous || previous.botKey !== botKey
+          ? captured
+          : previous.candidates
+      snapshotRef.current = { sessionKey, botKey, candidates }
     }
-  }, [disabled, open, sessionKey, botName])
+  }, [disabled, hostId, open, sessionKey])
 
   useEffect(() => {
-    if (disabled || open || present || !pendingRestoreRef.current) {
+    if (disabled || open || present || !snapshotRef.current) {
       return
     }
-    pendingRestoreRef.current = false
     const snapshot = snapshotRef.current
     snapshotRef.current = null
-    if (!snapshot) {
-      return
-    }
     const seq = ++restoreSeqRef.current
-    const attemptRestore = (): boolean => {
-      if (seq !== restoreSeqRef.current || hasActiveReplacementStudio()) {
-        return false
-      }
-      if (!isFocusLost(document.activeElement)) {
-        return true
-      }
-      return restoreStudioReturnFocus(snapshot.candidates, snapshot.botName)
-    }
-    if (!attemptRestore()) {
-      queueMicrotask(() => {
-        attemptRestore()
-      })
-    }
+    scheduleStudioRestore(snapshot, () => seq !== restoreSeqRef.current)
   }, [disabled, open, present])
 
   useEffect(
     () => () => {
       restoreSeqRef.current += 1
-      if (disabled || !pendingRestoreRef.current) {
+      if (disabled || !snapshotRef.current) {
         return
       }
-      pendingRestoreRef.current = false
       const snapshot = snapshotRef.current
       snapshotRef.current = null
-      if (!snapshot) {
-        return
-      }
-      const restoreOnUnmount = (): void => {
-        if (!hasActiveReplacementStudio() && isFocusLost(document.activeElement)) {
-          restoreStudioReturnFocus(snapshot.candidates, snapshot.botName)
-        }
-      }
-      restoreOnUnmount()
-      queueMicrotask(restoreOnUnmount)
+      scheduleStudioRestore(snapshot, () => false)
     },
     [disabled]
   )

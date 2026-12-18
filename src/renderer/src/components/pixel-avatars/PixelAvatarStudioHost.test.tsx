@@ -320,52 +320,51 @@ it('sidebar_exit_snapshot_frozen_and_new_bot_epoch_isolated', async () => {
 
   function SidebarHarness(): React.JSX.Element {
     const [activeBot, setActiveBot] = useState<typeof botA | null>(null)
-    const [menuOpen, setMenuOpen] = useState(false)
-    const [disableBotA, setDisableBotA] = useState(false)
+    const [menuBot, setMenuBot] = useState<typeof botA | null>(null)
     return (
-      <div data-minimal-sidebar="">
-        <div
-          data-slot="context-menu-trigger"
-          data-state={menuOpen ? 'open' : 'closed'}
-          data-testid="sidebar-bot-a-row"
-        >
-          <button
-            type="button"
-            className="orca-ms-bot-main"
-            disabled={disableBotA}
-            data-testid="sidebar-bot-a-btn"
+      <div data-testid="sidebar-app-root">
+        <div data-minimal-sidebar="">
+          <div
+            data-slot="context-menu-trigger"
+            data-state={menuBot?.id === botA.id ? 'open' : 'closed'}
+            data-testid="sidebar-bot-a-row"
           >
-            Alpha Bot
-          </button>
-        </div>
-        <button type="button" className="orca-ms-bot-main" data-testid="sidebar-bot-b-btn">
-          Beta Bot
-        </button>
-        <button type="button" data-testid="toggle-disable-a" onClick={() => setDisableBotA(true)}>
-          Disable A
-        </button>
-        <button type="button" data-testid="open-menu" onClick={() => setMenuOpen(true)}>
-          Open menu
-        </button>
-        <button type="button" data-testid="open-bot-b" onClick={() => setActiveBot(botB)}>
-          Open B
-        </button>
-        {menuOpen ? (
-          <div role="menu" data-slot="context-menu-content">
-            <button
-              type="button"
-              role="menuitem"
-              data-testid="menu-change-avatar"
-              onClick={() => {
-                setActiveBot(botA)
-                setMenuOpen(false)
-              }}
-            >
-              Change pixel avatar…
+            <button type="button" className="orca-ms-bot-main" data-testid="sidebar-bot-a-btn">
+              Alpha Bot
             </button>
           </div>
-        ) : null}
-        <LazyPixelAvatarStudioHost bot={activeBot} onClose={() => setActiveBot(null)} />
+          <div
+            data-slot="context-menu-trigger"
+            data-state={menuBot?.id === botB.id ? 'open' : 'closed'}
+            data-testid="sidebar-bot-b-row"
+          >
+            <button type="button" className="orca-ms-bot-main" data-testid="sidebar-bot-b-btn">
+              Beta Bot
+            </button>
+          </div>
+          <button type="button" data-testid="open-menu-a" onClick={() => setMenuBot(botA)}>
+            Open menu A
+          </button>
+          <button type="button" data-testid="open-menu-b" onClick={() => setMenuBot(botB)}>
+            Open menu B
+          </button>
+          {menuBot ? (
+            <div role="menu" data-slot="context-menu-content">
+              <button
+                type="button"
+                role="menuitem"
+                data-testid="menu-change-avatar"
+                onClick={() => {
+                  setActiveBot(menuBot)
+                  setMenuBot(null)
+                }}
+              >
+                Change pixel avatar…
+              </button>
+            </div>
+          ) : null}
+          <LazyPixelAvatarStudioHost bot={activeBot} onClose={() => setActiveBot(null)} />
+        </div>
       </div>
     )
   }
@@ -378,7 +377,7 @@ it('sidebar_exit_snapshot_frozen_and_new_bot_epoch_isolated', async () => {
   const botBButton = screen.getByTestId('sidebar-bot-b-btn')
   botAButton.focus()
   fireEvent.contextMenu(screen.getByTestId('sidebar-bot-a-row'))
-  fireEvent.click(screen.getByTestId('open-menu'))
+  fireEvent.click(screen.getByTestId('open-menu-a'))
   const firstMenuItem = screen.getByTestId('menu-change-avatar')
   firstMenuItem.focus()
   fireEvent.click(firstMenuItem)
@@ -401,7 +400,7 @@ it('sidebar_exit_snapshot_frozen_and_new_bot_epoch_isolated', async () => {
 
   // Reopen Bot A via ContextMenu for full B1/B5/B6/B7 exit-freeze + Bot B epoch isolation check.
   fireEvent.contextMenu(screen.getByTestId('sidebar-bot-a-row'))
-  fireEvent.click(screen.getByTestId('open-menu'))
+  fireEvent.click(screen.getByTestId('open-menu-a'))
   const menuItem = screen.getByTestId('menu-change-avatar')
   menuItem.focus()
   fireEvent.click(menuItem)
@@ -463,11 +462,18 @@ it('sidebar_exit_snapshot_frozen_and_new_bot_epoch_isolated', async () => {
     fireEvent.keyDown(document, { key: 'Escape' })
     expect(screen.queryByTestId('pixel-unsaved-draft-confirm')).toBeNull()
 
-    // B5: Opening Bot B mid-exit mounts an isolated new session epoch (no Bot A draft/tab leak).
+    // B3 + B5: During A's 280ms exit while app container is aria-hidden by Radix hideOthers and A stays enabled,
+    // right-click Bot B -> menuitem -> open Bot B -> close Bot B -> Radix clears aria-hidden and focus lands on B.
+    expect(botBButton.closest('[aria-hidden="true"]')).not.toBeNull()
     act(() => {
       vi.advanceTimersByTime(100)
     })
-    fireEvent.click(screen.getByTestId('open-bot-b'))
+    fireEvent.contextMenu(screen.getByTestId('sidebar-bot-b-row'))
+    fireEvent.click(screen.getByTestId('open-menu-b'))
+    const botBMenuItem = screen.getByTestId('menu-change-avatar')
+    botBMenuItem.focus()
+    fireEvent.click(botBMenuItem)
+
     const botBDialog = document.querySelector<HTMLElement>('[data-pa-modal="true"]')
     expect(botBDialog?.hasAttribute('inert')).toBe(false)
     expect(botBDialog?.textContent).toContain('Beta Bot')
@@ -476,13 +482,128 @@ it('sidebar_exit_snapshot_frozen_and_new_bot_epoch_isolated', async () => {
     expect(screen.getByTestId('studio-tab-gallery').getAttribute('data-state')).toBe('active')
     expect(screen.queryByTestId('pixel-unsaved-draft-confirm')).toBeNull()
 
-    // B3: Disable Bot A before closing Bot B so verified return-focus lands on stable fallback Bot B.
-    fireEvent.click(screen.getByTestId('toggle-disable-a'))
     fireEvent.click(screen.getByTestId('studio-footer-close-button'))
     act(() => {
       vi.advanceTimersByTime(FORK_DURATION_EXIT_MS)
     })
     expect(screen.queryByTestId('pixel-avatar-studio-presence')).toBeNull()
+    expect(botBButton.closest('[aria-hidden="true"]')).toBeNull()
+    expect(botAButton).toHaveProperty('disabled', false)
+    expect(document.activeElement).toBe(botBButton)
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it('rapid_switch_bot_b_during_aria_hidden_exit_returns_focus_to_b_while_a_enabled', async () => {
+  const botA = makeTestBot({ id: 'rapid-bot-a', name: 'Alpha', avatar: null })
+  const botB = makeTestBot({ id: 'rapid-bot-b', name: 'Alpha Two', avatar: null })
+
+  function RapidSwitchHarness(): React.JSX.Element {
+    const [activeBot, setActiveBot] = useState<typeof botA | null>(null)
+    const [menuBot, setMenuBot] = useState<typeof botA | null>(null)
+    const [appHidden, setAppHidden] = useState(false)
+    return (
+      <div data-testid="rapid-app-root" aria-hidden={appHidden ? 'true' : undefined}>
+        <div data-minimal-sidebar="">
+          <div
+            data-slot="context-menu-trigger"
+            data-state={menuBot?.id === botA.id ? 'open' : 'closed'}
+            data-testid="rapid-bot-a-row"
+          >
+            <button type="button" className="orca-ms-bot-main" data-testid="rapid-bot-a-btn">
+              <span data-pixel-avatar={botA.id} />
+              {botA.name}
+            </button>
+          </div>
+          <div
+            data-slot="context-menu-trigger"
+            data-state={menuBot?.id === botB.id ? 'open' : 'closed'}
+            data-testid="rapid-bot-b-row"
+          >
+            <button type="button" className="orca-ms-bot-main" data-testid="rapid-bot-b-btn">
+              <span data-pixel-avatar={botB.id} />
+              {botB.name}
+            </button>
+          </div>
+          <button type="button" data-testid="rapid-open-menu-a" onClick={() => setMenuBot(botA)}>
+            Menu A
+          </button>
+          <button type="button" data-testid="rapid-open-menu-b" onClick={() => setMenuBot(botB)}>
+            Menu B
+          </button>
+          <button type="button" data-testid="rapid-set-hidden" onClick={() => setAppHidden(true)}>
+            Hide app
+          </button>
+          <button
+            type="button"
+            data-testid="rapid-clear-hidden"
+            onClick={() => setAppHidden(false)}
+          >
+            Show app
+          </button>
+          {menuBot ? (
+            <div role="menu" data-slot="context-menu-content">
+              <button
+                type="button"
+                role="menuitem"
+                data-testid="rapid-menu-change-avatar"
+                onClick={() => {
+                  setActiveBot(menuBot)
+                  setMenuBot(null)
+                }}
+              >
+                Change pixel avatar…
+              </button>
+            </div>
+          ) : null}
+          <LazyPixelAvatarStudioHost bot={activeBot} onClose={() => setActiveBot(null)} />
+        </div>
+      </div>
+    )
+  }
+
+  render(<RapidSwitchHarness />)
+
+  const botAButton = screen.getByTestId('rapid-bot-a-btn')
+  const botBButton = screen.getByTestId('rapid-bot-b-btn')
+
+  // Open Studio for Bot A via right-click context menu.
+  botAButton.focus()
+  fireEvent.contextMenu(screen.getByTestId('rapid-bot-a-row'))
+  fireEvent.click(screen.getByTestId('rapid-open-menu-a'))
+  const menuA = screen.getByTestId('rapid-menu-change-avatar')
+  menuA.focus()
+  fireEvent.click(menuA)
+  await screen.findByRole('dialog', { name: 'Pixel Avatar Studio' })
+
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  try {
+    // Start exiting A; simulate Radix hideOthers keeping aria-hidden="true" on app root during 280ms exit.
+    fireEvent.click(screen.getByTestId('studio-footer-close-button'))
+    fireEvent.click(screen.getByTestId('rapid-set-hidden'))
+    expect(botBButton.closest('[aria-hidden="true"]')).not.toBeNull()
+
+    // While A exits under aria-hidden and stays fully enabled, right-click Bot B -> menuitem -> open B.
+    act(() => {
+      vi.advanceTimersByTime(100)
+    })
+    fireEvent.contextMenu(screen.getByTestId('rapid-bot-b-row'))
+    fireEvent.click(screen.getByTestId('rapid-open-menu-b'))
+    const menuB = screen.getByTestId('rapid-menu-change-avatar')
+    menuB.focus()
+    fireEvent.click(menuB)
+    expect(screen.queryByTestId('rapid-menu-change-avatar')).toBeNull()
+    expect(document.querySelector('[data-pa-modal="true"]')?.textContent).toContain('Alpha Two')
+
+    // Close B and clear aria-hidden once exit settles; focus must return to B, never A.
+    fireEvent.click(screen.getByTestId('studio-footer-close-button'))
+    fireEvent.click(screen.getByTestId('rapid-clear-hidden'))
+    act(() => {
+      vi.advanceTimersByTime(FORK_DURATION_EXIT_MS)
+    })
+    expect(screen.queryByTestId('pixel-avatar-studio-presence')).toBeNull()
+    expect(botAButton).toHaveProperty('disabled', false)
     expect(document.activeElement).toBe(botBButton)
   } finally {
     vi.useRealTimers()

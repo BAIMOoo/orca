@@ -4,6 +4,9 @@ import { useForkPresence } from '@/components/fork-motion'
 import { getShortcutPlatform } from '@/lib/keyboard/shortcut-platform'
 import { isImeOwnedKeyboardEvent } from '@/lib/text-input/ime/ime-composition-keyboard-event'
 import {
+  canFocusUsageDashboardReturnTarget,
+  clearUsageDashboardReturnFocus,
+  isUsageDashboardFocusLost,
   peekUsageDashboardReturnFocus,
   restoreUsageDashboardReturnFocus,
   useUsageDashboardStore
@@ -120,6 +123,10 @@ export function UsageDashboardModalHost(): React.JSX.Element | null {
     }
     pendingRestoreRef.current = false
     const seq = ++restoreSeqRef.current
+    if (!isUsageDashboardFocusLost(document.activeElement)) {
+      clearUsageDashboardReturnFocus()
+      return
+    }
     const target = peekUsageDashboardReturnFocus()
     if (!target) {
       return
@@ -128,16 +135,14 @@ export function UsageDashboardModalHost(): React.JSX.Element | null {
       return
     }
     queueMicrotask(() => {
-      if (seq !== restoreSeqRef.current || useUsageDashboardStore.getState().open) {
+      if (
+        seq !== restoreSeqRef.current ||
+        useUsageDashboardStore.getState().open ||
+        !isUsageDashboardFocusLost(document.activeElement)
+      ) {
         return
       }
-      const active = document.activeElement
-      if (
-        target.isConnected &&
-        !target.matches(':disabled') &&
-        target.closest('[inert], [hidden], [aria-hidden="true"]') === null &&
-        (active === null || active === document.body || active === document.documentElement)
-      ) {
+      if (canFocusUsageDashboardReturnTarget(target)) {
         target.focus({ preventScroll: true })
       }
     })

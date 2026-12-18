@@ -11,7 +11,11 @@ import type {
   UsageDashboardQueryRequest,
   UsageDashboardQueryResponse
 } from './usage-dashboard-contract'
-import { USAGE_DASHBOARD_SCOPE_STORAGE_KEY, useUsageDashboardStore } from './usage-dashboard-store'
+import {
+  peekUsageDashboardReturnFocus,
+  USAGE_DASHBOARD_SCOPE_STORAGE_KEY,
+  useUsageDashboardStore
+} from './usage-dashboard-store'
 import { UsageDashboardDetailsTable } from './UsageDashboardDetailsTable'
 import UsageDashboardModal from './UsageDashboardModal'
 import { UsageDashboardModalHost } from './UsageDashboardModalHost'
@@ -536,6 +540,147 @@ describe('UsageDashboardModalHost', () => {
       )
       expect(reduceTransitions.length).toBeGreaterThanOrEqual(2)
       expect(reduceTransitions.every((val) => val === 'none !important')).toBe(true)
+    } finally {
+      vi.useRealTimers()
+      vi.restoreAllMocks()
+    }
+  })
+
+  it('user_focus_moved_during_exit_is_not_stolen_by_return_focus', async () => {
+    const renderHarness = (showHost: boolean): React.JSX.Element => (
+      <TooltipProvider>
+        <div>
+          <button type="button" data-testid="usage-b8-opener">
+            Open usage
+          </button>
+          <input type="text" data-testid="usage-b8-next-field" aria-label="Next field" />
+          {showHost ? <UsageDashboardModalHost /> : null}
+        </div>
+      </TooltipProvider>
+    )
+    const view = render(renderHarness(true))
+
+    const opener = screen.getByTestId('usage-b8-opener')
+    const nextField = screen.getByTestId('usage-b8-next-field')
+    opener.focus()
+    act(() => useUsageDashboardStore.getState().openDashboard())
+    await screen.findByRole('dialog')
+
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      act(() => useUsageDashboardStore.getState().closeDashboard())
+      expect(screen.getByTestId('usage-dashboard-modal-host').getAttribute('data-fm-state')).toBe(
+        'exiting'
+      )
+
+      // During the 280ms exit window, user focuses an external control.
+      act(() => {
+        vi.advanceTimersByTime(80)
+      })
+      nextField.focus()
+      expect(document.activeElement).toBe(nextField)
+
+      // Once exit finishes, return-focus must consume the pending target and keep nextField focused.
+      act(() => {
+        vi.advanceTimersByTime(FORK_DURATION_EXIT_MS)
+      })
+      await act(async () => {})
+      expect(screen.queryByTestId('usage-dashboard-modal-host')).toBeNull()
+      expect(document.activeElement).toBe(nextField)
+      expect(peekUsageDashboardReturnFocus()).toBeNull()
+
+      // Host unmount cleanup during exit must also respect external active focus.
+      opener.focus()
+      act(() => useUsageDashboardStore.getState().openDashboard())
+      act(() => useUsageDashboardStore.getState().closeDashboard())
+      nextField.focus()
+      view.rerender(renderHarness(false))
+      expect(document.activeElement).toBe(nextField)
+      expect(peekUsageDashboardReturnFocus()).toBeNull()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('close_without_external_focus_still_restores_opener_and_rapid_reopen_recaptures', async () => {
+    const nativeGetComputedStyle = window.getComputedStyle.bind(window)
+    vi.spyOn(window, 'getComputedStyle').mockImplementation((el, pseudo) => {
+      const styles = nativeGetComputedStyle(el, pseudo)
+      const slot = el.getAttribute?.('data-slot')
+      if (slot !== 'dialog-content' && slot !== 'dialog-overlay') {
+        return styles
+      }
+      return new Proxy(styles, {
+        get(target, prop) {
+          if (prop === 'animationName') {
+            return el.getAttribute('data-state') === 'closed'
+              ? 'orca-fm-fade-out'
+              : 'orca-fm-modal-enter'
+          }
+          const value = Reflect.get(target, prop, target)
+          return typeof value === 'function' ? value.bind(target) : value
+        }
+      })
+    })
+
+    render(
+      <TooltipProvider>
+        <div>
+          <button type="button" data-testid="usage-preserve-opener">
+            Open usage
+          </button>
+          <UsageDashboardModalHost />
+        </div>
+      </TooltipProvider>
+    )
+
+    const opener = screen.getByTestId('usage-preserve-opener')
+    opener.focus()
+    act(() => useUsageDashboardStore.getState().openDashboard())
+    const firstDialog = await screen.findByRole('dialog')
+
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      // Closing without moving focus to another control restores opener once exit settles.
+      opener.blur()
+      act(() => useUsageDashboardStore.getState().closeDashboard())
+      act(() => {
+        vi.advanceTimersByTime(FORK_DURATION_EXIT_MS - 1)
+      })
+      expect(document.activeElement).not.toBe(opener)
+      act(() => {
+        vi.advanceTimersByTime(1)
+      })
+      expect(screen.queryByTestId('usage-dashboard-modal-host')).toBeNull()
+      expect(document.activeElement).toBe(opener)
+
+      // Rapid reopen during exit cancels stale restore and recaptures focus inside the modal.
+      act(() => useUsageDashboardStore.getState().openDashboard())
+      const reopenedDialog = document.querySelector<HTMLElement>('[data-ud-modal="true"]')
+      expect(reopenedDialog).not.toBeNull()
+      expect(reopenedDialog).not.toBe(firstDialog)
+
+      fireEvent.keyDown(window, { key: 'U', code: 'KeyU', ctrlKey: true, shiftKey: true })
+      expect(useUsageDashboardStore.getState().open).toBe(false)
+      act(() => {
+        vi.advanceTimersByTime(100)
+      })
+      fireEvent.keyDown(window, { key: 'U', code: 'KeyU', ctrlKey: true, shiftKey: true })
+      expect(useUsageDashboardStore.getState().open).toBe(true)
+      expect(document.querySelector('[data-ud-modal="true"]')).toBe(reopenedDialog)
+      expect(reopenedDialog?.contains(document.activeElement)).toBe(true)
+
+      act(() => {
+        vi.advanceTimersByTime(FORK_DURATION_EXIT_MS)
+      })
+      expect(reopenedDialog?.contains(document.activeElement)).toBe(true)
+
+      fireEvent.keyDown(window, { key: 'U', code: 'KeyU', ctrlKey: true, shiftKey: true })
+      act(() => {
+        vi.advanceTimersByTime(FORK_DURATION_EXIT_MS)
+      })
+      expect(screen.queryByTestId('usage-dashboard-modal-host')).toBeNull()
+      expect(document.activeElement).toBe(opener)
     } finally {
       vi.useRealTimers()
       vi.restoreAllMocks()
