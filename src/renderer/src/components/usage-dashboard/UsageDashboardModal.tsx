@@ -114,12 +114,44 @@ export default function UsageDashboardModal({
                 <span>{t('usageDashboard.loadingUsage', 'Loading usage data…')}</span>
               </div>
             ) : state.view.data === null ? (
-              <div className="orca-ud-empty-state" role="status">
-                {t(
-                  'usageDashboard.noticeCacheClearedEmpty',
-                  'Local usage cache cleared. Refresh to load fresh data.'
-                )}
-              </div>
+              state.view.cacheClearing || state.clearingCache ? (
+                <div
+                  className="orca-ud-loading-state"
+                  role="status"
+                  data-testid="usage-dashboard-cache-clearing-empty"
+                >
+                  <Loader2 className="size-4 animate-spin motion-reduce:animate-none" />
+                  <span>
+                    {t('usageDashboard.noticeCacheClearingEmpty', 'Clearing local usage cache…')}
+                  </span>
+                </div>
+              ) : state.view.cacheClearFailed ? (
+                <div
+                  className="orca-ud-empty-state"
+                  role="alert"
+                  data-testid="usage-dashboard-cache-clear-failed-empty"
+                >
+                  {t(
+                    'usageDashboard.noticeCacheClearFailedEmpty',
+                    'Could not clear local usage cache. Try again or refresh to reload data.'
+                  )}
+                </div>
+              ) : state.view.cacheCleared ? (
+                <div
+                  className="orca-ud-empty-state"
+                  role="status"
+                  data-testid="usage-dashboard-cache-cleared-empty"
+                >
+                  {t(
+                    'usageDashboard.noticeCacheClearedEmpty',
+                    'Local usage cache cleared. Refresh to load fresh data.'
+                  )}
+                </div>
+              ) : (
+                <div className="orca-ud-empty-state" role="status">
+                  {t('usageDashboard.detailsEmpty', 'No usage records in this view')}
+                </div>
+              )
             ) : (
               <>
                 <UsageDashboardHeroSection
@@ -165,7 +197,7 @@ export default function UsageDashboardModal({
                 externalScopeRevoked={state.view.externalScopeRevoked}
                 externalScopeRevoking={state.view.externalScopeRevoking}
                 externalScopeRevokeFailed={state.view.externalScopeRevokeFailed}
-                clearingCache={state.clearingCache}
+                clearingCache={state.clearingCache || state.view.cacheClearing}
                 onClearCache={state.handleClearCache}
                 onRevokeAllScope={state.handleRevokeAllScope}
               />

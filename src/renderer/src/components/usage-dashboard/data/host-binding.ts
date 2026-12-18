@@ -232,7 +232,8 @@ export function resolveHostReplicaBinding(
     runtimeEnv?.hostKeyFingerprint ? `fp-${runtimeEnv.hostKeyFingerprint}` : null
   )
   const admissionKey = `${profileId}::${fingerprint ?? `env-${toOpaqueReplicaToken(env.id) ?? env.id}`}`
-  const remoteEpochBase = `remote|${modeTag}|${authSig}|${env.id}|fp:${fingerprint ?? 'none'}|rev:${continuedRevision ?? 'none'}|rt:${runtimeId ?? 'none'}|dev:${runtimeEnv?.pairedDeviceId ?? 'owner'}|cont:${continuationPending ? '1' : '0'}|revoked:${revoked ? '1' : '0'}`
+  // Keep persistent identity/auth/pairing epoch independent of volatile daemon runtimeId restarts (B1).
+  const remoteEpochBase = `remote|${modeTag}|${authSig}|${env.id}|fp:${fingerprint ?? 'none'}|rev:${continuedRevision ?? 'none'}|dev:${runtimeEnv?.pairedDeviceId ?? 'owner'}|cont:${continuationPending ? '1' : '0'}|revoked:${revoked ? '1' : '0'}`
 
   if (context.isWebClient || revoked || continuationPending || !tenantAuth || !runtimeEnv) {
     return {

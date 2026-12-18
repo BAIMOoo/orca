@@ -52,11 +52,21 @@ export async function runHostV2Sync(
   const capturedSessionEpoch = entry.sessionEpoch
   const capturedGen = entry.requestGen
   const capturedProtocolGen = entry.protocolGen
+  const capturedModalSessionGen = runtime.getModalSessionGen()
   const myFetchSeq = (entry.fetchSeq += 1)
   const isFenced = (): boolean =>
     entry.bindingKey !== capturedBindingKey ||
     entry.sessionEpoch !== capturedSessionEpoch ||
-    entry.requestGen !== capturedGen
+    entry.requestGen !== capturedGen ||
+    (action === 'verify' && runtime.getModalSessionGen() !== capturedModalSessionGen)
+  const ownsActiveVerify = (): boolean =>
+    verifyId !== undefined && entry.activeVerifyId === verifyId
+  const clearOwnedVerify = (): void => {
+    if (ownsActiveVerify()) {
+      entry.activeVerifyId = null
+      runtime.clearHostTimer(entry.hostId, 'verify')
+    }
+  }
 
   const taskKey =
     action === 'verify'
@@ -71,10 +81,8 @@ export async function runHostV2Sync(
   if (action === 'verify' && verifyId) {
     entry.activeVerifyId = verifyId
     entry.freshness = 'verifying'
-  } else if (entry.v2) {
-    entry.freshness = 'validating'
-  } else {
-    entry.freshness = 'loading'
+  } else if (entry.activeVerifyId === null) {
+    entry.freshness = entry.v2 ? 'validating' : 'loading'
   }
   runtime.onHostMutated(entry)
 
@@ -146,6 +154,7 @@ export async function runHostV2Sync(
     entry.staticNotice = null
     entry.lastLiveFetchSeq = Math.max(entry.lastLiveFetchSeq, myFetchSeq)
 
+    const prevPub = entry.v2?.publication ?? null
     if (!(verifyFailed && entry.v2 && result.replacedBlocks.length === 0)) {
       entry.v2 = buildInstalledV2Data(
         entry.v2,
@@ -162,7 +171,7 @@ export async function runHostV2Sync(
     }
 
     if (jobPending && verifyId) {
-      if (runtime.hasActiveModal()) {
+      if (runtime.hasActiveModal() && ownsActiveVerify()) {
         entry.freshness = 'verifying'
         const delay = Math.max(100, Math.min(result.job?.retryAfterMs ?? 250, 3_000))
         runtime.scheduleHostTimer(entry.hostId, 'verify', delay, () => {
@@ -175,76 +184,61 @@ export async function runHostV2Sync(
             })
           }
         })
-      } else {
-        if (entry.activeVerifyId === verifyId) {
-          entry.activeVerifyId = null
-        }
+      } else if (ownsActiveVerify()) {
+        entry.activeVerifyId = null
         entry.freshness = entry.v2 ? 'stale' : 'idle'
       }
     } else if (verifyFailed) {
-      if (verifyId && entry.activeVerifyId === verifyId) {
-        entry.activeVerifyId = null
-      }
-      runtime.clearHostTimer(entry.hostId, 'verify')
+      clearOwnedVerify()
       entry.lastError = {
         message: jobState === 'cancelled' ? 'Verification cancelled' : 'Verification failed',
         atMs: nowMs
       }
       entry.freshness = 'error'
     } else if (verifyPartial) {
-      if (verifyId && entry.activeVerifyId === verifyId) {
-        entry.activeVerifyId = null
-      }
-      runtime.clearHostTimer(entry.hostId, 'verify')
-      entry.lastError = {
-        message: 'Verification completed with partial results',
-        atMs: nowMs
-      }
+      clearOwnedVerify()
+      entry.lastError = { message: 'Verification completed with partial results', atMs: nowMs }
       entry.freshness = 'partial'
     } else {
-      if (verifyId && entry.activeVerifyId === verifyId) {
-        entry.activeVerifyId = null
-      }
-      runtime.clearHostTimer(entry.hostId, 'verify')
+      clearOwnedVerify()
       entry.lastError = null
-      const isCompleteForScope = hostHasV2FullCoverage(entry, selection.scope, 'all')
-      entry.freshness =
-        result.state === 'building'
-          ? 'building'
-          : result.state === 'partial' || !isCompleteForScope
-            ? 'partial'
-            : 'fresh'
-
+      if (entry.activeVerifyId === null) {
+        const isComplete = hostHasV2FullCoverage(entry, selection.scope, 'all')
+        entry.freshness =
+          result.state === 'building'
+            ? 'building'
+            : result.state === 'partial' || !isComplete
+              ? 'partial'
+              : 'fresh'
+      }
       const attempt = params.buildingAttempt ?? 0
+      const scheduleBackgroundRead = (
+        slot: 'building' | 'backfill',
+        delayMs: number,
+        extra: { readonly buildingAttempt?: number; readonly forceAllProviders?: boolean }
+      ): void => {
+        runtime.scheduleHostTimer(entry.hostId, slot, delayMs, () => {
+          if (!isFenced() && runtime.hasActiveModal()) {
+            void runHostV2Sync(runtime, env, entry, {
+              action: 'read',
+              trigger: 'background',
+              selection,
+              background: true,
+              ...extra
+            })
+          }
+        })
+      }
       if (
         result.state === 'building' &&
         runtime.hasActiveModal() &&
         attempt < MAX_BUILDING_RETRIES
       ) {
-        const delay = Math.min(250 * 2 ** attempt, 2_000)
-        runtime.scheduleHostTimer(entry.hostId, 'building', delay, () => {
-          if (!isFenced() && runtime.hasActiveModal()) {
-            void runHostV2Sync(runtime, env, entry, {
-              action: 'read',
-              trigger: 'background',
-              selection,
-              background: true,
-              buildingAttempt: attempt + 1
-            })
-          }
+        scheduleBackgroundRead('building', Math.min(250 * 2 ** attempt, 2_000), {
+          buildingAttempt: attempt + 1
         })
       } else if (result.droppedIncompatibleOldBlocks && runtime.hasActiveModal()) {
-        runtime.scheduleHostTimer(entry.hostId, 'backfill', 50, () => {
-          if (!isFenced() && runtime.hasActiveModal()) {
-            void runHostV2Sync(runtime, env, entry, {
-              action: 'read',
-              trigger: 'background',
-              selection,
-              background: true,
-              forceAllProviders: true
-            })
-          }
-        })
+        scheduleBackgroundRead('backfill', 50, { forceAllProviders: true })
       }
     }
 
@@ -253,18 +247,29 @@ export async function runHostV2Sync(
     entry.dataVersion += 1
     runtime.onHostMutated(entry)
 
-    if (capturedBinding && result.replacedBlocks.length > 0 && !verifyFailed) {
-      const replicas: UsageDashboardReplica[] = result.replacedBlocks
+    const installedV2 = entry.v2
+    const pubChanged =
+      installedV2 !== null &&
+      (prevPub?.epoch !== installedV2.publication.epoch ||
+        prevPub?.revision !== installedV2.publication.revision)
+    if (
+      capturedBinding &&
+      installedV2 &&
+      installedV2.publication.epoch !== 'building' &&
+      !verifyFailed &&
+      (result.replacedBlocks.length > 0 || pubChanged || evictFirst)
+    ) {
+      const replicas: UsageDashboardReplica[] = [...installedV2.blocks.values()]
         .filter((block) => block.scope === 'orca' || runtime.isHostAllScopeAdmitted(entry))
         .map((block) => {
-          const m = result.manifest.get(blockKey(block.scope, block.provider))
+          const m = installedV2.manifest.get(blockKey(block.scope, block.provider))
           return {
             kind: 'v2',
             block,
-            publication: result.publication,
+            publication: installedV2.publication,
             status: m?.status ?? 'ready',
-            observedAtMs: m?.observedAtMs ?? result.observedAtMs,
-            verifiedAtMs: result.verifiedAtMs
+            observedAtMs: m?.observedAtMs ?? installedV2.observedAtMs,
+            verifiedAtMs: installedV2.verifiedAtMs
           }
         })
       if (replicas.length > 0) {
@@ -284,10 +289,7 @@ export async function runHostV2Sync(
     if (isFenced()) {
       return 'fenced'
     }
-    if (verifyId && entry.activeVerifyId === verifyId) {
-      entry.activeVerifyId = null
-      runtime.clearHostTimer(entry.hostId, 'verify')
-    }
+    clearOwnedVerify()
     entry.lastError = { message: errorMessageOf(error), atMs: runtime.now() }
     entry.freshness = 'error'
     entry.dataVersion += 1

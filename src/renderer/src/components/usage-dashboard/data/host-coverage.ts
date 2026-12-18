@@ -104,13 +104,21 @@ export function findCachedV1Response(
   providerFilter: UsageDashboardProviderId | 'all'
 ) {
   const allResp = entry.v1Responses.get(v1ResponseKey(scope, range, 'all'))
-  if (allResp) {
+  if (providerFilter === 'all') {
     return allResp
   }
-  if (providerFilter !== 'all') {
-    return entry.v1Responses.get(v1ResponseKey(scope, range, providerFilter))
+  const providerResp = entry.v1Responses.get(v1ResponseKey(scope, range, providerFilter))
+  if (!allResp) {
+    return providerResp
   }
-  return undefined
+  if (!providerResp) {
+    return allResp
+  }
+  const providerNewer =
+    providerResp.fetchSeq !== allResp.fetchSeq
+      ? providerResp.fetchSeq > allResp.fetchSeq
+      : providerResp.verifiedAtMs >= allResp.verifiedAtMs
+  return providerNewer ? providerResp : allResp
 }
 
 function slicesFullyCoverProviders(
@@ -142,30 +150,22 @@ export function hostHasV1FullCoverage(
   range: UsageDashboardRange,
   providerFilter: UsageDashboardProviderId | 'all'
 ): boolean {
-  if (findCachedV1Response(entry, scope, range, providerFilter)) {
-    return true
-  }
-  return slicesFullyCoverProviders(
-    entry,
-    'v1',
-    scope,
-    range,
-    expectedProvidersForFilter(providerFilter)
+  return (
+    findCachedV1Response(entry, scope, range, providerFilter) !== undefined ||
+    slicesFullyCoverProviders(entry, 'v1', scope, range, expectedProvidersForFilter(providerFilter))
   )
 }
 
-export function hostHasV1Coverage(
+function hasMatchingSlice(
   entry: UsageDashboardHostEntry,
+  kind: 'v1' | 'legacy',
   scope: UsageDashboardScope,
   range: UsageDashboardRange,
   providerFilter: UsageDashboardProviderId | 'all'
 ): boolean {
-  if (findCachedV1Response(entry, scope, range, providerFilter)) {
-    return true
-  }
   for (const slice of entry.slices.values()) {
     if (
-      slice.kind === 'v1' &&
+      slice.kind === kind &&
       slice.scope === scope &&
       slice.range === range &&
       (providerFilter === 'all' || slice.provider === providerFilter)
@@ -174,6 +174,18 @@ export function hostHasV1Coverage(
     }
   }
   return false
+}
+
+export function hostHasV1Coverage(
+  entry: UsageDashboardHostEntry,
+  scope: UsageDashboardScope,
+  range: UsageDashboardRange,
+  providerFilter: UsageDashboardProviderId | 'all'
+): boolean {
+  return (
+    findCachedV1Response(entry, scope, range, providerFilter) !== undefined ||
+    hasMatchingSlice(entry, 'v1', scope, range, providerFilter)
+  )
 }
 
 export function hostHasLegacyFullCoverage(
@@ -187,10 +199,10 @@ export function hostHasLegacyFullCoverage(
   }
   const needed = requestedLegacyProviders({ range, scope, provider: providerFilter })
   const group = entry.legacySnapshots.get(scopeRangeKey(scope, range))
-  if (group && needed.every((pid) => group.requestedProviders.has(pid))) {
-    return true
-  }
-  return slicesFullyCoverProviders(entry, 'legacy', scope, range, needed)
+  return (
+    (group !== undefined && needed.every((pid) => group.requestedProviders.has(pid))) ||
+    slicesFullyCoverProviders(entry, 'legacy', scope, range, needed)
+  )
 }
 
 export function hostHasLegacyCoverage(
@@ -204,20 +216,10 @@ export function hostHasLegacyCoverage(
   }
   const needed = requestedLegacyProviders({ range, scope, provider: providerFilter })
   const group = entry.legacySnapshots.get(scopeRangeKey(scope, range))
-  if (group && needed.some((pid) => group.requestedProviders.has(pid))) {
-    return true
-  }
-  for (const slice of entry.slices.values()) {
-    if (
-      slice.kind === 'legacy' &&
-      slice.scope === scope &&
-      slice.range === range &&
-      (providerFilter === 'all' || slice.provider === providerFilter)
-    ) {
-      return true
-    }
-  }
-  return false
+  return (
+    (group !== undefined && needed.some((pid) => group.requestedProviders.has(pid))) ||
+    hasMatchingSlice(entry, 'legacy', scope, range, providerFilter)
+  )
 }
 
 export function hostHasCoverageForSelection(
@@ -263,37 +265,44 @@ export function isHostFreshForSelection(
   if (matchesStaticNotice(entry, range)) {
     return nowMs - entry.staticNotice!.atMs < STATIC_NOTICE_TTL_MS
   }
+  if (entry.freshness === 'stale') {
+    return false
+  }
   if (entry.v2 && hostHasV2FullCoverage(entry, scope, providerFilter)) {
     if (entry.v2.fromReplica || entry.freshness === 'building' || entry.freshness === 'partial') {
       return false
     }
-    if (isV2SelectionWindowRolledOver(entry, scope, range, providerFilter, nowMs)) {
-      return false
-    }
-    return nowMs - entry.v2.verifiedAtMs < V2_FRESH_TTL_MS
+    return (
+      !isV2SelectionWindowRolledOver(entry, scope, range, providerFilter, nowMs) &&
+      nowMs - entry.v2.verifiedAtMs < V2_FRESH_TTL_MS
+    )
   }
   if (hostHasV1FullCoverage(entry, scope, range, providerFilter)) {
     const cached = findCachedV1Response(entry, scope, range, providerFilter)
-    if (cached) {
-      if (hasCalendarWindowRolledOver(cached.asOfMs, nowMs, range)) {
-        return false
-      }
-      return nowMs - cached.verifiedAtMs < V1_FRESH_TTL_MS
-    }
-    return false
+    return (
+      cached !== undefined &&
+      !hasCalendarWindowRolledOver(cached.asOfMs, nowMs, range) &&
+      nowMs - cached.verifiedAtMs < V1_FRESH_TTL_MS
+    )
   }
   if (hostHasLegacyFullCoverage(entry, scope, range, providerFilter)) {
     if (range === '24h' || providerFilter === 'antigravity') {
       return nowMs - entry.lastAccessedAtMs < LEGACY_FRESH_TTL_MS
     }
     const group = entry.legacySnapshots.get(scopeRangeKey(scope, range))
-    if (group) {
-      if (hasCalendarWindowRolledOver(group.asOfMs, nowMs, range)) {
+    if (!group) {
+      return false
+    }
+    let oldestVerified = Number.POSITIVE_INFINITY
+    for (const pid of requestedLegacyProviders({ range, scope, provider: providerFilter })) {
+      const meta = group.providerMeta[pid]
+      if (hasCalendarWindowRolledOver(meta?.asOfMs ?? group.asOfMs, nowMs, range)) {
         return false
       }
-      return nowMs - group.verifiedAtMs < LEGACY_FRESH_TTL_MS
+      oldestVerified = Math.min(oldestVerified, meta?.verifiedAtMs ?? group.verifiedAtMs)
     }
-    return false
+    const refVerified = Number.isFinite(oldestVerified) ? oldestVerified : group.verifiedAtMs
+    return nowMs - refVerified < LEGACY_FRESH_TTL_MS
   }
   return false
 }

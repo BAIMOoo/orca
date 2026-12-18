@@ -15,7 +15,7 @@ import {
 import { mergeUsageDashboardResponses } from '../usage-dashboard-merge'
 import type { UsageDashboardQueryResponse } from '../usage-dashboard-contract'
 import { resolveHostReplicaBinding } from './host-binding'
-import { projectHostForSelection } from './host-projection'
+import { projectHostForSelection, type HostProjection } from './host-projection'
 import type {
   HostCatalogContext,
   UsageDashboardHostEntry,
@@ -29,6 +29,7 @@ export type SelectorInput = {
   readonly selection: UsageDashboardSelectionParams
   readonly allScopeAdmitted: boolean
   readonly cacheMemoryCleared: boolean
+  readonly cacheClearing: boolean
   readonly cacheCleared: boolean
   readonly cacheClearFailed: boolean
   readonly externalScopeRevoked: boolean
@@ -52,6 +53,7 @@ export function buildSelectorVersionKey(input: SelectorInput): string {
     String(alignToLocalHourMs(input.nowMs)),
     input.allScopeAdmitted ? '1' : '0',
     input.cacheMemoryCleared ? '1' : '0',
+    input.cacheClearing ? '1' : '0',
     input.cacheCleared ? '1' : '0',
     input.cacheClearFailed ? '1' : '0',
     input.externalScopeRevoked ? '1' : '0',
@@ -71,19 +73,16 @@ export function buildSelectorVersionKey(input: SelectorInput): string {
   return parts.join('|')
 }
 
+function minPositive(current: number | null, next: number): number | null {
+  return next <= 0 ? current : current === null ? next : Math.min(current, next)
+}
+
+function maxPositive(current: number | null, next: number): number | null {
+  return next <= 0 ? current : current === null ? next : Math.max(current, next)
+}
+
 export function selectUsageDashboardView(input: SelectorInput): UsageDashboardViewSnapshot {
-  const {
-    hosts,
-    context,
-    selection,
-    allScopeAdmitted,
-    cacheMemoryCleared,
-    cacheCleared,
-    cacheClearFailed,
-    externalScopeRevoked,
-    externalScopeRevoking,
-    externalScopeRevokeFailed
-  } = input
+  const { hosts, context, selection, cacheMemoryCleared } = input
   const { range, scope, providerFilter } = selection
   const effectiveEnvs = context.isWebClient
     ? context.environments.filter((env) => env.kind !== 'local')
@@ -110,12 +109,13 @@ export function selectUsageDashboardView(input: SelectorInput): UsageDashboardVi
 
   const request = { range, scope, provider: providerFilter }
   const actionFlags = {
-    allScopeAdmitted,
-    cacheCleared,
-    cacheClearFailed,
-    externalScopeRevoked,
-    externalScopeRevoking,
-    externalScopeRevokeFailed,
+    allScopeAdmitted: input.allScopeAdmitted,
+    cacheClearing: input.cacheClearing,
+    cacheCleared: input.cacheCleared,
+    cacheClearFailed: input.cacheClearFailed,
+    externalScopeRevoked: input.externalScopeRevoked,
+    externalScopeRevoking: input.externalScopeRevoking,
+    externalScopeRevokeFailed: input.externalScopeRevokeFailed,
     nowMs: input.nowMs
   }
 
@@ -137,13 +137,17 @@ export function selectUsageDashboardView(input: SelectorInput): UsageDashboardVi
   let isStale = false
   let isStaleWindow = false
 
+  const projectedTargets: {
+    readonly env: UsageDashboardEnvironmentDescriptor
+    readonly entry: UsageDashboardHostEntry
+    readonly projected: HostProjection
+  }[] = []
   for (const env of targets) {
     const resolved = resolveHostReplicaBinding(env, context)
     if (resolved.revoked) {
       continue
     }
     const entry = hosts.get(env.id)
-    // Pre-render authoritative identity gate (B1): never project cached data from an outdated identity/auth epoch.
     const identityMatches =
       entry !== undefined &&
       entry.sessionEpoch === resolved.sessionEpoch &&
@@ -152,120 +156,107 @@ export function selectUsageDashboardView(input: SelectorInput): UsageDashboardVi
       if (!cacheMemoryCleared) {
         pendingHostLabels.push(env.label)
         isPartialCoverage = true
+        isRefreshing = true
       }
       continue
     }
-    if (entry.activeVerifyId !== null || entry.freshness === 'verifying') {
-      isRefreshing = true
-    }
-    if (entry.freshness === 'validating') {
-      isValidating = true
-    }
+    projectedTargets.push({
+      env,
+      entry,
+      projected: projectHostForSelection(env, entry, selection, input.nowMs)
+    })
+  }
+  const hasCurrentWindowResponse = projectedTargets.some(
+    (item) => item.projected.response !== null && !item.projected.staleWindow
+  )
+
+  for (const { env, entry, projected } of projectedTargets) {
+    isRefreshing ||= entry.activeVerifyId !== null || entry.freshness === 'verifying'
+    isValidating ||= entry.freshness === 'validating'
     if (entry.freshness === 'building') {
       isBuilding = true
       isPartialCoverage = true
     }
-
-    const projected = projectHostForSelection(env, entry, selection, input.nowMs)
-    notices.push(...projected.notices)
-    combinedCacheReadWrite = combinedCacheReadWrite || projected.combinedCacheReadWrite
-    if (projected.partial) {
-      isPartialCoverage = true
-    }
-    if (projected.stale) {
-      isStale = true
-    }
-    if (projected.staleWindow) {
-      isStaleWindow = true
-    }
     if (projected.failed && !failedHostIds.includes(env.id)) {
       failedHostIds.push(env.id)
     }
-    if (projected.response) {
-      responses.push(projected.response)
-      if (projected.source === 'modern') {
-        modernResponses.push(projected.response)
-      } else if (projected.source === 'legacy') {
-        legacyResponses.push(projected.response)
-      }
-      if (!projected.partial) {
-        coveredHostCount += 1
-      }
-      if (projected.verifiedAtMs > 0) {
-        oldestVerifiedAtMs =
-          oldestVerifiedAtMs === null
-            ? projected.verifiedAtMs
-            : Math.min(oldestVerifiedAtMs, projected.verifiedAtMs)
-      }
-      if (projected.observedAtMs > 0) {
-        oldestObservedAtMs =
-          oldestObservedAtMs === null
-            ? projected.observedAtMs
-            : Math.min(oldestObservedAtMs, projected.observedAtMs)
-        latestObservedAtMs =
-          latestObservedAtMs === null
-            ? projected.observedAtMs
-            : Math.max(latestObservedAtMs, projected.observedAtMs)
-      }
-    } else if (projected.settled) {
-      settledWithoutDataCount += 1
-    }
-
+    const excludedStaleWindow =
+      hasCurrentWindowResponse && projected.response !== null && projected.staleWindow
     let settled = projected.settled
-    if (entry.lastError && (!settled || projected.response !== null)) {
-      const errorNotices = entry.lastError.notices ?? [
-        {
-          kind: 'host-failed' as const,
-          hostId: env.id,
-          hostLabel: env.label,
-          detail: entry.lastError.message
+    if (excludedStaleWindow) {
+      isPartialCoverage = true
+      isStale = true
+      settled = false
+    } else {
+      notices.push(...projected.notices)
+      combinedCacheReadWrite ||= projected.combinedCacheReadWrite
+      isPartialCoverage ||= projected.partial
+      isStale ||= projected.stale
+      isStaleWindow ||= projected.staleWindow
+      if (projected.response) {
+        responses.push(projected.response)
+        if (projected.source === 'modern') {
+          modernResponses.push(projected.response)
+        } else if (projected.source === 'legacy') {
+          legacyResponses.push(projected.response)
         }
-      ]
-      notices.push(...errorNotices)
+        coveredHostCount += projected.partial ? 0 : 1
+        oldestVerifiedAtMs = minPositive(oldestVerifiedAtMs, projected.verifiedAtMs)
+        oldestObservedAtMs = minPositive(oldestObservedAtMs, projected.observedAtMs)
+        latestObservedAtMs = maxPositive(latestObservedAtMs, projected.observedAtMs)
+      } else if (projected.settled) {
+        settledWithoutDataCount += 1
+      }
+    }
+    if (entry.lastError && (!settled || projected.response !== null)) {
+      notices.push(
+        ...(entry.lastError.notices ?? [
+          {
+            kind: 'host-failed' as const,
+            hostId: env.id,
+            hostLabel: env.label,
+            detail: entry.lastError.message
+          }
+        ])
+      )
       if (!failedHostIds.includes(env.id)) {
         failedHostIds.push(env.id)
       }
-      if (!projected.response) {
-        settledWithoutDataCount += 1
+      if (!projected.response || excludedStaleWindow) {
+        settledWithoutDataCount += excludedStaleWindow ? 0 : 1
         settled = true
       }
       isPartialCoverage = true
     }
-
     if (!settled && !cacheMemoryCleared) {
       pendingHostLabels.push(env.label)
       isPartialCoverage = true
-      if (entry.inFlightTasks.size > 0 || entry.hydrating) {
-        isRefreshing = true
-      }
+      isRefreshing ||= entry.inFlightTasks.size > 0 || entry.hydrating
     }
   }
 
   if (targets.length === 0 || (responses.length === 0 && settledWithoutDataCount === 0)) {
-    const emptyTargets = targets.length === 0
+    const empty = targets.length === 0
     return {
-      data: emptyTargets
-        ? mergeUsageDashboardResponses([], { ...request, nowMs: input.nowMs })
-        : null,
-      hasData: emptyTargets,
+      data: empty ? mergeUsageDashboardResponses([], { ...request, nowMs: input.nowMs }) : null,
+      hasData: empty,
       notices,
       degraded: FULL_DEGRADED_FLAGS,
-      pendingHostLabels: emptyTargets ? [] : pendingHostLabels,
-      isLoading: !emptyTargets && !cacheMemoryCleared,
-      isRefreshing:
-        !emptyTargets && !cacheMemoryCleared && (isRefreshing || pendingHostLabels.length > 0),
-      isValidating: emptyTargets ? false : isValidating,
-      isBuilding: emptyTargets ? false : isBuilding,
+      pendingHostLabels: empty ? [] : pendingHostLabels,
+      isLoading: !empty && !cacheMemoryCleared,
+      isRefreshing: !empty && !cacheMemoryCleared && (isRefreshing || pendingHostLabels.length > 0),
+      isValidating: !empty && isValidating,
+      isBuilding: !empty && isBuilding,
       coveredHostCount: 0,
       totalTargetHostCount: targets.length,
-      oldestVerifiedAtMs: emptyTargets ? null : oldestVerifiedAtMs,
-      oldestObservedAtMs: emptyTargets ? null : oldestObservedAtMs,
-      latestObservedAtMs: emptyTargets ? null : latestObservedAtMs,
-      isPartialCoverage: emptyTargets ? hasConnectingSelected : targets.length > 0,
-      isStale: emptyTargets ? false : isStale,
-      isStaleWindow: emptyTargets ? false : isStaleWindow,
+      oldestVerifiedAtMs: empty ? null : oldestVerifiedAtMs,
+      oldestObservedAtMs: empty ? null : oldestObservedAtMs,
+      latestObservedAtMs: empty ? null : latestObservedAtMs,
+      isPartialCoverage: empty ? hasConnectingSelected : true,
+      isStale: !empty && isStale,
+      isStaleWindow: !empty && isStaleWindow,
       ...actionFlags,
-      failedHostIds: emptyTargets ? [] : failedHostIds
+      failedHostIds: empty ? [] : failedHostIds
     }
   }
 
@@ -293,7 +284,7 @@ export function selectUsageDashboardView(input: SelectorInput): UsageDashboardVi
     },
     pendingHostLabels,
     isLoading: false,
-    isRefreshing: isRefreshing || pendingHostLabels.length > 0,
+    isRefreshing,
     isValidating,
     isBuilding,
     coveredHostCount,
@@ -305,6 +296,7 @@ export function selectUsageDashboardView(input: SelectorInput): UsageDashboardVi
     isStale,
     isStaleWindow,
     ...actionFlags,
+    cacheClearing: false,
     cacheCleared: false,
     failedHostIds
   }

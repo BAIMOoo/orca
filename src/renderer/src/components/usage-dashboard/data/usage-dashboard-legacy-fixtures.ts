@@ -105,6 +105,40 @@ export function makeDisabledLegacyClaudeSnapshot(): ClaudeUsageSnapshot {
   }
 }
 
+export function makeActiveLegacyClaudeSnapshot(
+  day: string,
+  inputTokens: number
+): ClaudeUsageSnapshot {
+  const base = makeDisabledLegacyClaudeSnapshot()
+  return {
+    ...base,
+    scanState: {
+      ...base.scanState,
+      enabled: true,
+      lastScanStartedAt: 1000,
+      lastScanCompletedAt: 2000,
+      hasAnyClaudeData: true
+    },
+    summary: {
+      ...base.summary,
+      sessions: 1,
+      turns: 2,
+      inputTokens,
+      estimatedCostUsd: 3,
+      hasAnyClaudeData: true
+    },
+    daily: [
+      {
+        day,
+        inputTokens,
+        outputTokens: 0,
+        cacheReadTokens: 0,
+        cacheWriteTokens: 0
+      }
+    ]
+  }
+}
+
 export const MODERN_ANTIGRAVITY_7D_RESPONSE: UsageDashboardQueryResponse = {
   schemaVersion: 1,
   generatedAtMs: Date.UTC(2026, 11, 15, 7, 0, 0),

@@ -132,9 +132,17 @@ export type UsageDashboardSliceEntry = {
   lastAccessedAtMs: number
 }
 
+export type LegacyProviderMeta = {
+  readonly asOfMs: number
+  readonly dayKey: string
+  readonly observedAtMs: number
+  readonly verifiedAtMs: number
+}
+
 export type CachedLegacySnapshotGroup = {
   readonly snapshots: LegacyUsageSnapshots
   readonly requestedProviders: Set<LegacyUsageProviderId>
+  readonly providerMeta: Partial<Record<LegacyUsageProviderId, LegacyProviderMeta>>
   readonly asOfMs: number
   readonly observedAtMs: number
   readonly verifiedAtMs: number
@@ -238,6 +246,7 @@ export type UsageDashboardViewSnapshot = {
   readonly isStale: boolean
   readonly isStaleWindow: boolean
   readonly allScopeAdmitted: boolean
+  readonly cacheClearing: boolean
   readonly cacheCleared: boolean
   readonly cacheClearFailed: boolean
   readonly externalScopeRevoked: boolean

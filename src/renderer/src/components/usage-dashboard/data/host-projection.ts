@@ -113,7 +113,7 @@ export function projectHostForSelection(
         verifiedAtMs: entry.v2.verifiedAtMs,
         observedAtMs: Number.isFinite(oldestObserved) ? oldestObserved : entry.v2.observedAtMs,
         partial,
-        stale: staleWindow || entry.v2.fromReplica,
+        stale: staleWindow || entry.v2.fromReplica || entry.freshness === 'stale',
         staleWindow
       }
     }
@@ -130,7 +130,7 @@ export function projectHostForSelection(
         settled: true,
         verifiedAtMs: cached.verifiedAtMs,
         observedAtMs: cached.observedAtMs,
-        stale: staleWindow,
+        stale: staleWindow || entry.freshness === 'stale',
         staleWindow
       }
     }
@@ -179,7 +179,23 @@ export function projectHostForSelection(
     const needed = requestedLegacyProviders({ range, scope, provider: providerFilter })
     const group = entry.legacySnapshots.get(scopeRangeKey(scope, range))
     if (group) {
-      const missingRequested = needed.some((pid) => !group.requestedProviders.has(pid))
+      const presentNeeded = needed.filter((pid) => group.requestedProviders.has(pid))
+      const missingRequested = presentNeeded.length < needed.length
+      let oldestObserved = Number.POSITIVE_INFINITY
+      let oldestVerified = Number.POSITIVE_INFINITY
+      let staleWindow = false
+      for (const pid of presentNeeded) {
+        const meta = group.providerMeta[pid]
+        const pidAsOf = meta?.asOfMs ?? group.asOfMs
+        if (hasCalendarWindowRolledOver(pidAsOf, nowMs, range)) {
+          staleWindow = true
+        }
+        oldestObserved = Math.min(oldestObserved, meta?.observedAtMs ?? group.observedAtMs)
+        oldestVerified = Math.min(oldestVerified, meta?.verifiedAtMs ?? group.verifiedAtMs)
+      }
+      if (presentNeeded.length === 0) {
+        staleWindow = hasCalendarWindowRolledOver(group.asOfMs, nowMs, range)
+      }
       const outcome = evaluateLegacyHostOutcome(env, group.snapshots, {
         range,
         scope,
@@ -199,16 +215,15 @@ export function projectHostForSelection(
           n.kind === 'legacy-not-scanned' ||
           n.kind === 'legacy-refresh-failed'
       )
-      const staleWindow = hasCalendarWindowRolledOver(group.asOfMs, nowMs, range)
       return {
         response: outcome.response,
         source: outcome.response ? 'legacy' : null,
         settled: !missingRequested,
         combinedCacheReadWrite: outcome.combinedCacheReadWrite,
-        verifiedAtMs: group.verifiedAtMs,
-        observedAtMs: group.observedAtMs,
+        verifiedAtMs: Number.isFinite(oldestVerified) ? oldestVerified : group.verifiedAtMs,
+        observedAtMs: Number.isFinite(oldestObserved) ? oldestObserved : group.observedAtMs,
         partial: missingRequested || hasLegacyGap,
-        stale: staleWindow,
+        stale: staleWindow || entry.freshness === 'stale',
         staleWindow,
         notices: [...outcome.notices],
         failed

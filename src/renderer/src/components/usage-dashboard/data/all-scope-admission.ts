@@ -1,10 +1,19 @@
 import type { UsageDashboardReplicaHostBinding } from '../../../../../shared/usage-dashboard/replica-types'
 import {
+  readPersistedAdmittedHostKeys,
+  readPersistedPendingRevokes,
+  USAGE_DASHBOARD_ALL_ADMITTED_HOSTS_KEY,
+  USAGE_DASHBOARD_PENDING_ALL_REVOKES_KEY,
+  writePersistedAdmittedHostKeys,
+  writePersistedPendingRevokes
+} from './all-scope-admission-storage'
+import {
   executeAdmitAllScopeForTargets,
   executeRevokeAllScope,
   resolveReachableTargets
 } from './controller-actions'
 import { getOrCreateHostEntry } from './controller-catalog'
+import type { UsageDashboardControllerTimers } from './controller-timers'
 import { resolveActiveReplicaProfileId, resolveHostReplicaBinding } from './host-binding'
 import type { UsageDashboardReplicaBridge } from './replica-bridge'
 import type {
@@ -14,66 +23,72 @@ import type {
   UsageDashboardSelectionParams
 } from './types'
 
-export const USAGE_DASHBOARD_ALL_ADMITTED_HOSTS_KEY = 'orca.usageDashboard.allScopeAdmittedHosts.v2'
-
-export function readPersistedAdmittedHostKeys(): Set<string> {
-  try {
-    if (typeof window === 'undefined' || !window.localStorage) {
-      return new Set()
-    }
-    const raw = window.localStorage.getItem(USAGE_DASHBOARD_ALL_ADMITTED_HOSTS_KEY)
-    if (!raw) {
-      return new Set()
-    }
-    const parsed: unknown = JSON.parse(raw)
-    if (!Array.isArray(parsed)) {
-      return new Set()
-    }
-    return new Set(
-      parsed.filter((item): item is string => typeof item === 'string' && item.includes('::'))
-    )
-  } catch {
-    return new Set()
-  }
+export {
+  readPersistedAdmittedHostKeys,
+  USAGE_DASHBOARD_ALL_ADMITTED_HOSTS_KEY,
+  USAGE_DASHBOARD_PENDING_ALL_REVOKES_KEY,
+  writePersistedAdmittedHostKeys
 }
 
-export function writePersistedAdmittedHostKeys(keys: ReadonlySet<string>): void {
-  try {
-    if (typeof window === 'undefined' || !window.localStorage) {
-      return
-    }
-    if (keys.size === 0) {
-      window.localStorage.removeItem(USAGE_DASHBOARD_ALL_ADMITTED_HOSTS_KEY)
-      return
-    }
-    window.localStorage.setItem(
-      USAGE_DASHBOARD_ALL_ADMITTED_HOSTS_KEY,
-      JSON.stringify([...keys].sort())
-    )
-  } catch {
-    // Ignore storage quota or sandbox restrictions.
-  }
+export type AllScopeAdmissionRuntime = {
+  readonly hosts: Map<string, UsageDashboardHostEntry>
+  readonly timers: UsageDashboardControllerTimers
+  readonly replicaBridge: UsageDashboardReplicaBridge
+  readonly now: () => number
+  readonly runBatched: (fn: () => void) => void
+  readonly bumpVersion: () => void
 }
 
 /**
- * Tracks per-(profileId, hostIdentity) `all` scope admission and durable revocation retries
- * so enabling `all` on one profile or host never leaks to newly paired hosts or other profiles.
+ * Tracks per-(profileId, hostIdentity) `all` scope admission and fail-closed durable revocation
+ * retries so consent never resurrects across restarts and offline authorized hosts stay revocable.
  */
 export class AllScopeAdmissionTracker {
   private readonly admittedHostKeys: Set<string>
-  private readonly pendingRevokeBindingsByProfile = new Map<
+  private readonly pendingRevokeBindingsByProfile: Map<
     string,
     Map<string, UsageDashboardReplicaHostBinding>
-  >()
-  private readonly pendingRevokeLocalProfiles = new Set<string>()
+  >
+  private readonly pendingRevokeLocalProfiles: Set<string>
+  private readonly autoResumingProfiles = new Set<string>()
+  private readonly autoResumeAttempted = new Set<string>()
   revoked = false
   revoking = false
   revokeFailed = false
 
-  constructor(initialAdmittedHostKeys?: readonly string[]) {
+  constructor(
+    private readonly runtime: AllScopeAdmissionRuntime,
+    initialAdmittedHostKeys?: readonly string[]
+  ) {
     this.admittedHostKeys = initialAdmittedHostKeys
       ? new Set(initialAdmittedHostKeys)
       : readPersistedAdmittedHostKeys()
+    const pending = initialAdmittedHostKeys
+      ? {
+          localProfiles: new Set<string>(),
+          bindingsByProfile: new Map<string, Map<string, UsageDashboardReplicaHostBinding>>()
+        }
+      : readPersistedPendingRevokes()
+    this.pendingRevokeLocalProfiles = pending.localProfiles
+    this.pendingRevokeBindingsByProfile = pending.bindingsByProfile
+  }
+
+  private persistPendingRevokes(): void {
+    writePersistedPendingRevokes(
+      this.pendingRevokeLocalProfiles,
+      this.pendingRevokeBindingsByProfile
+    )
+  }
+
+  private hasPendingRevokeForProfile(profileId: string): boolean {
+    return (
+      this.pendingRevokeLocalProfiles.has(profileId) ||
+      (this.pendingRevokeBindingsByProfile.get(profileId)?.size ?? 0) > 0
+    )
+  }
+
+  resetAutoResume(): void {
+    this.autoResumeAttempted.clear()
   }
 
   isHostAdmitted(entry: UsageDashboardHostEntry): boolean {
@@ -82,35 +97,32 @@ export class AllScopeAdmissionTracker {
 
   isAdmittedForContext(
     context: HostCatalogContext,
-    envFilter: UsageDashboardSelectionParams['envFilter'] = 'all'
+    _envFilter: UsageDashboardSelectionParams['envFilter'] = 'all'
   ): boolean {
     const profileId = resolveActiveReplicaProfileId(
       context.activeOrcaProfileId,
       context.orcaProfileAuthStatus
     )
-    if (
-      this.pendingRevokeLocalProfiles.has(profileId) ||
-      (this.pendingRevokeBindingsByProfile.get(profileId)?.size ?? 0) > 0
-    ) {
+    if (this.hasPendingRevokeForProfile(profileId)) {
       return true
     }
-    return resolveReachableTargets(context, envFilter).some((env) =>
-      this.admittedHostKeys.has(resolveHostReplicaBinding(env, context).admissionKey)
-    )
+    const prefix = `${profileId}::`
+    for (const key of this.admittedHostKeys) {
+      if (key.startsWith(prefix)) {
+        return true
+      }
+    }
+    return false
   }
 
-  admitForSelection(input: {
-    readonly context: HostCatalogContext
-    readonly envFilter: UsageDashboardSelectionParams['envFilter']
-    readonly hosts: Map<string, UsageDashboardHostEntry>
-    readonly nowMs: number
-    readonly replicaBridge: UsageDashboardReplicaBridge
-    readonly bumpVersion: () => void
-  }): Promise<ReplicaActionOutcome> {
-    const targets = resolveReachableTargets(input.context, input.envFilter)
+  admitForSelection(
+    context: HostCatalogContext,
+    envFilter: UsageDashboardSelectionParams['envFilter']
+  ): Promise<ReplicaActionOutcome> {
+    const targets = resolveReachableTargets(context, envFilter)
     const newlyAdmitted: UsageDashboardHostEntry[] = []
     for (const env of targets) {
-      const entry = getOrCreateHostEntry(input.hosts, env, input.nowMs)
+      const entry = getOrCreateHostEntry(this.runtime.hosts, env, this.runtime.now())
       if (entry.admissionKey && !this.admittedHostKeys.has(entry.admissionKey)) {
         this.admittedHostKeys.add(entry.admissionKey)
         newlyAdmitted.push(entry)
@@ -119,59 +131,61 @@ export class AllScopeAdmissionTracker {
     if (newlyAdmitted.length === 0) {
       return Promise.resolve({ ok: true })
     }
+    const profileId = resolveActiveReplicaProfileId(
+      context.activeOrcaProfileId,
+      context.orcaProfileAuthStatus
+    )
+    let pendingChanged = false
+    for (const entry of newlyAdmitted) {
+      if (entry.kind === 'local' && this.pendingRevokeLocalProfiles.delete(profileId)) {
+        pendingChanged = true
+      }
+      if (entry.binding) {
+        const bKey = `${entry.binding.profileId}::${entry.binding.hostIdentity}`
+        const map = this.pendingRevokeBindingsByProfile.get(profileId)
+        if (map?.delete(bKey)) {
+          pendingChanged = true
+          if (map.size === 0) {
+            this.pendingRevokeBindingsByProfile.delete(profileId)
+          }
+        }
+      }
+    }
     writePersistedAdmittedHostKeys(this.admittedHostKeys)
+    if (pendingChanged) {
+      this.persistPendingRevokes()
+    }
     this.revoked = false
     this.revokeFailed = false
-    input.bumpVersion()
+    this.runtime.bumpVersion()
     return executeAdmitAllScopeForTargets({
-      context: input.context,
+      context,
       targets: newlyAdmitted,
-      replicaBridge: input.replicaBridge,
+      replicaBridge: this.runtime.replicaBridge,
       isHostAllAdmitted: (entry) => this.isHostAdmitted(entry)
     })
   }
 
-  async revokeForProfile(input: {
-    readonly context: HostCatalogContext
-    readonly hosts: ReadonlyMap<string, UsageDashboardHostEntry>
-    readonly replicaBridge: UsageDashboardReplicaBridge
-    readonly runBatched: (fn: () => void) => void
-    readonly bumpVersion: () => void
-  }): Promise<ReplicaActionOutcome> {
-    const profileId = resolveActiveReplicaProfileId(
-      input.context.activeOrcaProfileId,
-      input.context.orcaProfileAuthStatus
-    )
-    const prefix = `${profileId}::`
-    const extraBindings = this.pendingRevokeBindingsByProfile.get(profileId) ?? new Map()
-    const outcome = await executeRevokeAllScope({
-      context: input.context,
-      hosts: input.hosts,
-      extraBindings,
-      includeLocal: true,
-      replicaBridge: input.replicaBridge,
-      runBatched: input.runBatched,
-      onMemoryRevoked: () => {
-        for (const key of this.admittedHostKeys) {
-          if (key.startsWith(prefix)) {
-            this.admittedHostKeys.delete(key)
-          }
-        }
-        this.revoking = true
-        this.revoked = false
-        this.revokeFailed = false
-        input.bumpVersion()
-      }
-    })
+  private applyRevokeOutcome(
+    profileId: string,
+    outcome: {
+      readonly ok: boolean
+      readonly localFailed: boolean
+      readonly failedBindings: Map<string, UsageDashboardReplicaHostBinding>
+    },
+    markRevokedOnSuccess: boolean
+  ): void {
     if (outcome.ok) {
       this.pendingRevokeLocalProfiles.delete(profileId)
       this.pendingRevokeBindingsByProfile.delete(profileId)
+      this.persistPendingRevokes()
       writePersistedAdmittedHostKeys(this.admittedHostKeys)
       this.revoking = false
-      this.revoked = true
+      if (markRevokedOnSuccess) {
+        this.revoked = true
+      }
       this.revokeFailed = false
-      input.bumpVersion()
-      return { ok: true }
+      return
     }
     if (outcome.localFailed) {
       this.pendingRevokeLocalProfiles.add(profileId)
@@ -183,10 +197,112 @@ export class AllScopeAdmissionTracker {
     } else {
       this.pendingRevokeBindingsByProfile.delete(profileId)
     }
+    this.persistPendingRevokes()
     this.revoking = false
     this.revoked = false
     this.revokeFailed = true
-    input.bumpVersion()
-    return { ok: false, ...(outcome.reason ? { reason: outcome.reason } : {}) }
+  }
+
+  async revokeForProfile(context: HostCatalogContext): Promise<ReplicaActionOutcome> {
+    const profileId = resolveActiveReplicaProfileId(
+      context.activeOrcaProfileId,
+      context.orcaProfileAuthStatus
+    )
+    const prefix = `${profileId}::`
+    const initialBindings = new Map<string, UsageDashboardReplicaHostBinding>(
+      this.pendingRevokeBindingsByProfile.get(profileId) ?? []
+    )
+    if (!context.isWebClient) {
+      for (const env of context.environments) {
+        const binding = resolveHostReplicaBinding(env, context).binding
+        if (binding && binding.profileId === profileId) {
+          initialBindings.set(`${binding.profileId}::${binding.hostIdentity}`, binding)
+        }
+      }
+      for (const entry of this.runtime.hosts.values()) {
+        if (entry.binding && entry.binding.profileId === profileId) {
+          initialBindings.set(
+            `${entry.binding.profileId}::${entry.binding.hostIdentity}`,
+            entry.binding
+          )
+        }
+      }
+    }
+    const outcome = await executeRevokeAllScope({
+      context,
+      hosts: this.runtime.hosts,
+      timers: this.runtime.timers,
+      extraBindings: initialBindings,
+      includeLocal: true,
+      replicaBridge: this.runtime.replicaBridge,
+      runBatched: this.runtime.runBatched,
+      onMemoryRevoked: () => {
+        for (const key of this.admittedHostKeys) {
+          if (key.startsWith(prefix)) {
+            this.admittedHostKeys.delete(key)
+          }
+        }
+        // Fail-closed: persist consent removal and pending durable erase BEFORE awaiting IPCs (B6).
+        writePersistedAdmittedHostKeys(this.admittedHostKeys)
+        if (!context.isWebClient) {
+          this.pendingRevokeLocalProfiles.add(profileId)
+          if (initialBindings.size > 0) {
+            this.pendingRevokeBindingsByProfile.set(profileId, new Map(initialBindings))
+          }
+          this.persistPendingRevokes()
+        }
+        this.revoking = true
+        this.revoked = false
+        this.revokeFailed = false
+        this.runtime.bumpVersion()
+      }
+    })
+    this.applyRevokeOutcome(profileId, outcome, true)
+    this.runtime.bumpVersion()
+    return outcome.ok
+      ? { ok: true }
+      : { ok: false, ...(outcome.reason ? { reason: outcome.reason } : {}) }
+  }
+
+  async resumePendingRevokesForProfile(context: HostCatalogContext): Promise<void> {
+    if (context.isWebClient) {
+      return
+    }
+    const profileId = resolveActiveReplicaProfileId(
+      context.activeOrcaProfileId,
+      context.orcaProfileAuthStatus
+    )
+    if (
+      !this.hasPendingRevokeForProfile(profileId) ||
+      this.autoResumingProfiles.has(profileId) ||
+      this.autoResumeAttempted.has(profileId)
+    ) {
+      return
+    }
+    this.autoResumingProfiles.add(profileId)
+    this.autoResumeAttempted.add(profileId)
+    try {
+      const includeLocal = this.pendingRevokeLocalProfiles.has(profileId)
+      const extraBindings = new Map<string, UsageDashboardReplicaHostBinding>(
+        this.pendingRevokeBindingsByProfile.get(profileId) ?? []
+      )
+      const outcome = await executeRevokeAllScope({
+        context,
+        hosts: this.runtime.hosts,
+        timers: this.runtime.timers,
+        extraBindings,
+        includeLocal,
+        replicaBridge: this.runtime.replicaBridge,
+        runBatched: this.runtime.runBatched,
+        onMemoryRevoked: () => {
+          this.revoking = true
+          this.runtime.bumpVersion()
+        }
+      })
+      this.applyRevokeOutcome(profileId, outcome, false)
+      this.runtime.bumpVersion()
+    } finally {
+      this.autoResumingProfiles.delete(profileId)
+    }
   }
 }

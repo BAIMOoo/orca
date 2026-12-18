@@ -205,6 +205,21 @@ export async function runHostProtocolFetch(
         fetchSeq: myFetchSeq,
         lastAccessedAtMs: verifiedAtMs
       })
+      if (selection.providerFilter !== 'all') {
+        const allKey = v1ResponseKey(selection.scope, selection.range, 'all')
+        const existingAll = entry.v1Responses.get(allKey)
+        if (existingAll && existingAll.fetchSeq < myFetchSeq) {
+          entry.v1Responses.delete(allKey)
+        }
+      } else {
+        for (const provider of USAGE_DASHBOARD_PROVIDERS) {
+          const singleKey = v1ResponseKey(selection.scope, selection.range, provider)
+          const existingSingle = entry.v1Responses.get(singleKey)
+          if (existingSingle && existingSingle.fetchSeq < myFetchSeq) {
+            entry.v1Responses.delete(singleKey)
+          }
+        }
+      }
       const coveredProviders =
         selection.providerFilter === 'all' ? USAGE_DASHBOARD_PROVIDERS : [selection.providerFilter]
       // Drop overlapping hydrated slices so memory does not double-store v1 payloads (B8).

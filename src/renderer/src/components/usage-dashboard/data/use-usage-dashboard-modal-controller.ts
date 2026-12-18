@@ -19,6 +19,7 @@ import {
 import { useUsageDashboardStore } from '../usage-dashboard-store'
 import type { UsageDashboardDataController } from './controller'
 import { createUsageDashboardController, getUsageDashboardController } from './controller-singleton'
+import { isDocumentHidden } from './controller-timers'
 import type { HostCatalogContext, UsageDashboardControllerDeps } from './types'
 
 export function useUsageDashboardModalController(options: {
@@ -127,6 +128,9 @@ export function useUsageDashboardModalController(options: {
   const [limitsLoading, setLimitsLoading] = useState(false)
   const [clearingCache, setClearingCache] = useState(false)
   const handledUsageRefreshIdRef = useRef(0)
+  const lastForegroundSelectionRef = useRef<string | null>(null)
+  const lastControllerRef = useRef<UsageDashboardDataController | null>(null)
+  const foregroundSelectionKey = `${selection.envFilter}|${selection.providerFilter}|${selection.range}|${selection.scope}`
 
   useEffect(() => {
     if (open && envFilter !== effectiveEnvFilter) {
@@ -137,6 +141,7 @@ export function useUsageDashboardModalController(options: {
   useEffect(() => {
     if (!open) {
       handledUsageRefreshIdRef.current = 0
+      lastForegroundSelectionRef.current = null
       setLimitsLoading(false)
       return
     }
@@ -160,10 +165,22 @@ export function useUsageDashboardModalController(options: {
   }, [open, isUsageMode, activeController])
 
   useEffect(() => {
-    if (open && isUsageMode) {
-      activeController.ensureSelection(catalogContext, selection)
+    if (!open || !isUsageMode) {
+      return
     }
-  }, [open, isUsageMode, activeController, catalogContext, selection])
+    const selectionChanged =
+      lastControllerRef.current !== activeController ||
+      lastForegroundSelectionRef.current !== foregroundSelectionKey
+    lastControllerRef.current = activeController
+    if (isDocumentHidden()) {
+      activeController.ensureSelection(catalogContext, selection, { trigger: 'background' })
+      return
+    }
+    lastForegroundSelectionRef.current = foregroundSelectionKey
+    activeController.ensureSelection(catalogContext, selection, {
+      trigger: selectionChanged ? 'foreground' : 'background'
+    })
+  }, [open, isUsageMode, activeController, catalogContext, selection, foregroundSelectionKey])
 
   const reachableRemoteIds = useMemo(
     () =>

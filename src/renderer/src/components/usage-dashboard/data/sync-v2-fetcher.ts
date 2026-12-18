@@ -118,6 +118,15 @@ export async function fetchAtomicV2Sync(input: {
     const expectedEpoch = firstPage.epoch
     const expectedRevision = firstPage.revision
     const initialState = firstPage.state
+    const initialLive = readExistingV2()
+    if (
+      initialLive &&
+      !initialLive.fromReplica &&
+      initialLive.publication.epoch === expectedEpoch &&
+      expectedRevision < initialLive.publication.revision
+    ) {
+      return { status: 'fenced' }
+    }
     const accumulatedReplace = new Map<string, UsageDashboardReportBlock>()
     const accumulatedRemove = new Set<string>()
     let current = firstPage
@@ -202,8 +211,7 @@ export async function fetchAtomicV2Sync(input: {
       liveExisting &&
       !liveExisting.fromReplica &&
       liveExisting.publication.epoch === expectedEpoch &&
-      expectedRevision < liveExisting.publication.revision &&
-      initialState !== 'reset'
+      expectedRevision < liveExisting.publication.revision
     ) {
       return { status: 'fenced' }
     }

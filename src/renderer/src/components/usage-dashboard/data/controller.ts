@@ -1,19 +1,25 @@
-import { AllScopeAdmissionTracker } from './all-scope-admission'
+import { AllScopeAdmissionTracker, type AllScopeAdmissionRuntime } from './all-scope-admission'
 import {
   dispatchEnsureSelection,
   dispatchRetryHost,
   dispatchVerifySelection,
+  enforceSelectionMemoryBudget,
   executeClearLocalCache,
-  executePrefetchIdleReplicas,
-  resolveReachableTargets
+  executePrefetchIdleReplicas
 } from './controller-actions'
 import {
   clearCacheFlagsIfNeeded,
   clearPendingVerificationsOnDetach,
-  enforceHostMutationBudget,
+  clearViewFlagsForClearStart,
+  createCacheViewFlags,
+  finishViewFlagsForClear,
   reconcileHostCatalog
 } from './controller-catalog'
-import { ControllerVersionNotifier, UsageDashboardControllerTimers } from './controller-timers'
+import {
+  ControllerVersionNotifier,
+  isDocumentHidden,
+  UsageDashboardControllerTimers
+} from './controller-timers'
 import { UsageDashboardLimitsLease, type OwnerAccountsStreamAdapter } from './limits-lease'
 import { computeTotalMemoryBytes, MAX_MEMORY_CACHE_BYTES } from './memory-budget'
 import { isSyncV2KillSwitchEnabled, UsageDashboardReplicaBridge } from './replica-bridge'
@@ -39,10 +45,13 @@ export class UsageDashboardDataController {
   private readonly hosts = new Map<string, UsageDashboardHostEntry>()
   private readonly now: () => number
   private readonly memoryBudgetBytes: number
+  private readonly runtime: ControllerSyncRuntime
+  private readonly actionRuntime: AllScopeAdmissionRuntime
   private activeModalCount = 0
+  private modalSessionGen = 0
   private usagePollingActive = true
   private verifySeq = 0
-  private readonly viewFlags = { memoryCleared: false, cleared: false, clearFailed: false }
+  private readonly viewFlags = createCacheViewFlags()
   private lastContext: HostCatalogContext | null = null
   private lastSelection: UsageDashboardSelectionParams | null = null
   private memoKey = ''
@@ -60,7 +69,30 @@ export class UsageDashboardDataController {
     this.memoryBudgetBytes = options?.memoryBudgetBytes ?? MAX_MEMORY_CACHE_BYTES
     this.replicaBridge = new UsageDashboardReplicaBridge(deps)
     this.limitsLease = new UsageDashboardLimitsLease(options?.limitsAdapter)
-    this.admission = new AllScopeAdmissionTracker(options?.initialAdmittedHostKeys)
+    this.actionRuntime = {
+      hosts: this.hosts,
+      timers: this.timers,
+      replicaBridge: this.replicaBridge,
+      now: this.now,
+      runBatched: this.runBatched,
+      bumpVersion: this.bumpVersion
+    }
+    this.admission = new AllScopeAdmissionTracker(
+      this.actionRuntime,
+      options?.initialAdmittedHostKeys
+    )
+    this.runtime = {
+      deps: this.deps,
+      replicaBridge: this.replicaBridge,
+      now: this.now,
+      isHostAllScopeAdmitted: this.isHostAllScopeAdmitted,
+      hasActiveModal: () => this.activeModalCount > 0,
+      getModalSessionGen: () => this.modalSessionGen,
+      onHostMutated: (entry) => this.handleHostMutated(entry),
+      scheduleHostTimer: (id, slot, ms, task) => this.timers.scheduleHost(id, slot, ms, task),
+      clearHostTimer: (id, slot) => this.timers.clearHost(id, slot),
+      nextVerifyId: () => `vrf-${Math.trunc(this.now())}-${(this.verifySeq += 1)}`
+    }
   }
 
   subscribe = (listener: () => void): (() => void) => this.notifier.subscribe(listener)
@@ -74,90 +106,81 @@ export class UsageDashboardDataController {
     envFilter: UsageDashboardSelectionParams['envFilter'] = 'all'
   ): boolean => this.admission.isAdmittedForContext(context, envFilter)
 
-  private createRuntime(): ControllerSyncRuntime {
-    return {
-      deps: this.deps,
-      replicaBridge: this.replicaBridge,
-      now: this.now,
-      isHostAllScopeAdmitted: this.isHostAllScopeAdmitted,
-      hasActiveModal: () => this.activeModalCount > 0,
-      onHostMutated: (entry) => this.handleHostMutated(entry),
-      scheduleHostTimer: (id, slot, ms, task) => this.timers.scheduleHost(id, slot, ms, task),
-      clearHostTimer: (id, slot) => this.timers.clearHost(id, slot),
-      nextVerifyId: () => `vrf-${Math.trunc(this.now())}-${(this.verifySeq += 1)}`
-    }
-  }
-
   private handleHostMutated(entry: UsageDashboardHostEntry): void {
-    const targetIds =
-      this.lastSelection && this.lastContext
-        ? resolveReachableTargets(this.lastContext, this.lastSelection.envFilter).map((e) => e.id)
-        : []
-    enforceHostMutationBudget(
+    enforceSelectionMemoryBudget(
       this.hosts,
       entry.hostId,
-      targetIds,
-      this.memoryBudgetBytes,
-      this.lastSelection
+      this.lastContext,
+      this.lastSelection,
+      this.memoryBudgetBytes
     )
     this.bumpVersion()
   }
 
-  private bumpVersion = (): void => {
+  private readonly bumpVersion = (): void =>
     this.notifier.bump(() => {
       this.memoKey = ''
     })
-  }
-
-  private runBatched = (fn: () => void): void => {
-    this.notifier.runBatched(fn)
-  }
-
-  private schedulePollIfActive(): void {
-    if (this.activeModalCount <= 0 || !this.usagePollingActive) {
-      return
+  private readonly runBatched = (fn: () => void): void => this.notifier.runBatched(fn)
+  private readonly isPollingActive = (): boolean =>
+    this.activeModalCount > 0 && this.usagePollingActive
+  private readonly onBackgroundTick = (): void => {
+    if (this.lastContext && this.lastSelection && !this.viewFlags.memoryCleared) {
+      this.ensureSelection(this.lastContext, this.lastSelection, { trigger: 'background' })
     }
-    this.timers.scheduleForegroundPoll(
-      () => this.activeModalCount > 0 && this.usagePollingActive,
-      () => {
-        if (this.lastContext && this.lastSelection && !this.viewFlags.memoryCleared) {
-          this.ensureSelection(this.lastContext, this.lastSelection, { trigger: 'background' })
-        }
-      }
-    )
   }
 
-  private isSyncV2Enabled(): boolean {
-    return (
-      !isV1OnlyClientDeps(this.deps) &&
-      !(this.deps.isSyncV2Disabled ? this.deps.isSyncV2Disabled() : isSyncV2KillSwitchEnabled())
-    )
-  }
-
-  syncCatalog(context: HostCatalogContext): void {
+  syncCatalog(context: HostCatalogContext, skipRestartRevalidate = false): void {
     this.lastContext = context
+    let restarted: string[] = []
     this.runBatched(() => {
-      if (reconcileHostCatalog(this.hosts, context, this.now(), this.timers, this.replicaBridge)) {
+      const res = reconcileHostCatalog(
+        this.hosts,
+        context,
+        this.now(),
+        this.timers,
+        this.replicaBridge
+      )
+      restarted = res.restartedHostIds
+      if (res.mutated) {
         this.bumpVersion()
       }
     })
+    void this.admission.resumePendingRevokesForProfile(context)
+    if (
+      !skipRestartRevalidate &&
+      restarted.length > 0 &&
+      this.isPollingActive() &&
+      this.lastSelection &&
+      !this.viewFlags.memoryCleared &&
+      !isDocumentHidden()
+    ) {
+      dispatchEnsureSelection({
+        ...this.syncParams(context, this.lastSelection),
+        trigger: 'background',
+        onlyHostIds: new Set(restarted),
+        bypassFreshCheck: true
+      })
+    }
   }
 
   getViewSnapshot(
     context: HostCatalogContext,
     selection: UsageDashboardSelectionParams
   ): UsageDashboardViewSnapshot {
+    const { viewFlags: vf, admission: adm } = this
     const input = {
       hosts: this.hosts,
       context,
       selection,
-      allScopeAdmitted: this.admission.isAdmittedForContext(context, selection.envFilter),
-      cacheMemoryCleared: this.viewFlags.memoryCleared,
-      cacheCleared: this.viewFlags.cleared,
-      cacheClearFailed: this.viewFlags.clearFailed,
-      externalScopeRevoked: this.admission.revoked,
-      externalScopeRevoking: this.admission.revoking,
-      externalScopeRevokeFailed: this.admission.revokeFailed,
+      allScopeAdmitted: adm.isAdmittedForContext(context, selection.envFilter),
+      cacheMemoryCleared: vf.memoryCleared,
+      cacheClearing: vf.clearing,
+      cacheCleared: vf.cleared,
+      cacheClearFailed: vf.clearFailed,
+      externalScopeRevoked: adm.revoked,
+      externalScopeRevoking: adm.revoking,
+      externalScopeRevokeFailed: adm.revokeFailed,
       nowMs: this.now()
     }
     const key = buildSelectorVersionKey(input)
@@ -168,13 +191,18 @@ export class UsageDashboardDataController {
 
   attachModal(): void {
     this.activeModalCount += 1
-    this.schedulePollIfActive()
+    this.modalSessionGen += 1
+    this.admission.resetAutoResume()
+    if (this.lastContext) {
+      void this.admission.resumePendingRevokesForProfile(this.lastContext)
+    }
+    this.timers.attachModalSession(this.isPollingActive, this.onBackgroundTick)
   }
 
   setUsagePollingActive(active: boolean): void {
     this.usagePollingActive = active
     if (active) {
-      this.schedulePollIfActive()
+      this.timers.scheduleForegroundPoll(this.isPollingActive, this.onBackgroundTick)
     } else {
       this.timers.pauseForegroundPoll()
     }
@@ -182,6 +210,7 @@ export class UsageDashboardDataController {
 
   detachModal(): void {
     this.activeModalCount = Math.max(0, this.activeModalCount - 1)
+    this.modalSessionGen += 1
     if (this.activeModalCount > 0) {
       return
     }
@@ -193,13 +222,10 @@ export class UsageDashboardDataController {
   }
 
   private syncParams(context: HostCatalogContext, selection: UsageDashboardSelectionParams) {
-    return {
-      context,
-      selection,
-      hosts: this.hosts,
-      runtime: this.createRuntime(),
-      allowV2: this.isSyncV2Enabled()
-    }
+    const allowV2 =
+      !isV1OnlyClientDeps(this.deps) &&
+      !(this.deps.isSyncV2Disabled ? this.deps.isSyncV2Disabled() : isSyncV2KillSwitchEnabled())
+    return { context, selection, hosts: this.hosts, runtime: this.runtime, allowV2 }
   }
 
   ensureSelection(
@@ -207,28 +233,26 @@ export class UsageDashboardDataController {
     selection: UsageDashboardSelectionParams,
     options?: { readonly trigger?: UsageDashboardSyncTrigger }
   ): void {
-    this.syncCatalog(context)
+    this.syncCatalog(context, true)
     this.lastSelection = selection
-    if (this.viewFlags.memoryCleared) {
+    const trigger = options?.trigger ?? 'foreground'
+    if (this.viewFlags.memoryCleared || (trigger === 'background' && isDocumentHidden())) {
       return
     }
     if (selection.scope === 'all') {
-      void this.admitAllScopeForSelection(context, selection.envFilter)
+      void this.admission.admitForSelection(context, selection.envFilter)
     }
-    dispatchEnsureSelection({
-      ...this.syncParams(context, selection),
-      trigger: options?.trigger ?? 'foreground'
-    })
+    dispatchEnsureSelection({ ...this.syncParams(context, selection), trigger })
   }
 
   verifySelection(context: HostCatalogContext, selection: UsageDashboardSelectionParams): void {
-    this.syncCatalog(context)
+    this.syncCatalog(context, true)
     this.lastSelection = selection
     if (clearCacheFlagsIfNeeded(this.viewFlags, this.admission)) {
       this.bumpVersion()
     }
     if (selection.scope === 'all') {
-      void this.admitAllScopeForSelection(context, selection.envFilter)
+      void this.admission.admitForSelection(context, selection.envFilter)
     }
     dispatchVerifySelection(this.syncParams(context, selection))
   }
@@ -238,7 +262,7 @@ export class UsageDashboardDataController {
     context: HostCatalogContext,
     selection: UsageDashboardSelectionParams
   ): void {
-    this.syncCatalog(context)
+    this.syncCatalog(context, true)
     dispatchRetryHost({
       ...this.syncParams(context, selection),
       hostId,
@@ -246,57 +270,40 @@ export class UsageDashboardDataController {
     })
   }
 
-  admitAllScopeForSelection(
+  admitAllScopeForSelection = (
     context: HostCatalogContext,
     envFilter: UsageDashboardSelectionParams['envFilter'] = 'all'
-  ): Promise<ReplicaActionOutcome> {
-    return this.admission.admitForSelection({
-      context,
-      envFilter,
-      hosts: this.hosts,
-      nowMs: this.now(),
-      replicaBridge: this.replicaBridge,
-      bumpVersion: this.bumpVersion
-    })
-  }
+  ): Promise<ReplicaActionOutcome> => this.admission.admitForSelection(context, envFilter)
 
   revokeAllScope(context: HostCatalogContext): Promise<ReplicaActionOutcome> {
-    this.syncCatalog(context)
-    return this.admission.revokeForProfile({
-      context,
-      hosts: this.hosts,
-      replicaBridge: this.replicaBridge,
-      runBatched: this.runBatched,
-      bumpVersion: this.bumpVersion
-    })
+    this.syncCatalog(context, true)
+    return this.admission.revokeForProfile(context)
   }
 
   async clearLocalCache(context: HostCatalogContext): Promise<ReplicaActionOutcome> {
     const outcome = await executeClearLocalCache({
+      ...this.actionRuntime,
       context,
-      hosts: this.hosts,
-      timers: this.timers,
-      replicaBridge: this.replicaBridge,
-      runBatched: this.runBatched,
       onMemoryCleared: () => {
-        Object.assign(this.viewFlags, { memoryCleared: true, cleared: false, clearFailed: false })
+        clearViewFlagsForClearStart(this.viewFlags)
         this.bumpVersion()
       }
     })
-    Object.assign(this.viewFlags, { cleared: outcome.ok, clearFailed: !outcome.ok })
+    finishViewFlagsForClear(this.viewFlags, outcome.ok)
     this.bumpVersion()
     return outcome
   }
 
   prefetchIdleReplicas(context: HostCatalogContext): Promise<void> {
-    this.syncCatalog(context)
+    this.syncCatalog(context, true)
     return this.viewFlags.memoryCleared
       ? Promise.resolve()
-      : executePrefetchIdleReplicas({ context, hosts: this.hosts, runtime: this.createRuntime() })
+      : executePrefetchIdleReplicas({ context, hosts: this.hosts, runtime: this.runtime })
   }
 
   dispose(): void {
     this.activeModalCount = 0
+    this.modalSessionGen += 1
     this.timers.clearAll()
     this.limitsLease.releaseAll()
     this.hosts.clear()

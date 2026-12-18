@@ -21,6 +21,7 @@ export type ControllerSyncRuntime = {
   readonly now: () => number
   readonly isHostAllScopeAdmitted: (entry: UsageDashboardHostEntry) => boolean
   readonly hasActiveModal: () => boolean
+  readonly getModalSessionGen: () => number
   readonly onHostMutated: (entry: UsageDashboardHostEntry) => void
   readonly scheduleHostTimer: (
     hostId: string,

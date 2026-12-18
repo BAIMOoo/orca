@@ -1,15 +1,19 @@
 import type { UsageDashboardEnvironmentDescriptor } from '../usage-dashboard-environments'
+import { formatLocalDayKey } from '../usage-dashboard-buckets'
 import {
   evaluateLegacyHostOutcome,
   requestedLegacyProviders
 } from '../usage-dashboard-legacy-fetch'
 import type { LegacyUsageProviderId, LegacyUsageSnapshots } from '../usage-dashboard-legacy-adapter'
+import { hasCalendarWindowRolledOver } from './block-boundaries'
 import { estimateHostEntryBytes } from './memory-budget'
 import type { ControllerSyncRuntime } from './replica-hydration'
 import { buildPersistableSliceReplicas } from './replica-sanitization'
 import {
   scopeRangeKey,
   sliceKey,
+  type CachedLegacySnapshotGroup,
+  type LegacyProviderMeta,
   type UsageDashboardHostEntry,
   type UsageDashboardSelectionParams
 } from './types'
@@ -61,25 +65,104 @@ export function resolveUsableLegacyProviders(
   return usable
 }
 
-function mergeLegacySnapshots(
-  existing: LegacyUsageSnapshots | undefined,
-  incoming: LegacyUsageSnapshots
-): LegacyUsageSnapshots {
-  const errors = { ...existing?.errors, ...incoming.errors }
-  const refreshErrors = { ...existing?.refreshErrors, ...incoming.refreshErrors }
-  for (const pid of ['claude', 'codex', 'opencode', 'muse'] as const) {
-    if (incoming[pid]) {
-      delete errors[pid]
+const LEGACY_PROVIDERS: readonly LegacyUsageProviderId[] = ['claude', 'codex', 'opencode', 'muse']
+
+function buildMergedLegacyGroup(input: {
+  readonly prev: CachedLegacySnapshotGroup | undefined
+  readonly incoming: LegacyUsageSnapshots
+  readonly needed: readonly LegacyUsageProviderId[]
+  readonly range: UsageDashboardSelectionParams['range']
+  readonly asOfMs: number
+  readonly verifiedAtMs: number
+  readonly fetchSeq: number
+}): {
+  readonly group: CachedLegacySnapshotGroup
+  readonly droppedProviders: LegacyUsageProviderId[]
+} {
+  const { prev, incoming, needed, range, asOfMs, verifiedAtMs, fetchSeq } = input
+  const neededSet = new Set<LegacyUsageProviderId>(needed)
+  const incomingDayKey = formatLocalDayKey(new Date(asOfMs))
+  const snapshots: LegacyUsageSnapshots = {}
+  const errors: Partial<Record<LegacyUsageProviderId, string>> = {}
+  const refreshErrors: Partial<Record<LegacyUsageProviderId, string>> = {}
+  const requestedProviders = new Set<LegacyUsageProviderId>()
+  const providerMeta: Partial<Record<LegacyUsageProviderId, LegacyProviderMeta>> = {}
+  const droppedProviders: LegacyUsageProviderId[] = []
+
+  const copyProvider = <K extends LegacyUsageProviderId>(
+    source: LegacyUsageSnapshots | undefined,
+    pid: K
+  ): void => {
+    const snap = source?.[pid]
+    if (snap !== undefined) {
+      snapshots[pid] = snap
     }
-    if (incoming[pid] && !incoming.refreshErrors?.[pid]) {
-      delete refreshErrors[pid]
+    if (source?.errors?.[pid]) {
+      errors[pid] = source.errors[pid]
+    }
+    if (source?.refreshErrors?.[pid]) {
+      refreshErrors[pid] = source.refreshErrors[pid]
     }
   }
+
+  for (const pid of LEGACY_PROVIDERS) {
+    if (neededSet.has(pid)) {
+      copyProvider(incoming, pid)
+      requestedProviders.add(pid)
+      providerMeta[pid] = {
+        asOfMs,
+        dayKey: incomingDayKey,
+        observedAtMs: verifiedAtMs,
+        verifiedAtMs
+      }
+      continue
+    }
+    const prevMeta = prev?.providerMeta[pid]
+    const prevAsOf = prevMeta?.asOfMs ?? prev?.asOfMs
+    const prevDayKey =
+      prevMeta?.dayKey ?? (prevAsOf !== undefined ? formatLocalDayKey(new Date(prevAsOf)) : null)
+    const sameDay =
+      prev !== undefined &&
+      prevAsOf !== undefined &&
+      prevDayKey === incomingDayKey &&
+      !hasCalendarWindowRolledOver(prevAsOf, asOfMs, range)
+    if (!sameDay) {
+      droppedProviders.push(pid)
+      continue
+    }
+    copyProvider(prev.snapshots, pid)
+    if (prev.requestedProviders.has(pid)) {
+      requestedProviders.add(pid)
+    }
+    providerMeta[pid] = prevMeta ?? {
+      asOfMs: prevAsOf,
+      dayKey: prevDayKey,
+      observedAtMs: prev.observedAtMs,
+      verifiedAtMs: prev.verifiedAtMs
+    }
+  }
+
+  if (Object.keys(errors).length > 0) {
+    snapshots.errors = errors
+  }
+  if (Object.keys(refreshErrors).length > 0) {
+    snapshots.refreshErrors = refreshErrors
+  }
+  const metas = Object.values(providerMeta).filter((m): m is LegacyProviderMeta => m !== undefined)
+  const oldestObserved = metas.reduce((acc, m) => Math.min(acc, m.observedAtMs), Infinity)
+  const oldestVerified = metas.reduce((acc, m) => Math.min(acc, m.verifiedAtMs), Infinity)
   return {
-    ...existing,
-    ...incoming,
-    ...(Object.keys(errors).length > 0 ? { errors } : { errors: undefined }),
-    ...(Object.keys(refreshErrors).length > 0 ? { refreshErrors } : { refreshErrors: undefined })
+    group: {
+      snapshots,
+      requestedProviders,
+      providerMeta,
+      asOfMs,
+      observedAtMs: Number.isFinite(oldestObserved) ? oldestObserved : verifiedAtMs,
+      verifiedAtMs: Number.isFinite(oldestVerified) ? oldestVerified : verifiedAtMs,
+      fetchSeq,
+      lastAccessedAtMs: verifiedAtMs
+    },
+    droppedProviders
   }
 }
 
@@ -180,31 +263,27 @@ export async function executeLegacyFetch(
     entry.staticNotice = null
 
     const verifiedAtMs = runtime.now()
-    const mergedSnapshots = mergeLegacySnapshots(prev?.snapshots, snapshots)
-    const requestedProviders = new Set(prev?.requestedProviders ?? [])
-    for (const pid of needed) {
-      requestedProviders.add(pid)
-    }
-    entry.legacySnapshots.set(key, {
-      snapshots: mergedSnapshots,
-      requestedProviders,
+    const { group: mergedGroup, droppedProviders } = buildMergedLegacyGroup({
+      prev,
+      incoming: snapshots,
+      needed,
+      range: selection.range,
       asOfMs: request.nowMs,
-      observedAtMs: verifiedAtMs,
       verifiedAtMs,
-      fetchSeq: myFetchSeq,
-      lastAccessedAtMs: verifiedAtMs
+      fetchSeq: myFetchSeq
     })
+    entry.legacySnapshots.set(key, mergedGroup)
     entry.lastError = null
     entry.freshness = 'fresh'
 
-    // Drop any hydrated legacy slices for queried providers to avoid double memory & stale 0s.
-    for (const pid of needed) {
+    // Drop any hydrated legacy slices for queried or cross-day dropped providers.
+    for (const pid of [...needed, ...droppedProviders]) {
       entry.slices.delete(sliceKey(selection.scope, selection.range, pid))
     }
 
-    const outcome = evaluateLegacyHostOutcome(env, mergedSnapshots, request)
+    const outcome = evaluateLegacyHostOutcome(env, mergedGroup.snapshots, request)
     if (outcome.response) {
-      const usableProviders = resolveUsableLegacyProviders(mergedSnapshots, needed)
+      const usableProviders = resolveUsableLegacyProviders(mergedGroup.snapshots, needed)
       const persistable = buildPersistableSliceReplicas({
         kind: 'legacy',
         response: outcome.response,

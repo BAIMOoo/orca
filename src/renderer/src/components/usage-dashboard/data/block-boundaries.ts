@@ -134,7 +134,7 @@ export function shouldRejectStaleV2Install(
     return false
   }
   if (currentV2.publication.epoch === result.publication.epoch) {
-    return result.publication.revision < currentV2.publication.revision && result.state !== 'reset'
+    return result.publication.revision < currentV2.publication.revision
   }
   return (
     myFetchSeq < lastAppliedV2FetchSeq &&

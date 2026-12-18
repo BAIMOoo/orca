@@ -94,8 +94,9 @@ export function reconcileHostCatalog(
   nowMs: number,
   timers: UsageDashboardControllerTimers,
   replicaBridge: UsageDashboardReplicaBridge
-): boolean {
+): { readonly mutated: boolean; readonly restartedHostIds: string[] } {
   const presentIds = new Set<string>()
+  const restartedHostIds: string[] = []
   let mutated = false
 
   for (const env of context.environments) {
@@ -108,6 +109,7 @@ export function reconcileHostCatalog(
     const prevBinding = entry.binding
     const prevBindingKey = entry.bindingKey
     const prevSessionEpoch = entry.sessionEpoch
+    const prevRuntimeId = entry.runtimeId
 
     entry.pairingRevision = resolved.pairingRevision
     entry.runtimeId = resolved.runtimeId
@@ -145,6 +147,25 @@ export function reconcileHostCatalog(
       entry.bindingKey = resolved.bindingKey
       entry.replicaHydrated = false
       mutated = true
+      continue
+    }
+
+    if (prevRuntimeId !== resolved.runtimeId) {
+      timers.clearHost(entry.hostId)
+      entry.requestGen += 1
+      entry.activeVerifyId = null
+      entry.inFlightTasks.clear()
+      entry.lastError = null
+      entry.staticNotice = null
+      const hasPayload =
+        (entry.v2 !== null && entry.v2.blocks.size > 0) ||
+        entry.v1Responses.size > 0 ||
+        entry.slices.size > 0 ||
+        entry.legacySnapshots.size > 0
+      entry.freshness = hasPayload ? 'stale' : 'idle'
+      entry.dataVersion += 1
+      restartedHostIds.push(entry.hostId)
+      mutated = true
     }
   }
 
@@ -155,11 +176,26 @@ export function reconcileHostCatalog(
       mutated = true
     }
   }
-  return mutated
+  return { mutated, restartedHostIds }
 }
 
-export function stripAllScopeFromHostEntry(entry: UsageDashboardHostEntry): void {
+function clearVerifyTasks(entry: UsageDashboardHostEntry): void {
+  for (const key of entry.inFlightTasks.keys()) {
+    if (key.startsWith('verify:')) {
+      entry.inFlightTasks.delete(key)
+    }
+  }
+}
+
+export function stripAllScopeFromHostEntry(
+  entry: UsageDashboardHostEntry,
+  timers?: UsageDashboardControllerTimers
+): void {
   entry.requestGen += 1
+  timers?.clearHost(entry.hostId, 'verify')
+  const hadVerify = entry.activeVerifyId !== null || entry.freshness === 'verifying'
+  entry.activeVerifyId = null
+  clearVerifyTasks(entry)
   if (entry.v2) {
     for (const [k, block] of entry.v2.blocks.entries()) {
       if (block.scope === 'all') {
@@ -184,6 +220,14 @@ export function stripAllScopeFromHostEntry(entry: UsageDashboardHostEntry): void
       entry.legacySnapshots.delete(k)
     }
   }
+  if (hadVerify) {
+    const hasPayload =
+      (entry.v2 !== null && entry.v2.blocks.size > 0) ||
+      entry.v1Responses.size > 0 ||
+      entry.slices.size > 0 ||
+      entry.legacySnapshots.size > 0
+    entry.freshness = hasPayload ? 'stale' : 'idle'
+  }
   entry.estimatedBytes = estimateHostEntryBytes(entry)
   entry.dataVersion += 1
 }
@@ -195,8 +239,9 @@ export function clearPendingVerificationsOnDetach(
   for (const entry of hosts.values()) {
     if (entry.activeVerifyId !== null || entry.freshness === 'verifying') {
       entry.activeVerifyId = null
+      clearVerifyTasks(entry)
       const hasPayload =
-        entry.v2 !== null ||
+        (entry.v2 !== null && entry.v2.blocks.size > 0) ||
         entry.v1Responses.size > 0 ||
         entry.slices.size > 0 ||
         entry.legacySnapshots.size > 0
@@ -208,12 +253,24 @@ export function clearPendingVerificationsOnDetach(
   return mutated
 }
 
+export type CacheViewFlags = {
+  memoryCleared: boolean
+  clearing: boolean
+  cleared: boolean
+  clearFailed: boolean
+}
+
+export function createCacheViewFlags(): CacheViewFlags {
+  return { memoryCleared: false, clearing: false, cleared: false, clearFailed: false }
+}
+
 export function clearCacheFlagsIfNeeded(
-  cacheState: { memoryCleared: boolean; cleared: boolean; clearFailed: boolean },
+  cacheState: CacheViewFlags,
   admission: { revoked: boolean }
 ): boolean {
   if (
     !cacheState.memoryCleared &&
+    !cacheState.clearing &&
     !cacheState.cleared &&
     !cacheState.clearFailed &&
     !admission.revoked
@@ -221,6 +278,7 @@ export function clearCacheFlagsIfNeeded(
     return false
   }
   cacheState.memoryCleared = false
+  cacheState.clearing = false
   cacheState.cleared = false
   cacheState.clearFailed = false
   admission.revoked = false
@@ -236,4 +294,12 @@ export function enforceHostMutationBudget(
 ): void {
   const pinned = new Set<string>([mutatedHostId, ...reachableTargetIds])
   enforceMemoryBudget(hosts, pinned, budgetBytes, activeSelection)
+}
+
+export function clearViewFlagsForClearStart(flags: CacheViewFlags): void {
+  Object.assign(flags, { memoryCleared: true, clearing: true, cleared: false, clearFailed: false })
+}
+
+export function finishViewFlagsForClear(flags: CacheViewFlags, ok: boolean): void {
+  Object.assign(flags, { clearing: false, cleared: ok, clearFailed: !ok })
 }

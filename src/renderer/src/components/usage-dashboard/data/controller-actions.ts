@@ -7,7 +7,11 @@ import {
   resolveEffectiveEnvFilter,
   type UsageDashboardEnvironmentDescriptor
 } from '../usage-dashboard-environments'
-import { getOrCreateHostEntry, stripAllScopeFromHostEntry } from './controller-catalog'
+import {
+  enforceHostMutationBudget,
+  getOrCreateHostEntry,
+  stripAllScopeFromHostEntry
+} from './controller-catalog'
 import type { UsageDashboardControllerTimers } from './controller-timers'
 import { resolveActiveReplicaProfileId } from './host-binding'
 import {
@@ -42,6 +46,20 @@ export function resolveReachableTargets(
   )
 }
 
+export function enforceSelectionMemoryBudget(
+  hosts: Map<string, UsageDashboardHostEntry>,
+  mutatedHostId: string,
+  context: HostCatalogContext | null,
+  selection: UsageDashboardSelectionParams | null,
+  budgetBytes: number
+): void {
+  const targetIds =
+    selection && context
+      ? resolveReachableTargets(context, selection.envFilter).map((e) => e.id)
+      : []
+  enforceHostMutationBudget(hosts, mutatedHostId, targetIds, budgetBytes, selection)
+}
+
 export function dispatchEnsureSelection(input: {
   readonly context: HostCatalogContext
   readonly selection: UsageDashboardSelectionParams
@@ -49,17 +67,26 @@ export function dispatchEnsureSelection(input: {
   readonly hosts: Map<string, UsageDashboardHostEntry>
   readonly runtime: ControllerSyncRuntime
   readonly allowV2: boolean
+  readonly onlyHostIds?: ReadonlySet<string>
+  readonly bypassFreshCheck?: boolean
 }): void {
-  const { context, selection, trigger, hosts, runtime, allowV2 } = input
+  const { context, selection, trigger, hosts, runtime, allowV2, onlyHostIds, bypassFreshCheck } =
+    input
   const targets = resolveReachableTargets(context, selection.envFilter)
   const nowMs = runtime.now()
   for (const env of targets) {
+    if (onlyHostIds && !onlyHostIds.has(env.id)) {
+      continue
+    }
     const entry = getOrCreateHostEntry(hosts, env, nowMs)
     entry.lastAccessedAtMs = nowMs
     if (entry.binding && !entry.replicaHydrated && !entry.hydrating) {
       void hydrateHostFromReplica(runtime, entry)
     }
-    if (isHostFreshForSelection(entry, selection, nowMs) || isHostInErrorBackoff(entry, nowMs)) {
+    if (
+      !bypassFreshCheck &&
+      (isHostFreshForSelection(entry, selection, nowMs) || isHostInErrorBackoff(entry, nowMs))
+    ) {
       continue
     }
     const background =
@@ -174,6 +201,7 @@ export async function executeAdmitAllScopeForTargets(input: {
 export async function executeRevokeAllScope(input: {
   readonly context: HostCatalogContext
   readonly hosts: ReadonlyMap<string, UsageDashboardHostEntry>
+  readonly timers?: UsageDashboardControllerTimers
   readonly extraBindings: ReadonlyMap<string, UsageDashboardReplicaHostBinding>
   readonly includeLocal: boolean
   readonly replicaBridge: UsageDashboardReplicaBridge
@@ -185,20 +213,10 @@ export async function executeRevokeAllScope(input: {
   readonly localFailed: boolean
   readonly failedBindings: Map<string, UsageDashboardReplicaHostBinding>
 }> {
-  const profileId = resolveActiveReplicaProfileId(
-    input.context.activeOrcaProfileId,
-    input.context.orcaProfileAuthStatus
-  )
   const bindingsByKey = new Map<string, UsageDashboardReplicaHostBinding>(input.extraBindings)
   input.runBatched(() => {
     for (const entry of input.hosts.values()) {
-      stripAllScopeFromHostEntry(entry)
-      if (!input.context.isWebClient && entry.binding && entry.binding.profileId === profileId) {
-        bindingsByKey.set(
-          `${entry.binding.profileId}::${entry.binding.hostIdentity}`,
-          entry.binding
-        )
-      }
+      stripAllScopeFromHostEntry(entry, input.timers)
     }
     input.onMemoryRevoked()
   })

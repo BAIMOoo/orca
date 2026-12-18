@@ -2,9 +2,18 @@ import type { HostTimerSlot } from './types'
 
 const FOREGROUND_VALIDATE_DELAY_MS = 25_000
 
+export function isDocumentHidden(): boolean {
+  return (
+    typeof document !== 'undefined' &&
+    (document.hidden === true || document.visibilityState === 'hidden')
+  )
+}
+
 export class UsageDashboardControllerTimers {
   private readonly hostTimers = new Map<string, ReturnType<typeof setTimeout>>()
+  private readonly pausedHostTasks = new Map<string, () => void>()
   private pollTimer: ReturnType<typeof setTimeout> | null = null
+  private detachVisibilityListener: (() => void) | null = null
 
   private slotKey(hostId: string, slot: HostTimerSlot): string {
     return `${hostId}:${slot}`
@@ -16,9 +25,14 @@ export class UsageDashboardControllerTimers {
     if (prev) {
       clearTimeout(prev)
     }
+    this.pausedHostTasks.delete(key)
     const timer = setTimeout(() => {
       if (this.hostTimers.get(key) === timer) {
         this.hostTimers.delete(key)
+      }
+      if (isDocumentHidden()) {
+        this.pausedHostTasks.set(key, task)
+        return
       }
       task()
     }, delayMs)
@@ -33,6 +47,7 @@ export class UsageDashboardControllerTimers {
         clearTimeout(prev)
         this.hostTimers.delete(key)
       }
+      this.pausedHostTasks.delete(key)
       return
     }
     const prefix = `${hostId}:`
@@ -42,6 +57,11 @@ export class UsageDashboardControllerTimers {
         this.hostTimers.delete(key)
       }
     }
+    for (const key of this.pausedHostTasks.keys()) {
+      if (key.startsWith(prefix)) {
+        this.pausedHostTasks.delete(key)
+      }
+    }
   }
 
   clearAllHostTimers(): void {
@@ -49,6 +69,18 @@ export class UsageDashboardControllerTimers {
       clearTimeout(timer)
     }
     this.hostTimers.clear()
+    this.pausedHostTasks.clear()
+  }
+
+  resumePausedHostTasks(): void {
+    if (isDocumentHidden() || this.pausedHostTasks.size === 0) {
+      return
+    }
+    const pending = [...this.pausedHostTasks.values()]
+    this.pausedHostTasks.clear()
+    for (const task of pending) {
+      task()
+    }
   }
 
   scheduleForegroundPoll(isActive: () => boolean, onTick: () => void): void {
@@ -60,8 +92,7 @@ export class UsageDashboardControllerTimers {
       if (!isActive()) {
         return
       }
-      const hidden = typeof document !== 'undefined' && document.visibilityState === 'hidden'
-      if (!hidden) {
+      if (!isDocumentHidden()) {
         onTick()
       }
       this.scheduleForegroundPoll(isActive, onTick)
@@ -75,7 +106,35 @@ export class UsageDashboardControllerTimers {
     }
   }
 
+  attachModalSession(isPollingActive: () => boolean, onBackgroundTick: () => void): void {
+    this.attachVisibilityListener(() => {
+      if (isPollingActive()) {
+        onBackgroundTick()
+        this.scheduleForegroundPoll(isPollingActive, onBackgroundTick)
+      }
+    })
+    this.scheduleForegroundPoll(isPollingActive, onBackgroundTick)
+  }
+
+  attachVisibilityListener(onVisible: () => void): void {
+    if (this.detachVisibilityListener || typeof document === 'undefined') {
+      return
+    }
+    const listener = (): void => {
+      if (!isDocumentHidden()) {
+        this.resumePausedHostTasks()
+        onVisible()
+      }
+    }
+    document.addEventListener('visibilitychange', listener)
+    this.detachVisibilityListener = () => {
+      document.removeEventListener('visibilitychange', listener)
+      this.detachVisibilityListener = null
+    }
+  }
+
   clearAll(): void {
+    this.detachVisibilityListener?.()
     this.pauseForegroundPoll()
     this.clearAllHostTimers()
   }
