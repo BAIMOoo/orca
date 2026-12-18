@@ -137,6 +137,7 @@ beforeEach(() => {
 afterEach(async () => {
   cleanup()
   clearWindowOverrides()
+  vi.restoreAllMocks()
   if (i18n.language !== 'en') {
     await i18n.changeLanguage('en')
   }
@@ -885,5 +886,29 @@ describe('CustomFrontendSetting (R2 regressions: B1, B2, B5)', () => {
       expect(statusBefore.textContent).toBe('')
       expect(screen.getByRole('alert').textContent).toContain('Failed to load')
     })
+  })
+
+  it('reduced_motion_zero_ms_and_item101_layout_preserved', async () => {
+    const mql = window.matchMedia.bind(window)
+    vi.spyOn(window, 'matchMedia').mockImplementation((q) => {
+      const r = mql(q)
+      if (q === '(prefers-reduced-motion: reduce)') {
+        Object.defineProperty(r, 'matches', { get: () => true })
+      }
+      return r
+    })
+    const bridge = installDesktopBridge(createState({ mode: 'bundled', epoch: 1 }))
+    const emit = (patch: Partial<CustomFrontendPublicState>) =>
+      act(() => bridge.emitState(createState(patch)))
+    render(<CustomFrontendSetting />)
+    const badge = await screen.findByTestId('custom-frontend-mode-badge')
+    expect(badge.querySelector('svg')).not.toBeNull()
+    emit({ mode: 'custom', directory: '/builds/rm', updateAvailable: true, epoch: 2 })
+    await waitFor(() => expect(badge.getAttribute('data-mode')).toBe('custom'))
+    expect(screen.getByTestId('custom-frontend-mode-badge')).toBe(badge)
+    emit({ mode: 'bundled', directory: null, updateAvailable: false, epoch: 3 })
+    expect(screen.getByTestId('custom-frontend-mode-badge')).toBe(badge)
+    expect(screen.queryByTestId('custom-frontend-directory-exiting')).toBeNull()
+    vi.restoreAllMocks()
   })
 })

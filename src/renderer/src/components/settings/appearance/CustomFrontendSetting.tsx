@@ -1,6 +1,5 @@
-import type React from 'react'
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { AlertCircle, AlertTriangle, FolderOpen, Loader2, RefreshCw, RotateCcw } from 'lucide-react'
+import { FolderOpen, Loader2, RefreshCw, RotateCcw } from 'lucide-react'
 import type {
   CustomFrontendActionResult,
   CustomFrontendErrorCode,
@@ -8,8 +7,6 @@ import type {
   CustomFrontendPublicState
 } from '../../../../../preload/api/app-api'
 import { isWebClientLocation } from '@/app-shell/platform/web-client-location'
-import { ForkCollapse } from '@/components/fork-motion'
-import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Label } from '@/components/ui/label'
 import { useTranslate, type Translate } from '@/i18n/use-translate'
@@ -19,13 +16,19 @@ import {
   getCustomFrontendEntries,
   recordCustomFrontendSupport
 } from './appearance-search'
+import {
+  CustomFrontendDirectoryCard,
+  CustomFrontendModeBadge,
+  CustomFrontendNoticeBanner,
+  type CustomFrontendBadgeVariant
+} from './custom-frontend-motion'
 
 type PendingAction = 'choose' | 'reload' | 'restore'
 type DisplayErrorCode = CustomFrontendErrorCode | 'unknown'
 const ACTION_BTN_CLASS =
   'h-auto min-h-8 min-w-0 max-w-full shrink text-left whitespace-normal break-words [overflow-wrap:anywhere]'
 
-type ModeBadge = { variant: 'compactMuted' | 'success' | 'warning'; label: string }
+type ModeBadge = { variant: CustomFrontendBadgeVariant; label: string }
 
 function getModeBadge(mode: CustomFrontendMode, t: Translate): ModeBadge {
   const badges: Record<CustomFrontendMode, ModeBadge> = {
@@ -51,36 +54,6 @@ function getModeBadge(mode: CustomFrontendMode, t: Translate): ModeBadge {
     }
   }
   return badges[mode]
-}
-
-type NoticeProps = { open: boolean; tone: 'warning' | 'muted' | 'error'; children: React.ReactNode }
-
-function NoticeBanner({ open, tone, children }: NoticeProps) {
-  const isError = tone === 'error'
-  const Icon = isError ? AlertCircle : AlertTriangle
-  return (
-    <ForkCollapse open={open}>
-      {tone === 'muted' ? (
-        <div className="orca-fm-fade-up min-w-0 max-w-full rounded-md border border-border bg-muted/40 px-3 py-2 text-xs text-muted-foreground break-words [overflow-wrap:anywhere]">
-          {children}
-        </div>
-      ) : (
-        <div
-          role={isError && open ? 'alert' : undefined}
-          className={
-            isError
-              ? 'orca-fm-fade-up flex min-w-0 max-w-full items-start gap-2 rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-[color-mix(in_srgb,var(--destructive)_75%,var(--foreground))]'
-              : 'orca-fm-fade-up flex min-w-0 max-w-full items-start gap-2 rounded-md border border-status-warning-border bg-status-warning-background px-3 py-2 text-xs text-status-warning-text'
-          }
-        >
-          <Icon aria-hidden="true" className="mt-0.5 size-3.5 shrink-0" />
-          <p className="min-w-0 flex-1 select-text break-words [overflow-wrap:anywhere]">
-            {children}
-          </p>
-        </div>
-      )}
-    </ForkCollapse>
-  )
 }
 
 function ActionIcon({ pending, Icon }: { pending: boolean; Icon: typeof FolderOpen }) {
@@ -275,7 +248,7 @@ export function CustomFrontendSetting({ forceVisible = false }: { forceVisible?:
     <span
       key="reload"
       data-emphasized={state.updateAvailable ? 'true' : 'false'}
-      className="inline-flex min-w-0 max-w-full rounded-md transition-shadow duration-200 data-[emphasized=true]:shadow-xs motion-reduce:transition-none"
+      className="orca-cf-reload-wrap inline-flex min-w-0 max-w-full rounded-md transition-shadow duration-200 data-[emphasized=true]:shadow-xs motion-reduce:transition-none"
     >
       <Button
         type="button"
@@ -315,7 +288,7 @@ export function CustomFrontendSetting({ forceVisible = false }: { forceVisible?:
       description={entry?.description ?? description}
       keywords={entry?.keywords}
       forceVisible={forceVisible}
-      className="space-y-3 py-3"
+      className="orca-cf-root py-3"
     >
       {/* ARIA22: pre-mount empty polite live region so first background update announces cleanly. */}
       <div role="status" aria-live="polite" aria-atomic="true" className="sr-only">
@@ -324,53 +297,53 @@ export function CustomFrontendSetting({ forceVisible = false }: { forceVisible?:
       <div className="space-y-1">
         <div className="flex flex-wrap items-center gap-2">
           <Label className="select-text">{title}</Label>
-          <span key={state.mode} className="orca-fm-fade-up inline-flex">
-            <Badge variant={badge.variant}>{badge.label}</Badge>
-          </span>
+          <CustomFrontendModeBadge mode={state.mode} variant={badge.variant} label={badge.label} />
         </div>
         <p className="select-text text-xs text-muted-foreground">{description}</p>
       </div>
 
-      <ForkCollapse open={Boolean(state.directory)}>
-        <div className="orca-fm-fade-up space-y-1 rounded-md border border-border bg-muted/40 px-3 py-2">
-          <p className="text-2xs font-medium text-muted-foreground">
-            {t('settings.appearance.customFrontend.directoryLabel', 'Approved build directory')}
-          </p>
-          <code className="block break-all font-mono text-xs text-foreground select-text">
-            {state.directory}
-          </code>
-        </div>
-      </ForkCollapse>
+      <CustomFrontendDirectoryCard
+        directory={state.directory}
+        label={t('settings.appearance.customFrontend.directoryLabel', 'Approved build directory')}
+      />
 
-      <NoticeBanner open={Boolean(updateText)} tone="warning">
-        {updateText}
-      </NoticeBanner>
-      <NoticeBanner open={Boolean(missingText)} tone="warning">
-        {missingText}
-      </NoticeBanner>
-      <NoticeBanner open={policyLocked} tone="muted">
-        {t(
+      <CustomFrontendNoticeBanner open={Boolean(updateText)} tone="warning" message={updateText} />
+      <CustomFrontendNoticeBanner
+        open={Boolean(missingText)}
+        tone="warning"
+        message={missingText}
+      />
+      <CustomFrontendNoticeBanner
+        open={policyLocked}
+        tone="muted"
+        message={t(
           'settings.appearance.customFrontend.banners.disabledByPolicy',
           'Custom frontend is disabled by managed device policy.'
         )}
-      </NoticeBanner>
-      <NoticeBanner open={safeModeLocked} tone="warning">
-        {t(
+      />
+      <CustomFrontendNoticeBanner
+        open={safeModeLocked}
+        tone="warning"
+        message={t(
           'settings.appearance.customFrontend.banners.disabledBySafeMode',
           'Custom frontend is disabled for this session because Orca launched in safe mode (--disable-custom-frontend or ORCA_DISABLE_CUSTOM_FRONTEND=1).'
         )}
-      </NoticeBanner>
-      <NoticeBanner open={state.mode === 'unavailable' && visibleErrorCode === null} tone="warning">
-        {t(
+      />
+      <CustomFrontendNoticeBanner
+        open={state.mode === 'unavailable' && visibleErrorCode === null}
+        tone="warning"
+        message={t(
           'settings.appearance.customFrontend.banners.unavailable',
           'Custom frontend could not be activated. Choose a valid local build folder or restore the built-in interface.'
         )}
-      </NoticeBanner>
-      <NoticeBanner open={visibleErrorCode !== null} tone="error">
-        {visibleErrorCode ? getErrorMessage(visibleErrorCode, t) : null}
-      </NoticeBanner>
+      />
+      <CustomFrontendNoticeBanner
+        open={visibleErrorCode !== null}
+        tone="error"
+        message={visibleErrorCode ? getErrorMessage(visibleErrorCode, t) : null}
+      />
 
-      <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
+      <div className="mt-3 flex min-w-0 max-w-full flex-wrap items-center gap-2">
         <Button
           key="choose"
           type="button"
@@ -409,7 +382,7 @@ export function CustomFrontendSetting({ forceVisible = false }: { forceVisible?:
         ) : null}
       </div>
 
-      <p className="select-text text-xs text-muted-foreground">
+      <p className="mt-3 select-text text-xs text-muted-foreground">
         {t(
           'settings.appearance.customFrontend.storageNote',
           'Uses separate local browser storage from built-in Orca. Restoring built-in returns to your original data.'

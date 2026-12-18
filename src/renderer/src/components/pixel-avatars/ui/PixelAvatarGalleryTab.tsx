@@ -1,7 +1,17 @@
-import { useMemo, useState } from 'react'
+import { useId, useMemo, useState } from 'react'
 import { AlertCircle, Check, Loader2, Paintbrush, ShieldAlert } from 'lucide-react'
+import {
+  FORK_SPRING_GENTLE,
+  ForkMotionElement,
+  ForkMotionLayoutGroup,
+  ForkMotionProvider
+} from '@/components/fork-motion'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import {
+  readPrefersReducedMotion,
+  usePrefersReducedMotion
+} from '@/hooks/theme/usePrefersReducedMotion'
 import { cn } from '@/lib/class-names'
 import type {
   AnimePixelCategory,
@@ -16,6 +26,8 @@ import {
   getPresetDisplaySeries
 } from './pixel-avatar-studio-labels'
 import { PixelAvatarMultiSizePreview, PixelAvatarPreviewCanvas } from './PixelAvatarPreviewCanvas'
+
+const MotionSpan = ForkMotionElement.span
 
 type GalleryCategoryFilter = AnimePixelCategory | 'all'
 
@@ -55,6 +67,9 @@ export function PixelAvatarGalleryTab({
   onApplyPreset,
   onRemixPreset
 }: PixelAvatarGalleryTabProps): React.JSX.Element {
+  const categoryLayoutId = useId()
+  const prefersReducedMotion = usePrefersReducedMotion()
+  const reduced = prefersReducedMotion || readPrefersReducedMotion()
   const allPresets = useMemo(
     () => [...animePresets, ...classicPresets],
     [animePresets, classicPresets]
@@ -100,39 +115,52 @@ export function PixelAvatarGalleryTab({
       data-slot="pixel-avatar-gallery-tab"
       className="orca-fm-panel-in flex min-h-0 flex-1 flex-col gap-3.5 overflow-hidden"
     >
-      <div
-        role="group"
-        aria-label={labels.tabGallery}
-        className="flex flex-wrap items-center gap-1.5"
-      >
-        {CATEGORY_FILTERS.map((filterKey) => {
-          const isActive = category === filterKey
-          const count = categoryCounts[filterKey]
-          return (
-            <button
-              key={filterKey}
-              type="button"
-              disabled={isLocked}
-              data-testid={`gallery-category-${filterKey}`}
-              aria-pressed={isActive}
-              onClick={() => {
-                if (!isLocked) {
-                  setCategory(filterKey)
-                }
-              }}
-              className={cn(
-                'inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-full border px-3 text-xs font-medium transition-[color,background-color,border-color,transform] duration-200 outline-none active:scale-[0.98] focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50 motion-reduce:transition-none motion-reduce:active:scale-100',
-                isActive
-                  ? 'border-foreground bg-foreground text-background'
-                  : 'border-border bg-card text-muted-foreground hover:bg-accent hover:text-foreground'
-              )}
-            >
-              <span>{getCategoryLabel(filterKey, labels)}</span>
-              <span className="font-mono text-3xs opacity-75">{count}</span>
-            </button>
-          )
-        })}
-      </div>
+      <ForkMotionProvider>
+        <ForkMotionLayoutGroup id={categoryLayoutId}>
+          <div
+            role="group"
+            aria-label={labels.tabGallery}
+            className="flex flex-wrap items-center gap-1.5"
+          >
+            {CATEGORY_FILTERS.map((filterKey) => {
+              const isActive = category === filterKey
+              const count = categoryCounts[filterKey]
+              return (
+                <button
+                  key={filterKey}
+                  type="button"
+                  disabled={isLocked}
+                  data-testid={`gallery-category-${filterKey}`}
+                  aria-pressed={isActive}
+                  onClick={() => {
+                    if (!isLocked) {
+                      setCategory(filterKey)
+                    }
+                  }}
+                  className={cn(
+                    'relative inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-full border px-3 text-xs font-medium transition-[color,background-color,border-color,transform] duration-200 outline-none active:scale-[0.98] focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50 motion-reduce:transition-none motion-reduce:active:scale-100',
+                    isActive
+                      ? 'border-transparent text-background'
+                      : 'border-border bg-card text-muted-foreground hover:bg-accent hover:text-foreground'
+                  )}
+                >
+                  {isActive ? (
+                    <MotionSpan
+                      layoutId={`${categoryLayoutId}-pill`}
+                      data-slot="fork-motion-slider"
+                      aria-hidden="true"
+                      className="pointer-events-none absolute -inset-px rounded-full border border-foreground bg-foreground"
+                      transition={reduced ? { duration: 0 } : FORK_SPRING_GENTLE}
+                    />
+                  ) : null}
+                  <span className="relative z-1">{getCategoryLabel(filterKey, labels)}</span>
+                  <span className="relative z-1 font-mono text-3xs opacity-75">{count}</span>
+                </button>
+              )
+            })}
+          </div>
+        </ForkMotionLayoutGroup>
+      </ForkMotionProvider>
 
       <div className="grid min-h-0 flex-1 grid-cols-1 gap-4 overflow-hidden md:grid-cols-[minmax(0,1fr)_280px]">
         <div className="min-h-0 overflow-y-auto scrollbar-sleek pr-1">

@@ -1,0 +1,24 @@
+.orca-cf-mode-badge {
+  transition:
+    background-color var(--fm-duration-exit, 280ms)
+      var(--fm-ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
+    border-color var(--fm-duration-exit, 280ms) var(--fm-ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
+    color var(--fm-duration-exit, 280ms) var(--fm-ease-out, cubic-bezier(0.22, 1, 0.36, 1));
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .orca-cf-reload-wrap > [data-slot='button'],
+  .orca-cf-root [data-slot='button'],
+  .orca-cf-mode-badge,
+  .orca-cf-mode-badge-icon {
+    animation: none !important;
+    transition: none !important;
+  }
+}
+
+.theme-transition-disabled .orca-cf-reload-wrap > [data-slot='button'],
+.theme-transition-disabled .orca-cf-root [data-slot='button'],
+.theme-transition-disabled .orca-cf-mode-badge,
+.theme-transition-disabled .orca-cf-mode-badge-icon {
+  transition: none !important;
+}

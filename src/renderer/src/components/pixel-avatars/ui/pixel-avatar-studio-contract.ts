@@ -244,4 +244,6 @@ export type PixelAvatarStudioDialogProps = {
   readonly t?: PixelAvatarStudioTextResolver
   readonly presenceState?: ForkPresenceState
   readonly onExitAnimationEnd?: (event: React.AnimationEvent<HTMLDivElement>) => void
+  readonly sessionKey?: string
+  readonly returnFocusManagedByHost?: boolean
 }

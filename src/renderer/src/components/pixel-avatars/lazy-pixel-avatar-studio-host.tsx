@@ -2,6 +2,8 @@ import { Suspense, type ComponentProps } from 'react'
 import { lazyWithRetry } from '@/app-shell/startup/lazy-with-retry'
 import { useForkPresence } from '@/components/fork-motion'
 import type PixelAvatarStudioHost from './PixelAvatarStudioHost'
+import { useStudioReturnFocus } from './ui/use-studio-return-focus'
+import { useFrozenStudioSession } from './use-frozen-studio-session'
 
 const Studio = lazyWithRetry(() => import('./PixelAvatarStudioHost'))
 
@@ -18,6 +20,19 @@ export function LazyPixelAvatarStudioHost({
 }): React.JSX.Element | null {
   const isOpen = open ?? Boolean(bot || picker)
   const { present, state, onAnimationEnd } = useForkPresence(isOpen)
+  const { effectiveBot, effectivePicker, sessionKey } = useFrozenStudioSession({
+    open: isOpen,
+    present,
+    bot: bot ?? undefined,
+    picker
+  })
+  useStudioReturnFocus({
+    open: isOpen,
+    present,
+    sessionKey,
+    botName: effectiveBot?.name
+  })
+
   if (!present) {
     return null
   }
@@ -26,11 +41,13 @@ export function LazyPixelAvatarStudioHost({
       <Suspense fallback={null}>
         <Studio
           open={isOpen}
-          bot={bot ?? undefined}
-          picker={picker}
+          bot={effectiveBot}
+          picker={effectivePicker}
           onClose={onClose}
           presenceState={state}
           onExitAnimationEnd={onAnimationEnd}
+          sessionKey={sessionKey}
+          returnFocusManagedByHost
         />
       </Suspense>
     </div>

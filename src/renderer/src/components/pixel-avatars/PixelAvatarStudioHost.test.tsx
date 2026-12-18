@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import { createHash } from 'node:crypto'
+import { useState } from 'react'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { FORK_DURATION_EXIT_MS } from '@/components/fork-motion'
@@ -10,6 +11,7 @@ import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover
 import { uploadBotAvatar, updateBot } from '@/lib/bot-catalog'
 import type * as BotCatalog from '@/lib/bot-catalog'
 import { makeTestBot } from '../../../../shared/bots/bot.test-fixture'
+import { LazyPixelAvatarStudioHost } from './lazy-pixel-avatar-studio-host'
 import PixelAvatarStudioHost from './PixelAvatarStudioHost'
 import { readPixelAvatarLibraryFile } from './pixel-avatar-file-export'
 import {
@@ -283,4 +285,206 @@ it('preserves studio dialog exit presence on close and shortcuts synchronously u
   fireEvent.click(screen.getByTestId('studio-footer-close-button'))
   expect(screen.queryByTestId('pixel-avatar-studio-presence')).toBeNull()
   expect(document.activeElement).toBe(reducedTrigger)
+})
+
+it('sidebar_exit_snapshot_frozen_and_new_bot_epoch_isolated', async () => {
+  const botA = makeTestBot({ id: 'bot-a', name: 'Alpha Bot', avatar: 'upload:aaaa1111bbbb2222' })
+  const botB = makeTestBot({ id: 'bot-b', name: 'Beta Bot', avatar: null })
+  recordBotPixelAvatarSource(botA.hostId, botA.id, {
+    kind: 'preset',
+    sourceId: 'anya',
+    gridSize: 12,
+    avatarVersion: botA.avatar!,
+    updatedAt: 1
+  })
+
+  const nativeGetComputedStyle = window.getComputedStyle.bind(window)
+  vi.spyOn(window, 'getComputedStyle').mockImplementation((el, pseudo) => {
+    const styles = nativeGetComputedStyle(el, pseudo)
+    const slot = el.getAttribute?.('data-slot')
+    if (slot !== 'dialog-content' && slot !== 'dialog-overlay') {
+      return styles
+    }
+    return new Proxy(styles, {
+      get(target, prop) {
+        if (prop === 'animationName') {
+          return el.getAttribute('data-state') === 'closed'
+            ? 'orca-fm-fade-out'
+            : 'orca-fm-modal-enter'
+        }
+        const value = Reflect.get(target, prop, target)
+        return typeof value === 'function' ? value.bind(target) : value
+      }
+    })
+  })
+
+  function SidebarHarness(): React.JSX.Element {
+    const [activeBot, setActiveBot] = useState<typeof botA | null>(null)
+    const [menuOpen, setMenuOpen] = useState(false)
+    const [disableBotA, setDisableBotA] = useState(false)
+    return (
+      <div data-minimal-sidebar="">
+        <div
+          data-slot="context-menu-trigger"
+          data-state={menuOpen ? 'open' : 'closed'}
+          data-testid="sidebar-bot-a-row"
+        >
+          <button
+            type="button"
+            className="orca-ms-bot-main"
+            disabled={disableBotA}
+            data-testid="sidebar-bot-a-btn"
+          >
+            Alpha Bot
+          </button>
+        </div>
+        <button type="button" className="orca-ms-bot-main" data-testid="sidebar-bot-b-btn">
+          Beta Bot
+        </button>
+        <button type="button" data-testid="toggle-disable-a" onClick={() => setDisableBotA(true)}>
+          Disable A
+        </button>
+        <button type="button" data-testid="open-menu" onClick={() => setMenuOpen(true)}>
+          Open menu
+        </button>
+        <button type="button" data-testid="open-bot-b" onClick={() => setActiveBot(botB)}>
+          Open B
+        </button>
+        {menuOpen ? (
+          <div role="menu" data-slot="context-menu-content">
+            <button
+              type="button"
+              role="menuitem"
+              data-testid="menu-change-avatar"
+              onClick={() => {
+                setActiveBot(botA)
+                setMenuOpen(false)
+              }}
+            >
+              Change pixel avatar…
+            </button>
+          </div>
+        ) : null}
+        <LazyPixelAvatarStudioHost bot={activeBot} onClose={() => setActiveBot(null)} />
+      </div>
+    )
+  }
+
+  render(<SidebarHarness />)
+
+  // B3: Open via transient ContextMenu menuitem after right-clicking Bot A's sidebar row, close,
+  // and verify focus returns directly to Bot A's stable row button (never disconnected menuitem).
+  const botAButton = screen.getByTestId('sidebar-bot-a-btn')
+  const botBButton = screen.getByTestId('sidebar-bot-b-btn')
+  botAButton.focus()
+  fireEvent.contextMenu(screen.getByTestId('sidebar-bot-a-row'))
+  fireEvent.click(screen.getByTestId('open-menu'))
+  const firstMenuItem = screen.getByTestId('menu-change-avatar')
+  firstMenuItem.focus()
+  fireEvent.click(firstMenuItem)
+
+  const initialDialog = await screen.findByRole('dialog', { name: 'Pixel Avatar Studio' })
+  expect(screen.queryByTestId('menu-change-avatar')).toBeNull()
+  expect(initialDialog.textContent).toContain('Alpha Bot')
+
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  try {
+    fireEvent.click(screen.getByTestId('studio-footer-close-button'))
+    act(() => {
+      vi.advanceTimersByTime(FORK_DURATION_EXIT_MS)
+    })
+    expect(screen.queryByTestId('pixel-avatar-studio-presence')).toBeNull()
+    expect(document.activeElement).toBe(botAButton)
+  } finally {
+    vi.useRealTimers()
+  }
+
+  // Reopen Bot A via ContextMenu for full B1/B5/B6/B7 exit-freeze + Bot B epoch isolation check.
+  fireEvent.contextMenu(screen.getByTestId('sidebar-bot-a-row'))
+  fireEvent.click(screen.getByTestId('open-menu'))
+  const menuItem = screen.getByTestId('menu-change-avatar')
+  menuItem.focus()
+  fireEvent.click(menuItem)
+
+  const dialog = await screen.findByRole('dialog', { name: 'Pixel Avatar Studio' })
+  expect(screen.queryByTestId('menu-change-avatar')).toBeNull()
+  expect(dialog.textContent).toContain('Alpha Bot')
+  expect(screen.getByTestId('studio-reset-default-button')).toHaveProperty('disabled', false)
+  expect(screen.getByTestId('gallery-card-anya').getAttribute('data-active-bot')).toBe('true')
+
+  // B7: Gallery category pills & 3 Studio tabs expose shared layoutId sliders.
+  expect(
+    screen.getByTestId('gallery-category-all').querySelector('[data-slot="fork-motion-slider"]')
+  ).not.toBeNull()
+  fireEvent.click(screen.getByTestId('gallery-category-classic'))
+  expect(
+    screen.getByTestId('gallery-category-classic').querySelector('[data-slot="fork-motion-slider"]')
+  ).not.toBeNull()
+  expect(
+    screen.getByTestId('studio-tab-gallery').querySelector('[data-slot="fork-motion-slider"]')
+  ).not.toBeNull()
+
+  // Switch to Editor, create a dirty draft, then test B6 discard-confirm exit freeze.
+  const editorTab = screen.getByTestId('studio-tab-editor')
+  fireEvent.mouseDown(editorTab, { button: 0 })
+  fireEvent.click(editorTab)
+  expect(editorTab.querySelector('[data-slot="fork-motion-slider"]')).not.toBeNull()
+
+  fireEvent.pointerDown(screen.getByTestId('pixel-cell-0-0'), { button: 0, buttons: 1 })
+  fireEvent.pointerUp(window)
+
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  try {
+    fireEvent.click(screen.getByTestId('studio-footer-close-button'))
+    const discardBar = screen.getByTestId('pixel-unsaved-draft-confirm')
+    const summaryText = screen.getByTestId('pixel-discard-action-target').textContent!
+    expect(summaryText.length).toBeGreaterThan(0)
+
+    // Canceling keeps frozen summary text inside exiting ForkCollapse for 280ms.
+    fireEvent.click(screen.getByTestId('pixel-discard-cancel'))
+    expect(screen.queryByTestId('pixel-unsaved-draft-confirm')).toBeNull()
+    expect(discardBar.closest('[data-fm-state]')?.getAttribute('data-fm-state')).toBe('exiting')
+    expect(discardBar.textContent).toContain(summaryText)
+
+    // Trigger close again and confirm discard -> parent sets bot=null immediately.
+    fireEvent.click(screen.getByTestId('studio-footer-close-button'))
+    fireEvent.click(screen.getByTestId('pixel-discard-confirm'))
+
+    // B5 + B1: During 280ms exit, Alpha Bot badge & reset enabled state stay frozen; overlay is inert;
+    // second Escape/outside dismiss cannot re-open the discard guard.
+    const exitingContent = document.querySelector<HTMLElement>('[data-pa-modal="true"]')
+    const exitingOverlay = document.querySelector<HTMLElement>('[data-slot="dialog-overlay"]')
+    expect(exitingContent?.hasAttribute('inert')).toBe(true)
+    expect(exitingContent?.getAttribute('data-pa-modal-state')).toBe('exiting')
+    expect(exitingOverlay?.className).toContain('pointer-events-none!')
+    expect(exitingContent?.textContent).toContain('Alpha Bot')
+    expect(screen.getByTestId('studio-reset-default-button')).toHaveProperty('disabled', false)
+
+    fireEvent.keyDown(document, { key: 'Escape' })
+    expect(screen.queryByTestId('pixel-unsaved-draft-confirm')).toBeNull()
+
+    // B5: Opening Bot B mid-exit mounts an isolated new session epoch (no Bot A draft/tab leak).
+    act(() => {
+      vi.advanceTimersByTime(100)
+    })
+    fireEvent.click(screen.getByTestId('open-bot-b'))
+    const botBDialog = document.querySelector<HTMLElement>('[data-pa-modal="true"]')
+    expect(botBDialog?.hasAttribute('inert')).toBe(false)
+    expect(botBDialog?.textContent).toContain('Beta Bot')
+    expect(botBDialog?.textContent).not.toContain('Alpha Bot')
+    expect(screen.getByTestId('studio-reset-default-button')).toHaveProperty('disabled', true)
+    expect(screen.getByTestId('studio-tab-gallery').getAttribute('data-state')).toBe('active')
+    expect(screen.queryByTestId('pixel-unsaved-draft-confirm')).toBeNull()
+
+    // B3: Disable Bot A before closing Bot B so verified return-focus lands on stable fallback Bot B.
+    fireEvent.click(screen.getByTestId('toggle-disable-a'))
+    fireEvent.click(screen.getByTestId('studio-footer-close-button'))
+    act(() => {
+      vi.advanceTimersByTime(FORK_DURATION_EXIT_MS)
+    })
+    expect(screen.queryByTestId('pixel-avatar-studio-presence')).toBeNull()
+    expect(document.activeElement).toBe(botBButton)
+  } finally {
+    vi.useRealTimers()
+  }
 })

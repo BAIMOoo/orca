@@ -10,8 +10,8 @@ import {
   DropdownMenuTrigger
 } from '@/components/ui/dropdown-menu'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
-import { SettingsSegmentedControl } from '@/components/settings/form-controls/SettingsSegmentedControl'
 import { ProviderIcon } from '@/components/status-bar/usage/provider-usage-panel'
+import { UsageDashboardSegmentedControl } from './UsageDashboardSegmentedControl'
 import {
   USAGE_DASHBOARD_PROVIDER_ORDER,
   type UsageDashboardMode,
@@ -210,11 +210,10 @@ export const UsageDashboardHeader = React.memo(function UsageDashboardHeader({
 
           {mode !== 'limits' ? (
             <div className="orca-ud-scope-wrap">
-              <SettingsSegmentedControl
+              <UsageDashboardSegmentedControl
                 value={scope}
                 onChange={onScopeChange}
                 options={scopeOptions}
-                size="sm"
                 ariaLabel={t('usageDashboard.scopeAria', 'Session scope')}
               />
             </div>
@@ -222,19 +221,17 @@ export const UsageDashboardHeader = React.memo(function UsageDashboardHeader({
         </div>
 
         <div className="orca-ud-topbar-controls" data-testid="usage-dashboard-topbar-controls">
-          <SettingsSegmentedControl
+          <UsageDashboardSegmentedControl
             value={range}
             onChange={onRangeChange}
             options={rangeOptions}
-            size="sm"
             ariaLabel={t('usageDashboard.rangeAria', 'Time range')}
           />
 
-          <SettingsSegmentedControl
+          <UsageDashboardSegmentedControl
             value={mode}
             onChange={onModeChange}
             options={modeOptions}
-            size="sm"
             ariaLabel={t('usageDashboard.modeAria', 'Display metric')}
           />
         </div>

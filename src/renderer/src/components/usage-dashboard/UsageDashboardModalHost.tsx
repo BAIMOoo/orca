@@ -1,4 +1,4 @@
-import React, { Suspense, useEffect, useRef } from 'react'
+import React, { Suspense, useCallback, useEffect, useRef } from 'react'
 import { lazyWithRetry as lazy } from '@/app-shell/startup/lazy-with-retry'
 import { useForkPresence } from '@/components/fork-motion'
 import { getShortcutPlatform } from '@/lib/keyboard/shortcut-platform'
@@ -69,7 +69,13 @@ export function getUsageDashboardShortcutLabel(
 export function UsageDashboardModalHost(): React.JSX.Element | null {
   const open = useUsageDashboardStore((s) => s.open)
   const { present, state: presenceState, onAnimationEnd } = useForkPresence(open)
-  const wasOpenRef = useRef(false)
+  const modalMountedRef = useRef(false)
+  const pendingRestoreRef = useRef(false)
+  const restoreSeqRef = useRef(0)
+
+  const handleModalMountChange = useCallback((mounted: boolean) => {
+    modalMountedRef.current = mounted
+  }, [])
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent): void => {
@@ -102,29 +108,51 @@ export function UsageDashboardModalHost(): React.JSX.Element | null {
     }
   }, [])
 
-  // Restore opener focus on close even when lazy modal has not resolved yet or exits immediately.
+  // Restore opener focus once exit settles (or immediately under reduced-motion / unresolved lazy chunk).
   useEffect(() => {
-    const wasOpen = wasOpenRef.current
-    wasOpenRef.current = open
-    if (!wasOpen || open) {
+    if (open) {
+      restoreSeqRef.current += 1
+      pendingRestoreRef.current = true
       return
     }
+    if (!pendingRestoreRef.current || (present && modalMountedRef.current)) {
+      return
+    }
+    pendingRestoreRef.current = false
+    const seq = ++restoreSeqRef.current
     const target = peekUsageDashboardReturnFocus()
-    restoreUsageDashboardReturnFocus()
     if (!target) {
       return
     }
+    if (restoreUsageDashboardReturnFocus()) {
+      return
+    }
     queueMicrotask(() => {
+      if (seq !== restoreSeqRef.current || useUsageDashboardStore.getState().open) {
+        return
+      }
       const active = document.activeElement
       if (
         target.isConnected &&
         !target.matches(':disabled') &&
+        target.closest('[inert], [hidden], [aria-hidden="true"]') === null &&
         (active === null || active === document.body || active === document.documentElement)
       ) {
         target.focus({ preventScroll: true })
       }
     })
-  }, [open])
+  }, [open, present])
+
+  useEffect(
+    () => () => {
+      restoreSeqRef.current += 1
+      if (pendingRestoreRef.current && !useUsageDashboardStore.getState().open) {
+        pendingRestoreRef.current = false
+        restoreUsageDashboardReturnFocus()
+      }
+    },
+    []
+  )
 
   if (!present) {
     return null
@@ -137,7 +165,11 @@ export function UsageDashboardModalHost(): React.JSX.Element | null {
       data-fm-state={presenceState}
     >
       <Suspense fallback={null}>
-        <UsageDashboardModal presenceState={presenceState} onExitAnimationEnd={onAnimationEnd} />
+        <UsageDashboardModal
+          presenceState={presenceState}
+          onExitAnimationEnd={onAnimationEnd}
+          onModalMountChange={handleModalMountChange}
+        />
       </Suspense>
     </div>
   )

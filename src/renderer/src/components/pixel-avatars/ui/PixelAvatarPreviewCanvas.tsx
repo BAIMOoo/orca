@@ -149,7 +149,7 @@ export function PixelAvatarMultiSizePreview({
               aria-pressed={surface === 'light'}
               onClick={() => setSurface('light')}
               className={cn(
-                'cursor-pointer rounded px-2 py-0.5 text-2xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                'cursor-pointer rounded px-2 py-0.5 text-2xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring motion-reduce:transition-none',
                 surface === 'light'
                   ? 'bg-background text-foreground shadow-xs'
                   : 'text-muted-foreground hover:text-foreground'
@@ -162,7 +162,7 @@ export function PixelAvatarMultiSizePreview({
               aria-pressed={surface === 'dark'}
               onClick={() => setSurface('dark')}
               className={cn(
-                'cursor-pointer rounded px-2 py-0.5 text-2xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                'cursor-pointer rounded px-2 py-0.5 text-2xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring motion-reduce:transition-none',
                 surface === 'dark'
                   ? 'bg-background text-foreground shadow-xs'
                   : 'text-muted-foreground hover:text-foreground'
@@ -177,7 +177,7 @@ export function PixelAvatarMultiSizePreview({
               aria-pressed={shape === 'rounded'}
               onClick={() => setShape('rounded')}
               className={cn(
-                'cursor-pointer rounded px-2 py-0.5 text-2xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                'cursor-pointer rounded px-2 py-0.5 text-2xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring motion-reduce:transition-none',
                 shape === 'rounded'
                   ? 'bg-background text-foreground shadow-xs'
                   : 'text-muted-foreground hover:text-foreground'
@@ -190,7 +190,7 @@ export function PixelAvatarMultiSizePreview({
               aria-pressed={shape === 'circle'}
               onClick={() => setShape('circle')}
               className={cn(
-                'cursor-pointer rounded px-2 py-0.5 text-2xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                'cursor-pointer rounded px-2 py-0.5 text-2xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring motion-reduce:transition-none',
                 shape === 'circle'
                   ? 'bg-background text-foreground shadow-xs'
                   : 'text-muted-foreground hover:text-foreground'

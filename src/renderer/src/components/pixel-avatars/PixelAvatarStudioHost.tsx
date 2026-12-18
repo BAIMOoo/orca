@@ -1,7 +1,7 @@
 import type React from 'react'
 import { useSyncExternalStore } from 'react'
 import { toast } from 'sonner'
-import type { ForkPresenceState } from '@/components/fork-motion'
+import { useForkPresence, type ForkPresenceState } from '@/components/fork-motion'
 import { pictureTint, rememberPictureTint } from '@/components/bots/avatar-picture-tint'
 import {
   beginBotPictureOp,
@@ -50,6 +50,7 @@ import type {
 } from './pixel-avatar-types'
 import { PixelAvatarStudioDialog } from './ui/PixelAvatarStudioDialog'
 import type { PixelAvatarStudioAdapter } from './ui/pixel-avatar-studio-contract'
+import { useFrozenStudioSession } from './use-frozen-studio-session'
 import { usePixelAvatarStudioLabels } from './use-pixel-avatar-studio-labels'
 
 type Props = {
@@ -62,6 +63,8 @@ type Props = {
   }
   presenceState?: ForkPresenceState
   onExitAnimationEnd?: (event: React.AnimationEvent<HTMLDivElement>) => void
+  sessionKey?: string
+  returnFocusManagedByHost?: boolean
 }
 
 function uploadVersion(png: string): string {
@@ -95,15 +98,28 @@ async function writeBotPicture(bot: Bot, write: () => Promise<Bot>): Promise<Bot
 
 export default function PixelAvatarStudioHost({
   open = true,
-  bot: initialBot,
-  picker,
+  bot: incomingBot,
+  picker: incomingPicker,
   onClose,
   presenceState,
-  onExitAnimationEnd
+  onExitAnimationEnd,
+  sessionKey: externalSessionKey,
+  returnFocusManagedByHost
 }: Props): React.JSX.Element {
   const t = useTranslate()
   const locale = useIntlLocale()
   const labels = usePixelAvatarStudioLabels()
+  const ownPresence = useForkPresence(open)
+  const resolvedPresent = presenceState !== undefined ? true : ownPresence.present
+  const frozenSession = useFrozenStudioSession({
+    open,
+    present: resolvedPresent,
+    bot: incomingBot,
+    picker: incomingPicker
+  })
+  const initialBot = externalSessionKey ? incomingBot : frozenSession.effectiveBot
+  const picker = externalSessionKey ? incomingPicker : frozenSession.effectivePicker
+  const resolvedSessionKey = externalSessionKey ?? frozenSession.sessionKey
   const hostId = initialBot?.hostId ?? LOCAL_EXECUTION_HOST_ID
   const botId = initialBot?.id ?? ''
   const readBot = (): Bot | undefined =>
@@ -237,16 +253,22 @@ export default function PixelAvatarStudioHost({
     <PixelAvatarStudioDialog
       open={open}
       onOpenChange={(nextOpen) => {
-        if (!nextOpen) {
-          onClose()
+        if (!open || nextOpen) {
+          return
         }
+        onClose()
       }}
       adapter={adapter}
       botName={bot?.name}
       labels={labels}
       locale={locale}
-      presenceState={presenceState}
-      onExitAnimationEnd={onExitAnimationEnd}
+      presenceState={presenceState ?? ownPresence.state}
+      onExitAnimationEnd={(event) => {
+        ownPresence.onAnimationEnd(event)
+        onExitAnimationEnd?.(event)
+      }}
+      sessionKey={resolvedSessionKey}
+      returnFocusManagedByHost={returnFocusManagedByHost}
     />
   )
 }

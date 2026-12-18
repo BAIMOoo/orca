@@ -64,7 +64,8 @@ export function captureUsageDashboardReturnFocus(explicitTarget?: HTMLElement | 
   if (
     candidate instanceof HTMLElement &&
     candidate !== document.body &&
-    candidate !== document.documentElement
+    candidate !== document.documentElement &&
+    candidate.closest('[data-ud-modal]') === null
   ) {
     returnFocusTarget = candidate
   }
@@ -80,11 +81,15 @@ export function restoreUsageDashboardReturnFocus(): boolean {
     return false
   }
   returnFocusTarget = null
-  if (!target.isConnected || target.matches(':disabled')) {
+  if (
+    !target.isConnected ||
+    target.matches(':disabled') ||
+    target.closest('[inert], [hidden], [aria-hidden="true"]') !== null
+  ) {
     return false
   }
   target.focus({ preventScroll: true })
-  return true
+  return document.activeElement === target
 }
 
 export function clearUsageDashboardReturnFocus(): void {

@@ -1,5 +1,7 @@
 // @vitest-environment happy-dom
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import fs from 'node:fs'
+import path from 'node:path'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { FORK_DURATION_EXIT_MS } from '@/components/fork-motion'
 import { TooltipProvider } from '@/components/ui/tooltip'
@@ -13,6 +15,7 @@ import { USAGE_DASHBOARD_SCOPE_STORAGE_KEY, useUsageDashboardStore } from './usa
 import { UsageDashboardDetailsTable } from './UsageDashboardDetailsTable'
 import UsageDashboardModal from './UsageDashboardModal'
 import { UsageDashboardModalHost } from './UsageDashboardModalHost'
+import { UsageDashboardNoticeList } from './UsageDashboardNoticeList'
 
 function makeSampleResponse(request: UsageDashboardQueryRequest): UsageDashboardQueryResponse {
   const mult = request.scope === 'all' ? 2 : 1
@@ -264,7 +267,7 @@ describe('UsageDashboardModalHost', () => {
     })
   })
 
-  it('keeps dialog host mounted through exit transition and shortcuts under reduced motion', () => {
+  it('keeps dialog host mounted through exit transition and shortcuts under reduced motion', async () => {
     let reducedMotion = false
     const nativeMatchMedia = window.matchMedia.bind(window)
     vi.spyOn(window, 'matchMedia').mockImplementation((query) => {
@@ -274,43 +277,45 @@ describe('UsageDashboardModalHost', () => {
       }
       return result
     })
+
+    const view = render(
+      <TooltipProvider>
+        <div>
+          <button type="button" data-testid="usage-opener">
+            Open usage
+          </button>
+          <UsageDashboardModalHost />
+        </div>
+      </TooltipProvider>
+    )
+
+    const opener = screen.getByTestId('usage-opener')
+    expect(screen.queryByTestId('usage-dashboard-modal-host')).toBeNull()
+
+    opener.focus()
+    act(() => useUsageDashboardStore.getState().openDashboard())
+    await screen.findByRole('dialog')
+
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-
     try {
-      const view = render(
-        <TooltipProvider>
-          <div>
-            <button type="button" data-testid="usage-opener">
-              Open usage
-            </button>
-            <UsageDashboardModalHost />
-          </div>
-        </TooltipProvider>
-      )
-
-      const opener = screen.getByTestId('usage-opener')
-      expect(screen.queryByTestId('usage-dashboard-modal-host')).toBeNull()
-
-      opener.focus()
-      act(() => useUsageDashboardStore.getState().openDashboard())
-      expect(screen.getByTestId('usage-dashboard-modal-host')).toBeTruthy()
-
       opener.blur()
       act(() => useUsageDashboardStore.getState().closeDashboard())
       expect(screen.getByTestId('usage-dashboard-modal-host').getAttribute('data-fm-state')).toBe(
         'exiting'
       )
-      expect(document.activeElement).toBe(opener)
+      expect(document.activeElement).not.toBe(opener)
 
       act(() => {
         vi.advanceTimersByTime(FORK_DURATION_EXIT_MS - 1)
       })
       expect(screen.getByTestId('usage-dashboard-modal-host')).toBeTruthy()
+      expect(document.activeElement).not.toBe(opener)
 
       act(() => {
         vi.advanceTimersByTime(1)
       })
       expect(screen.queryByTestId('usage-dashboard-modal-host')).toBeNull()
+      expect(document.activeElement).toBe(opener)
       view.unmount()
 
       // Reduced motion unmounts synchronously at 0ms and still restores focus.
@@ -334,6 +339,203 @@ describe('UsageDashboardModalHost', () => {
       act(() => useUsageDashboardStore.getState().closeDashboard())
       expect(screen.queryByTestId('usage-dashboard-modal-host')).toBeNull()
       expect(document.activeElement).toBe(reducedOpener)
+    } finally {
+      vi.useRealTimers()
+      vi.restoreAllMocks()
+    }
+  })
+
+  it('exiting_overlay_inert_and_rapid_reopen_focus_and_notice_freeze', async () => {
+    let reducedMotion = false
+    const nativeMatchMedia = window.matchMedia.bind(window)
+    vi.spyOn(window, 'matchMedia').mockImplementation((query) => {
+      const result = nativeMatchMedia(query)
+      if (query === '(prefers-reduced-motion: reduce)') {
+        Object.defineProperty(result, 'matches', { get: () => reducedMotion })
+      }
+      return result
+    })
+    const nativeGetComputedStyle = window.getComputedStyle.bind(window)
+    vi.spyOn(window, 'getComputedStyle').mockImplementation((el, pseudo) => {
+      const styles = nativeGetComputedStyle(el, pseudo)
+      const slot = el.getAttribute?.('data-slot')
+      if (slot !== 'dialog-content' && slot !== 'dialog-overlay') {
+        return styles
+      }
+      return new Proxy(styles, {
+        get(target, prop) {
+          if (prop === 'animationName') {
+            return el.getAttribute('data-state') === 'closed'
+              ? 'orca-fm-fade-out'
+              : 'orca-fm-modal-enter'
+          }
+          const value = Reflect.get(target, prop, target)
+          return typeof value === 'function' ? value.bind(target) : value
+        }
+      })
+    })
+
+    const hostView = render(
+      <TooltipProvider>
+        <div>
+          <button type="button" data-testid="usage-rapid-opener">
+            Open usage
+          </button>
+          <UsageDashboardModalHost />
+        </div>
+      </TooltipProvider>
+    )
+
+    const opener = screen.getByTestId('usage-rapid-opener')
+    opener.focus()
+    act(() => useUsageDashboardStore.getState().openDashboard())
+    const dialog = await screen.findByRole('dialog')
+
+    // B7: Segmented controls render shared layoutId slider and move it on click & keyboard arrows.
+    const rangeGroup = screen.getByRole('radiogroup', { name: 'Time range' })
+    const r24h = within(rangeGroup).getByRole('radio', { name: '24h' })
+    const r7d = within(rangeGroup).getByRole('radio', { name: '7d' })
+    expect(r24h.querySelector('[data-slot="fork-motion-slider"]')).not.toBeNull()
+    expect(r7d.querySelector('[data-slot="fork-motion-slider"]')).toBeNull()
+    r24h.focus()
+    fireEvent.keyDown(r24h, { key: 'ArrowRight' })
+    expect(r7d.getAttribute('aria-checked')).toBe('true')
+    expect(r7d.querySelector('[data-slot="fork-motion-slider"]')).not.toBeNull()
+    expect(r24h.querySelector('[data-slot="fork-motion-slider"]')).toBeNull()
+
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      // Close while Radix Presence holds unmountSuspended (matching real Chromium exit window).
+      fireEvent.keyDown(window, { key: 'U', code: 'KeyU', ctrlKey: true, shiftKey: true })
+      expect(useUsageDashboardStore.getState().open).toBe(false)
+
+      const exitingContent = document.querySelector<HTMLElement>('[data-ud-modal="true"]')
+      const exitingOverlay = document.querySelector<HTMLElement>('[data-slot="dialog-overlay"]')
+      expect(exitingContent).toBe(dialog)
+      expect(exitingContent?.hasAttribute('inert')).toBe(true)
+      expect(exitingContent?.getAttribute('data-ud-modal-state')).toBe('exiting')
+      expect(exitingOverlay?.className).toContain('pointer-events-none!')
+
+      // B1: Escape during exit is short-circuited; B2: focus is not returned to opener mid-exit.
+      fireEvent.keyDown(document, { key: 'Escape' })
+      expect(useUsageDashboardStore.getState().open).toBe(false)
+      expect(document.activeElement).not.toBe(opener)
+
+      // B2: Rapid reopen during the 280ms exit reuses FocusScope and actively recaptures modal focus.
+      opener.blur()
+      act(() => {
+        vi.advanceTimersByTime(100)
+      })
+      fireEvent.keyDown(window, { key: 'U', code: 'KeyU', ctrlKey: true, shiftKey: true })
+      expect(useUsageDashboardStore.getState().open).toBe(true)
+      expect(document.querySelector('[data-ud-modal="true"]')).toBe(dialog)
+      expect(dialog.hasAttribute('inert')).toBe(false)
+      expect(exitingOverlay?.className).not.toContain('pointer-events-none!')
+      expect(dialog.contains(document.activeElement)).toBe(true)
+
+      // Closing again and letting full 280ms settle restores focus once to original opener.
+      fireEvent.keyDown(window, { key: 'U', code: 'KeyU', ctrlKey: true, shiftKey: true })
+      expect(document.activeElement).not.toBe(opener)
+      act(() => {
+        vi.advanceTimersByTime(FORK_DURATION_EXIT_MS - 1)
+      })
+      expect(document.activeElement).not.toBe(opener)
+      act(() => {
+        vi.advanceTimersByTime(1)
+      })
+      expect(screen.queryByTestId('usage-dashboard-modal-host')).toBeNull()
+      expect(document.activeElement).toBe(opener)
+      hostView.unmount()
+
+      // B6: NoticeList freezes last non-empty notices during 280ms exit, overwrites on new open, 0ms reduced.
+      const noticeView = render(
+        <UsageDashboardNoticeList
+          notices={[
+            { kind: 'host-failed', hostId: 'h1', hostLabel: 'Mac Mini', detail: 'timeout' }
+          ]}
+          pendingHostLabels={['Slow Mac']}
+          onRetryHost={() => undefined}
+        />
+      )
+      expect(screen.getByText(/Still loading Slow Mac/)).toBeTruthy()
+      expect(screen.getByText(/Mac Mini/)).toBeTruthy()
+
+      noticeView.rerender(
+        <UsageDashboardNoticeList
+          notices={[]}
+          pendingHostLabels={[]}
+          onRetryHost={() => undefined}
+        />
+      )
+      const exitingNotice = screen.getByTestId('usage-notice-list-exiting')
+      expect(exitingNotice.closest('[data-fm-state]')?.getAttribute('data-fm-state')).toBe(
+        'exiting'
+      )
+      expect(exitingNotice.textContent).toContain('Slow Mac')
+      expect(exitingNotice.textContent).toContain('Mac Mini')
+
+      // New notice during exit immediately overwrites frozen payload.
+      noticeView.rerender(
+        <UsageDashboardNoticeList
+          notices={[{ kind: 'host-offline', hostId: 'h2', hostLabel: 'Linux Box' }]}
+          pendingHostLabels={[]}
+          onRetryHost={() => undefined}
+        />
+      )
+      expect(screen.getByTestId('usage-notice-list').textContent).toContain('Linux Box')
+      expect(screen.getByTestId('usage-notice-list').textContent).not.toContain('Slow Mac')
+
+      noticeView.rerender(
+        <UsageDashboardNoticeList
+          notices={[]}
+          pendingHostLabels={[]}
+          onRetryHost={() => undefined}
+        />
+      )
+      act(() => {
+        vi.advanceTimersByTime(FORK_DURATION_EXIT_MS)
+      })
+      expect(screen.queryByTestId('usage-notice-list-exiting')).toBeNull()
+      noticeView.unmount()
+
+      reducedMotion = true
+      const reducedNoticeView = render(
+        <UsageDashboardNoticeList
+          notices={[{ kind: 'host-offline', hostId: 'h3', hostLabel: 'Reduced Box' }]}
+          pendingHostLabels={[]}
+          onRetryHost={() => undefined}
+        />
+      )
+      reducedNoticeView.rerender(
+        <UsageDashboardNoticeList
+          notices={[]}
+          pendingHostLabels={[]}
+          onRetryHost={() => undefined}
+        />
+      )
+      expect(screen.queryByTestId('usage-notice-list-exiting')).toBeNull()
+      reducedNoticeView.unmount()
+
+      // B1 & B4 CSS cascade invariants: exiting overlay uses !important and reduce block sits after all animated rules.
+      const css = fs.readFileSync(path.join(__dirname, 'usage-dashboard.css'), 'utf8')
+      expect(css).toMatch(
+        /\[data-ud-modal-state='exiting'\][\s\S]*pointer-events:\s*none\s*!important;/
+      )
+      const reduceIdx = css.lastIndexOf('@media (prefers-reduced-motion: reduce)')
+      const beforeReduce = css.slice(0, reduceIdx)
+      const fromReduce = css.slice(reduceIdx)
+      expect(beforeReduce).toContain('.orca-ud-table tbody tr')
+      expect(beforeReduce).toContain('.orca-ud-model-bar-fill')
+      expect(beforeReduce).toContain('.orca-ud-limit-bar-fill')
+      expect(fromReduce).toContain('.orca-ud-table tbody tr')
+      expect(fromReduce).toContain('.orca-ud-model-bar-fill')
+      expect(fromReduce).toContain('.orca-ud-limit-bar-fill')
+      const reduceTransitions = Array.from(
+        fromReduce.matchAll(/transition:\s*([^;]+);/g),
+        (match) => match[1]?.trim()
+      )
+      expect(reduceTransitions.length).toBeGreaterThanOrEqual(2)
+      expect(reduceTransitions.every((val) => val === 'none !important')).toBe(true)
     } finally {
       vi.useRealTimers()
       vi.restoreAllMocks()

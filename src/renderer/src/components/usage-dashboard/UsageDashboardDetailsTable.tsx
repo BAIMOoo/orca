@@ -1,8 +1,8 @@
 import React, { useMemo } from 'react'
 import { useIntlLocale, useTranslate } from '@/i18n/use-translate'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
-import { SettingsSegmentedControl } from '@/components/settings/form-controls/SettingsSegmentedControl'
 import { ProviderIcon } from '@/components/status-bar/usage/provider-usage-panel'
+import { UsageDashboardSegmentedControl } from './UsageDashboardSegmentedControl'
 import type { UsageDashboardCoverage } from './usage-dashboard-client'
 import type { UsageDashboardMode, UsageDashboardQueryResponse } from './usage-dashboard-contract'
 import {
@@ -97,11 +97,10 @@ export const UsageDashboardDetailsTable = React.memo(function UsageDashboardDeta
     <section>
       <div className="orca-ud-details-header">
         <div className="orca-ud-section-title">{t('usageDashboard.detailsHeading', 'Details')}</div>
-        <SettingsSegmentedControl
+        <UsageDashboardSegmentedControl
           value={detailTab}
           onChange={onDetailTabChange}
           options={detailTabOptions}
-          size="sm"
           ariaLabel={t('usageDashboard.detailsTabAria', 'Breakdown view')}
         />
       </div>

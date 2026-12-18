@@ -12,19 +12,41 @@
   animation: none;
 }
 
-[data-slot='dialog-content'][data-pa-modal]:is([data-fm-state='exiting'], [data-state='closed']),
+[data-slot='dialog-content'][data-pa-modal]:is(
+    [data-pa-modal-state='exiting'],
+    [data-fm-state='exiting'],
+    [data-state='closed']
+  ),
+[data-slot='dialog-overlay']:has(
+  + [data-slot='dialog-content'][data-pa-modal][data-pa-modal-state='exiting']
+),
 [data-slot='dialog-overlay'][data-state='closed']:has(
     + [data-slot='dialog-content'][data-pa-modal]
   ) {
   animation: orca-fm-fade-out var(--fm-duration-exit, 280ms)
     var(--fm-ease-out, cubic-bezier(0.22, 1, 0.36, 1)) both;
-  pointer-events: none;
+  pointer-events: none !important;
+}
+
+.orca-pa-tabs-wrap [data-slot='tabs-trigger'],
+.orca-pa-tabs-wrap [data-slot='tabs-trigger'][data-state='active'] {
+  background-color: transparent;
+  border-color: transparent;
+  box-shadow: none;
 }
 
 @media (prefers-reduced-motion: reduce) {
   [data-slot='dialog-content'][data-pa-modal],
-  [data-slot='dialog-overlay']:has(+ [data-slot='dialog-content'][data-pa-modal]) {
+  [data-slot='dialog-overlay']:has(+ [data-slot='dialog-content'][data-pa-modal]),
+  .orca-pa-tabs-wrap [data-slot='tabs-trigger'],
+  .orca-pa-tabs-wrap [data-slot='tabs-trigger']::after,
+  .orca-pa-tab-thumb {
     animation: none !important;
     transition: none !important;
   }
+}
+
+.theme-transition-disabled .orca-pa-tabs-wrap [data-slot='tabs-trigger'],
+.theme-transition-disabled .orca-pa-tab-thumb {
+  transition: none !important;
 }

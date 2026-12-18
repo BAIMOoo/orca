@@ -24,6 +24,7 @@ import {
 } from './pixel-avatar-draft-guard'
 
 export function usePixelAvatarStudioController({
+  open,
   onOpenChange,
   adapter,
   initialTab,
@@ -86,9 +87,8 @@ export function usePixelAvatarStudioController({
   const hasUnsavedDraft = isEditorDraftDirty(editorState) || editorWriteError !== null
   const currentCustomAvatar =
     adapter.currentBotAvatarSource?.kind === 'custom'
-      ? (adapter.customLibrary.find(
-          (item) => item.id === adapter.currentBotAvatarSource?.sourceId
-        ) ?? null)
+      ? (adapter.customLibrary.find((i) => i.id === adapter.currentBotAvatarSource?.sourceId) ??
+        null)
       : null
 
   const resolveArtworkName = (): string =>
@@ -188,7 +188,7 @@ export function usePixelAvatarStudioController({
   }
 
   const requestGuardedAction = async (action: PendingDiscardAction): Promise<void> => {
-    if (isBusy || pendingDiscardAction !== null) {
+    if (!open || isBusy || pendingDiscardAction !== null) {
       return
     }
     if (hasUnsavedDraft) {
@@ -248,14 +248,14 @@ export function usePixelAvatarStudioController({
   const handleDialogOpenChange = (nextOpen: boolean): void => {
     if (nextOpen) {
       onOpenChange(true)
-      return
+    } else if (open) {
+      void requestGuardedAction({ kind: 'close_dialog' })
     }
-    void requestGuardedAction({ kind: 'close_dialog' })
   }
 
   const handleConfirmDiscard = (): void => {
     const action = pendingDiscardAction
-    if (!action || isBusy) {
+    if (!open || !action || isBusy) {
       return
     }
     discardReturnFocusRef.current = null

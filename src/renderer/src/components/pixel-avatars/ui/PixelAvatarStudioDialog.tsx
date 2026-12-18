@@ -1,16 +1,8 @@
-import { useCallback, useEffect, useId, useRef } from 'react'
-import {
-  AlertCircle,
-  Check,
-  FolderHeart,
-  Grid2x2,
-  Loader2,
-  Paintbrush,
-  RotateCcw
-} from 'lucide-react'
+import { useCallback, useEffect, useId, useRef, useState } from 'react'
+import { AlertCircle, Check, Loader2, Paintbrush, RotateCcw } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { useForkPresence } from '@/components/fork-motion'
+import { useForkPresence, type ForkPresenceState } from '@/components/fork-motion'
 import '@/components/fork-motion/fork-motion.css'
 import '../pixel-avatars.css'
 import {
@@ -21,7 +13,7 @@ import {
   DialogHeader,
   DialogTitle
 } from '@/components/ui/dialog'
-import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { Tabs, TabsContent } from '@/components/ui/tabs'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { cn } from '@/lib/class-names'
 import type {
@@ -33,6 +25,7 @@ import { PixelAvatarDiscardConfirmBar } from './PixelAvatarDiscardConfirmBar'
 import { PixelAvatarEditorTab } from './PixelAvatarEditorTab'
 import { PixelAvatarGalleryTab } from './PixelAvatarGalleryTab'
 import { PixelAvatarLibraryTab } from './PixelAvatarLibraryTab'
+import { PixelAvatarStudioTabsBar } from './PixelAvatarStudioTabsBar'
 import { usePixelAvatarStudioController } from './use-pixel-avatar-studio-controller'
 import { useStudioReturnFocus } from './use-studio-return-focus'
 
@@ -42,7 +35,6 @@ function isStudioTab(value: string): value is PixelAvatarStudioTab {
 
 function PixelAvatarStudioDialogSession(props: PixelAvatarStudioDialogProps): React.JSX.Element {
   const { adapter, botName } = props
-  const restoreReturnFocus = useStudioReturnFocus()
   const discardTitleId = useId()
   const discardBodyId = useId()
   const workspaceRef = useRef<HTMLDivElement | null>(null)
@@ -88,6 +80,8 @@ function PixelAvatarStudioDialogSession(props: PixelAvatarStudioDialogProps): Re
     }
   }, [consumeDiscardReturnFocus, isDiscardConfirmOpen])
 
+  const modalState: ForkPresenceState = props.open ? (props.presenceState ?? 'open') : 'exiting'
+
   return (
     <Dialog open={props.open} onOpenChange={controller.handleDialogOpenChange}>
       <DialogContent
@@ -95,28 +89,32 @@ function PixelAvatarStudioDialogSession(props: PixelAvatarStudioDialogProps): Re
         busy={isBusy}
         inert={!props.open || undefined}
         data-pa-modal="true"
-        data-fm-state={props.presenceState}
+        data-pa-modal-state={modalState}
+        data-fm-state={props.presenceState ?? modalState}
+        overlayClassName={!props.open ? 'pointer-events-none!' : undefined}
         onAnimationEnd={(event) => {
           if (!props.open && event.target === event.currentTarget) {
             props.onExitAnimationEnd?.(event)
           }
         }}
         onCloseAutoFocus={(event) => {
-          if (restoreReturnFocus()) {
-            event.preventDefault()
-          }
+          event.preventDefault()
         }}
         onPointerDownOutside={(event) => {
-          if (pendingDiscardAction) {
+          if (!props.open || pendingDiscardAction) {
             event.preventDefault()
           }
         }}
         onInteractOutside={(event) => {
-          if (pendingDiscardAction) {
+          if (!props.open || pendingDiscardAction) {
             event.preventDefault()
           }
         }}
         onEscapeKeyDown={(event) => {
+          if (!props.open) {
+            event.preventDefault()
+            return
+          }
           if (pendingDiscardAction) {
             event.preventDefault()
             controller.handleCancelDiscard()
@@ -129,25 +127,27 @@ function PixelAvatarStudioDialogSession(props: PixelAvatarStudioDialogProps): Re
         className="flex max-h-[calc(100dvh-2.5rem)] w-full flex-col overflow-hidden sm:max-w-[940px]"
       >
         <TooltipProvider>
-          <DialogHeader>
-            <div className="flex flex-wrap items-center gap-2">
-              <DialogTitle>{labels.studioHeading}</DialogTitle>
-              {botName ? <Badge variant="secondary">{botName}</Badge> : null}
-            </div>
-            <DialogDescription>{labels.studioSummary}</DialogDescription>
-          </DialogHeader>
+          <div className="flex flex-col">
+            <DialogHeader>
+              <div className="flex flex-wrap items-center gap-2">
+                <DialogTitle>{labels.studioHeading}</DialogTitle>
+                {botName ? <Badge variant="secondary">{botName}</Badge> : null}
+              </div>
+              <DialogDescription>{labels.studioSummary}</DialogDescription>
+            </DialogHeader>
 
-          <PixelAvatarDiscardConfirmBar
-            open={isDiscardConfirmOpen}
-            hasWriteError={controller.editorWriteError !== null}
-            pendingActionSummary={pendingActionSummary}
-            titleId={discardTitleId}
-            bodyId={discardBodyId}
-            cancelButtonRef={cancelDiscardButtonRef}
-            labels={labels}
-            onCancel={controller.handleCancelDiscard}
-            onConfirm={controller.handleConfirmDiscard}
-          />
+            <PixelAvatarDiscardConfirmBar
+              open={isDiscardConfirmOpen}
+              hasWriteError={controller.editorWriteError !== null}
+              pendingActionSummary={pendingActionSummary}
+              titleId={discardTitleId}
+              bodyId={discardBodyId}
+              cancelButtonRef={cancelDiscardButtonRef}
+              labels={labels}
+              onCancel={controller.handleCancelDiscard}
+              onConfirm={controller.handleConfirmDiscard}
+            />
+          </div>
 
           <Tabs
             ref={workspaceRef}
@@ -165,39 +165,12 @@ function PixelAvatarStudioDialogSession(props: PixelAvatarStudioDialogProps): Re
             )}
           >
             <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
-              <TabsList
-                data-testid="studio-tabs-list"
-                className="max-w-full flex-wrap justify-start group-data-[orientation=horizontal]/tabs:h-auto"
-              >
-                <TabsTrigger
-                  value="gallery"
-                  disabled={isWorkspaceLocked}
-                  data-testid="studio-tab-gallery"
-                  className="h-8 flex-none"
-                >
-                  <Grid2x2 className="size-3.5" />
-                  {labels.tabGallery}
-                </TabsTrigger>
-                <TabsTrigger
-                  value="editor"
-                  disabled={isWorkspaceLocked}
-                  data-testid="studio-tab-editor"
-                  className="h-8 flex-none"
-                >
-                  <Paintbrush className="size-3.5" />
-                  {labels.tabEditor}
-                </TabsTrigger>
-                <TabsTrigger
-                  value="library"
-                  disabled={isWorkspaceLocked}
-                  data-testid="studio-tab-library"
-                  className="h-8 flex-none"
-                >
-                  <FolderHeart className="size-3.5" />
-                  {labels.tabLibrary}
-                  <Badge variant="compactMuted">{adapter.customLibrary.length}</Badge>
-                </TabsTrigger>
-              </TabsList>
+              <PixelAvatarStudioTabsBar
+                activeTab={controller.activeTab}
+                isWorkspaceLocked={isWorkspaceLocked}
+                customLibraryCount={adapter.customLibrary.length}
+                labels={labels}
+              />
 
               {controller.currentCustomAvatar && controller.activeTab !== 'editor' ? (
                 <Button
@@ -366,12 +339,33 @@ function PixelAvatarStudioDialogSession(props: PixelAvatarStudioDialogProps): Re
 
 export function PixelAvatarStudioDialog(props: PixelAvatarStudioDialogProps): React.JSX.Element {
   const { present, state, onAnimationEnd } = useForkPresence(props.open)
+  const [epochState, setEpochState] = useState(() => ({
+    open: props.open,
+    epoch: props.open ? 1 : 0
+  }))
+  if (!epochState.open && props.open) {
+    setEpochState({ open: true, epoch: epochState.epoch + 1 })
+  } else if (epochState.open && !props.open) {
+    setEpochState({ open: false, epoch: epochState.epoch })
+  }
+  const resolvedSessionKey = props.sessionKey ?? String(epochState.epoch)
+
+  useStudioReturnFocus({
+    open: props.open,
+    present,
+    sessionKey: resolvedSessionKey,
+    botName: props.botName,
+    disabled: props.returnFocusManagedByHost
+  })
+
   if (!present) {
     return <Dialog open={false} onOpenChange={props.onOpenChange} />
   }
   return (
     <PixelAvatarStudioDialogSession
+      key={resolvedSessionKey}
       {...props}
+      sessionKey={resolvedSessionKey}
       presenceState={props.presenceState ?? state}
       onExitAnimationEnd={(event) => {
         onAnimationEnd(event)
