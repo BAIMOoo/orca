@@ -5,8 +5,8 @@ import {
   BACKEND_CAPABILITIES,
   BACKEND_PUBLIC_USAGE_METHOD,
   BACKEND_USAGE_DASHBOARD_SYNC_METHOD,
+  BACKEND_USAGE_DASHBOARD_ADMISSION_METHOD,
   BACKEND_USAGE_DIRTY_HINT_METHOD,
-  BackendUsageDashboardSyncParams,
   UsageDashboardDirtyHintSchema,
   UsageCallParams
 } from '../../shared/backend/backend-service-contract'
@@ -33,8 +33,6 @@ import { installFatalSignalListenerGuard } from '../crash-reporting/fatal-signal
 import { stripElectronJsFlagsFromExecArgv } from '../worker-threads/strip-electron-js-flags'
 import { stripInternalCompileCacheEnv } from '../worker-threads/worker-compile-cache-env'
 import { DESKTOP_OWNER_POLL_MS, watchDesktopOwner } from './backend-desktop-owner-watch'
-
-// A fatal V8 trap must crash, never spin on a JS fault-signal listener.
 installFatalSignalListenerGuard()
 stripElectronJsFlagsFromExecArgv()
 stripInternalCompileCacheEnv()
@@ -42,7 +40,6 @@ dropE2eSpawnLogOutsideE2e()
 clearWindowsStdHandleInheritance()
 installWindowsIsolatedSpawner()
 ignoreInheritedWslHostsGateState()
-
 const parent: BackendParentChannel | undefined = process.parentPort ?? createBackendChildIpcParent()
 if (!parent) {
   throw new Error('Backend must be launched by its desktop supervisor.')
@@ -170,8 +167,13 @@ async function bootstrap(raw: unknown, port: BackendNativePort): Promise<void> {
         return usage.invoke(call.method, call.params, false, signal)
       }
       if (method === BACKEND_USAGE_DASHBOARD_SYNC_METHOD) {
+        const { BackendUsageDashboardSyncParams } =
+          await import('../../shared/usage-dashboard/sync-protocol')
         const { request, caller } = BackendUsageDashboardSyncParams.parse(params)
         return usage.syncDashboard(request, caller)
+      }
+      if (method === BACKEND_USAGE_DASHBOARD_ADMISSION_METHOD) {
+        return usage.setAllScopeAdmitted(params)
       }
       if (method === BACKEND_USAGE_DIRTY_HINT_METHOD) {
         const hint = UsageDashboardDirtyHintSchema.parse(params)

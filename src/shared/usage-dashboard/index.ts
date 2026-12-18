@@ -1,3 +1,5 @@
 export * from './sync-types'
 export * from './sync-protocol'
 export * from './sync-query-response'
+export * from './replica-types'
+export * from './replica-protocol'

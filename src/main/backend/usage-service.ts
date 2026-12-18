@@ -146,6 +146,16 @@ export function createUsageService(host: UsageStoreHost) {
   }
   return {
     ready,
+    async setAllScopeAdmitted(raw: unknown) {
+      if (!accepting) {
+        throw new Error('Usage service is stopping.')
+      }
+      const { usageDashboardLocalAdmissionSchema } =
+        await import('../../shared/usage-dashboard/replica-protocol')
+      const { admitted } = usageDashboardLocalAdmissionSchema.parse(raw)
+      await (await getDashboard()).setAllScopeAdmitted(admitted)
+      return null
+    },
     async syncDashboard(request: UsageDashboardSyncRequest, caller: string) {
       if (!accepting) {
         throw new Error('Usage service is stopping.')

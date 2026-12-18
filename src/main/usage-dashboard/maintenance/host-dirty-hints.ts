@@ -3,7 +3,6 @@ import { USAGE_DASHBOARD_PROVIDERS } from '../../../shared/usage-dashboard/const
 import type { AgentSessionStatusSummary } from '../../../shared/agent-session/agent-session-wire'
 import type { UsageDashboardDirtyHint } from '../../usage/usage-store-host'
 import type { UsageWorktreeHistory } from '../../usage/worktree-attribution/usage-worktree-history'
-import { usageProviderSchema } from '../../../shared/usage-dashboard/sync-block-schema'
 import { agentHookServer } from '../../agent-hooks/server/agent-hook-server'
 import {
   getStructuredAgentSessionHost,
@@ -15,9 +14,11 @@ export function subscribeUsageDashboardHints(
   listener: (hint: UsageDashboardDirtyHint) => void
 ): () => void {
   const emit = (agent: string | undefined, reason: string) => {
-    const provider = usageProviderSchema.safeParse(agent)
-    if (provider.success) {
-      listener({ provider: provider.data, reason })
+    const provider = USAGE_DASHBOARD_PROVIDERS.find(
+      (id) => id === (agent === 'opencode2' ? 'opencode' : agent)
+    )
+    if (provider) {
+      listener({ provider, reason })
     }
   }
   const unsubscribeCatalog = worktrees.subscribeCatalogChanges(() => {
@@ -26,7 +27,14 @@ export function subscribeUsageDashboardHints(
     }
   })
   const unsubscribeHooks = agentHookServer.subscribeEnrichedStatus((event) => {
-    if (event.connectionId || event.isReplay || event.restoredUnconfirmed || event.structuredHost) {
+    if (
+      event.connectionId ||
+      event.isReplay ||
+      event.restoredUnconfirmed ||
+      event.structuredHost ||
+      event.programStatusOnly ||
+      event.identityOnly
+    ) {
       return
     }
     if (event.endedByUser || event.turnEndedAt) {

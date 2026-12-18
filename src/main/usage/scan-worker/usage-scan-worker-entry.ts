@@ -30,6 +30,7 @@ import {
 import { installWorkerSendLedger } from '../../worker-threads/worker-send-ledger'
 import { parseOpenCodeUsageEvents } from '../../usage-dashboard/opencode-usage-events'
 import { startDashboardIndexWorker } from '../../usage-dashboard/worker/dashboard-index-worker-entry'
+import { startDashboardReplicaWorker } from '../../usage-dashboard/replica/replica-worker-entry'
 
 installWorkerSendLedger('orca-usage-scan')
 
@@ -192,6 +193,8 @@ async function handleRequest(request: UsageScanWorkerRequest): Promise<UsageScan
 
 if (workerData?.mode === 'dashboard-index') {
   startDashboardIndexWorker(port, workerData.baseDir)
+} else if (workerData?.mode === 'dashboard-replica') {
+  startDashboardReplicaWorker(port, workerData.baseDir, workerData.budgetBytes)
 } else {
   port.on('message', (request: UsageScanWorkerRequest) => {
     void handleRequest(request).then((response) => {

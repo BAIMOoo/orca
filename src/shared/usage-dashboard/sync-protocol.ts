@@ -129,4 +129,7 @@ export const usageDashboardSyncReplySchema = lazyZodSchema(
 )
 
 export const UsageDashboardSyncParams = usageDashboardSyncRequestSchema
+export const BackendUsageDashboardSyncParams = lazyZodSchema(() =>
+  z.strictObject({ request: usageDashboardSyncRequestSchema, caller: z.string().max(512) })
+)
 export { usageDashboardReportBlockSchema }

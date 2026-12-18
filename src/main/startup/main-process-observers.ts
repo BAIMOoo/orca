@@ -6,11 +6,13 @@ import { BackendSupervisor } from '../backend-desktop/backend-supervisor'
 import { subscribeUsageDashboardHints } from '../usage-dashboard/maintenance/host-dirty-hints'
 import {
   provideHostUsageAnalytics,
-  provideHostUsageDashboardSync
+  provideHostUsageDashboardSync,
+  provideHostUsageDashboardAdmission
 } from '../usage/host-usage-analytics'
 import {
   BACKEND_PUBLIC_USAGE_METHOD,
   BACKEND_USAGE_DASHBOARD_SYNC_METHOD,
+  BACKEND_USAGE_DASHBOARD_ADMISSION_METHOD,
   BACKEND_USAGE_DIRTY_HINT_METHOD
 } from '../../shared/backend/backend-service-contract'
 import { AgentAwakeService } from '../power/agent-awake-service'
@@ -49,6 +51,7 @@ import type { NativeHangTelemetry } from '../hang-watchdog/previous-native-hang-
 import { getCanonicalUserDataPath } from '../persistence/loading-store/user-data-path'
 import { mainProcessState as state } from './main-process-state'
 import { runAfterFirstWindowShown } from './main-window/first-window-deferral'
+import { disposeUsageDashboardReplica } from '../usage-dashboard/usage-dashboard-ipc'
 
 const TELEMETRY_CLIENT_START_FALLBACK_MS = 15_000
 
@@ -251,12 +254,15 @@ export function startUsageBackend(usageWorktrees: UsageWorktreeHistory): {
   codexUsage: AutomationUsageClient
 } {
   // Main owns the core here, serve mode included: never a runtime child, whatever the env switch says.
-  const backend = new BackendSupervisor(usageWorktrees, { role: 'usage' })
+  const backend = new DesktopUsageBackend(usageWorktrees, { role: 'usage' })
   state.backend = backend
   // Paired clients get a renderer's usage privileges, never the automation-only methods.
   provideHostUsageAnalytics((call) => backend.callControl(BACKEND_PUBLIC_USAGE_METHOD, call))
   provideHostUsageDashboardSync((request, caller) =>
     backend.callControl(BACKEND_USAGE_DASHBOARD_SYNC_METHOD, { request, caller })
+  )
+  provideHostUsageDashboardAdmission((admitted) =>
+    backend.callControl(BACKEND_USAGE_DASHBOARD_ADMISSION_METHOD, { target: 'local', admitted })
   )
   let unsubscribeHints: (() => void) | undefined
   backend.onConnectionStateChanged(({ connected }) => {
@@ -276,5 +282,11 @@ export function startUsageBackend(usageWorktrees: UsageWorktreeHistory): {
   return {
     claudeUsage: backend.automationClient('claudeUsage'),
     codexUsage: backend.automationClient('codexUsage')
+  }
+}
+
+class DesktopUsageBackend extends BackendSupervisor {
+  override async stop(): Promise<void> {
+    await Promise.all([super.stop(), disposeUsageDashboardReplica()])
   }
 }

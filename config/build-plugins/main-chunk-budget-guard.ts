@@ -13,6 +13,10 @@ import {
   ZOD_ISOLATED_WORKER_ENTRY_NAMES,
   ZOD_LIGHT_WORKER_ENTRY_NAMES
 } from './main-chunk-groups'
+import {
+  LIGHTWEIGHT_WORKER_CLOSURE_BUDGETS,
+  PACKED_WORKER_CLOSURE_BUDGETS
+} from './main-chunk-entry-groups'
 
 type NormalizedInputOptions = Rollup.NormalizedInputOptions
 type OutputBundle = Rollup.OutputBundle
@@ -82,23 +86,6 @@ function assertGuardedEntryNamesAreInputs(input: NormalizedInputOptions['input']
   }
 }
 
-const LIGHTWEIGHT_WORKER_CLOSURE_BUDGETS: Readonly<
-  Record<(typeof LIGHTWEIGHT_WORKER_ENTRY_NAMES)[number], number>
-> = {
-  'command-path-directory-worker-entry': 64 * 1024,
-  'daemon/endpoint/publication/daemon-socket-endpoint-path': 64 * 1024,
-  'backend/node-service-environment': 64 * 1024,
-  'worker-threads/worker-send-ledger': 64 * 1024,
-  'worker-threads/worker-thread-entry-path': 64 * 1024,
-  'worker-threads/worker-thread-spawn': 64 * 1024,
-  'utility-worker-host-entry': 64 * 1024,
-  'worker-thread-child-process-entry': 128 * 1024,
-  'workspace-space-scan-worker-entry': 264 * 1024,
-  'worktree-stat-worker-entry': 256 * 1024,
-  'port-scan-command-worker-entry': 256 * 1024,
-  'warp-theme-parser-worker': 256 * 1024
-}
-
 const WATCHDOG_WORKER_CLOSURE_BUDGETS: Readonly<
   Record<(typeof WATCHDOG_WORKER_ENTRY_NAMES)[number], number>
 > = {
@@ -144,14 +131,6 @@ const ZOD_ISOLATED_CLOSURE_BUDGETS: Readonly<
   'journal-sql-worker-entry': 2850 * 1024,
   'journal-sql-reader-entry': 2850 * 1024,
   'orca-profiles/profile-index-store': 3000 * 1024
-}
-
-const PACKED_WORKER_CLOSURE_BUDGETS: Readonly<Record<string, number>> = {
-  'backend-entry': 3.5 * 1024 * 1024,
-  'usage-scan-worker-entry': 5 * 1024 * 1024,
-  'codex-account-copies-worker-entry': 5 * 1024 * 1024,
-  'claude-conversation-fork-worker-entry': 5 * 1024 * 1024,
-  'claude-profile-setup-worker-entry': 5 * 1024 * 1024
 }
 
 /**

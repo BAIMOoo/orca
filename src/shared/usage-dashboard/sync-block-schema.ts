@@ -67,7 +67,7 @@ const summary = lazyZodSchema(() =>
     sessionCount: usageCountSchema
   })
 )
-const windowSchema = lazyZodSchema(() =>
+export const usageDashboardBlockWindowSchema = lazyZodSchema(() =>
   z.strictObject({
     startMs: boundary,
     endMs: boundary,
@@ -88,7 +88,7 @@ const windowSchema = lazyZodSchema(() =>
   })
 )
 
-const bucket = lazyZodSchema(() =>
+export const usageDashboardBlockBucketSchema = lazyZodSchema(() =>
   z.strictObject({
     bucketStartMs: boundary,
     bucketKey: z
@@ -103,7 +103,7 @@ const bucket = lazyZodSchema(() =>
 
 const buckets = (count: number) =>
   z
-    .array(bucket)
+    .array(usageDashboardBlockBucketSchema)
     .length(count)
     .refine((rows) =>
       rows.every((row, index) => index === 0 || rows[index - 1].bucketStartMs <= row.bucketStartMs)
@@ -120,7 +120,7 @@ function validTokens(value: NormalizedTokenBreakdown): boolean {
   )
 }
 
-function validWindow(
+export function validWindow(
   window: UsageDashboardBlockWindow,
   curve: UsageDashboardBlockBucket[],
   provider: string,
@@ -167,10 +167,10 @@ export const usageDashboardReportBlockSchema = lazyZodSchema(
     usageBlockVersionSchema
       .extend({
         windows: z.strictObject({
-          '24h': windowSchema,
-          '7d': windowSchema,
-          '30d': windowSchema,
-          '90d': windowSchema
+          '24h': usageDashboardBlockWindowSchema,
+          '7d': usageDashboardBlockWindowSchema,
+          '30d': usageDashboardBlockWindowSchema,
+          '90d': usageDashboardBlockWindowSchema
         }),
         hours24: buckets(24),
         days90: buckets(90),

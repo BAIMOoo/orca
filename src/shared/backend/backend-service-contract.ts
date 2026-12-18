@@ -1,6 +1,5 @@
 import { z } from 'zod'
-import { usageDashboardSyncRequestSchema } from '../usage-dashboard/sync-protocol'
-import { usageProviderSchema } from '../usage-dashboard/sync-block-schema'
+import { USAGE_DASHBOARD_PROVIDERS } from '../usage-dashboard/constants'
 import { lazyZodSchema } from '../schema/lazy-zod-schema'
 import type { RuntimeRpcResponse } from '../remote-runtime/rpc/runtime-rpc-envelope'
 import type { AutomationRunUsage } from '../automations/history/automation-run'
@@ -87,12 +86,10 @@ export const UsageCallParams = lazyZodSchema(() =>
 export type UsageCall = z.infer<typeof UsageCallParams>
 export const BACKEND_PUBLIC_USAGE_METHOD = 'usage.public'
 export const BACKEND_USAGE_DASHBOARD_SYNC_METHOD = 'usage.dashboard.sync'
+export const BACKEND_USAGE_DASHBOARD_ADMISSION_METHOD = 'usage.dashboard.setAllScopeAdmitted'
 export const BACKEND_USAGE_DIRTY_HINT_METHOD = 'usage.dashboard.dirty'
-export const BackendUsageDashboardSyncParams = lazyZodSchema(() =>
-  z.strictObject({ request: usageDashboardSyncRequestSchema, caller: z.string().max(512) })
-)
 export const UsageDashboardDirtyHintSchema = lazyZodSchema(() =>
-  z.strictObject({ provider: usageProviderSchema, reason: z.string().max(128) })
+  z.strictObject({ provider: z.enum(USAGE_DASHBOARD_PROVIDERS), reason: z.string().max(128) })
 )
 export type BackendResponse = RuntimeRpcResponse<unknown>
 

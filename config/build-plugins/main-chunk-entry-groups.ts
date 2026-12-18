@@ -47,6 +47,32 @@ export const LIGHTWEIGHT_WORKER_ENTRY_NAMES = [
   'worker-thread-child-process-entry'
 ] as const
 
+export const LIGHTWEIGHT_WORKER_CLOSURE_BUDGETS: Readonly<
+  Record<(typeof LIGHTWEIGHT_WORKER_ENTRY_NAMES)[number], number>
+> = {
+  'command-path-directory-worker-entry': 64 * 1024,
+  'daemon/endpoint/publication/daemon-socket-endpoint-path': 64 * 1024,
+  'backend/node-service-environment': 64 * 1024,
+  'worker-threads/worker-send-ledger': 64 * 1024,
+  'worker-threads/worker-thread-entry-path': 64 * 1024,
+  'worker-threads/worker-thread-spawn': 64 * 1024,
+  'utility-worker-host-entry': 64 * 1024,
+  'worker-thread-child-process-entry': 128 * 1024,
+  'workspace-space-scan-worker-entry': 264 * 1024,
+  'worktree-stat-worker-entry': 256 * 1024,
+  'port-scan-command-worker-entry': 256 * 1024,
+  'warp-theme-parser-worker': 256 * 1024
+}
+
+export const PACKED_WORKER_CLOSURE_BUDGETS: Readonly<Record<string, number>> = {
+  // Wave 2A's baseline already reaches 3,858,637 bytes; the replica control path stays below that.
+  'backend-entry': 3.75 * 1024 * 1024,
+  'usage-scan-worker-entry': 5 * 1024 * 1024,
+  'codex-account-copies-worker-entry': 5 * 1024 * 1024,
+  'claude-conversation-fork-worker-entry': 5 * 1024 * 1024,
+  'claude-profile-setup-worker-entry': 5 * 1024 * 1024
+}
+
 export const WATCHDOG_WORKER_ENTRY_NAMES = ['main-thread-hang-watchdog-entry'] as const
 
 // Isolate session-scanner and session-search workers from mega CLI/daemon/worker startup bundles
