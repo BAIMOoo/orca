@@ -29,6 +29,7 @@ export type GlobalCanvasSessionCardProps = {
   groupingMode: GlobalCanvasGroupingMode
   isSelected: boolean
   isDragging: boolean
+  isArranging?: boolean
   isFocusPing: boolean
   focusPingToken?: string | null
   now: number
@@ -48,6 +49,7 @@ export const GlobalCanvasSessionCard = React.memo(function GlobalCanvasSessionCa
   groupingMode,
   isSelected,
   isDragging,
+  isArranging = false,
   isFocusPing,
   focusPingToken = null,
   now,
@@ -89,10 +91,12 @@ export const GlobalCanvasSessionCard = React.memo(function GlobalCanvasSessionCa
           className={cn(
             'orca-gc-card',
             stateClass,
+            card.visualState === 'working' && 'orca-fm-border-trail',
             isSelected && 'is-selected',
             isDragging && 'is-dragging',
             hasFocusPing && 'is-ping'
           )}
+          data-arranging={isArranging && !isDragging ? 'true' : undefined}
           data-session-card={card.rowKey}
           data-card-state={card.visualState}
           data-focus-ping={hasFocusPing ? 'true' : undefined}

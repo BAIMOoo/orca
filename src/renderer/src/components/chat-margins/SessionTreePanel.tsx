@@ -1,5 +1,4 @@
 import { useMemo, useRef, useState, type RefObject } from 'react'
-import { cn } from '@/lib/class-names'
 import type {
   ChatMarginTreeLayoutDir,
   ChatMarginTreeModel,
@@ -25,6 +24,7 @@ import {
   getMaximizedTreePanelRect,
   isWideTreePanelMode
 } from './chat-margins-tree-panel-geometry'
+import { SessionTreeFloatingFrame } from './SessionTreeFloatingFrame'
 import { SessionTreeAnchor } from './SessionTreeAnchor'
 import { SessionTreeCanvas, type SessionTreeFitRequest } from './SessionTreeCanvas'
 import { SessionTreeHeader, SessionTreeResizeHandles } from './SessionTreeHeader'
@@ -312,87 +312,66 @@ export function SessionTreePanel({
         onJumpNode={handleJumpRawNode}
       />
 
-      {effectiveOpen ? (
-        <section
-          ref={panelRef}
-          className={cn(
-            'orca-cm-tree-float',
-            frameDrag.isInteracting && 'is-interacting',
-            effectiveMaximized && 'is-maximized'
-          )}
-          style={{
-            left: resolvedRect.left,
-            top: resolvedRect.top,
-            width: resolvedRect.width,
-            height: resolvedRect.height
-          }}
-          aria-label={copy.treeRegionLabel}
-          data-session-tree-panel="floating"
-          data-tree-mode={isWideMode ? 'wide' : 'narrow'}
-          data-tree-pinned={effectivePinned ? 'true' : 'false'}
-          data-tree-maximized={effectiveMaximized ? 'true' : 'false'}
-          data-native-chat-typing-redirect-ignore="true"
-          onKeyDown={(event) => {
-            if (
-              isVisible &&
-              event.key === 'Escape' &&
-              !event.defaultPrevented &&
-              !event.nativeEvent.isComposing
-            ) {
-              event.preventDefault()
-              event.stopPropagation()
-              closePanel(true)
+      <SessionTreeFloatingFrame
+        key={sessionKey}
+        panelRef={panelRef}
+        open={effectiveOpen && isVisible}
+        rect={resolvedRect}
+        interacting={frameDrag.isInteracting}
+        maximized={effectiveMaximized}
+        pinned={effectivePinned}
+        wide={isWideMode}
+        label={copy.treeRegionLabel}
+        onClose={() => closePanel(true)}
+      >
+        <SessionTreeHeader
+          nodes={tree.nodes}
+          layoutDir={effectiveLayoutDir}
+          pinned={effectivePinned}
+          maximized={effectiveMaximized}
+          copy={copy}
+          onToggleDir={handleToggleDir}
+          onTogglePinned={handleTogglePinned}
+          onToggleMaximized={() => {
+            if (isWideMode) {
+              setWideMaximized((prev) => !prev)
+            } else {
+              updateNarrowOverlay({ maximized: !effectiveMaximized })
             }
+            requestFit('fit', true)
           }}
-        >
-          <SessionTreeHeader
-            nodes={tree.nodes}
-            layoutDir={effectiveLayoutDir}
-            pinned={effectivePinned}
-            maximized={effectiveMaximized}
-            copy={copy}
-            onToggleDir={handleToggleDir}
-            onTogglePinned={handleTogglePinned}
-            onToggleMaximized={() => {
-              if (isWideMode) {
-                setWideMaximized((prev) => !prev)
-              } else {
-                updateNarrowOverlay({ maximized: !effectiveMaximized })
-              }
-              requestFit('fit', true)
-            }}
-            onClose={() => closePanel(true)}
-            onResetFrame={handleResetFrame}
-            onPointerDown={frameDrag.onHeaderPointerDown}
-            onPointerMove={frameDrag.onHeaderPointerMove}
-            onPointerUp={(event) => frameDrag.onFramePointerFinish(event.pointerId, true)}
-            onPointerCancel={(event) => frameDrag.onFramePointerFinish(event.pointerId, false)}
-            onLostPointerCapture={(event) => frameDrag.onFramePointerFinish(event.pointerId, false)}
-          />
+          onClose={() => closePanel(true)}
+          onResetFrame={handleResetFrame}
+          onPointerDown={frameDrag.onHeaderPointerDown}
+          onPointerMove={frameDrag.onHeaderPointerMove}
+          onPointerUp={(event) => frameDrag.onFramePointerFinish(event.pointerId, true)}
+          onPointerCancel={(event) => frameDrag.onFramePointerFinish(event.pointerId, false)}
+          onLostPointerCapture={(event) => frameDrag.onFramePointerFinish(event.pointerId, false)}
+        />
 
-          <SessionTreeCanvas
-            layout={layout}
-            truncated={tree.truncated}
-            hasCollapsedBranches={collapsedIds.size > 0}
-            canFoldSiblings={sideBranchesToFold.size > 0}
-            fallbackViewportWidth={Math.max(200, resolvedRect.width - 2)}
-            fallbackViewportHeight={Math.max(160, resolvedRect.height - HEADER_HEIGHT_PX)}
-            fitRequest={fitRequest}
-            copy={copy}
-            onSelectNode={(item) => onSelectNode(item, toggleBranch)}
-            onToggleBranch={toggleBranch}
-            onToggleFoldSiblings={handleToggleFoldSiblings}
-            onRevealCurrentNode={expandCurrentAncestors}
-          />
+        <SessionTreeCanvas
+          layout={layout}
+          truncated={tree.truncated}
+          hasCollapsedBranches={collapsedIds.size > 0}
+          canFoldSiblings={sideBranchesToFold.size > 0}
+          fallbackViewportWidth={Math.max(200, resolvedRect.width - 2)}
+          fallbackViewportHeight={Math.max(160, resolvedRect.height - HEADER_HEIGHT_PX)}
+          fitRequest={fitRequest}
+          frameInteracting={frameDrag.isInteracting}
+          copy={copy}
+          onSelectNode={(item) => onSelectNode(item, toggleBranch)}
+          onToggleBranch={toggleBranch}
+          onToggleFoldSiblings={handleToggleFoldSiblings}
+          onRevealCurrentNode={expandCurrentAncestors}
+        />
 
-          <SessionTreeResizeHandles
-            resizeTitle={copy.treeResizeTitle}
-            onResizePointerDown={frameDrag.onResizePointerDown}
-            onResizePointerMove={frameDrag.onResizePointerMove}
-            onResizeFinish={frameDrag.onFramePointerFinish}
-          />
-        </section>
-      ) : null}
+        <SessionTreeResizeHandles
+          resizeTitle={copy.treeResizeTitle}
+          onResizePointerDown={frameDrag.onResizePointerDown}
+          onResizePointerMove={frameDrag.onResizePointerMove}
+          onResizeFinish={frameDrag.onFramePointerFinish}
+        />
+      </SessionTreeFloatingFrame>
     </>
   )
 }

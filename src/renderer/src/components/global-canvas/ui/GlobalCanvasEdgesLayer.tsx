@@ -27,6 +27,7 @@ export type GlobalCanvasEdgesLayerProps = {
   edges: readonly CanvasLineageEdgeModel[]
   groupingMode: GlobalCanvasGroupingMode
   dragPreview: CanvasActiveDragPreview | null
+  isArranging?: boolean
   highlightedRowKey: string | null
   measuredCardSizes?: Readonly<Record<string, CanvasNodeSize>>
   measuredHostSizes?: Readonly<Record<string, CanvasNodeSize>>
@@ -66,6 +67,7 @@ export const GlobalCanvasEdgesLayer = React.memo(function GlobalCanvasEdgesLayer
   edges,
   groupingMode,
   dragPreview,
+  isArranging = false,
   highlightedRowKey,
   measuredCardSizes,
   measuredHostSizes
@@ -154,7 +156,12 @@ export const GlobalCanvasEdgesLayer = React.memo(function GlobalCanvasEdgesLayer
   }
 
   return (
-    <svg className="orca-gc-edges-layer" aria-hidden="true" data-canvas-edges="">
+    <svg
+      className="orca-gc-edges-layer"
+      data-arranging={isArranging && !dragPreview ? 'true' : undefined}
+      aria-hidden="true"
+      data-canvas-edges=""
+    >
       {hubConnectors.map((connector) => (
         <path key={connector.id} className="orca-gc-edge-host" d={connector.path} />
       ))}

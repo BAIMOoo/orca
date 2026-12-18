@@ -1,4 +1,5 @@
 import { useRef, useState, type FormEvent } from 'react'
+import { cn } from '@/lib/class-names'
 import { isImeOwnedKeyboardEvent } from '@/lib/text-input/ime/ime-composition-keyboard-event'
 import type { ChatMarginManualNote } from './chat-margins-contracts'
 import type { ChatMarginsCopy } from './chat-margins-i18n'
@@ -30,6 +31,7 @@ export function SessionMemoNotes({
   onUpdateNote: (noteId: string, text: string) => Promise<boolean> | boolean | void
   onDeleteNote: (noteId: string) => Promise<boolean> | boolean | void
 }): React.JSX.Element {
+  const [initialNoteIds] = useState(() => new Set(notes.map((note) => note.id)))
   const [editingId, setEditingId] = useState<string | null>(null)
   const [editingDraft, setEditingDraft] = useState('')
   const [newNoteDraft, setNewNoteDraft] = useState('')
@@ -178,7 +180,11 @@ export function SessionMemoNotes({
         {notes.map((note) => {
           const isEditing = !disabled && editingId === note.id
           return (
-            <div key={note.id} className="orca-cm-plain-row" data-memo-note-id={note.id}>
+            <div
+              key={note.id}
+              className={cn('orca-cm-plain-row', !initialNoteIds.has(note.id) && 'orca-fm-fade-up')}
+              data-memo-note-id={note.id}
+            >
               <span className="orca-cm-bullet" aria-hidden="true">
                 ·
               </span>

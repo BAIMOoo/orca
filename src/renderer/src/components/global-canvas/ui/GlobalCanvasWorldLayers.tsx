@@ -41,6 +41,7 @@ export type GlobalCanvasWorldLayersProps = {
   viewport: CanvasViewport
   overviewMode: boolean
   isViewportAnimating?: boolean
+  isArranging?: boolean
   measuredCardSizes?: Readonly<Record<string, CanvasNodeSize>>
   measuredHostSizes?: Readonly<Record<string, CanvasNodeSize>>
   dragPreview: CanvasActiveDragPreview | null
@@ -75,6 +76,7 @@ export const GlobalCanvasWorldLayers = React.memo(function GlobalCanvasWorldLaye
   viewport,
   overviewMode,
   isViewportAnimating = false,
+  isArranging = false,
   measuredCardSizes,
   measuredHostSizes,
   dragPreview,
@@ -110,6 +112,7 @@ export const GlobalCanvasWorldLayers = React.memo(function GlobalCanvasWorldLaye
         position={position}
         dragOffset={offset}
         isDragging={isHubDragging}
+        isArranging={isArranging}
         onPointerDownDrag={onHubPointerDown}
         onOpenDetails={onOpenHostDetails}
       />
@@ -137,6 +140,7 @@ export const GlobalCanvasWorldLayers = React.memo(function GlobalCanvasWorldLaye
         cardPositions={cardPositions}
         edges={edges}
         groupingMode={groupingMode}
+        isArranging={isArranging}
         dragPreview={dragPreview}
         highlightedRowKey={highlightedRowKey}
         measuredCardSizes={measuredCardSizes}
@@ -190,6 +194,7 @@ export const GlobalCanvasWorldLayers = React.memo(function GlobalCanvasWorldLaye
             groupingMode={groupingMode}
             isSelected={selectedRowKey === card.rowKey}
             isDragging={isCardDragging || isColumnDragging}
+            isArranging={isArranging}
             isFocusPing={focusPingToken !== null}
             focusPingToken={focusPingToken}
             now={now}

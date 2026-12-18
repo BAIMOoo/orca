@@ -1,4 +1,5 @@
-import React from 'react'
+import { useCanvasPresence } from './use-canvas-presence'
+import React, { useMemo } from 'react'
 import { ArrowUpRight, Check, X } from 'lucide-react'
 import { useTranslate } from '@/i18n/use-translate'
 import { cn } from '@/lib/class-names'
@@ -11,7 +12,7 @@ import {
 import type { CanvasQuickPeekState, CanvasSessionCardModel } from './global-canvas-ui-types'
 
 export type GlobalCanvasQuickPeekDrawerProps = {
-  quickPeek: CanvasQuickPeekState
+  quickPeek: CanvasQuickPeekState | null
   card: CanvasSessionCardModel | null
   now: number
   hasTray: boolean
@@ -28,7 +29,44 @@ export const GlobalCanvasQuickPeekDrawer = React.memo(function GlobalCanvasQuick
   onClose,
   onSettle,
   onOpenFullConversation
-}: GlobalCanvasQuickPeekDrawerProps): React.JSX.Element {
+}: GlobalCanvasQuickPeekDrawerProps): React.JSX.Element | null {
+  const snapshot = useMemo(() => (quickPeek ? { quickPeek, card } : null), [quickPeek, card])
+  const presence = useCanvasPresence(snapshot)
+  if (!presence.value) {
+    return null
+  }
+  return (
+    <QuickPeekContent
+      quickPeek={presence.value.quickPeek}
+      card={presence.value.card}
+      now={now}
+      hasTray={hasTray}
+      onClose={onClose}
+      onSettle={onSettle}
+      onOpenFullConversation={onOpenFullConversation}
+      presence={presence}
+    />
+  )
+})
+
+function QuickPeekContent({
+  quickPeek,
+  card,
+  now,
+  hasTray,
+  onClose,
+  onSettle,
+  onOpenFullConversation,
+  presence
+}: Omit<GlobalCanvasQuickPeekDrawerProps, 'quickPeek'> & {
+  quickPeek: CanvasQuickPeekState
+  presence: ReturnType<
+    typeof useCanvasPresence<{
+      quickPeek: CanvasQuickPeekState
+      card: CanvasSessionCardModel | null
+    }>
+  >
+}) {
   const t = useTranslate()
   const visualState = card?.visualState ?? 'idle'
   const stateClass = visualStateClassName(visualState)
@@ -43,9 +81,13 @@ export const GlobalCanvasQuickPeekDrawer = React.memo(function GlobalCanvasQuick
   return (
     <aside
       className={cn('orca-gc-peek', hasTray && 'is-raised')}
+      data-fm-state={presence.state}
+      inert={presence.state === 'exiting'}
+      aria-hidden={presence.state === 'exiting'}
+      onAnimationEnd={presence.onAnimationEnd}
       role="complementary"
       aria-label={t('globalCanvas.quickPeekDrawerAria', 'Quick Peek')}
-      data-quick-peek-drawer={quickPeek.rowKey}
+      data-quick-peek-drawer={presence.state !== 'exiting' ? quickPeek.rowKey : undefined}
     >
       <div className="orca-gc-peek-hdr">
         <div className="min-w-0 flex-1">
@@ -151,4 +193,4 @@ export const GlobalCanvasQuickPeekDrawer = React.memo(function GlobalCanvasQuick
       </div>
     </aside>
   )
-})
+}

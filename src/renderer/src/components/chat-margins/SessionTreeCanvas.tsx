@@ -12,12 +12,9 @@ import {
   type SessionTreeLayoutResult
 } from './chat-margins-tree-layout'
 import { TREE_TOOLTIP_BOTTOM_CLEARANCE_PX } from './chat-margins-tree-panel-geometry'
-import {
-  SessionTreeEdges,
-  SessionTreeToolbar,
-  SessionTreeTooltip,
-  useSessionTreeTooltip
-} from './SessionTreeCanvasChrome'
+import { SessionTreeEdges, SessionTreeToolbar, SessionTreeTooltip } from './SessionTreeCanvasChrome'
+import { useSessionTreeCameraMotion } from './use-session-tree-camera-motion'
+import { useSessionTreeTooltip } from './use-session-tree-tooltip'
 import { SessionTreeNodeCard } from './SessionTreeNodeCard'
 
 export type SessionTreeFitRequest = {
@@ -37,6 +34,7 @@ export function SessionTreeCanvas({
   fallbackViewportWidth,
   fallbackViewportHeight,
   fitRequest,
+  frameInteracting,
   copy,
   onSelectNode,
   onToggleBranch,
@@ -50,6 +48,7 @@ export function SessionTreeCanvas({
   fallbackViewportWidth: number
   fallbackViewportHeight: number
   fitRequest: SessionTreeFitRequest
+  frameInteracting: boolean
   copy: ChatMarginsCopy
   onSelectNode: (item: PositionedTreeNode) => void
   onToggleBranch: (nodeId: string) => void
@@ -90,17 +89,20 @@ export function SessionTreeCanvas({
     })
   }, [fitRequest.mode, layout, viewHeight, viewWidth])
 
-  const activeCamera = userCamera?.key === cameraResetKey ? userCamera.camera : autoCamera
+  const targetCamera = userCamera?.key === cameraResetKey ? userCamera.camera : autoCamera
   const smoothCamera = userCamera?.key === cameraResetKey ? userCamera.smooth : fitRequest.smooth
 
-  const cameraRef = useRef<SessionTreeCamera>(activeCamera)
-  const cameraKeyRef = useRef<string>(cameraResetKey)
-  const smoothCameraRef = useRef<boolean>(smoothCamera && !isPanning)
+  const {
+    camera: activeCamera,
+    cameraRef,
+    smoothRef: smoothCameraRef,
+    running,
+    cancel
+  } = useSessionTreeCameraMotion(targetCamera, smoothCamera && !isPanning && !frameInteracting)
+  const cameraKeyRef = useRef(cameraResetKey)
   useLayoutEffect(() => {
-    cameraRef.current = activeCamera
     cameraKeyRef.current = cameraResetKey
-    smoothCameraRef.current = smoothCamera && !isPanning
-  })
+  }, [cameraResetKey])
 
   useEffect(() => {
     const viewportEl = viewportRef.current
@@ -152,6 +154,7 @@ export function SessionTreeCanvas({
       const cursorX = clientX - rect.left
       const cursorY = clientY - rect.top
       const factor = event.deltaY < 0 ? WHEEL_ZOOM_STEP : 1 / WHEEL_ZOOM_STEP
+      cancel()
       const { camera: baseCamera, wasSmooth } = readLiveTreeWorldCamera(
         worldRef.current,
         smoothCameraRef,
@@ -170,7 +173,7 @@ export function SessionTreeCanvas({
     }
     viewportEl.addEventListener('wheel', handleWheel, { passive: false })
     return () => viewportEl.removeEventListener('wheel', handleWheel)
-  }, [])
+  }, [cancel, cameraRef, smoothCameraRef])
 
   useEffect(() => {
     return () => {
@@ -199,12 +202,7 @@ export function SessionTreeCanvas({
   }
 
   const zoomAtCenter = (factor: number): void => {
-    const { camera: baseCamera } = readLiveTreeWorldCamera(
-      worldRef.current,
-      smoothCameraRef,
-      cameraRef,
-      false
-    )
+    const baseCamera = running ? targetCamera : cameraRef.current
     const nextCamera = zoomTreeCameraAtPoint(baseCamera, viewWidth / 2, viewHeight / 2, factor)
     setUserCamera({ key: cameraResetKey, camera: nextCamera, smooth: true })
   }
@@ -214,12 +212,7 @@ export function SessionTreeCanvas({
       triggerPulse(layout.currentNodeId)
       return
     }
-    const { camera: baseCamera } = readLiveTreeWorldCamera(
-      worldRef.current,
-      smoothCameraRef,
-      cameraRef,
-      false
-    )
+    const baseCamera = cameraRef.current
     const nextCamera = computeFocusNodeCamera(layout, layout.currentNodeId, viewWidth, viewHeight, {
       currentScale: baseCamera.scale
     })
@@ -261,6 +254,7 @@ export function SessionTreeCanvas({
         }
         event.preventDefault()
         tooltip.clearNow()
+        cancel()
         const { camera: startCamera, wasSmooth } = readLiveTreeWorldCamera(
           worldRef.current,
           smoothCameraRef,
@@ -314,7 +308,7 @@ export function SessionTreeCanvas({
 
       <div
         ref={worldRef}
-        className={cn('orca-cm-tree-world', smoothCamera && !isPanning && 'is-smooth')}
+        className={cn('orca-cm-tree-world', running && !isPanning && 'is-smooth')}
         data-tree-world="true"
         data-tree-direction={layout.direction}
         data-tree-scale={activeCamera.scale.toFixed(4)}
@@ -366,6 +360,7 @@ export function SessionTreeCanvas({
 
       {tooltip.inspected ? (
         <SessionTreeTooltip
+          presence={tooltip.presence}
           tipRef={tooltip.tipRef}
           item={tooltip.inspected.item}
           anchorX={tooltip.inspected.anchorX}

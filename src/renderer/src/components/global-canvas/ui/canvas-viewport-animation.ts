@@ -1,16 +1,10 @@
+import { readPrefersReducedMotion } from '@/hooks/theme/usePrefersReducedMotion'
 import type { CanvasViewport } from './global-canvas-ui-types'
 
 export type ViewportAnimationHandle = {
   getCurrent: () => CanvasViewport
+  target: CanvasViewport
   cancel: () => CanvasViewport
-}
-
-function prefersReducedMotion(): boolean {
-  return (
-    typeof window !== 'undefined' &&
-    typeof window.matchMedia === 'function' &&
-    window.matchMedia('(prefers-reduced-motion: reduce)').matches
-  )
 }
 
 function isSameViewport(a: CanvasViewport, b: CanvasViewport): boolean {
@@ -29,7 +23,7 @@ export function startViewportTransition(params: {
   onComplete: (finalViewport: CanvasViewport) => void
 }): ViewportAnimationHandle | null {
   const { from, to, durationMs, onFrame, onComplete } = params
-  if (prefersReducedMotion() || isSameViewport(from, to) || durationMs <= 0) {
+  if (readPrefersReducedMotion() || isSameViewport(from, to) || durationMs <= 0) {
     return null
   }
   const startTime = performance.now()
@@ -41,7 +35,9 @@ export function startViewportTransition(params: {
     if (cancelled) {
       return
     }
-    const progress = Math.min(1, Math.max(0, (performance.now() - startTime) / durationMs))
+    const progress = readPrefersReducedMotion()
+      ? 1
+      : Math.min(1, Math.max(0, (performance.now() - startTime) / durationMs))
     if (progress >= 1) {
       cancelled = true
       current = to
@@ -62,6 +58,7 @@ export function startViewportTransition(params: {
   rafId = window.requestAnimationFrame(step)
 
   return {
+    target: to,
     getCurrent: () => current,
     cancel: () => {
       if (!cancelled) {

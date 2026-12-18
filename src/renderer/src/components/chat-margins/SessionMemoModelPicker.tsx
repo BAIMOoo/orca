@@ -1,4 +1,7 @@
 import { useEffect, useRef, useState, type PointerEvent, type RefObject } from 'react'
+import { ForkCollapse } from '@/components/fork-motion/ForkCollapse'
+import { HoverHighlightMenu } from '@/components/fork-motion/HoverHighlightMenu'
+import { useForkPresence } from '@/components/fork-motion/use-fork-presence'
 import { cn } from '@/lib/class-names'
 import type { ChatMarginBriefModelOption, ChatMarginMemoRecord } from './chat-margins-contracts'
 import {
@@ -142,6 +145,7 @@ export function useMemoFloatingDrag(args: {
 }
 
 export function SessionMemoPreClearStrip({
+  visible,
   preClearMemo,
   expanded,
   carried,
@@ -151,6 +155,7 @@ export function SessionMemoPreClearStrip({
   onToggleExpanded,
   onCarryOver
 }: {
+  visible: boolean
   preClearMemo: ChatMarginMemoRecord
   expanded: boolean
   carried: boolean
@@ -161,7 +166,7 @@ export function SessionMemoPreClearStrip({
   onCarryOver: () => void
 }): React.JSX.Element {
   return (
-    <div className="orca-cm-preclear" data-memo-preclear-strip="true">
+    <div className="orca-cm-preclear" data-memo-preclear-strip={visible ? 'true' : undefined}>
       <div className="orca-cm-preclear-row">
         <button type="button" className="orca-cm-op-btn is-accent" onClick={onToggleExpanded}>
           {expanded ? copy.memoPreClearToggleHide : copy.memoPreClearToggleShow}
@@ -178,14 +183,14 @@ export function SessionMemoPreClearStrip({
           </button>
         ) : null}
       </div>
-      {expanded ? (
+      <ForkCollapse open={expanded}>
         <div className="orca-cm-preclear-preview">
           {preClearMemo.brief?.text ? <div>{preClearMemo.brief.text}</div> : null}
           {preClearMemo.notes.map((note) => (
             <div key={note.id}>· {note.text}</div>
           ))}
         </div>
-      ) : null}
+      </ForkCollapse>
     </div>
   )
 }
@@ -225,6 +230,8 @@ export function SessionMemoModelPicker({
     hasOptInOnlyModel ||
     (preferredModelId !== null && !models.some((option) => option.id === preferredModelId))
 
+  const presence = useForkPresence(open && showPicker)
+
   useEffect(() => {
     if (!open) {
       return
@@ -239,7 +246,7 @@ export function SessionMemoModelPicker({
       }
     }
     const onKeyDown = (event: KeyboardEvent): void => {
-      if (event.key === 'Escape') {
+      if (event.key === 'Escape' && !event.isComposing) {
         event.preventDefault()
         event.stopPropagation()
         onOpenChange(false)
@@ -287,53 +294,79 @@ export function SessionMemoModelPicker({
           ▾
         </button>
       ) : null}
-      {open && showPicker ? (
+      {presence.present ? (
         <div
           className={cn(
-            'orca-cm-model-menu',
+            'orca-cm-model-menu orca-fm-popover',
             menuAlignLeft && 'is-align-left',
             menuOpenUpward && 'is-open-up'
           )}
-          data-memo-model-menu="true"
+          data-memo-model-menu={open && showPicker ? 'true' : undefined}
+          data-fm-state={presence.state}
+          inert={!open || !showPicker}
+          aria-hidden={!open || !showPicker}
+          onAnimationEnd={presence.onAnimationEnd}
           data-menu-align-x={menuAlignLeft ? 'left' : 'right'}
           data-menu-align-y={menuOpenUpward ? 'up' : 'down'}
           style={{ maxHeight: menuMaxHeightPx }}
           role="menu"
         >
-          <button
-            type="button"
-            role="menuitemradio"
-            aria-checked={preferredModelId === null}
-            className={cn('orca-cm-model-item', preferredModelId === null && 'is-selected')}
-            onClick={() => {
-              onSelectModelId(null)
+          <HoverHighlightMenu
+            className="orca-cm-model-options"
+            items={[
+              {
+                id: '',
+                label: (
+                  <MemoModelLabel selected={preferredModelId === null}>
+                    {copy.memoModelDefault}
+                  </MemoModelLabel>
+                )
+              },
+              ...models.map((option) => ({
+                id: option.id,
+                label: (
+                  <MemoModelLabel
+                    selected={preferredModelId === option.id}
+                    warning={option.leavesCliHistory ? copy.memoModelLeavesHistory : undefined}
+                  >
+                    {option.label}
+                  </MemoModelLabel>
+                )
+              }))
+            ]}
+            onSelect={(id) => {
+              onSelectModelId(id || null)
               onOpenChange(false)
               pickerBtnRef.current?.focus()
             }}
-          >
-            <span>{copy.memoModelDefault}</span>
-          </button>
-          {models.map((option) => (
-            <button
-              key={option.id}
-              type="button"
-              role="menuitemradio"
-              aria-checked={preferredModelId === option.id}
-              className={cn('orca-cm-model-item', preferredModelId === option.id && 'is-selected')}
-              onClick={() => {
-                onSelectModelId(option.id)
-                onOpenChange(false)
-                pickerBtnRef.current?.focus()
-              }}
-            >
-              <span>{option.label}</span>
-              {option.leavesCliHistory ? (
-                <span className="orca-cm-model-warn">{copy.memoModelLeavesHistory}</span>
-              ) : null}
-            </button>
-          ))}
+          />
         </div>
       ) : null}
     </div>
+  )
+}
+
+function MemoModelLabel({
+  selected,
+  warning,
+  children
+}: {
+  selected: boolean
+  warning?: string
+  children: string
+}) {
+  return (
+    <span
+      className="orca-cm-model-label"
+      ref={(element) => {
+        // The shared menu owns its buttons; retain the radio semantics on the actual controls.
+        const button = element?.closest('button')
+        button?.setAttribute('role', 'menuitemradio')
+        button?.setAttribute('aria-checked', String(selected))
+      }}
+    >
+      <span>{children}</span>
+      {warning ? <span className="orca-cm-model-warn">{warning}</span> : null}
+    </span>
   )
 }

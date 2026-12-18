@@ -114,6 +114,7 @@ export function useCanvasBoardControllers({
     const handleKeyDown = (event: KeyboardEvent): void => {
       if (
         event.key !== 'Escape' ||
+        document.querySelector('[data-global-canvas-overlay][inert]') ||
         event.defaultPrevented ||
         isImeOwnedKeyboardEvent(event) ||
         isFloatingWorkspaceKeyTarget(event.target)

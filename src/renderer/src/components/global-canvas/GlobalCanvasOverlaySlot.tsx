@@ -1,3 +1,5 @@
+import { useForkPresence } from '@/components/fork-motion/use-fork-presence'
+import '@/components/fork-motion/fork-motion.css'
 import { Suspense, useLayoutEffect, useRef } from 'react'
 import { lazyWithRetry } from '@/app-shell/startup/lazy-with-retry'
 import { RecoverableRenderErrorBoundary } from '@/components/error-boundaries/RecoverableRenderErrorBoundary'
@@ -25,6 +27,7 @@ export function GlobalCanvasOverlaySlot({
   belowHeader: boolean
 }): React.JSX.Element | null {
   const visible = canvasOpen && available
+  const presence = useForkPresence(visible)
   const slot = useRef<HTMLDivElement>(null)
   const previousFocus = useRef<HTMLElement | null>(null)
 
@@ -53,7 +56,10 @@ export function GlobalCanvasOverlaySlot({
     if (
       previous?.isConnected &&
       !previous.closest('[inert], [hidden], [aria-hidden="true"]') &&
-      (active === document.body || active === null || active.matches('[data-global-canvas-toggle]'))
+      (active === document.body ||
+        active === null ||
+        slot.current?.contains(active) ||
+        active.matches('[data-global-canvas-toggle]'))
     ) {
       previous.focus({ preventScroll: true })
     }
@@ -80,19 +86,28 @@ export function GlobalCanvasOverlaySlot({
     return undefined
   }, [visible])
 
-  return visible ? (
+  return presence.present && available ? (
     <div
       className={`absolute inset-x-0 bottom-0 z-0 flex min-h-0 flex-col bg-background outline-none ${belowHeader ? 'top-(--app-header-height)' : 'top-0'}`}
       data-global-canvas-overlay=""
       data-paints-over-native-views=""
+      data-fm-state={presence.state}
+      inert={!visible}
+      aria-hidden={!visible}
       ref={slot}
       tabIndex={-1}
     >
-      <RecoverableRenderErrorBoundary boundaryId="global-canvas" surface="overlay">
-        <Suspense fallback={null}>
-          <Workspace />
-        </Suspense>
-      </RecoverableRenderErrorBoundary>
+      <div
+        className="orca-gc-overlay-content orca-fm-modal flex min-h-0 flex-1 flex-col"
+        data-fm-state={presence.state}
+        onAnimationEnd={presence.onAnimationEnd}
+      >
+        <RecoverableRenderErrorBoundary boundaryId="global-canvas" surface="overlay">
+          <Suspense fallback={null}>
+            <Workspace />
+          </Suspense>
+        </RecoverableRenderErrorBoundary>
+      </div>
     </div>
   ) : null
 }

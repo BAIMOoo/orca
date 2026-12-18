@@ -2,7 +2,7 @@
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { useRef } from 'react'
-import { cleanup, fireEvent, render } from '@testing-library/react'
+import { waitFor, cleanup, fireEvent, render } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ChatMarginTreeModel, ChatMarginTreeNode } from './chat-margins-contracts'
 import { computeChatMarginLayout } from './chat-margins-geometry'
@@ -465,7 +465,7 @@ describe('chat-margins-tree v2 isolation, frame geometry, and regressions', () =
     styleSpy.mockRestore()
   })
 
-  it('constrains 200-char detail tooltip within canvas clearance (B4), caps degraded pills within budget (B5), and compacts narrow toolbars (B6)', () => {
+  it('constrains 200-char detail tooltip within canvas clearance (B4), caps degraded pills within budget (B5), and compacts narrow toolbars (B6)', async () => {
     // B4: measured 200-char tooltip on 300x240 panel stays inside canvas and above bottom toolbar.
     const clampedTip = computeTreeTooltipPosition({
       anchorX: 250,
@@ -517,7 +517,7 @@ describe('chat-margins-tree v2 isolation, frame geometry, and regressions', () =
     const worldSplit = container.querySelector<HTMLElement>('[data-tree-world="true"]')!
     const beforeZoom = Number(worldSplit.dataset.treeScale)
     fireEvent.click(container.querySelector('[data-tree-zoom-in-btn="true"]')!)
-    expect(Number(worldSplit.dataset.treeScale)).toBeGreaterThan(beforeZoom)
+    await waitFor(() => expect(Number(worldSplit.dataset.treeScale)).toBeGreaterThan(beforeZoom))
 
     // B5 & B13: degraded pills obey 960px margin / 76px header budget while keeping compact total count & aria/title summary.
     const geo960 = computeChatMarginLayout({

@@ -1,4 +1,7 @@
 import { useEffect, useRef, useState, type CSSProperties, type RefObject } from 'react'
+import { ForkCollapse } from '@/components/fork-motion/ForkCollapse'
+import { useForkPresence } from '@/components/fork-motion/use-fork-presence'
+import { SessionMemoCopyButton } from './SessionMemoCopyButton'
 import { cn } from '@/lib/class-names'
 import { useNow } from '@/lib/window-activity/use-now'
 import { useKeepFloatingTerminalTriggerClear } from '@/components/floating-terminal/trigger/floating-terminal-trigger-keep-clear'
@@ -131,6 +134,8 @@ export function SessionMemoPanel(props: SessionMemoPanelProps): React.JSX.Elemen
     isNarrowMode && narrowOverlay !== null && narrowOverlay.sessionKey === sessionKey
   const shouldRetreatToPill = isNarrowMode && !isNarrowTransientOpen
   const effectiveCollapsed = isNarrowMode ? false : collapsed
+  const bodyPresence = useForkPresence(!effectiveCollapsed)
+  const bodyClosing = effectiveCollapsed && bodyPresence.present
   const effectiveLifted =
     isNarrowTransientOpen ||
     drag.isDragging ||
@@ -202,7 +207,7 @@ export function SessionMemoPanel(props: SessionMemoPanelProps): React.JSX.Elemen
         position: anchorFloatingPos,
         cardWidth: geometry.rightMemoWidth,
         measuredHeight,
-        collapsed: effectiveCollapsed,
+        collapsed: effectiveCollapsed && !bodyClosing,
         containerWidth: geometry.containerWidth,
         containerHeight: geometry.containerHeight,
         topInsetPx: geometry.topInsetPx
@@ -225,14 +230,14 @@ export function SessionMemoPanel(props: SessionMemoPanelProps): React.JSX.Elemen
     ? {
         left: resolvedFloatingBox.left,
         top: resolvedFloatingBox.top,
-        width: effectiveCollapsed ? undefined : resolvedFloatingBox.width,
+        width: effectiveCollapsed && !bodyClosing ? undefined : resolvedFloatingBox.width,
         maxHeight: resolvedFloatingBox.maxHeight
       }
     : {
         right: geometry.rightRailOffsetPx,
         top: geometry.memoDockedTopPx,
-        width: effectiveCollapsed ? undefined : geometry.rightMemoWidth,
-        maxHeight: effectiveCollapsed ? undefined : geometry.memoMaxDockedHeightPx
+        width: effectiveCollapsed && !bodyClosing ? undefined : geometry.rightMemoWidth,
+        maxHeight: effectiveCollapsed && !bodyClosing ? undefined : geometry.memoMaxDockedHeightPx
       }
 
   return (
@@ -247,6 +252,7 @@ export function SessionMemoPanel(props: SessionMemoPanelProps): React.JSX.Elemen
         effectiveLifted && 'is-lifted',
         drag.isDragging && 'is-dragging',
         effectiveCollapsed && 'is-collapsed',
+        bodyClosing && 'is-collapsing',
         !effectiveCollapsed && 'is-created-swap',
         !effectiveCollapsed && (modelMenuOpen || generating) && 'is-ops-pinned'
       )}
@@ -292,33 +298,46 @@ export function SessionMemoPanel(props: SessionMemoPanelProps): React.JSX.Elemen
         }}
       />
 
-      {!effectiveCollapsed ? (
+      <ForkCollapse open={!effectiveCollapsed} className="orca-cm-memo-collapse">
         <div className="orca-cm-memo-body scrollbar-sleek">
-          {showPreClearStrip && preClearMemo ? (
-            <SessionMemoPreClearStrip
-              preClearMemo={preClearMemo}
-              expanded={preClearExpanded}
-              carried={preClearCarried}
-              carrying={carrying}
-              notesDisabled={notesDisabled}
-              copy={copy}
-              onToggleExpanded={() =>
-                setExpandedPreClearKey((cur) => (cur === preClearKey ? null : preClearKey))
-              }
-              onCarryOver={() => void onCarryOverPreClear()}
-            />
+          {preClearMemo ? (
+            <ForkCollapse key={sessionKey} open={showPreClearStrip}>
+              <SessionMemoPreClearStrip
+                visible={showPreClearStrip}
+                preClearMemo={preClearMemo}
+                expanded={preClearExpanded}
+                carried={preClearCarried}
+                carrying={carrying}
+                notesDisabled={notesDisabled}
+                copy={copy}
+                onToggleExpanded={() =>
+                  setExpandedPreClearKey((cur) => (cur === preClearKey ? null : preClearKey))
+                }
+                onCarryOver={() => void onCarryOverPreClear()}
+              />
+            </ForkCollapse>
           ) : null}
 
-          <p
-            data-memo-brief-prose="true"
-            className={cn(
-              'orca-cm-summary-prose',
-              generating && 'is-loading',
-              !brief?.text && 'is-empty'
-            )}
-          >
-            {brief?.text || copy.memoBriefEmpty}
-          </p>
+          <div className="orca-cm-summary-row">
+            <p
+              key={brief?.generatedAt ?? 'empty'}
+              data-memo-brief-prose="true"
+              className={cn(
+                'orca-cm-summary-prose',
+                generating && 'is-loading shimmer shimmer-steps-24',
+                !generating && brief?.text && 'orca-fm-fade-up',
+                !brief?.text && 'is-empty'
+              )}
+            >
+              {brief?.text || copy.memoBriefEmpty}
+            </p>
+            <SessionMemoCopyButton
+              text={[brief?.text, ...notes.map((note) => `• ${note.text}`)]
+                .filter(Boolean)
+                .join('\n')}
+              copy={copy}
+            />
+          </div>
 
           {errorMessage ? (
             <p className="orca-cm-brief-error" data-memo-brief-error="true" role="status">
@@ -359,7 +378,7 @@ export function SessionMemoPanel(props: SessionMemoPanelProps): React.JSX.Elemen
             onDeleteNote={onDeleteNote}
           />
         </div>
-      ) : null}
+      </ForkCollapse>
     </aside>
   )
 }

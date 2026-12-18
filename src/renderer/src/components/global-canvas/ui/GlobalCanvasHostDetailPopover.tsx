@@ -1,3 +1,4 @@
+import { useCanvasPresence } from './use-canvas-presence'
 import React from 'react'
 import { Monitor, Server, X } from 'lucide-react'
 import { useTranslate, type Translate } from '@/i18n/use-translate'
@@ -51,9 +52,25 @@ export const GlobalCanvasHostDetailPopover = React.memo(function GlobalCanvasHos
   host,
   onClose
 }: {
+  host: CanvasHostHubModel | null
+  onClose: () => void
+}): React.JSX.Element | null {
+  const presence = useCanvasPresence(host)
+  if (!presence.value) {
+    return null
+  }
+  return <HostDetailContent host={presence.value} onClose={onClose} presence={presence} />
+})
+
+function HostDetailContent({
+  host,
+  onClose,
+  presence
+}: {
   host: CanvasHostHubModel
   onClose: () => void
-}): React.JSX.Element {
+  presence: ReturnType<typeof useCanvasPresence<CanvasHostHubModel>>
+}) {
   const t = useTranslate()
   const resources = host.resources
   const statusNotice = resourceStatusNotice(host, resources, t)
@@ -81,12 +98,16 @@ export const GlobalCanvasHostDetailPopover = React.memo(function GlobalCanvasHos
 
   return (
     <section
-      className="orca-gc-popover"
+      className="orca-gc-popover orca-fm-popover"
+      data-fm-state={presence.state}
+      inert={presence.state === 'exiting'}
+      aria-hidden={presence.state === 'exiting'}
+      onAnimationEnd={presence.onAnimationEnd}
       role="dialog"
       aria-label={t('globalCanvas.hostDetailDialogAria', '{{name}} resource details', {
         name: host.label
       })}
-      data-host-detail-popover={host.hostId}
+      data-host-detail-popover={presence.state !== 'exiting' ? host.hostId : undefined}
     >
       <div className="orca-gc-popover-hdr">
         <div className="orca-gc-hub-name">
@@ -248,4 +269,4 @@ export const GlobalCanvasHostDetailPopover = React.memo(function GlobalCanvasHos
       </div>
     </section>
   )
-})
+}

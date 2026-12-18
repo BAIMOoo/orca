@@ -12,6 +12,7 @@ import {
 import { ShortcutKeyCombo } from '@/components/ui/ShortcutKeyCombo'
 import { useTranslate } from '@/i18n/use-translate'
 import { cn } from '@/lib/class-names'
+import { GlobalCanvasGroupingControl } from './GlobalCanvasGroupingControl'
 import type { GlobalCanvasGroupingMode, GlobalCanvasScopeFilter } from './global-canvas-ui-types'
 
 export type GlobalCanvasToolbarProps = {
@@ -73,28 +74,7 @@ export const GlobalCanvasToolbar = React.memo(function GlobalCanvasToolbar({
           </span>
         ) : null}
 
-        <div
-          className="orca-gc-seg"
-          role="group"
-          aria-label={t('globalCanvas.groupingAria', 'Grouping view')}
-        >
-          <button
-            type="button"
-            className={cn('orca-gc-seg-btn', groupingMode === 'host' && 'is-active')}
-            aria-pressed={groupingMode === 'host'}
-            onClick={() => onChangeGroupingMode('host')}
-          >
-            {t('globalCanvas.groupByHost', 'By computer')}
-          </button>
-          <button
-            type="button"
-            className={cn('orca-gc-seg-btn', groupingMode === 'project' && 'is-active')}
-            aria-pressed={groupingMode === 'project'}
-            onClick={() => onChangeGroupingMode('project')}
-          >
-            {t('globalCanvas.groupByProject', 'By project / Bot')}
-          </button>
-        </div>
+        <GlobalCanvasGroupingControl mode={groupingMode} onChange={onChangeGroupingMode} />
 
         <div
           className="orca-gc-seg"

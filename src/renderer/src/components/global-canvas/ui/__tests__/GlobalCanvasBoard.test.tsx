@@ -317,6 +317,7 @@ describe('GlobalCanvasBoard', () => {
     expect(committed?.zoom).toBeGreaterThanOrEqual(0.3)
 
     fireEvent.click(container.querySelector('[data-zoom-reset-btn]')!)
+    act(() => vi.advanceTimersByTime(240))
     expect(vi.mocked(props.onCommitViewport).mock.calls.at(-1)?.[0]?.zoom).toBe(1)
   })
 

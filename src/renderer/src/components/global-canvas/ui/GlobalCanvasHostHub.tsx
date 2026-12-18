@@ -20,6 +20,7 @@ export type GlobalCanvasHostHubProps = {
   position: CanvasPoint
   dragOffset: CanvasPoint | null
   isDragging: boolean
+  isArranging?: boolean
   onPointerDownDrag: (hostId: string, event: React.PointerEvent<HTMLDivElement>) => void
   onOpenDetails: (hostId: string) => void
 }
@@ -138,6 +139,7 @@ export const GlobalCanvasHostHub = React.memo(function GlobalCanvasHostHub({
   position,
   dragOffset,
   isDragging,
+  isArranging = false,
   onPointerDownDrag,
   onOpenDetails
 }: GlobalCanvasHostHubProps): React.JSX.Element {
@@ -157,6 +159,7 @@ export const GlobalCanvasHostHub = React.memo(function GlobalCanvasHostHub({
         !host.isOnline && 'is-offline',
         isDragging && 'is-dragging'
       )}
+      data-arranging={isArranging && !isDragging ? 'true' : undefined}
       data-host-hub={host.hostId}
       data-host-online={host.isOnline ? 'true' : 'false'}
       style={{ transform: `translate3d(${translateX}px, ${translateY}px, 0)` }}

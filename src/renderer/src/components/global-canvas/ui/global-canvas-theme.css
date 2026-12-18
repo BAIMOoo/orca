@@ -716,3 +716,99 @@
     border-bottom-color: color-mix(in srgb, var(--gc-blue) 26%, transparent);
   }
 }
+
+.orca-gc-overlay-content {
+  --fm-modal-scale: 0.988;
+}
+.orca-gc-seg-btn,
+.orca-gc-btn,
+.orca-gc-icon-btn {
+  transition:
+    background-color var(--fm-duration-exit) var(--fm-ease-out),
+    border-color var(--fm-duration-exit) var(--fm-ease-out),
+    color var(--fm-duration-exit) var(--fm-ease-out);
+}
+.orca-gc-legend {
+  transition: bottom var(--fm-duration-exit) var(--fm-ease-out);
+}
+.orca-gc-tray-chevron {
+  transition: rotate var(--fm-duration-enter) var(--fm-ease-out);
+}
+.orca-gc-tray-toggle[aria-expanded='false'] .orca-gc-tray-chevron {
+  rotate: -90deg;
+}
+.orca-gc-edges-layer[data-arranging='true'] {
+  animation: orca-gc-arrange-edges var(--fm-duration-enter) var(--fm-ease-out) both;
+}
+@keyframes orca-gc-arrange-edges {
+  0% {
+    opacity: 1;
+  }
+  12%,
+  65% {
+    opacity: 0.13;
+  }
+  100% {
+    opacity: 1;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .orca-gc-seg-btn,
+  .orca-gc-btn,
+  .orca-gc-icon-btn,
+  .orca-gc-legend,
+  .orca-gc-tray-chevron,
+  .orca-gc-edge-host,
+  .orca-gc-edge-same,
+  .orca-gc-edge-remote,
+  .orca-gc-edge-dot,
+  .orca-gc-edges-layer[data-arranging='true'] {
+    transition: none;
+    animation: none;
+  }
+}
+.theme-transition-disabled
+  :is(
+    .orca-gc-seg-btn,
+    .orca-gc-btn,
+    .orca-gc-icon-btn,
+    .orca-gc-legend,
+    .orca-gc-tray-chevron,
+    .orca-gc-edge-host,
+    .orca-gc-edge-same,
+    .orca-gc-edge-remote,
+    .orca-gc-edge-dot
+  ) {
+  transition: none !important;
+}
+
+.orca-gc-tray > .orca-fm-collapse > .orca-fm-collapse-inner {
+  min-width: 0;
+}
+.theme-transition-disabled .orca-gc-edges-layer[data-arranging='true'] {
+  animation: none !important;
+}
+
+.orca-gc-grouping-seg .orca-gc-seg-btn {
+  position: relative;
+  isolation: isolate;
+}
+.orca-gc-grouping-seg .orca-gc-seg-btn.is-active {
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+}
+.orca-gc-grouping-thumb {
+  position: absolute;
+  inset: -1px;
+  z-index: -1;
+  pointer-events: none;
+  background: var(--gc-surface);
+  border: 1px solid var(--gc-border);
+  border-radius: inherit;
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.06);
+}
+.theme-transition-disabled :is(.orca-gc-overlay-content, .orca-gc-popover, .orca-gc-tray-preview),
+.theme-transition-disabled .orca-gc-card.orca-fm-border-trail::after {
+  animation: none !important;
+}

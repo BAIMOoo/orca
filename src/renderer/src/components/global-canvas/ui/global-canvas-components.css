@@ -726,3 +726,105 @@
     opacity: 0.9;
   }
 }
+
+/* Arrange transitions are enabled only by the explicit layout actions. */
+.orca-gc-card.orca-fm-border-trail {
+  position: absolute;
+}
+.orca-gc-card[data-arranging='true']:not(.is-dragging),
+.orca-gc-hub[data-arranging='true']:not(.is-dragging) {
+  transition: transform var(--fm-duration-enter) var(--fm-ease-out);
+}
+.orca-gc-peek {
+  transition: bottom var(--fm-duration-exit) var(--fm-ease-out);
+}
+.orca-gc-peek[data-fm-state='entering'] {
+  animation: orca-gc-peek-enter var(--fm-duration-enter) var(--fm-ease-out) both;
+}
+.orca-gc-peek[data-fm-state='exiting'] {
+  animation: orca-gc-peek-exit var(--fm-duration-exit) var(--fm-ease-out) both;
+}
+@keyframes orca-gc-peek-enter {
+  from {
+    opacity: 0;
+    translate: 16px 0;
+  }
+  to {
+    opacity: 1;
+    translate: 0 0;
+  }
+}
+@keyframes orca-gc-peek-exit {
+  from {
+    opacity: 1;
+    translate: 0 0;
+  }
+  to {
+    opacity: 0;
+    translate: 16px 0;
+  }
+}
+.orca-gc-peek-skeleton {
+  position: relative;
+  overflow: hidden;
+}
+.orca-gc-peek-skeleton::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(100deg, transparent, var(--gc-hover), transparent);
+  animation: orca-gc-skeleton-sweep 1.8s ease-in-out infinite;
+}
+@keyframes orca-gc-skeleton-sweep {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(100%);
+  }
+}
+.orca-gc-note,
+.orca-gc-note-swatch,
+.orca-gc-note-swatch-dot {
+  transition:
+    background-color var(--fm-duration-exit) var(--fm-ease-out),
+    border-color var(--fm-duration-exit) var(--fm-ease-out);
+}
+.orca-gc-note {
+  animation: orca-fm-fade-in var(--fm-duration-enter) var(--fm-ease-out) backwards;
+}
+@media (prefers-reduced-motion: reduce) {
+  .orca-gc-card,
+  .orca-gc-hub,
+  .orca-gc-card[data-arranging='true']:not(.is-dragging),
+  .orca-gc-hub[data-arranging='true']:not(.is-dragging),
+  .orca-gc-note,
+  .orca-gc-note-swatch,
+  .orca-gc-note-swatch-dot,
+  .orca-gc-peek,
+  .orca-gc-peek[data-fm-state],
+  .orca-gc-peek-skeleton::after,
+  .orca-gc-note {
+    transition: none;
+    animation: none;
+  }
+  .orca-gc-peek-skeleton::after {
+    content: none;
+  }
+}
+.theme-transition-disabled
+  :is(
+    .orca-gc-card,
+    .orca-gc-hub,
+    .orca-gc-note,
+    .orca-gc-note-swatch,
+    .orca-gc-note-swatch-dot,
+    .orca-gc-peek
+  ) {
+  transition: none !important;
+}
+
+.theme-transition-disabled :is(.orca-gc-peek, .orca-gc-note),
+.theme-transition-disabled .orca-gc-peek-skeleton::after {
+  animation: none !important;
+}

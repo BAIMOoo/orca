@@ -1,5 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react'
-import { ChevronDown, ChevronRight, PanelBottom, RotateCcw } from 'lucide-react'
+import { ChevronDown, PanelBottom, RotateCcw } from 'lucide-react'
+import { ForkCollapse } from '@/components/fork-motion/ForkCollapse'
+import { useCanvasPresence } from './use-canvas-presence'
 import { useTranslate } from '@/i18n/use-translate'
 import {
   CANVAS_DRAG_THRESHOLD_PX,
@@ -19,7 +21,7 @@ function resolvePointerId(event: { pointerId?: number }): number {
   return typeof event.pointerId === 'number' ? event.pointerId : 0
 }
 
-const BLOCKING_STAGE_OVERLAY_SELECTOR = '.orca-gc-peek, .orca-gc-popover'
+const BLOCKING_STAGE_OVERLAY_SELECTOR = '.orca-gc-peek:not([inert]), .orca-gc-popover:not([inert])'
 const BLOCKING_MENU_SELECTOR =
   '[role="menu"], [data-radix-menu-content], [data-slot="context-menu-content"]'
 const NON_TRAY_OVERLAY_SELECTOR = `${BLOCKING_STAGE_OVERLAY_SELECTOR}, ${BLOCKING_MENU_SELECTOR}`
@@ -138,13 +140,15 @@ export const GlobalCanvasTray = React.memo(function GlobalCanvasTray({
     []
   )
 
-  if (trayCards.length === 0) {
-    return null
-  }
-
   const hoveredCard = hoveredRowKey
     ? (trayCards.find((entry) => entry.rowKey === hoveredRowKey) ?? null)
     : null
+
+  const preview = useCanvasPresence(expanded ? hoveredCard : null)
+  if (trayCards.length === 0) {
+    return null
+  }
+  const previewCard = preview.value
 
   const handleChipPointerDown = (
     rowKey: string,
@@ -215,15 +219,22 @@ export const GlobalCanvasTray = React.memo(function GlobalCanvasTray({
       aria-label={t('globalCanvas.trayAria', 'Canvas tray')}
       data-canvas-tray=""
     >
-      {expanded && hoveredCard ? (
-        <div className="orca-gc-tray-preview" data-tray-preview={hoveredCard.rowKey}>
-          <div className="truncate text-xs font-semibold">{hoveredCard.title}</div>
+      {previewCard ? (
+        <div
+          className="orca-gc-tray-preview orca-fm-popover"
+          data-tray-preview={preview.state !== 'exiting' ? previewCard.rowKey : undefined}
+          data-fm-state={preview.state}
+          inert={preview.state === 'exiting'}
+          aria-hidden={preview.state === 'exiting'}
+          onAnimationEnd={preview.onAnimationEnd}
+        >
+          <div className="truncate text-xs font-semibold">{previewCard.title}</div>
           <div className="text-2xs text-muted-foreground">
-            {`${hoveredCard.hostLabel} · ${hoveredCard.groupLabel} · ${visualStateLabel(hoveredCard.visualState, t)}`}
+            {`${previewCard.hostLabel} · ${previewCard.groupLabel} · ${visualStateLabel(previewCard.visualState, t)}`}
           </div>
-          {hoveredCard.summaryPreview ? (
+          {previewCard.summaryPreview ? (
             <div className="mt-1 line-clamp-2 text-2xs text-muted-foreground">
-              {hoveredCard.summaryPreview}
+              {previewCard.summaryPreview}
             </div>
           ) : null}
         </div>
@@ -237,11 +248,7 @@ export const GlobalCanvasTray = React.memo(function GlobalCanvasTray({
           aria-expanded={expanded}
           onClick={() => setExpanded((prev) => !prev)}
         >
-          {expanded ? (
-            <ChevronDown className="size-3.5 shrink-0" aria-hidden="true" />
-          ) : (
-            <ChevronRight className="size-3.5 shrink-0" aria-hidden="true" />
-          )}
+          <ChevronDown className="orca-gc-tray-chevron size-3.5 shrink-0" aria-hidden="true" />
           <PanelBottom className="size-3.5 shrink-0" aria-hidden="true" />
           <span>
             {t('globalCanvas.trayLabel', 'Canvas tray ({{count}})', {
@@ -254,8 +261,8 @@ export const GlobalCanvasTray = React.memo(function GlobalCanvasTray({
         </span>
       </div>
 
-      {expanded ? (
-        <div className="orca-gc-tray-list" data-tray-list="">
+      <ForkCollapse open={expanded}>
+        <div className="orca-gc-tray-list" data-tray-list={expanded ? '' : undefined}>
           {trayCards.map((card) => (
             <div
               key={card.rowKey}
@@ -282,7 +289,7 @@ export const GlobalCanvasTray = React.memo(function GlobalCanvasTray({
             </div>
           ))}
         </div>
-      ) : null}
+      </ForkCollapse>
     </section>
   )
 })

@@ -1,9 +1,9 @@
 import React, { useCallback, useMemo, useRef, useState } from 'react'
-import { useTranslate } from '@/i18n/use-translate'
 import { cn } from '@/lib/class-names'
 import { GlobalCanvasHostDetailPopover } from './GlobalCanvasHostDetailPopover'
 import { GlobalCanvasQuickPeekDrawer } from './GlobalCanvasQuickPeekDrawer'
 import { GlobalCanvasToolbar } from './GlobalCanvasToolbar'
+import { GlobalCanvasStageChrome } from './GlobalCanvasStageChrome'
 import { GlobalCanvasTray } from './GlobalCanvasTray'
 import { GlobalCanvasWorldLayers } from './GlobalCanvasWorldLayers'
 import type { CanvasSessionCardModel, GlobalCanvasBoardProps } from './global-canvas-ui-types'
@@ -18,6 +18,8 @@ import {
 import { useCanvasBoardControllers } from './use-canvas-board-controllers'
 import { measureLiveCardWorldSize, useCanvasNodeSizes } from './use-canvas-node-sizes'
 import { useCanvasViewportInteraction } from './use-canvas-viewport-interaction'
+import { useCanvasArrangeMotion } from './use-canvas-arrange-motion'
+import '@/components/fork-motion/fork-motion.css'
 import './global-canvas-theme.css'
 import './global-canvas-components.css'
 
@@ -61,7 +63,6 @@ export function GlobalCanvasBoard({
   onCloseCanvas,
   onConsumeFocusJump
 }: GlobalCanvasBoardProps): React.JSX.Element {
-  const t = useTranslate()
   const stageRef = useRef<HTMLDivElement | null>(null)
   const worldRef = useRef<HTMLDivElement | null>(null)
   const [detailHostId, setDetailHostId] = useState<string | null>(null)
@@ -283,11 +284,19 @@ export function GlobalCanvasBoard({
   )
 
   const hasTray = trayCards.length > 0
+  const arrange = useCanvasArrangeMotion({
+    onArrange,
+    onUndoArrange,
+    onChangeGroupingMode,
+    groupingMode,
+    blocked: Boolean(dragPreview) || isPanning
+  })
 
   return (
     <div
       className="orca-gc-root"
       data-global-canvas-board=""
+      onPointerDownCapture={arrange.cancel}
       data-grouping-mode={groupingMode}
       data-scope-filter={scopeFilter}
       data-overview-lod={overviewMode ? 'true' : 'false'}
@@ -299,12 +308,12 @@ export function GlobalCanvasBoard({
         isOverview={overviewMode}
         attentionCount={attentionQueue.length}
         canUndoArrange={canUndoArrange}
-        onChangeGroupingMode={onChangeGroupingMode}
+        onChangeGroupingMode={arrange.changeGrouping}
         onChangeScopeFilter={onChangeScopeFilter}
         onJumpNextAttention={handleJumpNextAttention}
         onAddNote={handleAddNote}
-        onArrange={onArrange}
-        onUndoArrange={onUndoArrange}
+        onArrange={arrange.arrange}
+        onUndoArrange={arrange.undo}
         onZoomOut={() => zoomByDirection('out')}
         onZoomReset={resetZoom}
         onZoomIn={() => zoomByDirection('in')}
@@ -333,6 +342,7 @@ export function GlobalCanvasBoard({
           isViewportAnimating={isViewportAnimating}
           measuredCardSizes={measuredSizes.cards}
           measuredHostSizes={measuredSizes.hubs}
+          isArranging={arrange.active && !dragPreview && !isPanning}
           dragPreview={dragPreview}
           selectedRowKey={quickPeek?.rowKey ?? null}
           highlightedRowKey={highlightedRowKey}
@@ -352,43 +362,22 @@ export function GlobalCanvasBoard({
           onDeleteNote={onDeleteNote}
         />
 
-        {visibleCards.length === 0 && notes.length === 0 ? (
-          <div className="orca-gc-empty-stage" data-canvas-empty="">
-            {t(
-              'globalCanvas.emptyStage',
-              'No sessions in this scope. Switch scope above or add a note.'
-            )}
-          </div>
-        ) : null}
+        <GlobalCanvasStageChrome
+          empty={visibleCards.length === 0 && notes.length === 0}
+          hasTray={hasTray}
+        />
 
-        <div className={cn('orca-gc-legend', hasTray && 'is-raised')} aria-hidden="true">
-          <span className="orca-gc-legend-item">
-            <span className="orca-gc-line-solid" />
-            <span>{t('globalCanvas.legendSameHost', 'Same-host link')}</span>
-          </span>
-          <span className="orca-gc-legend-item">
-            <span className="orca-gc-line-dashed" />
-            <span>{t('globalCanvas.legendCrossHost', 'Cross-host dispatch')}</span>
-          </span>
-          <span>{t('globalCanvas.legendHint', 'Drag canvas to pan · Scroll to zoom')}</span>
-        </div>
+        <GlobalCanvasHostDetailPopover host={detailHost} onClose={closeDetailHost} />
 
-        {detailHost ? (
-          <GlobalCanvasHostDetailPopover host={detailHost} onClose={closeDetailHost} />
-        ) : null}
-
-        {quickPeek ? (
-          <GlobalCanvasQuickPeekDrawer
-            quickPeek={quickPeek}
-            card={peekCard}
-            now={renderTimestamp}
-            hasTray={hasTray}
-            onClose={onCloseQuickPeek}
-            onSettle={onSettleCard}
-            onOpenFullConversation={onOpenFullConversation}
-          />
-        ) : null}
-
+        <GlobalCanvasQuickPeekDrawer
+          quickPeek={quickPeek}
+          card={peekCard}
+          now={renderTimestamp}
+          hasTray={hasTray}
+          onClose={onCloseQuickPeek}
+          onSettle={onSettleCard}
+          onOpenFullConversation={onOpenFullConversation}
+        />
         <GlobalCanvasTray
           trayCards={trayCards}
           onRestoreFromTray={onRestoreFromTray}

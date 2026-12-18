@@ -234,20 +234,20 @@ export function useCanvasViewportInteraction({
 
   const zoomByDirection = useCallback(
     (direction: 'in' | 'out') => {
-      const current = readCurrentViewport()
+      const current = viewportAnimRef.current?.target ?? readCurrentViewport()
       const { width, height } = readStageMetrics()
       const targetZoom = clampZoom(
         direction === 'in' ? current.zoom * CANVAS_ZOOM_STEP : current.zoom / CANVAS_ZOOM_STEP
       )
-      commitImmediateViewport(zoomAtPoint(current, width / 2, height / 2, targetZoom))
+      animateViewportTo(zoomAtPoint(current, width / 2, height / 2, targetZoom))
     },
-    [commitImmediateViewport, readCurrentViewport, readStageMetrics]
+    [animateViewportTo, readCurrentViewport, readStageMetrics]
   )
 
   const resetZoom = useCallback(() => {
     const { width, height } = readStageMetrics()
-    commitImmediateViewport(zoomAtPoint(readCurrentViewport(), width / 2, height / 2, 1))
-  }, [commitImmediateViewport, readCurrentViewport, readStageMetrics])
+    animateViewportTo(zoomAtPoint(readCurrentViewport(), width / 2, height / 2, 1))
+  }, [animateViewportTo, readCurrentViewport, readStageMetrics])
 
   const fitBounds = useCallback(
     (bounds: CanvasBounds | null, options?: StageOverlayOptions) => {
