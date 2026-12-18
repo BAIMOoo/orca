@@ -31,6 +31,10 @@ export type ChatMarginsCopy = {
   memoRegionLabel: string
   memoTitle: string
   memoDragTitle: string
+  memoCreatedPrefix: string
+  memoCreatedUnknown: string
+  memoCreatedDetailPrefix: string
+  memoCreatedJustNow: string
   memoAiBrief: string
   memoGenerating: string
   memoCollapse: string
@@ -98,6 +102,10 @@ const ZH_COPY: ChatMarginsCopy = {
   memoRegionLabel: '会话备忘',
   memoTitle: '备忘',
   memoDragTitle: '按住可全窗拖动，双击归位',
+  memoCreatedPrefix: '创建于',
+  memoCreatedUnknown: '创建时间未知',
+  memoCreatedDetailPrefix: '会话创建时间：',
+  memoCreatedJustNow: '刚刚',
   memoAiBrief: 'AI 简介',
   memoGenerating: '生成中…',
   memoCollapse: '收起',
@@ -172,6 +180,10 @@ const EN_COPY: ChatMarginsCopy = {
   memoRegionLabel: 'Session memo',
   memoTitle: 'Memo',
   memoDragTitle: 'Drag anywhere, double-click to dock',
+  memoCreatedPrefix: 'Created',
+  memoCreatedUnknown: 'Created time unknown',
+  memoCreatedDetailPrefix: 'Session created: ',
+  memoCreatedJustNow: 'just now',
   memoAiBrief: 'AI Brief',
   memoGenerating: 'Summarizing…',
   memoCollapse: 'Hide',

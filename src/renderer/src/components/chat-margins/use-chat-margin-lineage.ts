@@ -61,6 +61,7 @@ export function useChatMarginLineage(args: {
   tree: ChatMarginTreeModel
   clearedFromSessionId: string | null
   degraded: boolean
+  loading: boolean
 } {
   const {
     target,
@@ -81,18 +82,15 @@ export function useChatMarginLineage(args: {
   const namingRevision = useStatusFeedNamingRevision(feed)
   const hostKey = executionHostIdForStructuredTarget(target)
 
-  const hostUnsupported = isLineageHostUnsupported(hostKey)
   const [rpcState, setRpcState] = useState<{
     sessionId: string
     hostKey: string
     result: SessionLineageResult | null
     degraded: boolean
-  }>({
-    sessionId,
-    hostKey,
-    result: null,
-    degraded: hostUnsupported
-  })
+  }>({ sessionId, hostKey, result: null, degraded: isLineageHostUnsupported(hostKey) })
+  const hostUnsupported = recomputeOn([rpcState, sessionId], () =>
+    isLineageHostUnsupported(hostKey)
+  )
   const [degradedExtraSessionIds, setDegradedExtraSessionIds] = useState<string[]>([])
   const fetchControlRef = useRef<{
     trigger: (source: 'poll' | 'signal') => void
@@ -247,8 +245,10 @@ export function useChatMarginLineage(args: {
     }
   }, [hostKey, namingRevision, sessionId, workerSignature])
 
-  const activeRpcResult =
-    rpcState.sessionId === sessionId && rpcState.hostKey === hostKey ? rpcState.result : null
+  const sameRpcKey = rpcState.sessionId === sessionId && rpcState.hostKey === hostKey
+  const activeRpcResult = sameRpcKey ? rpcState.result : null
+  const rpcSettled =
+    hostUnsupported || (sameRpcKey && (activeRpcResult !== null || rpcState.degraded))
   const hasActiveLineageNodes = useMemo(
     () =>
       activeRpcResult !== null &&
@@ -318,6 +318,7 @@ export function useChatMarginLineage(args: {
   return {
     tree,
     clearedFromSessionId: baseLineage.clearedFromSessionId,
-    degraded: effectiveDegraded || activeRpcResult === null
+    degraded: effectiveDegraded || activeRpcResult === null,
+    loading: isVisible && sessionId.trim().length > 0 && !rpcSettled
   }
 }

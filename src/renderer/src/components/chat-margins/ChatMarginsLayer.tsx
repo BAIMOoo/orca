@@ -24,6 +24,7 @@ import {
 } from './chat-margins-prefs'
 import { useChatMarginGeometry } from './use-chat-margin-geometry'
 import { useChatMarginLineage } from './use-chat-margin-lineage'
+import { resolveCurrentSessionCreatedAt } from './chat-margins-memo-time'
 import { openChatMarginTreeNode } from './chat-margins-navigation'
 import { useChatMarginMemo } from './use-chat-margin-memo'
 import { SessionTreePanel } from './SessionTreePanel'
@@ -86,7 +87,11 @@ function ChatMarginsLayer({
           ? 'working'
           : 'idle'
 
-  const { tree, clearedFromSessionId } = useChatMarginLineage({
+  const {
+    tree,
+    clearedFromSessionId,
+    loading: lineageLoading
+  } = useChatMarginLineage({
     target: pane.target,
     sessionId: pane.sessionId,
     worktreeId,
@@ -98,6 +103,8 @@ function ChatMarginsLayer({
     currentStatus: currentLiveStatus,
     copy
   })
+
+  const sessionCreatedAt = resolveCurrentSessionCreatedAt(tree, pane.sessionId)
 
   const clearCount = controller.contextClear?.clears ?? 0
   const memoSessionKey = `${executionHostId}:${pane.sessionId}`
@@ -146,6 +153,8 @@ function ChatMarginsLayer({
       <SessionMemoPanel
         rootRef={surface.rootRef}
         sessionKey={memoSessionKey}
+        sessionCreatedAt={sessionCreatedAt}
+        sessionCreatedAtLoading={lineageLoading}
         geometry={geometry}
         isVisible={pane.isVisible}
         collapsed={prefs.memoCollapsed}

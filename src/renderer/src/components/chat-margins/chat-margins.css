@@ -464,6 +464,35 @@
   font-weight: 600;
   color: var(--k-ink);
   white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.orca-cm-memo-head-right {
+  position: relative;
+  flex: 1 1 auto;
+  min-width: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: center;
+  justify-items: end;
+}
+
+.orca-cm-memo-created {
+  grid-area: 1 / 1;
+  justify-self: end;
+  max-width: 100%;
+  min-width: 0;
+  font-size: 11px;
+  font-weight: 400;
+  line-height: 1.35;
+  color: var(--k-ink-3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-variant-numeric: tabular-nums;
+  opacity: 1;
+  pointer-events: auto;
+  transition: opacity 140ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .orca-cm-memo-ops {
@@ -471,6 +500,45 @@
   align-items: center;
   gap: 9px;
   opacity: 1;
+}
+
+.orca-cm-memo-head-right .orca-cm-memo-ops {
+  grid-area: 1 / 1;
+  justify-self: end;
+  transition: opacity 140ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.orca-cm-memo.is-created-swap:not(.is-collapsed) .orca-cm-memo-ops {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.orca-cm-memo.is-created-swap:not(.is-collapsed):hover .orca-cm-memo-ops,
+.orca-cm-memo.is-created-swap:not(.is-collapsed).is-ops-pinned .orca-cm-memo-ops,
+.orca-cm-memo.is-created-swap:not(.is-collapsed) .orca-cm-memo-head:focus-within .orca-cm-memo-ops {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.orca-cm-memo.is-created-swap:not(.is-collapsed):hover .orca-cm-memo-created,
+.orca-cm-memo.is-created-swap:not(.is-collapsed).is-ops-pinned .orca-cm-memo-created,
+.orca-cm-memo.is-created-swap:not(.is-collapsed)
+  .orca-cm-memo-head:focus-within
+  .orca-cm-memo-created {
+  opacity: 0;
+  pointer-events: none;
+}
+
+@media (hover: none) {
+  .orca-cm-memo.is-created-swap:not(.is-collapsed) .orca-cm-memo-ops {
+    opacity: 1;
+    pointer-events: auto;
+  }
+
+  .orca-cm-memo.is-created-swap:not(.is-collapsed) .orca-cm-memo-created {
+    opacity: 0;
+    pointer-events: none;
+  }
 }
 
 .orca-cm-op-btn {
@@ -796,6 +864,8 @@
   .orca-cm-draft-btn,
   .orca-cm-edge-pill,
   .orca-cm-memo,
+  .orca-cm-memo-ops,
+  .orca-cm-memo-created,
   .orca-cm-op-btn,
   .orca-cm-summary-prose,
   .orca-cm-note-del {

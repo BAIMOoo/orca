@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type CSSProperties, type RefObject } from 'react'
 import { cn } from '@/lib/class-names'
+import { useNow } from '@/lib/window-activity/use-now'
 import { useKeepFloatingTerminalTriggerClear } from '@/components/floating-terminal/trigger/floating-terminal-trigger-keep-clear'
 import type {
   ChatMarginBriefModelOption,
@@ -9,18 +10,18 @@ import type {
 } from './chat-margins-contracts'
 import { resolveFloatingMemoBox, type ChatMarginGeometry } from './chat-margins-geometry'
 import type { ChatMarginsCopy } from './chat-margins-i18n'
+import { buildSessionMemoCreatedDisplay, normalizeSessionCreatedAt } from './chat-margins-memo-time'
 import type { ChatMarginFloatingPoint } from './chat-margins-prefs'
 import type { ChatMarginMemoHydrationStatus } from './use-chat-margin-memo'
-import {
-  SessionMemoModelPicker,
-  SessionMemoPreClearStrip,
-  useMemoFloatingDrag
-} from './SessionMemoModelPicker'
+import { SessionMemoHead, SessionMemoTrigger } from './SessionMemoHead'
+import { SessionMemoPreClearStrip, useMemoFloatingDrag } from './SessionMemoModelPicker'
 import { SessionMemoNotes } from './SessionMemoNotes'
 
 type SessionMemoPanelProps = {
   rootRef: RefObject<HTMLElement | null>
   sessionKey?: string
+  sessionCreatedAt?: number | null
+  sessionCreatedAtLoading?: boolean
   geometry: ChatMarginGeometry
   isVisible: boolean
   collapsed: boolean
@@ -56,6 +57,8 @@ export function SessionMemoPanel(props: SessionMemoPanelProps): React.JSX.Elemen
   const {
     rootRef,
     sessionKey = '',
+    sessionCreatedAt = null,
+    sessionCreatedAtLoading = false,
     geometry,
     isVisible,
     collapsed,
@@ -94,6 +97,15 @@ export function SessionMemoPanel(props: SessionMemoPanelProps): React.JSX.Elemen
     sessionKey: string
     position: ChatMarginFloatingPoint | null
   } | null>(null)
+
+  const validCreatedAt = normalizeSessionCreatedAt(sessionCreatedAt)
+  const nowMs = useNow(60_000, isVisible && validCreatedAt !== null)
+  const createdDisplay = buildSessionMemoCreatedDisplay({
+    createdAt: validCreatedAt,
+    loading: sessionCreatedAtLoading,
+    nowMs,
+    copy
+  })
 
   const isNarrowMode = !geometry.canDockRight
 
@@ -157,43 +169,16 @@ export function SessionMemoPanel(props: SessionMemoPanelProps): React.JSX.Elemen
     ((preClearMemo?.brief?.text.trim().length ?? 0) > 0 || (preClearMemo?.notes.length ?? 0) > 0)
 
   if (shouldRetreatToPill) {
-    const isHeaderPill = geometry.rightPillPlacement === 'header'
     return (
-      <button
-        type="button"
-        data-session-memo-trigger="true"
-        data-pill-placement={geometry.rightPillPlacement}
-        data-pill-compact={geometry.rightPillCompact ? 'true' : 'false'}
-        data-native-chat-typing-redirect-ignore="true"
-        className={cn(
-          'orca-cm-edge-pill',
-          isHeaderPill && 'is-header',
-          geometry.rightPillCompact && 'is-compact'
-        )}
-        style={{ right: geometry.rightPillRightPx, top: geometry.rightPillTopPx }}
-        aria-label={copy.memoRegionLabel}
-        title={geometry.rightPillCompact ? copy.memoRegionLabel : undefined}
-        onClick={() => {
+      <SessionMemoTrigger
+        geometry={geometry}
+        copy={copy}
+        createdDetail={createdDisplay.detail}
+        onOpen={() => {
           void onLoadModels()
           setNarrowOverlay({ sessionKey, position: null })
         }}
-      >
-        {geometry.rightPillCompact ? (
-          <svg width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true">
-            <path
-              d="M2.5 3.2h7M2.5 6h7M2.5 8.8h4.5"
-              stroke="currentColor"
-              strokeWidth="1.25"
-              strokeLinecap="round"
-            />
-          </svg>
-        ) : (
-          <>
-            <span className="orca-cm-edge-dot" aria-hidden="true" />
-            <span>{copy.memoTitle}</span>
-          </>
-        )}
-      </button>
+      />
     )
   }
 
@@ -261,16 +246,25 @@ export function SessionMemoPanel(props: SessionMemoPanelProps): React.JSX.Elemen
         'orca-cm-memo',
         effectiveLifted && 'is-lifted',
         drag.isDragging && 'is-dragging',
-        effectiveCollapsed && 'is-collapsed'
+        effectiveCollapsed && 'is-collapsed',
+        !effectiveCollapsed && 'is-created-swap',
+        !effectiveCollapsed && (modelMenuOpen || generating) && 'is-ops-pinned'
       )}
       style={panelStyle}
       onMouseEnter={() => void onLoadModels()}
       onFocusCapture={() => void onLoadModels()}
     >
-      <div
-        className="orca-cm-memo-head"
-        data-session-memo-head="true"
-        title={copy.memoDragTitle}
+      <SessionMemoHead
+        collapsed={effectiveCollapsed}
+        models={models}
+        preferredModelId={preferredModelId}
+        generating={generating}
+        modelMenuOpen={modelMenuOpen}
+        menuAlignLeft={menuAlignLeft}
+        menuOpenUpward={menuOpenUpward}
+        menuMaxHeightPx={menuMaxHeightPx}
+        createdDisplay={createdDisplay}
+        copy={copy}
         onPointerDown={drag.onPointerDown}
         onPointerMove={drag.onPointerMove}
         onPointerUp={drag.onPointerUp}
@@ -284,44 +278,19 @@ export function SessionMemoPanel(props: SessionMemoPanelProps): React.JSX.Elemen
             onResetDock()
           }
         }}
-      >
-        <span className="orca-cm-memo-title">{copy.memoTitle}</span>
-        <div className="orca-cm-memo-ops">
-          {!effectiveCollapsed ? (
-            <SessionMemoModelPicker
-              models={models}
-              preferredModelId={preferredModelId}
-              generating={generating}
-              open={modelMenuOpen}
-              menuAlignLeft={menuAlignLeft}
-              menuOpenUpward={menuOpenUpward}
-              menuMaxHeightPx={menuMaxHeightPx}
-              copy={copy}
-              onOpenChange={setModelMenuOpen}
-              onLoadModels={onLoadModels}
-              onSelectModelId={onSelectModelId}
-              onTriggerBrief={() => onTriggerBrief()}
-            />
-          ) : null}
-
-          <button
-            type="button"
-            data-memo-collapse-btn="true"
-            className="orca-cm-op-btn"
-            onClick={(event) => {
-              event.stopPropagation()
-              setModelMenuOpen(false)
-              if (isNarrowMode) {
-                setNarrowOverlay(null)
-              } else {
-                onChangeCollapsed(!collapsed)
-              }
-            }}
-          >
-            {effectiveCollapsed ? copy.memoExpand : copy.memoCollapse}
-          </button>
-        </div>
-      </div>
+        onModelMenuOpenChange={setModelMenuOpen}
+        onLoadModels={onLoadModels}
+        onSelectModelId={onSelectModelId}
+        onTriggerBrief={() => onTriggerBrief()}
+        onToggleCollapse={() => {
+          setModelMenuOpen(false)
+          if (isNarrowMode) {
+            setNarrowOverlay(null)
+          } else {
+            onChangeCollapsed(!collapsed)
+          }
+        }}
+      />
 
       {!effectiveCollapsed ? (
         <div className="orca-cm-memo-body scrollbar-sleek">
