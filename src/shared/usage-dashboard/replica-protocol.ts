@@ -10,6 +10,7 @@ import {
   usageProviderSchema,
   usageRangeSchema,
   usageScopeSchema,
+  validLegacyWindow,
   validWindow
 } from './sync-block-schema'
 import { usageDashboardPublicationSchema } from './sync-protocol'
@@ -58,7 +59,7 @@ export const usageDashboardReplicaSchema = lazyZodSchema(
           asOfMs: usageCutSchema
         })
         .refine(
-          ({ window, buckets, provider, range, asOfMs }) =>
+          ({ kind, window, buckets, provider, range, asOfMs }) =>
             window.startMs <= asOfMs &&
             asOfMs < window.endMs &&
             buckets.length === rangeBuckets[range] &&
@@ -66,7 +67,12 @@ export const usageDashboardReplicaSchema = lazyZodSchema(
               (bucket, index) =>
                 index === 0 || bucket.bucketStartMs >= buckets[index - 1].bucketStartMs
             ) &&
-            validWindow(window, buckets, provider, range === '24h')
+            (kind === 'legacy' ? validLegacyWindow : validWindow)(
+              window,
+              buckets,
+              provider,
+              range === '24h'
+            )
         )
     ]) satisfies z.ZodType<UsageDashboardReplica>
 )

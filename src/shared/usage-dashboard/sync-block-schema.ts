@@ -126,6 +126,20 @@ export function validWindow(
   provider: string,
   hourly: boolean
 ): boolean {
+  return (
+    validLegacyWindow(window, curve, provider, hourly) &&
+    window.models.every(
+      (model) => model.sessionCount > 0 && model.sessionCount <= window.providerSummary.sessionCount
+    )
+  )
+}
+
+export function validLegacyWindow(
+  window: UsageDashboardBlockWindow,
+  curve: UsageDashboardBlockBucket[],
+  provider: string,
+  hourly: boolean
+): boolean {
   const summary = window.providerSummary
   return (
     curve.length > 0 &&
@@ -137,8 +151,8 @@ export function validWindow(
       (model) =>
         model.provider === provider &&
         validTokens(model) &&
-        model.sessionCount > 0 &&
-        model.sessionCount <= summary.sessionCount
+        Number.isInteger(model.sessionCount) &&
+        model.sessionCount >= 0
     ) &&
     summary.hasUnpricedModels === window.models.some((model) => model.unpriced) &&
     summary.totalProcessedTokens ===

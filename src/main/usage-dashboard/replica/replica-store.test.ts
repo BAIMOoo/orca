@@ -224,3 +224,77 @@ it('preserves newer, locked, and read-only database bytes', async () => {
     rmSync(baseDir, { recursive: true, force: true })
   }
 })
+
+it('persists-and-recovers-real-legacy-session-count-shapes', async () => {
+  const baseDir = mkdtempSync(join(tmpdir(), 'orca-replica-legacy-'))
+  let client = new DashboardReplicaClient(baseDir, workerPath)
+  const { v2, legacy } = replicas()
+  const week = {
+    ...legacy,
+    range: '7d' as const,
+    window: v2.block.windows['7d'],
+    buckets: v2.block.days7 ?? v2.block.days90.slice(-7)
+  }
+  const [model] = week.window.models
+  const claude = structuredClone(week)
+  claude.provider = claude.window.providerSummary.provider = 'claude'
+  const half = {
+    ...model,
+    provider: 'claude' as const,
+    uncachedInputTokens: 5,
+    totalProcessedTokens: 5,
+    costUsd: model.costUsd / 2
+  }
+  claude.window.models = [
+    { ...half, model: 'claude-opus-4-6', rawModels: ['claude-opus-4-6'] },
+    { ...half, model: 'claude-haiku-4-5', rawModels: ['claude-haiku-4-5'], sessionCount: 0 }
+  ]
+  const merged = structuredClone(week)
+  merged.window.models[0].rawModels = ['gpt-5-high', 'gpt-5-medium']
+  merged.window.models[0].sessionCount = 2
+  const write = (host: string, replica: UsageDashboardReplica) =>
+    client.request({ operation: 'writeReplica', request: { binding: binding(host), replica } })
+  const invalid = { ok: false, reason: 'invalid-request' }
+  try {
+    expect(await Promise.all([write('claude', claude), write('codex', merged)])).toEqual([
+      { ok: true, value: { evictedBlocks: 0 } },
+      { ok: true, value: { evictedBlocks: 0 } }
+    ])
+    for (const replica of [claude, merged]) {
+      expect(await write('opposite', { ...replica, kind: 'v1' })).toEqual(invalid)
+    }
+    for (const sessionCount of [0, 2]) {
+      const block = structuredClone(v2)
+      block.block.windows['7d'].models[0].sessionCount = sessionCount
+      expect(await write('opposite', block)).toEqual(invalid)
+    }
+    for (const badModel of [
+      { ...model, sessionCount: -1 },
+      { ...model, rawModels: ['C:/private/model'] },
+      { ...model, uncachedInputTokens: 11, totalProcessedTokens: 11 },
+      { ...model, cwd: 'private' }
+    ]) {
+      expect(
+        await write('opposite', { ...week, window: { ...week.window, models: [badModel] } })
+      ).toEqual(invalid)
+    }
+    const badCurve = structuredClone(week)
+    badCurve.buckets[0].tokens++
+    expect(await write('opposite', badCurve)).toEqual(invalid)
+    await client.dispose()
+    client = new DashboardReplicaClient(baseDir, workerPath)
+    for (const [host, replica] of [
+      ['claude', claude],
+      ['codex', merged]
+    ] as const) {
+      expect(
+        value(
+          await client.request({ operation: 'readReplicas', request: { binding: binding(host) } })
+        )
+      ).toEqual([replica])
+    }
+  } finally {
+    await client.dispose()
+    rmSync(baseDir, { recursive: true, force: true })
+  }
+})
