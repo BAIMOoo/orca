@@ -21,6 +21,8 @@ export type ChatMarginsMemoUpdatedEvent = ChatMarginMemoUpdated
 // Renderer-only tree presentation extensions.
 export type ChatMarginTreeNodeKind = SessionLineageNodeKind | 'subagent'
 
+export type ChatMarginTreeLayoutDir = 'horizontal' | 'vertical'
+
 export type ChatMarginAutomationRunRef = {
   automationId: string
   runId: string
@@ -41,14 +43,6 @@ export type ChatMarginTreeModel = {
   nodes: ChatMarginTreeNode[]
   clearedFromSessionId: string | null
   truncated: boolean
-}
-
-export type ChatMarginSpanPreset = 'compact' | 'normal' | 'airy'
-
-export const CHAT_MARGIN_SPAN_SCALE_Y: Readonly<Record<ChatMarginSpanPreset, number>> = {
-  compact: 0.72,
-  normal: 1,
-  airy: 1.32
 }
 
 export function chatMarginMemoStorageKey(executionHostId: string, sessionId: string): string {

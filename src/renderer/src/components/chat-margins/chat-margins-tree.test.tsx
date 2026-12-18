@@ -1,22 +1,48 @@
 // @vitest-environment happy-dom
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
-import { afterEach, describe, expect, it, vi } from 'vitest'
-import { useRef, useState } from 'react'
-import {
-  CHAT_MARGIN_SPAN_SCALE_Y,
-  type ChatMarginSpanPreset,
-  type ChatMarginTreeModel
-} from './chat-margins-contracts'
+import { cleanup, fireEvent, render } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { ChatMarginTreeLayoutDir, ChatMarginTreeModel } from './chat-margins-contracts'
 import { computeChatMarginLayout } from './chat-margins-geometry'
 import { getChatMarginsCopy } from './chat-margins-i18n'
-import { computeCenteredTreePan, computeSessionTreeLayout } from './chat-margins-tree-layout'
+import {
+  CHAT_MARGINS_PREFS_STORAGE_KEY,
+  parseChatMarginsPrefs,
+  resetChatMarginTreePanelRect,
+  resetChatMarginsPrefsForTest,
+  setChatMarginTreeLayoutDir,
+  setChatMarginTreePanelOpen,
+  setChatMarginTreePanelRect,
+  setChatMarginTreePinned,
+  useChatMarginsPrefs
+} from './chat-margins-prefs'
+import {
+  TREE_CAMERA_MAX_SCALE,
+  TREE_CAMERA_MIN_SCALE,
+  computeFitTreeCamera,
+  computeSessionTreeLayout,
+  zoomTreeCameraAtPoint,
+  type PositionedTreeNode
+} from './chat-margins-tree-layout'
+import { computeTreeTooltipPosition } from './chat-margins-tree-panel-geometry'
 import { SessionTreePanel } from './SessionTreePanel'
-import { TREE_BRANCH_SINGLE_CLICK_DELAY_MS } from './SessionTreeSvg'
-import { useChatMarginGeometry } from './use-chat-margin-geometry'
 
 const copy = getChatMarginsCopy('zh')
 
-function createSampleTree(): ChatMarginTreeModel {
+function makeRect(left: number, top: number, width: number, height: number): DOMRect {
+  return {
+    x: left,
+    y: top,
+    left,
+    top,
+    width,
+    height,
+    right: left + width,
+    bottom: top + height,
+    toJSON: () => ({ left, top, width, height })
+  }
+}
+
+function createFiveNodeTree(): ChatMarginTreeModel {
   return {
     rootId: 'root',
     currentNodeId: 'w-cm',
@@ -33,9 +59,9 @@ function createSampleTree(): ChatMarginTreeModel {
         workspaceId: 'wt-1',
         environmentId: null,
         label: 'Orca Dev CTO · 主聊天',
-        meta: '根会话 · 顶栏锚点',
+        meta: '根会话',
         status: 'idle',
-        createdAt: 100,
+        createdAt: 1_700_000_000_000,
         isCurrent: false
       },
       {
@@ -47,10 +73,10 @@ function createSampleTree(): ChatMarginTreeModel {
         botItemId: 'item-32',
         workspaceId: 'wt-1',
         environmentId: null,
-        label: 'v3.2 交付',
+        label: 'v3.2 交付专题任务组',
         meta: '任务组',
         status: 'settled',
-        createdAt: 200,
+        createdAt: 1_700_000_060_000,
         isCurrent: false
       },
       {
@@ -62,10 +88,10 @@ function createSampleTree(): ChatMarginTreeModel {
         botItemId: null,
         workspaceId: 'wt-1',
         environmentId: null,
-        label: '留白调研',
+        label: '留白区悬浮画布调研实现',
         meta: '进行中 · Gemini',
         status: 'working',
-        createdAt: 300,
+        createdAt: 1_700_000_120_000,
         isCurrent: true
       },
       {
@@ -77,10 +103,10 @@ function createSampleTree(): ChatMarginTreeModel {
         botItemId: null,
         workspaceId: 'wt-1',
         environmentId: null,
-        label: '1A 后端契约',
-        meta: '已完成',
+        label: '1A 后端契约与存储',
+        meta: '待收尾',
         status: 'done',
-        createdAt: 400,
+        createdAt: 1_700_000_180_000,
         isCurrent: false
       },
       {
@@ -92,591 +118,643 @@ function createSampleTree(): ChatMarginTreeModel {
         botItemId: null,
         workspaceId: 'wt-1',
         environmentId: null,
-        label: '布局方案对比',
-        meta: '等你处理 · Fork 分支',
+        label: '布局方案对比与回滚验证',
+        meta: '等你处理 · Fork',
         status: 'needs',
-        createdAt: 500,
+        createdAt: 1_700_000_240_000,
         isCurrent: false
       }
     ]
   }
 }
 
-function StatefulTreeHarness({
+function createThirteenNodeTruncatedTree(): ChatMarginTreeModel {
+  return {
+    rootId: 'c1',
+    currentNodeId: 'c4',
+    clearedFromSessionId: null,
+    truncated: true,
+    nodes: [
+      {
+        id: 'c1',
+        parentId: null,
+        kind: 'root',
+        sessionId: 's1',
+        dispatchId: null,
+        botItemId: null,
+        workspaceId: 'wt-1',
+        environmentId: null,
+        label: 'Orca 侧边栏 v3.6 需求总控',
+        meta: 'Bot Home',
+        status: 'idle',
+        createdAt: 1_700_000_000_000,
+        isCurrent: false
+      },
+      {
+        id: 'c2',
+        parentId: 'c1',
+        kind: 'item',
+        sessionId: null,
+        dispatchId: null,
+        botItemId: '100',
+        workspaceId: 'wt-1',
+        environmentId: null,
+        label: '#100 派生树悬浮无限画布大改',
+        meta: '专题任务组',
+        status: 'working',
+        createdAt: 1_700_000_100_000,
+        isCurrent: false
+      },
+      {
+        id: 'c3',
+        parentId: 'c2',
+        kind: 'worker',
+        sessionId: 's3',
+        dispatchId: 'd3',
+        botItemId: null,
+        workspaceId: 'wt-1',
+        environmentId: null,
+        label: '只读源码与几何短板审计',
+        meta: '已收尾',
+        status: 'settled',
+        createdAt: 1_700_000_200_000,
+        isCurrent: false
+      },
+      {
+        id: 'c4',
+        parentId: 'c2',
+        kind: 'worker',
+        sessionId: 's4',
+        dispatchId: 'd4',
+        botItemId: null,
+        workspaceId: 'wt-1',
+        environmentId: null,
+        label: '悬浮无限画布交互原型与实现',
+        meta: '等你拍板',
+        status: 'needs',
+        createdAt: 1_700_000_300_000,
+        isCurrent: true
+      },
+      {
+        id: 'c4a',
+        parentId: 'c4',
+        kind: 'subagent',
+        subagentId: 'sub-a',
+        sessionId: null,
+        dispatchId: null,
+        botItemId: null,
+        workspaceId: null,
+        environmentId: null,
+        label: '子代理 · 核对深浅主题色板规范',
+        meta: '待收尾',
+        status: 'done',
+        createdAt: 1_700_000_350_000,
+        isCurrent: false
+      },
+      {
+        id: 'c4b',
+        parentId: 'c4',
+        kind: 'subagent',
+        subagentId: 'sub-b',
+        sessionId: null,
+        dispatchId: null,
+        botItemId: null,
+        workspaceId: null,
+        environmentId: null,
+        label: '子代理 · 核验窄分屏避让规则',
+        meta: '进行中',
+        status: 'working',
+        createdAt: 1_700_000_360_000,
+        isCurrent: false
+      },
+      {
+        id: 'c5',
+        parentId: 'c2',
+        kind: 'fork',
+        sessionId: 's5',
+        dispatchId: null,
+        botItemId: null,
+        workspaceId: 'wt-1',
+        environmentId: null,
+        label: 'Fork · 实验横向思维导图排布',
+        meta: '分支会话',
+        status: 'working',
+        createdAt: 1_700_000_400_000,
+        isCurrent: false
+      },
+      {
+        id: 'c6',
+        parentId: 'c1',
+        kind: 'item',
+        sessionId: null,
+        dispatchId: null,
+        botItemId: '106',
+        workspaceId: 'wt-1',
+        environmentId: null,
+        label: '#106 备忘栏常驻会话发起时间',
+        meta: '任务组',
+        status: 'needs',
+        createdAt: 1_700_000_500_000,
+        isCurrent: false
+      },
+      {
+        id: 'c7',
+        parentId: 'c6',
+        kind: 'worker',
+        sessionId: 's7',
+        dispatchId: 'd7',
+        botItemId: null,
+        workspaceId: 'wt-1',
+        environmentId: null,
+        label: '核查 RPC createdAt 与 /clear 边界',
+        meta: '83/83 单测通过',
+        status: 'done',
+        createdAt: 1_700_000_550_000,
+        isCurrent: false
+      },
+      {
+        id: 'c8',
+        parentId: 'c6',
+        kind: 'worker',
+        sessionId: 's8',
+        dispatchId: 'd8',
+        botItemId: null,
+        workspaceId: 'wt-1',
+        environmentId: null,
+        label: '备忘栏 UI 预览打包冒烟',
+        meta: '异常失败',
+        status: 'failed',
+        createdAt: 1_700_000_600_000,
+        isCurrent: false
+      },
+      {
+        id: 'c9',
+        parentId: 'c1',
+        kind: 'item',
+        sessionId: null,
+        dispatchId: null,
+        botItemId: '104',
+        workspaceId: 'wt-1',
+        environmentId: null,
+        label: '#104 侧边栏右侧元素纵向对齐',
+        meta: '任务组',
+        status: 'working',
+        createdAt: 1_700_000_700_000,
+        isCurrent: false
+      },
+      {
+        id: 'c10',
+        parentId: 'c9',
+        kind: 'worker',
+        sessionId: 's10',
+        dispatchId: 'd10',
+        botItemId: null,
+        workspaceId: 'wt-1',
+        environmentId: null,
+        label: '状态胶囊与计数像素对齐实现',
+        meta: '进行中',
+        status: 'working',
+        createdAt: 1_700_000_750_000,
+        isCurrent: false
+      },
+      {
+        id: 'c11',
+        parentId: 'c9',
+        kind: 'worker',
+        sessionId: 's11',
+        dispatchId: 'd11',
+        botItemId: null,
+        workspaceId: 'wt-1',
+        environmentId: null,
+        label: '跨家族双主题视觉复核',
+        meta: '空闲',
+        status: 'idle',
+        createdAt: 1_700_000_800_000,
+        isCurrent: false
+      }
+    ]
+  }
+}
+
+function PrefsTreeHarness({
   tree,
+  containerWidth = 1440,
+  containerHeight = 820,
+  sessionKey = 'local:s-cm',
   onSelect
 }: {
   tree: ChatMarginTreeModel
+  containerWidth?: number
+  containerHeight?: number
+  sessionKey?: string
   onSelect: (id: string) => void
 }) {
-  const [preset, setPreset] = useState<ChatMarginSpanPreset>('normal')
-  const [collapsed, setCollapsed] = useState(false)
+  const prefs = useChatMarginsPrefs()
   const geometry = computeChatMarginLayout({
-    containerWidth: 1440,
-    containerHeight: 820,
+    containerWidth,
+    containerHeight,
     contentMaxWidthCss: '46rem'
   })
   return (
     <SessionTreePanel
+      sessionKey={sessionKey}
       tree={tree}
       geometry={geometry}
-      tabAnchorX={92}
-      spanPreset={preset}
-      panelCollapsed={collapsed}
+      panelOpen={prefs.treePanelOpen}
+      pinned={prefs.treePinned}
+      layoutDir={prefs.treeLayoutDir}
+      panelRect={prefs.treePanelRect}
       copy={copy}
-      onChangeSpanPreset={setPreset}
-      onChangePanelCollapsed={setCollapsed}
+      onChangePanelOpen={setChatMarginTreePanelOpen}
+      onChangePinned={setChatMarginTreePinned}
+      onChangeLayoutDir={setChatMarginTreeLayoutDir}
+      onCommitPanelRect={setChatMarginTreePanelRect}
+      onResetPanelRect={resetChatMarginTreePanelRect}
       onSelectNode={(item) => onSelect(item.node.id)}
     />
   )
 }
 
-describe('chat-margins-tree', () => {
+function assertZeroCardOverlap(
+  nodes: readonly PositionedTreeNode[],
+  minGapPx: number,
+  label: string
+) {
+  for (let i = 0; i < nodes.length; i += 1) {
+    const a = nodes[i]!
+    for (let j = i + 1; j < nodes.length; j += 1) {
+      const b = nodes[j]!
+      const sepX = Math.max(b.x - (a.x + a.width), a.x - (b.x + b.width))
+      const sepY = Math.max(b.y - (a.y + a.height), a.y - (b.y + b.height))
+      const gap = Math.max(sepX, sepY)
+      expect(gap, `${label}: ${a.node.id} vs ${b.node.id} gap=${gap}`).toBeGreaterThanOrEqual(
+        minGapPx
+      )
+    }
+  }
+}
+
+describe('chat-margins-tree v2 floating infinite canvas', () => {
+  beforeEach(() => {
+    window.localStorage.clear()
+    resetChatMarginsPrefsForTest()
+  })
+
   afterEach(() => {
     cleanup()
+    window.localStorage.clear()
+    resetChatMarginsPrefsForTest()
   })
 
-  it('renders straight diagonal lines with 3 span presets and toggle-all collapse', () => {
-    const tree = createSampleTree()
+  it('defaults collapsed to Scheme B mini anchor with zero cross-body line and opens horizontal Morandi card canvas', () => {
+    // Legacy v1 prefs without treePanelOpen must default to closed (false).
+    window.localStorage.setItem(
+      CHAT_MARGINS_PREFS_STORAGE_KEY,
+      JSON.stringify({ version: 1, treeSpanPreset: 'airy', treePanelCollapsed: false })
+    )
+    const parsed = parseChatMarginsPrefs(
+      window.localStorage.getItem(CHAT_MARGINS_PREFS_STORAGE_KEY)
+    )
+    expect(parsed.treePanelOpen).toBe(false)
+    expect(parsed.treePinned).toBe(true)
+    expect(parsed.treeLayoutDir).toBe('horizontal')
+    expect(parsed.treePanelRect).toBeNull()
+
     const onSelect = vi.fn()
-    const { container } = render(<StatefulTreeHarness tree={tree} onSelect={onSelect} />)
-
-    const readDepthY = (nodeId: string): number => {
-      const group = container.querySelector<SVGGElement>(`[data-tree-node-id="${nodeId}"]`)
-      const hitCircle = group?.querySelector('circle')
-      return Number(hitCircle?.getAttribute('cy') ?? '0')
-    }
-
-    const svg = container.querySelector<SVGSVGElement>('[data-session-tree-svg="true"]')
-    expect(svg).not.toBeNull()
-    // Architectural Ink invariant: pure SVG straight <line> connectors, zero <path> curves.
-    expect(svg?.querySelectorAll('path').length).toBe(0)
-    expect(svg?.querySelectorAll('line[data-tree-edge]').length).toBe(4)
-    expect(svg?.querySelectorAll('line[data-tree-edge="active"]').length).toBe(1)
-    expect(svg?.querySelector('line[data-tree-anchor-line="true"]')?.getAttribute('x1')).toBe('92')
-
-    const rootY = readDepthY('root')
-    const normalDy = readDepthY('cm-fork') - rootY
-    expect(normalDy).toBeGreaterThan(0)
-
-    // Switch to compact (0.72x).
-    fireEvent.click(screen.getByRole('button', { name: '紧凑' }))
-    const compactDy = readDepthY('cm-fork') - rootY
-    expect(compactDy).toBe(Math.round(normalDy * CHAT_MARGIN_SPAN_SCALE_Y.compact))
-
-    // Switch to airy (1.32x).
-    fireEvent.click(screen.getByRole('button', { name: '舒展' }))
-    const airyDy = readDepthY('cm-fork') - rootY
-    expect(airyDy).toBe(Math.round(normalDy * CHAT_MARGIN_SPAN_SCALE_Y.airy))
-    expect(compactDy).toBeLessThan(normalDy)
-    expect(normalDy).toBeLessThan(airyDy)
-
-    // One-click collapse all folds to root and displays +4 descendant count.
-    const toggleBtn = container.querySelector<HTMLButtonElement>('[data-tree-toggle-all="true"]')
-    expect(toggleBtn?.textContent).toBe('全部收起')
-    fireEvent.click(toggleBtn!)
-
-    expect(container.querySelectorAll('[data-tree-node-id]').length).toBe(1)
-    expect(container.querySelector('[data-tree-collapsed-count="root"]')?.textContent).toBe('+4')
-    expect(toggleBtn?.textContent).toBe('全部展开')
-
-    // One-click expand all restores full tree.
-    fireEvent.click(toggleBtn!)
-    expect(container.querySelectorAll('[data-tree-node-id]').length).toBe(5)
-    expect(toggleBtn?.textContent).toBe('全部收起')
-
-    // Double-click intermediate branch locally folds only its subtree.
-    const groupNode = container.querySelector<SVGGElement>('[data-tree-node-id="g-v32"]')
-    fireEvent.doubleClick(groupNode!)
-    expect(container.querySelector('[data-tree-node-id="v32-1a"]')).toBeNull()
-    expect(container.querySelector('[data-tree-collapsed-count="g-v32"]')?.textContent).toBe('+1')
-
-    // Clicking a node invokes selection callback.
-    fireEvent.click(container.querySelector<SVGGElement>('[data-tree-node-id="cm-fork"]')!)
-    expect(onSelect).toHaveBeenCalledWith('cm-fork')
-  })
-
-  it('keeps sibling coordinates non-overlapping and handles cycles safely in pure layout', () => {
-    const tree = createSampleTree()
-    const layout = computeSessionTreeLayout({
-      nodes: [
-        ...tree.nodes,
-        {
-          id: 'cycle-a',
-          parentId: 'cycle-b',
-          kind: 'worker',
-          sessionId: null,
-          dispatchId: null,
-          botItemId: null,
-          workspaceId: null,
-          environmentId: null,
-          label: 'Cycle A',
-          meta: '',
-          status: 'idle',
-          createdAt: null,
-          isCurrent: false
-        },
-        {
-          id: 'cycle-b',
-          parentId: 'cycle-a',
-          kind: 'worker',
-          sessionId: null,
-          dispatchId: null,
-          botItemId: null,
-          workspaceId: null,
-          environmentId: null,
-          label: 'Cycle B',
-          meta: '',
-          status: 'idle',
-          createdAt: null,
-          isCurrent: false
-        }
-      ],
-      rootId: 'root',
-      currentNodeId: 'cm-fork',
-      spanPreset: 'normal',
-      collapsedIds: new Set(),
-      viewportWidth: 320
-    })
-
-    // No crash on cyclic parent pointers; every node is laid out cleanly.
-    expect(layout.nodes).toHaveLength(7)
-
-    // Leaf nodes at the same depth must have distinct non-overlapping X coordinates.
-    const leafNodes = layout.nodes.filter((item) => !item.hasVisibleChildren)
-    const sortedXs = leafNodes.map((item) => item.x).sort((a, b) => a - b)
-    for (let index = 1; index < sortedXs.length; index += 1) {
-      expect((sortedXs[index] ?? 0) - (sortedXs[index - 1] ?? 0)).toBeGreaterThanOrEqual(68)
-    }
-  })
-
-  it('opens and closes overview overlay and retreats to edge pill on narrow viewport', () => {
-    const tree = createSampleTree()
-    const narrowGeometry = computeChatMarginLayout({
-      containerWidth: 960,
-      containerHeight: 700,
-      contentMaxWidthCss: '46rem'
-    })
     const { container } = render(
-      <SessionTreePanel
-        tree={tree}
-        geometry={narrowGeometry}
-        tabAnchorX={null}
-        spanPreset="normal"
-        panelCollapsed={false}
-        copy={copy}
-        onChangeSpanPreset={() => undefined}
-        onChangePanelCollapsed={() => undefined}
-        onSelectNode={() => undefined}
-      />
+      <PrefsTreeHarness tree={createFiveNodeTree()} onSelect={onSelect} />
     )
 
-    expect(container.querySelector('[data-session-tree-panel="docked"]')).toBeNull()
-    const trigger = container.querySelector<HTMLButtonElement>('[data-session-tree-trigger="true"]')
-    expect(trigger).not.toBeNull()
+    // Default collapsed: no floating panel, no legacy overview modal, no cross-body anchor line.
+    expect(container.querySelector('[data-session-tree-panel="floating"]')).toBeNull()
+    expect(container.querySelector('[data-session-tree-overview]')).toBeNull()
+    expect(container.querySelector('[data-tree-anchor-line]')).toBeNull()
 
-    fireEvent.click(trigger!)
-    expect(container.querySelector('[data-session-tree-overview="true"]')).not.toBeNull()
-
-    fireEvent.keyDown(window, { key: 'Escape' })
-    expect(container.querySelector('[data-session-tree-overview="true"]')).toBeNull()
-  })
-
-  it('traps focus inside overview modal and restores trigger focus on close (B5)', () => {
-    const tree = createSampleTree()
-    const narrowGeometry = computeChatMarginLayout({
-      containerWidth: 960,
-      containerHeight: 700,
-      contentMaxWidthCss: '46rem'
-    })
-    const { container } = render(
-      <SessionTreePanel
-        tree={tree}
-        geometry={narrowGeometry}
-        tabAnchorX={null}
-        spanPreset="normal"
-        panelCollapsed={false}
-        copy={copy}
-        onChangeSpanPreset={() => undefined}
-        onChangePanelCollapsed={() => undefined}
-        onSelectNode={() => undefined}
-      />
+    // Scheme B mini anchor strip: direct parent -> current -> summary + open trigger.
+    const anchor = container.querySelector('[data-session-tree-anchor="mini"]')
+    expect(anchor).not.toBeNull()
+    const parentJump = container.querySelector<HTMLButtonElement>(
+      '[data-tree-anchor-parent="root"]'
+    )!
+    expect(parentJump.textContent).toContain('↑ Orca Dev CTO · 主聊天')
+    expect(container.querySelector('[data-tree-anchor-current="w-cm"]')?.textContent).toContain(
+      '留白区悬浮画布调研实现'
     )
 
-    const trigger = container.querySelector<HTMLButtonElement>(
+    // Clicking direct parent row navigates at 0ms without opening floating panel.
+    fireEvent.click(parentJump)
+    expect(onSelect).toHaveBeenCalledTimes(1)
+    expect(onSelect).toHaveBeenCalledWith('root')
+    expect(container.querySelector('[data-session-tree-panel="floating"]')).toBeNull()
+
+    // Clicking canvas trigger opens floating panel in default horizontal Morandi card layout.
+    const openBtn = container.querySelector<HTMLButtonElement>(
       '[data-session-tree-trigger="true"]'
     )!
-    trigger.focus()
-    expect(document.activeElement).toBe(trigger)
+    expect(openBtn.textContent).toContain('画布 ↗')
+    fireEvent.click(openBtn)
 
-    fireEvent.click(trigger)
-    const dialog = container.querySelector<HTMLElement>('[data-session-tree-overview="true"]')!
-    expect(dialog).not.toBeNull()
-    expect(dialog.contains(document.activeElement)).toBe(true)
+    const panel = container.querySelector('[data-session-tree-panel="floating"]')
+    expect(panel).not.toBeNull()
+    expect(container.querySelector('[data-tree-anchor-line]')).toBeNull()
 
-    // Tab at last focusable element wraps back to first focusable inside dialog.
-    const focusables = Array.from(
-      dialog.querySelectorAll<HTMLElement>('button:not(:disabled), [tabindex="0"]')
-    )
-    expect(focusables.length).toBeGreaterThan(2)
-    focusables.at(-1)!.focus()
-    fireEvent.keyDown(window, { key: 'Tab' })
-    expect(document.activeElement).toBe(focusables[0])
+    const world = container.querySelector<HTMLElement>('[data-tree-world="true"]')!
+    expect(world.dataset.treeDirection).toBe('horizontal')
+    expect(container.querySelectorAll('[data-tree-node-id]').length).toBe(5)
+    expect(container.querySelectorAll('path[data-tree-edge]').length).toBe(4)
+    expect(container.querySelectorAll('path[data-tree-edge="active"]').length).toBe(1)
 
-    // Shift+Tab at first focusable element wraps to last focusable inside dialog.
-    fireEvent.keyDown(window, { key: 'Tab', shiftKey: true })
-    expect(document.activeElement).toBe(focusables.at(-1))
+    // Decoupled kind badge + independent 6-state indicator (working spinner, settled Check SVG).
+    const workingCard = container.querySelector('[data-tree-node-id="w-cm"]')!
+    expect(workingCard.querySelector('[data-status-indicator="working"]')).not.toBeNull()
+    expect(workingCard.textContent).toContain('Worker')
+    expect(workingCard.textContent).toContain('进行中')
 
-    // Escape closes dialog and restores focus to trigger button.
-    fireEvent.keyDown(window, { key: 'Escape' })
-    expect(container.querySelector('[data-session-tree-overview="true"]')).toBeNull()
-    expect(document.activeElement).toBe(trigger)
+    const settledCard = container.querySelector('[data-tree-node-id="g-v32"]')!
+    const settledIcon = settledCard.querySelector('svg[data-status-indicator="settled"]')
+    expect(settledIcon).not.toBeNull()
+    expect(settledCard.textContent).toContain('任务组')
+    expect(settledCard.textContent).toContain('已收尾')
   })
 
-  it('tracks [data-tab-strip-scroller] scroll and renders unclipped top anchor line beyond left band (B10)', () => {
-    const makeRect = (left: number, top: number, width: number, height: number): DOMRect => ({
-      x: left,
-      y: top,
-      left,
-      top,
-      width,
-      height,
-      right: left + width,
-      bottom: top + height,
-      toJSON: () => ({ left, top, width, height })
+  it('anchors wheel zoom at cursor (< 0.5px drift), folds via explicit button without navigating, navigates at 0ms, and shows truncated badge', () => {
+    setChatMarginTreePanelOpen(true)
+    const onSelect = vi.fn()
+    const tree = createThirteenNodeTruncatedTree()
+    const { container } = render(<PrefsTreeHarness tree={tree} onSelect={onSelect} />)
+
+    // Truncated notice must be visible when tree.truncated === true.
+    const truncBadge = container.querySelector('[data-tree-truncated-badge="true"]')
+    expect(truncBadge).not.toBeNull()
+    expect(truncBadge?.textContent).toBe(copy.treeTruncatedHint)
+
+    // Smart initial view on huge 13-node tree stays readable (>= 0.88), never 0.35x ant-size.
+    const world = container.querySelector<HTMLElement>('[data-tree-world="true"]')!
+    const initialScale = Number(world.dataset.treeScale)
+    expect(initialScale).toBeGreaterThanOrEqual(0.88)
+
+    // Mock canvas viewport bounding rect and wheel-zoom around non-center cursor (310, 190).
+    const canvas = container.querySelector<HTMLDivElement>('[data-session-tree-canvas="true"]')!
+    canvas.getBoundingClientRect = () => makeRect(20, 80, 480, 360)
+
+    const readCam = () => ({
+      x: Number(world.dataset.treeCamX),
+      y: Number(world.dataset.treeCamY),
+      scale: Number(world.dataset.treeScale)
     })
+    const before = readCam()
+    const cursorX = 310
+    const cursorY = 190
+    const worldBeforeX = (cursorX - before.x) / before.scale
+    const worldBeforeY = (cursorY - before.y) / before.scale
 
-    const strip = document.createElement('div')
-    strip.dataset.tabGroupStripId = 'group-b10'
-    const scroller = document.createElement('div')
-    scroller.setAttribute('data-tab-strip-scroller', '')
-    const tab = document.createElement('button')
-    tab.dataset.tabId = 'tab-b10'
-    scroller.appendChild(tab)
-    strip.appendChild(scroller)
-    document.body.appendChild(strip)
-
-    let tabLeft = 180
-    scroller.getBoundingClientRect = () => makeRect(100, 0, 1200, 38)
-    tab.getBoundingClientRect = () => makeRect(tabLeft, 0, 120, 38)
-
-    const rafSpy = vi.spyOn(window, 'requestAnimationFrame').mockImplementation((cb) => {
-      cb(0)
-      return 1
+    const wheelIn = new WheelEvent('wheel', { bubbles: true, cancelable: true, deltaY: -120 })
+    Object.defineProperties(wheelIn, {
+      clientX: { value: 20 + cursorX },
+      clientY: { value: 80 + cursorY }
     })
+    fireEvent(canvas, wheelIn)
+    const afterZoomIn = readCam()
+    expect(afterZoomIn.scale).toBeGreaterThan(before.scale)
+    const worldAfterX = (cursorX - afterZoomIn.x) / afterZoomIn.scale
+    const worldAfterY = (cursorY - afterZoomIn.y) / afterZoomIn.scale
+    expect(Math.abs(worldAfterX - worldBeforeX)).toBeLessThan(0.5)
+    expect(Math.abs(worldAfterY - worldBeforeY)).toBeLessThan(0.5)
 
-    const tree = createSampleTree()
-    function ScrollAnchorHarness() {
-      const rootRef = useRef<HTMLDivElement | null>(null)
-      const { geometry, tabAnchorX } = useChatMarginGeometry({
-        rootRef,
-        groupId: 'group-b10',
-        tabId: 'tab-b10',
-        isVisible: true
-      })
-      return (
-        <div
-          ref={(el) => {
-            rootRef.current = el
-            if (el) {
-              el.getBoundingClientRect = () => makeRect(100, 38, 1200, 760)
-            }
-          }}
-        >
-          <div
-            data-native-chat-transcript-column=""
-            ref={(col) => {
-              if (col) {
-                col.getBoundingClientRect = () => makeRect(332, 38, 736, 760)
-              }
-            }}
-          />
-          {geometry.containerWidth > 0 ? (
-            <SessionTreePanel
-              tree={tree}
-              geometry={geometry}
-              tabAnchorX={tabAnchorX}
-              spanPreset="normal"
-              panelCollapsed={false}
-              copy={copy}
-              onChangeSpanPreset={() => undefined}
-              onChangePanelCollapsed={() => undefined}
-              onSelectNode={() => undefined}
-            />
-          ) : null}
-        </div>
-      )
+    // Zoom back out around a second non-center point and verify cursor world coordinate stays pinned.
+    const cursorX2 = 95
+    const cursorY2 = 285
+    const worldBeforeOutX = (cursorX2 - afterZoomIn.x) / afterZoomIn.scale
+    const worldBeforeOutY = (cursorY2 - afterZoomIn.y) / afterZoomIn.scale
+    const wheelOut = new WheelEvent('wheel', { bubbles: true, cancelable: true, deltaY: 120 })
+    Object.defineProperties(wheelOut, {
+      clientX: { value: 20 + cursorX2 },
+      clientY: { value: 80 + cursorY2 }
+    })
+    fireEvent(canvas, wheelOut)
+    const afterZoomOut = readCam()
+    expect(afterZoomOut.scale).toBeLessThan(afterZoomIn.scale)
+    expect(
+      Math.abs((cursorX2 - afterZoomOut.x) / afterZoomOut.scale - worldBeforeOutX)
+    ).toBeLessThan(0.5)
+    expect(
+      Math.abs((cursorY2 - afterZoomOut.y) / afterZoomOut.scale - worldBeforeOutY)
+    ).toBeLessThan(0.5)
+
+    // Pure camera helper strictly clamps to [0.25, 2.0] and preserves cursor world coordinate.
+    let zoomed = { x: 45, y: -32, scale: 1 }
+    for (let step = 0; step < 30; step += 1) {
+      zoomed = zoomTreeCameraAtPoint(zoomed, 275, 165, 0.85)
     }
-
-    try {
-      const { container } = render(<ScrollAnchorHarness />)
-      // Initial tab center = 180 + 60 = 240 -> relative 140.
-      const anchorLine = container.querySelector<SVGLineElement>(
-        'line[data-tree-anchor-line="true"]'
-      )
-      expect(anchorLine?.getAttribute('x1')).toBe('140')
-
-      // Scroll inner `[data-tab-strip-scroller]` (non-bubbling Event) so active tab moves well right of left band (zoneWidth ~220).
-      tabLeft = 580
-      act(() => {
-        scroller.dispatchEvent(new Event('scroll', { bubbles: false }))
-      })
-      // Active tab center is now 540 (> leftZoneWidth), and anchor line MUST NOT clamp to left band edge.
-      expect(
-        container
-          .querySelector<SVGLineElement>('line[data-tree-anchor-line="true"]')
-          ?.getAttribute('x1')
-      ).toBe('540')
-    } finally {
-      rafSpy.mockRestore()
-      strip.remove()
+    expect(zoomed.scale).toBe(TREE_CAMERA_MIN_SCALE)
+    for (let step = 0; step < 30; step += 1) {
+      zoomed = zoomTreeCameraAtPoint(zoomed, 275, 165, 1.25)
     }
+    expect(zoomed.scale).toBe(TREE_CAMERA_MAX_SCALE)
+
+    // Explicit parent fold button collapses subtree in place to +N without triggering navigation.
+    const foldBtn = container.querySelector<HTMLButtonElement>('[data-tree-fold-btn="c6"]')!
+    expect(foldBtn.textContent).toBe('−')
+    fireEvent.click(foldBtn)
+    expect(onSelect).not.toHaveBeenCalled()
+    expect(container.querySelector('[data-tree-node-id="c7"]')).toBeNull()
+    expect(container.querySelector('[data-tree-collapsed-count="c6"]')?.textContent).toBe('+2')
+
+    // Re-expand via +2 button without navigating.
+    fireEvent.click(container.querySelector<HTMLButtonElement>('[data-tree-fold-btn="c6"]')!)
+    expect(onSelect).not.toHaveBeenCalled()
+    expect(container.querySelector('[data-tree-node-id="c7"]')).not.toBeNull()
+
+    // Clicking collapsible parent card body AND leaf card body navigates immediately at 0ms.
+    fireEvent.click(container.querySelector<HTMLElement>('[data-tree-node-id="c2"]')!)
+    expect(onSelect).toHaveBeenCalledWith('c2')
+    fireEvent.click(container.querySelector<HTMLElement>('[data-tree-node-id="c10"]')!)
+    expect(onSelect).toHaveBeenCalledWith('c10')
+    expect(onSelect).toHaveBeenCalledTimes(2)
   })
 
-  it('lays out single-child chains as diagonal straight lines across all three span presets (B11)', () => {
-    const chainNodes: ChatMarginTreeModel['nodes'] = [
-      {
-        id: 'root',
-        parentId: null,
-        kind: 'root',
-        sessionId: 's-0',
-        dispatchId: null,
-        botItemId: null,
-        workspaceId: 'wt-1',
-        environmentId: null,
-        label: '根会话',
-        meta: '',
-        status: 'idle',
-        createdAt: 1,
-        isCurrent: false
-      },
-      {
-        id: 'w1',
-        parentId: 'root',
-        kind: 'worker',
-        sessionId: 's-1',
-        dispatchId: 'd-1',
-        botItemId: null,
-        workspaceId: 'wt-1',
-        environmentId: null,
-        label: '一级 Worker',
-        meta: '',
-        status: 'working',
-        createdAt: 2,
-        isCurrent: false
-      },
-      {
-        id: 'w2',
-        parentId: 'w1',
-        kind: 'worker',
-        sessionId: 's-2',
-        dispatchId: 'd-2',
-        botItemId: null,
-        workspaceId: 'wt-1',
-        environmentId: null,
-        label: '孙 Worker',
-        meta: '',
-        status: 'done',
-        createdAt: 3,
-        isCurrent: true
-      }
-    ]
-
-    for (const preset of ['compact', 'normal', 'airy'] as const) {
-      const layout = computeSessionTreeLayout({
-        nodes: chainNodes,
-        rootId: 'root',
-        currentNodeId: 'w2',
-        spanPreset: preset,
-        collapsedIds: new Set(),
-        viewportWidth: 200
-      })
-      expect(layout.edges).toHaveLength(2)
-      for (const edge of layout.edges) {
-        expect(edge.x1, `${preset} edge ${edge.id} must be diagonal`).not.toBe(edge.x2)
-        expect(edge.y2).toBeGreaterThan(edge.y1)
-      }
-    }
-  })
-
-  it('auto-centers 6 siblings with root and active path visible, pans focused nodes into view, and avoids tooltip clipping (B12)', () => {
-    const siblings: ChatMarginTreeModel['nodes'] = [
-      {
-        id: 'root',
-        parentId: null,
-        kind: 'root',
-        sessionId: 's-root',
-        dispatchId: null,
-        botItemId: null,
-        workspaceId: 'wt-1',
-        environmentId: null,
-        label: '这是一个非常长的根会话标题用来验证悬停详卡不会被裁切或两行截断',
-        meta: '根会话',
-        status: 'idle',
-        createdAt: 1,
-        isCurrent: false
-      },
-      ...Array.from({ length: 6 }, (_, index) => ({
-        id: `sib-${index}`,
+  it('guarantees zero card overlap (>= 8px gap) across horizontal/vertical directions, wide/deep trees, and cyclic/orphan inputs', () => {
+    const directions: readonly ChatMarginTreeLayoutDir[] = ['horizontal', 'vertical']
+    const thirteen = createThirteenNodeTruncatedTree()
+    const deepChain: ChatMarginTreeModel['nodes'] = Array.from({ length: 16 }, (_, depth) => ({
+      id: depth === 0 ? 'root' : `d-${depth}`,
+      parentId: depth === 0 ? null : depth === 1 ? 'root' : `d-${depth - 1}`,
+      kind: depth === 0 ? ('root' as const) : ('fork' as const),
+      sessionId: `s-${depth}`,
+      dispatchId: null,
+      botItemId: null,
+      workspaceId: 'wt-1',
+      environmentId: null,
+      label: `深链节点 ${depth}`,
+      meta: '',
+      status: 'done' as const,
+      createdAt: depth + 1,
+      isCurrent: depth === 15
+    }))
+    const wideSiblings: ChatMarginTreeModel['nodes'] = [
+      deepChain[0]!,
+      ...Array.from({ length: 15 }, (_, index) => ({
+        id: `w-${index}`,
         parentId: 'root',
         kind: 'worker' as const,
-        sessionId: `s-sib-${index}`,
-        dispatchId: `d-sib-${index}`,
+        sessionId: `sw-${index}`,
+        dispatchId: `dw-${index}`,
         botItemId: null,
         workspaceId: 'wt-1',
         environmentId: null,
-        label: `并行任务分支 ${index + 1}`,
-        meta: '进行中',
+        label: `并行 Worker ${index + 1}`,
+        meta: '',
         status: 'working' as const,
         createdAt: index + 2,
-        isCurrent: index === 5
+        isCurrent: index === 7
       }))
     ]
-    const tree: ChatMarginTreeModel = {
-      rootId: 'root',
-      currentNodeId: 'sib-5',
-      clearedFromSessionId: null,
-      truncated: false,
-      nodes: siblings
+    const cyclicAndOrphan: ChatMarginTreeModel['nodes'] = [
+      ...createFiveNodeTree().nodes,
+      {
+        id: 'cyc-a',
+        parentId: 'cyc-b',
+        kind: 'worker',
+        sessionId: null,
+        dispatchId: null,
+        botItemId: null,
+        workspaceId: null,
+        environmentId: null,
+        label: 'Cycle A',
+        meta: '',
+        status: 'idle',
+        createdAt: null,
+        isCurrent: false
+      },
+      {
+        id: 'cyc-b',
+        parentId: 'cyc-a',
+        kind: 'worker',
+        sessionId: null,
+        dispatchId: null,
+        botItemId: null,
+        workspaceId: null,
+        environmentId: null,
+        label: 'Cycle B',
+        meta: '',
+        status: 'idle',
+        createdAt: null,
+        isCurrent: false
+      },
+      {
+        id: 'orphan-self',
+        parentId: 'orphan-self',
+        kind: 'fork',
+        sessionId: null,
+        dispatchId: null,
+        botItemId: null,
+        workspaceId: null,
+        environmentId: null,
+        label: 'Self Loop',
+        meta: '',
+        status: 'failed',
+        createdAt: null,
+        isCurrent: false
+      }
+    ]
+
+    for (const direction of directions) {
+      for (const [name, nodes, rootId, currentNodeId] of [
+        ['single', [deepChain[0]!], 'root', 'root'],
+        ['five', createFiveNodeTree().nodes, 'root', 'w-cm'],
+        ['thirteen', thirteen.nodes, thirteen.rootId, thirteen.currentNodeId],
+        ['deep16', deepChain, 'root', 'd-15'],
+        ['wide15', wideSiblings, 'root', 'w-7'],
+        ['cyclic-orphan', cyclicAndOrphan, 'root', 'w-cm']
+      ] as const) {
+        const layout = computeSessionTreeLayout({
+          nodes,
+          rootId,
+          currentNodeId,
+          direction,
+          collapsedIds: new Set()
+        })
+        expect(layout.nodes).toHaveLength(nodes.length)
+        assertZeroCardOverlap(layout.nodes, 8, `${direction}/${name}`)
+      }
     }
 
-    // 1160x700 viewport -> leftZoneWidth = 200px.
-    const geometry = computeChatMarginLayout({
-      containerWidth: 1160,
-      containerHeight: 700,
-      contentMaxWidthCss: '46rem'
+    // Smart initial view uses readable focus (>= 0.88) when full fit would shrink below 0.72.
+    const bigLayout = computeSessionTreeLayout({
+      nodes: thirteen.nodes,
+      rootId: thirteen.rootId,
+      currentNodeId: thirteen.currentNodeId,
+      direction: 'horizontal',
+      collapsedIds: new Set()
     })
-    expect(geometry.leftZoneWidth).toBe(200)
-
-    const layout = computeSessionTreeLayout({
-      nodes: tree.nodes,
-      rootId: tree.rootId,
-      currentNodeId: tree.currentNodeId,
-      spanPreset: 'normal',
-      collapsedIds: new Set(),
-      viewportWidth: geometry.leftZoneWidth,
-      rootY: Math.max(46, geometry.topInsetPx + 10)
-    })
-    const initialPan = computeCenteredTreePan(layout, geometry.leftZoneWidth, 700)
-    const rootNode = layout.nodes.find((item) => item.node.id === 'root')!
-    const activeNode = layout.nodes.find((item) => item.node.id === 'sib-5')!
-    const rootScreenX = rootNode.x * initialPan.scale + initialPan.x
-    const activeScreenX = activeNode.x * initialPan.scale + initialPan.x
-    expect(rootScreenX).toBeGreaterThanOrEqual(0)
-    expect(rootScreenX).toBeLessThanOrEqual(200)
-    expect(activeScreenX).toBeGreaterThanOrEqual(0)
-    expect(activeScreenX).toBeLessThanOrEqual(200)
-
-    const { container } = render(
-      <SessionTreePanel
-        tree={tree}
-        geometry={geometry}
-        tabAnchorX={120}
-        spanPreset="normal"
-        panelCollapsed={false}
-        copy={copy}
-        onChangeSpanPreset={() => undefined}
-        onChangePanelCollapsed={() => undefined}
-        onSelectNode={() => undefined}
-      />
-    )
-
-    const panGroup = container.querySelector<SVGGElement>('[data-tree-pan-group="true"]')!
-    const initialTransform = panGroup.getAttribute('transform')
-    expect(initialTransform).toBe(
-      `translate(${initialPan.x},${initialPan.y}) scale(${initialPan.scale})`
-    )
-
-    // Focusing an off-screen sibling (`sib-0`) automatically pans it into the visible 200px band.
-    const farLeftNode = container.querySelector<SVGGElement>('[data-tree-node-id="sib-0"]')!
-    fireEvent.focus(farLeftNode)
-    const focusedTransform = panGroup.getAttribute('transform')
-    expect(focusedTransform).not.toBe(initialTransform)
-
-    // Clicking Center restores auto-centered pan keeping root & active lineage visible.
-    fireEvent.click(container.querySelector('[data-tree-center-btn="true"]')!)
-    expect(panGroup.getAttribute('transform')).toBe(initialTransform)
-
-    // Hovering a node renders the tooltip OUTSIDE the docked left band (unclipped) with full title.
-    const dockedZone = container.querySelector<HTMLElement>('[data-session-tree-panel="docked"]')!
-    const rootGroup = container.querySelector<SVGGElement>('[data-tree-node-id="root"]')!
-    fireEvent.mouseEnter(rootGroup, { clientX: 180, clientY: 120 })
-    const tooltip = container.querySelector<HTMLElement>('[data-session-tree-tooltip="true"]')!
-    expect(tooltip).not.toBeNull()
-    expect(dockedZone.contains(tooltip)).toBe(false)
-    expect(tooltip.textContent).toContain(
-      '这是一个非常长的根会话标题用来验证悬停详卡不会被裁切或两行截断'
-    )
+    const fullFit = computeFitTreeCamera(bigLayout, 460, 340, { smartInitial: false })
+    const smartFit = computeFitTreeCamera(bigLayout, 460, 340, { smartInitial: true })
+    expect(fullFit.scale).toBeLessThan(0.72)
+    expect(smartFit.scale).toBeGreaterThanOrEqual(0.88)
   })
 
-  it('folds collapsible non-current branch on double-click without navigating and keeps overview open on non-navigable item click (B13)', () => {
-    vi.useFakeTimers()
-    try {
-      const tree = createSampleTree()
-      const onSelect = vi.fn((item, toggleBranch) => {
-        if (!item.node.sessionId && !item.node.dispatchId) {
-          toggleBranch(item.node.id)
-          return 'toggled-branch' as const
-        }
-        return 'activated-tab' as const
-      })
-      const geometry = computeChatMarginLayout({
-        containerWidth: 1440,
-        containerHeight: 820,
-        contentMaxWidthCss: '46rem'
-      })
-      const { container } = render(
-        <SessionTreePanel
-          tree={tree}
-          geometry={geometry}
-          tabAnchorX={92}
-          spanPreset="normal"
-          panelCollapsed={false}
-          copy={copy}
-          onChangeSpanPreset={() => undefined}
-          onChangePanelCollapsed={() => undefined}
-          onSelectNode={onSelect}
-        />
-      )
+  it('supports canvas pan, direction switch, focus current, fold siblings, and edge-safe hover/focus detail popover', () => {
+    setChatMarginTreePanelOpen(true)
+    const { container } = render(
+      <PrefsTreeHarness tree={createFiveNodeTree()} onSelect={() => undefined} />
+    )
 
-      // Double-click non-current collapsible `root` (simulating real browser click(1), click(2), dblclick).
-      const rootGroup = container.querySelector<SVGGElement>('[data-tree-node-id="root"]')!
-      fireEvent.click(rootGroup, { detail: 1 })
-      fireEvent.click(rootGroup, { detail: 2 })
-      fireEvent.doubleClick(rootGroup)
-      act(() => {
-        vi.advanceTimersByTime(TREE_BRANCH_SINGLE_CLICK_DELAY_MS + 50)
-      })
-      expect(onSelect).not.toHaveBeenCalled()
-      expect(container.querySelector('[data-tree-collapsed-count="root"]')?.textContent).toBe('+4')
+    const world = container.querySelector<HTMLElement>('[data-tree-world="true"]')!
+    const canvas = container.querySelector<HTMLDivElement>('[data-session-tree-canvas="true"]')!
+    canvas.getBoundingClientRect = () => makeRect(0, 0, 480, 360)
 
-      // Expand back via collapsed badge.
-      fireEvent.click(container.querySelector('[data-tree-collapsed-count="root"]')!)
-      expect(container.querySelectorAll('[data-tree-node-id]').length).toBe(5)
+    // Pan blank canvas freely with pointer capture.
+    const beforePanX = Number(world.dataset.treeCamX)
+    fireEvent.pointerDown(canvas, { button: 0, pointerId: 1, clientX: 120, clientY: 120 })
+    fireEvent.pointerMove(canvas, { pointerId: 1, clientX: 210, clientY: 170 })
+    fireEvent.pointerUp(canvas, { pointerId: 1 })
+    expect(Number(world.dataset.treeCamX)).toBeCloseTo(beforePanX + 90, 1)
 
-      // Opposite path: single-click collapsible navigable `root` navigates after the double-click window.
-      fireEvent.click(container.querySelector<SVGGElement>('[data-tree-node-id="root"]')!, {
-        detail: 1
-      })
-      expect(onSelect).not.toHaveBeenCalled()
-      act(() => {
-        vi.advanceTimersByTime(TREE_BRANCH_SINGLE_CLICK_DELAY_MS + 20)
-      })
-      expect(onSelect).toHaveBeenCalledTimes(1)
+    // Focus current keeps readable scale >= 0.92.
+    fireEvent.click(container.querySelector('[data-tree-focus-btn="true"]')!)
+    expect(Number(world.dataset.treeScale)).toBeGreaterThanOrEqual(0.92)
 
-      // Open Overview and click non-navigable `item` node (`g-v32`): toggles branch without closing Overview!
-      fireEvent.click(container.querySelector('[data-tree-overview-btn="true"]')!)
-      const overview = container.querySelector('[data-session-tree-overview="true"]')!
-      expect(overview).not.toBeNull()
-      const overviewItemNode = overview.querySelector<SVGGElement>('[data-tree-node-id="g-v32"]')!
-      fireEvent.click(overviewItemNode, { detail: 1 })
-      act(() => {
-        vi.advanceTimersByTime(TREE_BRANCH_SINGLE_CLICK_DELAY_MS + 20)
-      })
-      expect(container.querySelector('[data-session-tree-overview="true"]')).not.toBeNull()
-      expect(overview.querySelector('[data-tree-collapsed-count="g-v32"]')?.textContent).toBe('+1')
-    } finally {
-      vi.useRealTimers()
-    }
+    // Fold siblings collapses non-ancestor side branch (g-v32) while keeping active path visible.
+    const foldSibsBtn = container.querySelector<HTMLButtonElement>(
+      '[data-tree-fold-siblings-btn="true"]'
+    )!
+    expect(foldSibsBtn.textContent).toBe('收起旁支')
+    fireEvent.click(foldSibsBtn)
+    expect(container.querySelector('[data-tree-node-id="v32-1a"]')).toBeNull()
+    expect(container.querySelector('[data-tree-node-id="w-cm"]')).not.toBeNull()
+    expect(foldSibsBtn.textContent).toBe('展开全部')
+    fireEvent.click(foldSibsBtn)
+    expect(container.querySelector('[data-tree-node-id="v32-1a"]')).not.toBeNull()
+
+    // Switch layout direction horizontal -> vertical.
+    const dirBtn = container.querySelector<HTMLButtonElement>('[data-tree-dir-btn="true"]')!
+    expect(world.dataset.treeDirection).toBe('horizontal')
+    fireEvent.click(dirBtn)
+    expect(world.dataset.treeDirection).toBe('vertical')
+
+    // Edge-safe hover popover flips away from bottom-right corner and stays inside viewport.
+    const tipPos = computeTreeTooltipPosition({
+      anchorX: 465,
+      anchorY: 345,
+      viewportWidth: 480,
+      viewportHeight: 360
+    })
+    expect(tipPos.left + tipPos.maxWidth).toBeLessThanOrEqual(480 - 8)
+    expect(tipPos.top).toBeLessThan(345)
+    expect(tipPos.top).toBeGreaterThanOrEqual(8)
+
+    const forkCard = container.querySelector<HTMLElement>('[data-tree-node-id="cm-fork"]')!
+    fireEvent.mouseEnter(forkCard, { clientX: 460, clientY: 340 })
+    const tip = container.querySelector<HTMLElement>('[data-session-tree-tooltip="true"]')!
+    expect(tip).not.toBeNull()
+    expect(tip.textContent).toContain('布局方案对比与回滚验证')
+    expect(tip.textContent).toContain('等你处理')
+    expect(Number.parseInt(tip.style.left, 10)).toBeLessThan(460)
+
+    // Keyboard focus also displays detail popover cleanly.
+    fireEvent.mouseLeave(forkCard)
+    expect(container.querySelector('[data-session-tree-tooltip="true"]')).toBeNull()
+    fireEvent.focus(forkCard)
+    expect(container.querySelector('[data-session-tree-tooltip="true"]')).not.toBeNull()
   })
 })

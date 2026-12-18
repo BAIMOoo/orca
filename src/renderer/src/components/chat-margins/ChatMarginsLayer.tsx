@@ -15,11 +15,14 @@ import type { SessionLineageNodeStatus } from './chat-margins-contracts'
 import { useChatMarginsCopy } from './chat-margins-i18n'
 import {
   resetChatMarginMemoDock,
+  resetChatMarginTreePanelRect,
   setChatMarginMemoCollapsed,
   setChatMarginMemoFloatingPosition,
   setChatMarginPreferredBriefModelId,
-  setChatMarginTreePanelCollapsed,
-  setChatMarginTreeSpanPreset,
+  setChatMarginTreeLayoutDir,
+  setChatMarginTreePanelOpen,
+  setChatMarginTreePanelRect,
+  setChatMarginTreePinned,
   useChatMarginsPrefs
 } from './chat-margins-prefs'
 import { useChatMarginGeometry } from './use-chat-margin-geometry'
@@ -70,7 +73,7 @@ function ChatMarginsLayer({
   const colorScheme: CSSProperties['colorScheme'] = surface.appearance.colorScheme
   const isLight = colorScheme ? colorScheme === 'light' : !documentDark
 
-  const { geometry, tabAnchorX } = useChatMarginGeometry({
+  const { geometry } = useChatMarginGeometry({
     rootRef: surface.rootRef,
     groupId: pane.groupId,
     tabId: pane.tabId,
@@ -131,14 +134,20 @@ function ChatMarginsLayer({
       data-chat-margins-theme={isLight ? 'light' : 'dark'}
     >
       <SessionTreePanel
+        rootRef={surface.rootRef}
+        sessionKey={memoSessionKey}
         tree={tree}
         geometry={geometry}
-        tabAnchorX={tabAnchorX}
-        spanPreset={prefs.treeSpanPreset}
-        panelCollapsed={prefs.treePanelCollapsed}
+        panelOpen={prefs.treePanelOpen}
+        pinned={prefs.treePinned}
+        layoutDir={prefs.treeLayoutDir}
+        panelRect={prefs.treePanelRect}
         copy={copy}
-        onChangeSpanPreset={setChatMarginTreeSpanPreset}
-        onChangePanelCollapsed={setChatMarginTreePanelCollapsed}
+        onChangePanelOpen={setChatMarginTreePanelOpen}
+        onChangePinned={setChatMarginTreePinned}
+        onChangeLayoutDir={setChatMarginTreeLayoutDir}
+        onCommitPanelRect={setChatMarginTreePanelRect}
+        onResetPanelRect={resetChatMarginTreePanelRect}
         onSelectNode={(item, toggleBranch) =>
           openChatMarginTreeNode({
             node: item.node,

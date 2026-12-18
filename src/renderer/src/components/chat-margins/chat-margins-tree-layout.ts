@@ -1,48 +1,43 @@
-import {
-  CHAT_MARGIN_SPAN_SCALE_Y,
-  type ChatMarginSpanPreset,
-  type ChatMarginTreeNode
-} from './chat-margins-contracts'
-import {
-  buildTreeAdjacency,
-  collectActiveTreePath,
-  computeTreeNodeBoxes,
-  formatShortTreeLabel
-} from './chat-margins-tree-viewport'
-import { layoutMultiLeafTreeCoords, type TreeNodeVisualMeta } from './chat-margins-tree-metrics'
+import type { ChatMarginTreeLayoutDir, ChatMarginTreeNode } from './chat-margins-contracts'
+import { buildTreeAdjacency, collectActiveTreePath } from './chat-margins-tree-viewport'
 
 export {
-  TREE_VIEWPORT_MIN_SCALE,
-  computeCenteredTreePan,
+  TREE_CAMERA_MAX_SCALE,
+  TREE_CAMERA_MIN_SCALE,
+  TREE_FOCUS_CURRENT_MIN_SCALE,
+  TREE_SMART_INITIAL_FIT_THRESHOLD,
+  TREE_SMART_INITIAL_FOCUS_SCALE,
+  buildTreeAdjacency,
+  clampTreeCameraScale,
+  collectActiveTreePath,
+  computeFitTreeCamera,
+  computeFocusNodeCamera,
   computePanToRevealNode,
-  computeTreeNodeBoxes,
-  estimateTreeLabelTextWidthPx,
-  formatShortTreeLabel,
-  type SessionTreeViewportPan,
-  type TreeNodeBoxes,
-  type TreeRect
+  zoomTreeCameraAtPoint,
+  type SessionTreeCamera
 } from './chat-margins-tree-viewport'
 
-export const TREE_LAYOUT_BASE_ROOT_Y = 46
-export const TREE_LAYOUT_BASE_LEVEL_DY = 92
-export const TREE_LAYOUT_MIN_COL_STEP = 68
-export const TREE_LAYOUT_MAX_COL_STEP = 96
-export const TREE_LAYOUT_PAD_X = 36
-const SINGLE_CHAIN_STEP_DX = 24
+export const TREE_CARD_WIDTH_PX = 204
+export const TREE_CARD_HEIGHT_PX = 68
+export const TREE_HORIZONTAL_SIBLING_GAP_PX = 16
+export const TREE_HORIZONTAL_LEVEL_GAP_PX = 64
+export const TREE_VERTICAL_SIBLING_GAP_PX = 24
+export const TREE_VERTICAL_LEVEL_GAP_PX = 56
 
 export type PositionedTreeNode = {
   node: ChatMarginTreeNode
+  parentId: string | null
   x: number
   y: number
+  width: number
+  height: number
   depth: number
-  shortLabel: string
-  labelPlacement: 'right' | 'below'
   hasChildren: boolean
   hasVisibleChildren: boolean
+  isCollapsed: boolean
   hiddenDescendantCount: number
   isActive: boolean
   isOnActivePath: boolean
-  isCollapsed: boolean
 }
 
 export type PositionedTreeEdge = {
@@ -53,6 +48,7 @@ export type PositionedTreeEdge = {
   y1: number
   x2: number
   y2: number
+  pathD: string
   isHighlighted: boolean
 }
 
@@ -66,44 +62,73 @@ export type SessionTreeLayoutBounds = {
 }
 
 export type SessionTreeLayoutResult = {
+  direction: ChatMarginTreeLayoutDir
   rootId: string | null
-  rootPosition: { x: number; y: number } | null
+  currentNodeId: string
   nodes: PositionedTreeNode[]
   edges: PositionedTreeEdge[]
+  byId: ReadonlyMap<string, ChatMarginTreeNode>
+  parentById: ReadonlyMap<string, string | null>
+  childrenById: ReadonlyMap<string, readonly string[]>
   collapsibleIds: string[]
   bounds: SessionTreeLayoutBounds
+}
+
+function buildEdgePath(
+  direction: ChatMarginTreeLayoutDir,
+  from: { x: number; y: number; width: number; height: number },
+  to: { x: number; y: number; width: number; height: number }
+): { x1: number; y1: number; x2: number; y2: number; pathD: string } {
+  if (direction === 'vertical') {
+    const x1 = from.x + from.width / 2
+    const y1 = from.y + from.height
+    const x2 = to.x + to.width / 2
+    const y2 = to.y
+    const midY = (y1 + y2) / 2
+    return {
+      x1,
+      y1,
+      x2,
+      y2,
+      pathD: `M ${x1} ${y1} C ${x1} ${midY}, ${x2} ${midY}, ${x2} ${y2}`
+    }
+  }
+  const x1 = from.x + from.width
+  const y1 = from.y + from.height / 2
+  const x2 = to.x
+  const y2 = to.y + to.height / 2
+  const midX = (x1 + x2) / 2
+  return {
+    x1,
+    y1,
+    x2,
+    y2,
+    pathD: `M ${x1} ${y1} C ${midX} ${y1}, ${midX} ${y2}, ${x2} ${y2}`
+  }
 }
 
 export function computeSessionTreeLayout(input: {
   nodes: readonly ChatMarginTreeNode[]
   rootId: string
   currentNodeId: string
-  spanPreset: ChatMarginSpanPreset
+  direction?: ChatMarginTreeLayoutDir
   collapsedIds: ReadonlySet<string>
-  viewportWidth: number
-  rootY?: number
 }): SessionTreeLayoutResult {
-  const { nodes, rootId: preferredRootId, currentNodeId, spanPreset, collapsedIds } = input
-  const viewportWidth = Math.max(200, input.viewportWidth)
-  const rootY = input.rootY ?? TREE_LAYOUT_BASE_ROOT_Y
-  const scaleY = CHAT_MARGIN_SPAN_SCALE_Y[spanPreset]
-  const { rootId, byId, childrenById, parentById } = buildTreeAdjacency(nodes, preferredRootId)
+  const direction: ChatMarginTreeLayoutDir = input.direction ?? 'horizontal'
+  const { rootId, byId, childrenById, parentById } = buildTreeAdjacency(input.nodes, input.rootId)
 
   if (!rootId) {
     return {
+      direction,
       rootId: null,
-      rootPosition: null,
+      currentNodeId: input.currentNodeId,
       nodes: [],
       edges: [],
+      byId,
+      parentById,
+      childrenById,
       collapsibleIds: [],
-      bounds: {
-        minX: 0,
-        maxX: viewportWidth,
-        minY: 0,
-        maxY: 200,
-        width: viewportWidth,
-        height: 200
-      }
+      bounds: { minX: 0, maxX: 0, minY: 0, maxY: 0, width: 0, height: 0 }
     }
   }
 
@@ -126,175 +151,127 @@ export function computeSessionTreeLayout(input: {
     .filter(([, kids]) => kids.length > 0)
     .map(([id]) => id)
 
-  const visualMetaById = new Map<string, TreeNodeVisualMeta>()
-  const getVisualMeta = (id: string): TreeNodeVisualMeta => {
-    const cached = visualMetaById.get(id)
-    if (cached) {
-      return cached
-    }
-    const node = byId.get(id)
-    const hasChildren = (childrenById.get(id)?.length ?? 0) > 0
-    const isCollapsed = collapsedIds.has(id) && hasChildren
-    const hasVisibleChildren = hasChildren && !isCollapsed
-    const labelPlacement: 'right' | 'below' = hasVisibleChildren ? 'right' : 'below'
-    const shortLabel = formatShortTreeLabel(node?.label ?? '')
-    const hiddenDescendantCount = isCollapsed ? (descendantCounts.get(id) ?? 0) : 0
-    const boxes = computeTreeNodeBoxes({
-      x: 0,
-      y: 0,
-      shortLabel,
-      labelPlacement,
-      isCollapsed,
-      hiddenDescendantCount
-    })
-    const meta: TreeNodeVisualMeta = {
-      shortLabel,
-      labelPlacement,
-      hasChildren,
-      isCollapsed,
-      hasVisibleChildren,
-      hiddenDescendantCount,
-      leftExtent: boxes.leftExtent,
-      rightExtent: boxes.rightExtent
-    }
-    visualMetaById.set(id, meta)
-    return meta
-  }
-
-  const countVisibleLeaves = (id: string): number => {
-    const kids = childrenById.get(id) ?? []
-    if (kids.length === 0 || collapsedIds.has(id)) {
-      return 1
-    }
-    return Math.max(
-      1,
-      kids.reduce((sum, childId) => sum + countVisibleLeaves(childId), 0)
-    )
-  }
-  const totalLeaves = countVisibleLeaves(rootId)
-  const usableWidth = Math.max(120, viewportWidth - TREE_LAYOUT_PAD_X * 2)
-  const preferredLeafStep =
-    totalLeaves <= 1
-      ? TREE_LAYOUT_MIN_COL_STEP
-      : Math.max(
-          TREE_LAYOUT_MIN_COL_STEP,
-          Math.min(TREE_LAYOUT_MAX_COL_STEP, usableWidth / (totalLeaves - 1))
-        )
-
-  const activePath = collectActiveTreePath(currentNodeId, parentById)
-  const coords = new Map<string, { x: number; y: number; depth: number }>()
-
-  if (totalLeaves <= 1) {
-    // Pure single-child chain: gently step diagonally within safe margins so every edge is a drafting diagonal.
-    const startX = Math.round(
-      Math.min(Math.max(TREE_LAYOUT_PAD_X + 12, viewportWidth * 0.26), viewportWidth - 76)
-    )
-    const minSafeX = TREE_LAYOUT_PAD_X
-    const maxSafeX = Math.max(minSafeX + SINGLE_CHAIN_STEP_DX * 2, viewportWidth - 74)
-    let cursor: string | null = rootId
-    let depth = 0
-    let currentX = Math.round(Math.max(minSafeX, Math.min(maxSafeX - SINGLE_CHAIN_STEP_DX, startX)))
-    let direction = 1
-    while (cursor) {
-      const y = Math.round(rootY + depth * TREE_LAYOUT_BASE_LEVEL_DY * scaleY)
-      coords.set(cursor, { x: currentX, y, depth })
-      const kids = childrenById.get(cursor) ?? []
-      if (kids.length === 0 || collapsedIds.has(cursor)) {
-        break
-      }
-      const nextCandidate = currentX + direction * SINGLE_CHAIN_STEP_DX
-      if (nextCandidate > maxSafeX || nextCandidate < minSafeX) {
-        direction = -direction
-      }
-      currentX = Math.round(
-        Math.max(minSafeX, Math.min(maxSafeX, currentX + direction * SINGLE_CHAIN_STEP_DX))
-      )
-      cursor = kids[0] ?? null
-      depth += 1
-    }
-  } else {
-    const multiCoords = layoutMultiLeafTreeCoords({
-      rootId,
-      childrenById,
-      collapsedIds,
-      getVisualMeta,
-      rootY,
-      levelDy: TREE_LAYOUT_BASE_LEVEL_DY,
-      scaleY,
-      preferredLeafStep,
-      viewportWidth,
-      padX: TREE_LAYOUT_PAD_X
-    })
-    for (const [id, point] of multiCoords) {
-      coords.set(id, point)
-    }
-  }
+  const activePath = collectActiveTreePath(input.currentNodeId, parentById)
+  const isVertical = direction === 'vertical'
+  const spanUnit = isVertical
+    ? TREE_CARD_WIDTH_PX + TREE_VERTICAL_SIBLING_GAP_PX
+    : TREE_CARD_HEIGHT_PX + TREE_HORIZONTAL_SIBLING_GAP_PX
+  const depthUnit = isVertical
+    ? TREE_CARD_HEIGHT_PX + TREE_VERTICAL_LEVEL_GAP_PX
+    : TREE_CARD_WIDTH_PX + TREE_HORIZONTAL_LEVEL_GAP_PX
 
   const positionedNodes: PositionedTreeNode[] = []
-  const edges: PositionedTreeEdge[] = []
-  let minX = Number.POSITIVE_INFINITY
-  let maxX = Number.NEGATIVE_INFINITY
-  let minY = 0
-  let maxY = rootY + 60
+  const positionedById = new Map<string, PositionedTreeNode>()
+  const edgePairs: { parentId: string; childId: string }[] = []
+  let leafCursor = 0
 
-  for (const [id, point] of coords) {
-    const node = byId.get(id)
-    if (!node) {
+  const walk = (id: string, depth: number): number => {
+    const node = byId.get(id)!
+    const allKids = childrenById.get(id) ?? []
+    const hasChildren = allKids.length > 0
+    const isCollapsed = hasChildren && input.collapsedIds.has(id)
+    const visibleKids = isCollapsed ? [] : allKids
+
+    let primaryCoord: number
+    if (visibleKids.length === 0) {
+      primaryCoord = leafCursor * spanUnit
+      leafCursor += 1
+    } else {
+      const childCoords: number[] = []
+      for (const childId of visibleKids) {
+        edgePairs.push({ parentId: id, childId })
+        childCoords.push(walk(childId, depth + 1))
+      }
+      primaryCoord = ((childCoords[0] ?? 0) + (childCoords.at(-1) ?? 0)) / 2
+    }
+
+    const depthCoord = depth * depthUnit
+    const x = Math.round(isVertical ? primaryCoord : depthCoord)
+    const y = Math.round(isVertical ? depthCoord : primaryCoord)
+    const item: PositionedTreeNode = {
+      node,
+      parentId: parentById.get(id) ?? null,
+      x,
+      y,
+      width: TREE_CARD_WIDTH_PX,
+      height: TREE_CARD_HEIGHT_PX,
+      depth,
+      hasChildren,
+      hasVisibleChildren: visibleKids.length > 0,
+      isCollapsed,
+      hiddenDescendantCount: isCollapsed ? (descendantCounts.get(id) ?? 0) : 0,
+      isActive: id === input.currentNodeId,
+      isOnActivePath: activePath.has(id)
+    }
+    positionedNodes.push(item)
+    positionedById.set(id, item)
+    return primaryCoord
+  }
+
+  walk(rootId, 0)
+
+  const edges: PositionedTreeEdge[] = []
+  for (const pair of edgePairs) {
+    const parentItem = positionedById.get(pair.parentId)
+    const childItem = positionedById.get(pair.childId)
+    if (!parentItem || !childItem) {
       continue
     }
-    const meta = getVisualMeta(id)
-    minX = Math.min(minX, point.x - meta.leftExtent)
-    maxX = Math.max(maxX, point.x + meta.rightExtent)
-    minY = Math.min(minY, point.y - 20)
-    maxY = Math.max(maxY, point.y + 42)
-    positionedNodes.push({
-      node,
-      x: point.x,
-      y: point.y,
-      depth: point.depth,
-      shortLabel: meta.shortLabel,
-      labelPlacement: meta.labelPlacement,
-      hasChildren: meta.hasChildren,
-      hasVisibleChildren: meta.hasVisibleChildren,
-      hiddenDescendantCount: meta.hiddenDescendantCount,
-      isActive: id === currentNodeId,
-      isOnActivePath: activePath.has(id),
-      isCollapsed: meta.isCollapsed
+    const geometry = buildEdgePath(direction, parentItem, childItem)
+    edges.push({
+      id: `${pair.parentId}->${pair.childId}`,
+      parentId: pair.parentId,
+      childId: pair.childId,
+      ...geometry,
+      isHighlighted: activePath.has(pair.parentId) && activePath.has(pair.childId)
     })
-    const parentId = parentById.get(id)
-    const parentPoint = parentId ? coords.get(parentId) : undefined
-    if (parentId && parentPoint) {
-      edges.push({
-        id: `${parentId}->${id}`,
-        parentId,
-        childId: id,
-        x1: parentPoint.x,
-        y1: parentPoint.y,
-        x2: point.x,
-        y2: point.y,
-        isHighlighted: activePath.has(id) && activePath.has(parentId)
-      })
-    }
   }
 
-  const rootCoord = coords.get(rootId) ?? null
-  const safeMinX = Number.isFinite(minX) ? Math.min(0, Math.floor(minX)) : 0
-  const safeMaxX = Number.isFinite(maxX) ? Math.max(viewportWidth, Math.ceil(maxX)) : viewportWidth
-  const safeMaxY = Math.max(240, Math.ceil(maxY))
+  let minX = Number.POSITIVE_INFINITY
+  let maxX = Number.NEGATIVE_INFINITY
+  let minY = Number.POSITIVE_INFINITY
+  let maxY = Number.NEGATIVE_INFINITY
+  for (const item of positionedNodes) {
+    minX = Math.min(minX, item.x)
+    maxX = Math.max(maxX, item.x + item.width)
+    minY = Math.min(minY, item.y)
+    maxY = Math.max(maxY, item.y + item.height)
+  }
 
   return {
+    direction,
     rootId,
-    rootPosition: rootCoord ? { x: rootCoord.x, y: rootCoord.y } : null,
+    currentNodeId: input.currentNodeId,
     nodes: positionedNodes,
     edges,
+    byId,
+    parentById,
+    childrenById,
     collapsibleIds,
-    bounds: {
-      minX: safeMinX,
-      maxX: safeMaxX,
-      minY,
-      maxY: safeMaxY,
-      width: Math.max(viewportWidth, safeMaxX - safeMinX),
-      height: Math.max(240, safeMaxY - minY)
+    bounds: Number.isFinite(minX)
+      ? { minX, maxX, minY, maxY, width: maxX - minX, height: maxY - minY }
+      : { minX: 0, maxX: 0, minY: 0, maxY: 0, width: 0, height: 0 }
+  }
+}
+
+/** Collects non-ancestor parent IDs to fold side branches while keeping the current lineage path intact. */
+export function computeSideBranchCollapseIds(
+  layout: Pick<SessionTreeLayoutResult, 'collapsibleIds' | 'parentById' | 'rootId'>,
+  currentNodeId: string
+): Set<string> {
+  const ancestors = collectActiveTreePath(currentNodeId, layout.parentById)
+  const toFold = new Set<string>()
+  for (const id of layout.collapsibleIds) {
+    if (!ancestors.has(id)) {
+      toFold.add(id)
     }
   }
+  if (toFold.size === 0) {
+    for (const id of layout.collapsibleIds) {
+      if (id !== currentNodeId && id !== layout.rootId) {
+        toFold.add(id)
+      }
+    }
+  }
+  return toFold
 }

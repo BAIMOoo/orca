@@ -230,17 +230,48 @@ describe('chat-margins-geometry', () => {
       }
     }
 
+    const darkTreeTokens = [
+      '--k-tree-needs',
+      '--k-tree-failed',
+      '--k-tree-working',
+      '--k-tree-done',
+      '--k-tree-settled',
+      '--k-tree-idle'
+    ]
+    for (const token of darkTreeTokens) {
+      const fg = readHex(darkBlock, token)
+      for (const bg of ['#25262d', '#262830']) {
+        expect(contrast(fg, bg), `dark ${token} (${fg}) on ${bg}`).toBeGreaterThanOrEqual(4.5)
+      }
+    }
+
+    const lightTreeTokens = [
+      '--k-tree-needs',
+      '--k-tree-failed',
+      '--k-tree-working',
+      '--k-tree-done',
+      '--k-tree-settled',
+      '--k-tree-idle'
+    ]
+    for (const token of lightTreeTokens) {
+      const fg = readHex(lightBlock, token)
+      for (const bg of ['#ffffff', '#f3f8f8']) {
+        expect(contrast(fg, bg), `light ${token} (${fg}) on ${bg}`).toBeGreaterThanOrEqual(4.5)
+      }
+    }
+
     // No resting sub-1.0 opacity dilution on readable text chrome.
-    expect(css).toMatch(/\.orca-cm-node\.is-dim\s+\.orca-cm-node-label\s*\{[^}]*opacity:\s*1;/)
-    expect(css).toMatch(/\.orca-cm-draft-bar\s*\{[^}]*opacity:\s*1;/)
+    expect(css).toMatch(/\.orca-cm-card-title\s*\{[^}]*opacity:\s*1;/)
+    expect(css).toMatch(/\.orca-cm-tree-head-btn\s*\{[^}]*opacity:\s*1;/)
+    expect(css).toMatch(/\.orca-cm-tree-bar-btn\s*\{[^}]*opacity:\s*1;/)
     expect(css).toMatch(/\.orca-cm-memo-ops\s*\{[^}]*opacity:\s*1;/)
     expect(css).toMatch(/\.orca-cm-add-input\s*\{[^}]*opacity:\s*1;/)
     expect(css).toMatch(/\.orca-cm-add-input::placeholder\s*\{[^}]*opacity:\s*1;/)
 
-    // B7 & B5: /clear strip and overview modal header wrap cleanly on narrow widths.
+    // B7 & v2 header: /clear strip and floating tree header wrap cleanly on narrow widths.
     expect(css).toMatch(/\.orca-cm-preclear-row\s*\{[^}]*flex-wrap:\s*wrap;/)
     expect(css).toMatch(/\.orca-cm-preclear-row\s+\.orca-cm-op-btn\s*\{[^}]*white-space:\s*normal;/)
-    expect(css).toMatch(/\.orca-cm-overview-head\s*\{[^}]*flex-wrap:\s*wrap;/)
+    expect(css).toMatch(/\.orca-cm-tree-head\s*\{[^}]*flex-wrap:\s*wrap;/)
   })
 
   it('moves retreated pills into header band with zero overlap against transcript, header icons, or centered Bot banner across 850, 600, 900, and full widths (Wave2 B3)', () => {
@@ -625,12 +656,16 @@ describe('chat-margins-geometry', () => {
           ]
         },
         geometry: measuredHome,
-        tabAnchorX: null,
-        spanPreset: 'normal',
-        panelCollapsed: false,
+        panelOpen: false,
+        pinned: true,
+        layoutDir: 'horizontal',
+        panelRect: null,
         copy,
-        onChangeSpanPreset: () => undefined,
-        onChangePanelCollapsed: () => undefined,
+        onChangePanelOpen: () => undefined,
+        onChangePinned: () => undefined,
+        onChangeLayoutDir: () => undefined,
+        onCommitPanelRect: () => undefined,
+        onResetPanelRect: () => undefined,
         onSelectNode: () => undefined
       })
     )
@@ -666,6 +701,7 @@ describe('chat-margins-geometry', () => {
     )
     expect(treeHtml).toContain('data-pill-compact="true"')
     expect(treeHtml).toContain('is-compact')
+    expect(treeHtml).not.toContain('data-tree-anchor-line')
     expect(treeHtml).toContain(
       `left:${measuredHome.leftPillLeftPx}px;top:${measuredHome.leftPillTopPx}px`
     )

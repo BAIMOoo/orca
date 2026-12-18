@@ -1,29 +1,24 @@
 import type { ChatMarginTreeNode } from './chat-margins-contracts'
 import type { PositionedTreeNode, SessionTreeLayoutResult } from './chat-margins-tree-layout'
-import { computeTreeNodeBoxes } from './chat-margins-tree-metrics'
 
-export {
-  TREE_COUNT_RIGHT_OFFSET_PX,
-  TREE_LABEL_RIGHT_OFFSET_PX,
-  TREE_LABEL_STROKE_PAD_PX,
-  TREE_NODE_HIT_RADIUS_PX,
-  computeTreeNodeBoxes,
-  estimateShortLabelWidthPx,
-  estimateTreeLabelTextWidthPx,
-  formatShortTreeLabel,
-  type TreeNodeBoxes,
-  type TreeRect
-} from './chat-margins-tree-metrics'
-
-export type SessionTreeViewportPan = {
+export type SessionTreeCamera = {
   x: number
   y: number
   scale: number
 }
 
-const DEFAULT_ROOT_Y = 46
-export const TREE_VIEWPORT_MIN_SCALE = 0.35
-const TREE_VIEWPORT_PRIORITY_MIN_SCALE = 0.02
+export const TREE_CAMERA_MIN_SCALE = 0.25
+export const TREE_CAMERA_MAX_SCALE = 2
+export const TREE_SMART_INITIAL_FIT_THRESHOLD = 0.72
+export const TREE_SMART_INITIAL_FOCUS_SCALE = 0.92
+export const TREE_FOCUS_CURRENT_MIN_SCALE = 0.92
+
+export function clampTreeCameraScale(scale: number): number {
+  if (!Number.isFinite(scale)) {
+    return 1
+  }
+  return Math.max(TREE_CAMERA_MIN_SCALE, Math.min(TREE_CAMERA_MAX_SCALE, scale))
+}
 
 export function buildTreeAdjacency(
   nodes: readonly ChatMarginTreeNode[],
@@ -98,159 +93,124 @@ export function collectActiveTreePath(
   return path
 }
 
-/** Computes a centered initial / reset pan so root and the active lineage path stay inside the visible band. */
-export function computeCenteredTreePan(
+/** Zooms strictly around viewport cursor coordinates so the world point under the pointer stays pinned. */
+export function zoomTreeCameraAtPoint(
+  camera: SessionTreeCamera,
+  cursorX: number,
+  cursorY: number,
+  factor: number
+): SessionTreeCamera {
+  if (
+    !Number.isFinite(factor) ||
+    factor <= 0 ||
+    camera.scale <= 0 ||
+    !Number.isFinite(cursorX) ||
+    !Number.isFinite(cursorY)
+  ) {
+    return camera
+  }
+  const nextScale = clampTreeCameraScale(camera.scale * factor)
+  if (nextScale === camera.scale) {
+    return camera
+  }
+  const worldX = (cursorX - camera.x) / camera.scale
+  const worldY = (cursorY - camera.y) / camera.scale
+  return {
+    x: cursorX - worldX * nextScale,
+    y: cursorY - worldY * nextScale,
+    scale: nextScale
+  }
+}
+
+export function computeFocusNodeCamera(
   layout: SessionTreeLayoutResult,
+  nodeId: string,
   viewWidth: number,
   viewHeight: number,
-  options?: { minScale?: number; maxScale?: number; targetRootY?: number }
-): SessionTreeViewportPan {
+  options?: { minScale?: number; currentScale?: number }
+): SessionTreeCamera {
   if (layout.nodes.length === 0 || viewWidth <= 0 || viewHeight <= 0) {
     return { x: 0, y: 0, scale: 1 }
   }
-  const minScale = options?.minScale ?? TREE_VIEWPORT_MIN_SCALE
-  const maxScale = options?.maxScale ?? 1
-  const padX = 16
-  const padTop = Math.min(16, Math.floor(viewHeight * 0.1))
-  const padBottom = Math.min(52, Math.floor(viewHeight * 0.2))
-  const usableW = Math.max(80, viewWidth - padX * 2)
-  const usableH = Math.max(80, viewHeight - padTop - padBottom)
-
-  let allMinX = Number.POSITIVE_INFINITY
-  let allMaxX = Number.NEGATIVE_INFINITY
-  let allMinY = Number.POSITIVE_INFINITY
-  let allMaxY = Number.NEGATIVE_INFINITY
-  for (const item of layout.nodes) {
-    const boxes = computeTreeNodeBoxes(item)
-    allMinX = Math.min(allMinX, item.x - boxes.leftExtent - 4)
-    allMaxX = Math.max(allMaxX, item.x + boxes.rightExtent + 4)
-    allMinY = Math.min(allMinY, item.y - 20)
-    allMaxY = Math.max(allMaxY, item.y + (item.labelPlacement === 'below' ? 30 : 18))
+  const target =
+    layout.nodes.find((item) => item.node.id === nodeId) ??
+    layout.nodes.find((item) => item.isActive) ??
+    layout.nodes[0]!
+  const minScale = options?.minScale ?? TREE_FOCUS_CURRENT_MIN_SCALE
+  const baseScale = options?.currentScale !== undefined ? options.currentScale : minScale
+  const scale = clampTreeCameraScale(Math.max(baseScale, minScale))
+  const centerX = target.x + target.width / 2
+  const centerY = target.y + target.height / 2
+  const usableHeight = Math.max(120, viewHeight - 36)
+  return {
+    x: viewWidth / 2 - centerX * scale,
+    y: usableHeight / 2 - centerY * scale,
+    scale
   }
-
-  const allWidth = allMaxX - allMinX
-  const allHeight = allMaxY - allMinY
-  if (allWidth <= usableW && allHeight <= usableH) {
-    const alreadyInViewX = allMinX >= 8 && allMaxX <= viewWidth - 8
-    const panX = alreadyInViewX ? 0 : Math.round((viewWidth - (allMinX + allMaxX)) / 2)
-    let panY = 0
-    if (allMaxY > viewHeight - padBottom) {
-      panY = Math.round(viewHeight - padBottom - allMaxY)
-    }
-    if (allMinY + panY < padTop) {
-      panY = Math.round(padTop - allMinY)
-    }
-    return { x: panX, y: panY, scale: 1 }
-  }
-
-  const priorityNodes = layout.nodes.filter(
-    (item) => item.isOnActivePath || item.node.id === layout.rootId
-  )
-  const focusNodes = priorityNodes.length > 0 ? priorityNodes : layout.nodes
-  let priMinX = Number.POSITIVE_INFINITY
-  let priMaxX = Number.NEGATIVE_INFINITY
-  let priMinY = Number.POSITIVE_INFINITY
-  let priMaxY = Number.NEGATIVE_INFINITY
-  let nodeMinX = Number.POSITIVE_INFINITY
-  let nodeMaxX = Number.NEGATIVE_INFINITY
-  let nodeMinY = Number.POSITIVE_INFINITY
-  let nodeMaxY = Number.NEGATIVE_INFINITY
-  for (const item of focusNodes) {
-    priMinX = Math.min(priMinX, item.x - 22)
-    priMaxX = Math.max(priMaxX, item.x + (item.labelPlacement === 'right' ? 68 : 28))
-    priMinY = Math.min(priMinY, item.y - 20)
-    priMaxY = Math.max(priMaxY, item.y + (item.labelPlacement === 'below' ? 30 : 18))
-    nodeMinX = Math.min(nodeMinX, item.x)
-    nodeMaxX = Math.max(nodeMaxX, item.x)
-    nodeMinY = Math.min(nodeMinY, item.y)
-    nodeMaxY = Math.max(nodeMaxY, item.y)
-  }
-
-  const wholeFitScale = Math.min(usableW / Math.max(1, allWidth), usableH / Math.max(1, allHeight))
-  const priFitScale = Math.min(
-    usableW / Math.max(1, priMaxX - priMinX),
-    usableH / Math.max(1, priMaxY - priMinY)
-  )
-  const nodeFitScale = Math.min(
-    usableW / Math.max(1, nodeMaxX - nodeMinX),
-    usableH / Math.max(1, nodeMaxY - nodeMinY)
-  )
-  const fitWhole = wholeFitScale >= minScale
-  const rawScale = fitWhole ? wholeFitScale : priFitScale
-  const floorScale =
-    fitWhole || nodeFitScale >= minScale
-      ? minScale
-      : Math.min(minScale, maxScale, TREE_VIEWPORT_PRIORITY_MIN_SCALE)
-  const clampedScale = Math.max(floorScale, Math.min(maxScale, rawScale))
-  const precision = clampedScale >= 0.1 ? 100 : 1000
-  const chosenScale = Math.max(floorScale, Math.floor(clampedScale * precision) / precision)
-
-  const focusMinX = fitWhole ? allMinX : priMinX
-  const focusMaxX = fitWhole ? allMaxX : priMaxX
-  const focusMinY = fitWhole ? allMinY : priMinY
-  const focusMaxY = fitWhole ? allMaxY : priMaxY
-
-  const focusCenterX = (focusMinX + focusMaxX) / 2
-  const panX = Math.round(viewWidth / 2 - focusCenterX * chosenScale)
-  const targetRootY = options?.targetRootY ?? layout.rootPosition?.y ?? DEFAULT_ROOT_Y
-  const preferredPanY = layout.rootPosition
-    ? Math.round(targetRootY - layout.rootPosition.y * chosenScale)
-    : Math.round(padTop - focusMinY * chosenScale)
-
-  const scaledFocusH = (focusMaxY - focusMinY) * chosenScale
-  let panY = preferredPanY
-  if (scaledFocusH <= usableH) {
-    if (focusMaxY * chosenScale + panY > viewHeight - padBottom) {
-      panY = Math.round(viewHeight - padBottom - focusMaxY * chosenScale)
-    }
-    if (focusMinY * chosenScale + panY < padTop) {
-      panY = Math.round(padTop - focusMinY * chosenScale)
-    }
-  } else {
-    const focusCenterY = (focusMinY + focusMaxY) / 2
-    panY = Math.round(padTop + usableH / 2 - focusCenterY * chosenScale)
-  }
-
-  return { x: panX, y: panY, scale: chosenScale }
 }
 
-/** Shifts pan minimally so a keyboard-focused node lands inside the visible tree viewport. */
+/** Fits visible cards in viewport; on huge trees with `smartInitial`, prefers readable focus around current node. */
+export function computeFitTreeCamera(
+  layout: SessionTreeLayoutResult,
+  viewWidth: number,
+  viewHeight: number,
+  options?: { smartInitial?: boolean }
+): SessionTreeCamera {
+  if (layout.nodes.length === 0 || viewWidth <= 0 || viewHeight <= 0) {
+    return { x: 0, y: 0, scale: 1 }
+  }
+  const padX = 28
+  const padTop = 24
+  const padBottom = 56
+  const usableW = Math.max(80, viewWidth - padX * 2)
+  const usableH = Math.max(80, viewHeight - padTop - padBottom)
+  const { minX, minY, maxX, maxY } = layout.bounds
+  const bw = Math.max(1, maxX - minX)
+  const bh = Math.max(1, maxY - minY)
+  const rawFitScale = Math.min(usableW / bw, usableH / bh, 1)
+
+  if (options?.smartInitial && rawFitScale < TREE_SMART_INITIAL_FIT_THRESHOLD) {
+    return computeFocusNodeCamera(layout, layout.currentNodeId, viewWidth, viewHeight, {
+      minScale: TREE_SMART_INITIAL_FOCUS_SCALE
+    })
+  }
+
+  const scale = clampTreeCameraScale(rawFitScale)
+  return {
+    x: (viewWidth - bw * scale) / 2 - minX * scale,
+    y: padTop + (usableH - bh * scale) / 2 - minY * scale,
+    scale
+  }
+}
+
+/** Minimally shifts camera so a keyboard-focused card sits comfortably inside the visible viewport. */
 export function computePanToRevealNode(
   item: PositionedTreeNode,
-  pan: SessionTreeViewportPan,
+  camera: SessionTreeCamera,
   viewWidth: number,
   viewHeight: number
-): SessionTreeViewportPan {
+): SessionTreeCamera {
   if (viewWidth <= 0 || viewHeight <= 0) {
-    return pan
+    return camera
   }
-  const padLeft = 30
-  const padRight = item.labelPlacement === 'right' ? 76 : 36
-  const padTop = 28
-  const padBottom = 56
-  const minVisibleX = Math.min(padLeft, Math.floor(viewWidth / 3))
-  const maxVisibleX = Math.max(
-    minVisibleX,
-    viewWidth - Math.min(padRight, Math.floor(viewWidth / 2))
-  )
-  const minVisibleY = Math.min(padTop, Math.floor(viewHeight / 4))
-  const maxVisibleY = Math.max(minVisibleY, viewHeight - padBottom)
+  const pad = 16
+  const padBottom = 54
+  const left = item.x * camera.scale + camera.x
+  const right = (item.x + item.width) * camera.scale + camera.x
+  const top = item.y * camera.scale + camera.y
+  const bottom = (item.y + item.height) * camera.scale + camera.y
 
-  const screenX = item.x * pan.scale + pan.x
-  const screenY = item.y * pan.scale + pan.y
-  let nextX = pan.x
-  let nextY = pan.y
-
-  if (screenX < minVisibleX) {
-    nextX = Math.round(pan.x + (minVisibleX - screenX))
-  } else if (screenX > maxVisibleX) {
-    nextX = Math.round(pan.x - (screenX - maxVisibleX))
+  let nextX = camera.x
+  let nextY = camera.y
+  if (left < pad) {
+    nextX += pad - left
+  } else if (right > viewWidth - pad) {
+    nextX -= right - (viewWidth - pad)
   }
-  if (screenY < minVisibleY) {
-    nextY = Math.round(pan.y + (minVisibleY - screenY))
-  } else if (screenY > maxVisibleY) {
-    nextY = Math.round(pan.y - (screenY - maxVisibleY))
+  if (top < pad) {
+    nextY += pad - top
+  } else if (bottom > viewHeight - padBottom) {
+    nextY -= bottom - (viewHeight - padBottom)
   }
-
-  return nextX === pan.x && nextY === pan.y ? pan : { ...pan, x: nextX, y: nextY }
+  return nextX === camera.x && nextY === camera.y ? camera : { ...camera, x: nextX, y: nextY }
 }

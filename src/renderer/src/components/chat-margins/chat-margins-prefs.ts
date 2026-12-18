@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from 'react'
-import type { ChatMarginSpanPreset } from './chat-margins-contracts'
+import type { ChatMarginTreeLayoutDir } from './chat-margins-contracts'
 
 export const CHAT_MARGINS_PREFS_STORAGE_KEY = 'orca.chatMargins.prefs.v1'
 export const CHAT_MARGINS_PREFS_VERSION = 1 as const
@@ -9,10 +9,19 @@ export type ChatMarginFloatingPoint = {
   top: number
 }
 
+export type ChatMarginFloatingRect = {
+  left: number
+  top: number
+  width: number
+  height: number
+}
+
 export type ChatMarginsPrefs = {
   version: typeof CHAT_MARGINS_PREFS_VERSION
-  treeSpanPreset: ChatMarginSpanPreset
-  treePanelCollapsed: boolean
+  treePanelOpen: boolean
+  treePinned: boolean
+  treeLayoutDir: ChatMarginTreeLayoutDir
+  treePanelRect: ChatMarginFloatingRect | null
   memoCollapsed: boolean
   memoLifted: boolean
   memoPosition: ChatMarginFloatingPoint | null
@@ -21,8 +30,10 @@ export type ChatMarginsPrefs = {
 
 export const DEFAULT_CHAT_MARGINS_PREFS: ChatMarginsPrefs = {
   version: CHAT_MARGINS_PREFS_VERSION,
-  treeSpanPreset: 'normal',
-  treePanelCollapsed: false,
+  treePanelOpen: false,
+  treePinned: true,
+  treeLayoutDir: 'horizontal',
+  treePanelRect: null,
   memoCollapsed: false,
   memoLifted: false,
   memoPosition: null,
@@ -33,8 +44,8 @@ let prefsCache: ChatMarginsPrefs | null = null
 let storageListenerCount = 0
 const prefsListeners = new Set<() => void>()
 
-function isSpanPreset(value: unknown): value is ChatMarginSpanPreset {
-  return value === 'compact' || value === 'normal' || value === 'airy'
+function isTreeLayoutDir(value: unknown): value is ChatMarginTreeLayoutDir {
+  return value === 'horizontal' || value === 'vertical'
 }
 
 function parseFloatingPoint(value: unknown): ChatMarginFloatingPoint | null {
@@ -57,6 +68,36 @@ function parseFloatingPoint(value: unknown): ChatMarginFloatingPoint | null {
   }
 }
 
+function parseFloatingRect(value: unknown): ChatMarginFloatingRect | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    return null
+  }
+  const left = 'left' in value ? value.left : undefined
+  const top = 'top' in value ? value.top : undefined
+  const width = 'width' in value ? value.width : undefined
+  const height = 'height' in value ? value.height : undefined
+  if (
+    typeof left !== 'number' ||
+    !Number.isFinite(left) ||
+    typeof top !== 'number' ||
+    !Number.isFinite(top) ||
+    typeof width !== 'number' ||
+    !Number.isFinite(width) ||
+    width <= 0 ||
+    typeof height !== 'number' ||
+    !Number.isFinite(height) ||
+    height <= 0
+  ) {
+    return null
+  }
+  return {
+    left: Math.round(left),
+    top: Math.round(top),
+    width: Math.round(width),
+    height: Math.round(height)
+  }
+}
+
 export function parseChatMarginsPrefs(raw: string | null | undefined): ChatMarginsPrefs {
   if (!raw) {
     return DEFAULT_CHAT_MARGINS_PREFS
@@ -66,9 +107,10 @@ export function parseChatMarginsPrefs(raw: string | null | undefined): ChatMargi
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
       return DEFAULT_CHAT_MARGINS_PREFS
     }
-    const treeSpanPreset = 'treeSpanPreset' in parsed ? parsed.treeSpanPreset : undefined
-    const treePanelCollapsed =
-      'treePanelCollapsed' in parsed ? parsed.treePanelCollapsed : undefined
+    const rawTreePanelOpen = 'treePanelOpen' in parsed ? parsed.treePanelOpen : undefined
+    const rawTreePinned = 'treePinned' in parsed ? parsed.treePinned : undefined
+    const rawTreeLayoutDir = 'treeLayoutDir' in parsed ? parsed.treeLayoutDir : undefined
+    const rawTreePanelRect = 'treePanelRect' in parsed ? parsed.treePanelRect : undefined
     const memoCollapsed = 'memoCollapsed' in parsed ? parsed.memoCollapsed : undefined
     const rawMemoLifted = 'memoLifted' in parsed ? parsed.memoLifted : undefined
     const rawMemoPosition = 'memoPosition' in parsed ? parsed.memoPosition : undefined
@@ -78,8 +120,10 @@ export function parseChatMarginsPrefs(raw: string | null | undefined): ChatMargi
     const memoLifted = rawMemoLifted === true && memoPosition !== null
     return {
       version: CHAT_MARGINS_PREFS_VERSION,
-      treeSpanPreset: isSpanPreset(treeSpanPreset) ? treeSpanPreset : 'normal',
-      treePanelCollapsed: treePanelCollapsed === true,
+      treePanelOpen: rawTreePanelOpen === true,
+      treePinned: rawTreePinned !== false,
+      treeLayoutDir: isTreeLayoutDir(rawTreeLayoutDir) ? rawTreeLayoutDir : 'horizontal',
+      treePanelRect: parseFloatingRect(rawTreePanelRect),
       memoCollapsed: memoCollapsed === true,
       memoLifted,
       memoPosition: memoLifted ? memoPosition : null,
@@ -177,17 +221,47 @@ export function useChatMarginsPrefs(): ChatMarginsPrefs {
   )
 }
 
-export function setChatMarginTreeSpanPreset(preset: ChatMarginSpanPreset): void {
+export function setChatMarginTreePanelOpen(open: boolean): void {
   updateChatMarginsPrefs((current) =>
-    current.treeSpanPreset === preset ? current : { ...current, treeSpanPreset: preset }
+    current.treePanelOpen === open ? current : { ...current, treePanelOpen: open }
   )
 }
 
-export function setChatMarginTreePanelCollapsed(collapsed: boolean): void {
+export function setChatMarginTreePinned(pinned: boolean): void {
   updateChatMarginsPrefs((current) =>
-    current.treePanelCollapsed === collapsed
-      ? current
-      : { ...current, treePanelCollapsed: collapsed }
+    current.treePinned === pinned ? current : { ...current, treePinned: pinned }
+  )
+}
+
+export function setChatMarginTreeLayoutDir(dir: ChatMarginTreeLayoutDir): void {
+  updateChatMarginsPrefs((current) =>
+    current.treeLayoutDir === dir ? current : { ...current, treeLayoutDir: dir }
+  )
+}
+
+export function setChatMarginTreePanelRect(rect: ChatMarginFloatingRect): void {
+  const rounded: ChatMarginFloatingRect = {
+    left: Math.round(rect.left),
+    top: Math.round(rect.top),
+    width: Math.round(rect.width),
+    height: Math.round(rect.height)
+  }
+  updateChatMarginsPrefs((current) => {
+    if (
+      current.treePanelRect?.left === rounded.left &&
+      current.treePanelRect.top === rounded.top &&
+      current.treePanelRect.width === rounded.width &&
+      current.treePanelRect.height === rounded.height
+    ) {
+      return current
+    }
+    return { ...current, treePanelRect: rounded }
+  })
+}
+
+export function resetChatMarginTreePanelRect(): void {
+  updateChatMarginsPrefs((current) =>
+    current.treePanelRect === null ? current : { ...current, treePanelRect: null }
   )
 }
 
