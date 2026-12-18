@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState, type CSSProperties } from 'react'
+import React, { useLayoutEffect, useRef, useState, type CSSProperties } from 'react'
 import { woodWalnut3x } from '@/components/fork-motion'
 import {
   readPrefersReducedMotion,
@@ -8,22 +8,27 @@ import { useTranslate } from '@/i18n/use-translate'
 import { cn } from '@/lib/class-names'
 import type { MinimalSidebarView, MinimalUrgentTone } from './minimal-sidebar-types'
 import {
-  NEXT_SLOT,
-  PREV_SLOT,
   VIEW_SLOT_ORDER,
   WALNUT_DURATION_MS,
-  WALNUT_INTERRUPT_RATE,
   WALNUT_REVERSE_CUTOFF_MS,
+  createWalnutArbiter,
+  deriveWalnutPhase,
   directoryTabAriaLabel,
   formatTabBadgeCount,
+  getElementWalnutAnimations,
   getWalnutAnimations,
+  isAnimationReversingOrPreCutoff,
   readAnimationElapsedMs,
   resolveTileExpose,
   resolveWalnutState,
+  resolveWalnutTabKeySlot,
+  resumeWalnutForwardAnimations,
   slotClassName,
+  startWalnutDrainAnimations,
   urgentToneClass,
   workingStatusTone,
   type SlotIndex,
+  type WalnutArbiter,
   type WalnutPhase
 } from './minimal-sidebar-walnut-deck'
 import type { MinimalSidebarWorkingStatus } from './minimal-sidebar-working-view'
@@ -64,8 +69,7 @@ export const MinimalSidebarWalnutDeck = React.memo(function MinimalSidebarWalnut
   const prefersReduced = usePrefersReducedMotion()
   const reduced = prefersReduced || readPrefersReducedMotion()
   const deckRef = useRef<HTMLDivElement | null>(null)
-  const animStartedAtRef = useRef(0)
-  const isReversingRef = useRef(false)
+  const arbiterRef = useRef<WalnutArbiter>(createWalnutArbiter())
   const tabRefs = useRef<
     readonly [HTMLButtonElement | null, HTMLButtonElement | null, HTMLButtonElement | null]
   >([null, null, null])
@@ -73,84 +77,92 @@ export const MinimalSidebarWalnutDeck = React.memo(function MinimalSidebarWalnut
   const [phase, setPhase] = useState<WalnutPhase>(() => ({
     kind: 'steady',
     active: view,
-    previous: null
+    previous: null,
+    epoch: 0
   }))
 
-  if (reduced) {
-    if (phase.kind === 'animating') {
-      setPhase({
-        kind: 'steady',
-        active: view,
-        previous: phase.to === view ? phase.from : phase.to
-      })
-    } else if (phase.kind === 'cooldown' || phase.active !== view) {
-      setPhase({
-        kind: 'steady',
-        active: view,
-        previous: phase.active === view ? phase.previous : phase.active
-      })
-    }
-  } else if (phase.kind === 'steady' && phase.active !== view) {
-    setPhase({
-      kind: 'animating',
-      from: phase.active,
-      to: view,
-      priorPrevious: phase.previous
-    })
+  const derivedPhase = deriveWalnutPhase(phase, view, reduced)
+  if (derivedPhase !== null) {
+    setPhase(derivedPhase)
   }
 
-  useEffect(() => {
+  useLayoutEffect(() => {
+    const arbiter = arbiterRef.current
     if (reduced) {
-      isReversingRef.current = false
+      arbiter.epoch = phase.epoch
+      arbiter.settledEpoch = Math.max(arbiter.settledEpoch, phase.epoch)
+      arbiter.draining = 'none'
+      arbiter.startedAt = 0
       return
     }
     if (phase.kind === 'cooldown') {
-      isReversingRef.current = false
       const frame = window.requestAnimationFrame(() => {
         setPhase((current) => {
-          if (current.kind !== 'cooldown') {
+          if (current.kind !== 'cooldown' || current.epoch !== phase.epoch) {
             return current
           }
           if (current.active === view) {
-            return { kind: 'steady', active: current.active, previous: current.previous }
+            return {
+              kind: 'steady',
+              active: current.active,
+              previous: current.previous,
+              epoch: current.epoch
+            }
           }
           return {
             kind: 'animating',
             from: current.active,
             to: view,
-            priorPrevious: current.previous
+            priorPrevious: current.previous,
+            epoch: current.epoch + 1
           }
         })
       })
       return () => window.cancelAnimationFrame(frame)
     }
     if (phase.kind !== 'animating') {
-      isReversingRef.current = false
+      arbiter.draining = 'none'
+      arbiter.startedAt = 0
       return
     }
 
     const animations = getWalnutAnimations(deckRef.current)
     const now = performance.now()
-    if (animStartedAtRef.current === 0) {
-      animStartedAtRef.current = now
+    if (arbiter.epoch !== phase.epoch) {
+      arbiter.epoch = phase.epoch
+      arbiter.draining = 'none'
+      arbiter.startedAt = now
+    } else if (arbiter.startedAt === 0) {
+      arbiter.startedAt = now
     }
     let cancelled = false
+    const currentEpoch = phase.epoch
+
+    const settleEpoch = (nextPhase: WalnutPhase): void => {
+      if (cancelled || arbiter.settledEpoch >= currentEpoch) {
+        return
+      }
+      cancelled = true
+      arbiter.settledEpoch = currentEpoch
+      arbiter.startedAt = 0
+      setPhase((current) =>
+        current.kind === 'animating' && current.epoch === currentEpoch ? nextPhase : current
+      )
+    }
 
     // Normal completion or resumed target: keep playback forward at 1x.
     if (phase.to === view) {
-      isReversingRef.current = false
-      for (const anim of animations) {
-        if (anim.playbackRate !== 1) {
-          anim.playbackRate = 1
-        }
-      }
-      const elapsed = readAnimationElapsedMs(animations, now - animStartedAtRef.current)
+      arbiter.draining = 'none'
+      resumeWalnutForwardAnimations(animations)
+      const elapsed = readAnimationElapsedMs(animations, now - arbiter.startedAt)
       const remaining = Math.max(0, WALNUT_DURATION_MS - elapsed)
       const timer = window.setTimeout(() => {
-        if (!cancelled) {
-          animStartedAtRef.current = 0
-          setPhase({ kind: 'steady', active: phase.to, previous: phase.from })
-        }
+        settleEpoch({
+          kind: 'steady',
+          active: phase.to,
+          previous: phase.from,
+          epoch: currentEpoch
+        })
       }, remaining + 120)
       return () => {
         cancelled = true
@@ -159,21 +171,15 @@ export const MinimalSidebarWalnutDeck = React.memo(function MinimalSidebarWalnut
     }
 
     // Interrupted mid-flight: reverse smoothly before z-flip or accelerate forward after z-flip.
-    const elapsed = readAnimationElapsedMs(animations, now - animStartedAtRef.current)
+    const elapsed = readAnimationElapsedMs(animations, now - arbiter.startedAt)
     const shouldReverse = elapsed < WALNUT_REVERSE_CUTOFF_MS
-    isReversingRef.current = shouldReverse
+    arbiter.draining = shouldReverse ? 'reverse' : 'forward'
     const settledPhase: WalnutPhase = shouldReverse
-      ? { kind: 'cooldown', active: phase.from, previous: phase.priorPrevious }
-      : { kind: 'cooldown', active: phase.to, previous: phase.from }
+      ? { kind: 'cooldown', active: phase.from, previous: phase.priorPrevious, epoch: currentEpoch }
+      : { kind: 'cooldown', active: phase.to, previous: phase.from, epoch: currentEpoch }
 
     const finishDrain = (): void => {
-      if (cancelled) {
-        return
-      }
-      cancelled = true
-      animStartedAtRef.current = 0
-      isReversingRef.current = false
-      setPhase(settledPhase)
+      settleEpoch(settledPhase)
     }
 
     if (shouldReverse && elapsed <= 1) {
@@ -183,22 +189,7 @@ export const MinimalSidebarWalnutDeck = React.memo(function MinimalSidebarWalnut
       }
     }
 
-    if (animations.length > 0) {
-      const rate = shouldReverse ? -WALNUT_INTERRUPT_RATE : WALNUT_INTERRUPT_RATE
-      for (const anim of animations) {
-        if (anim.currentTime === null) {
-          anim.currentTime = elapsed
-        }
-        anim.playbackRate = rate
-      }
-      void Promise.allSettled(animations.map((anim) => anim.finished)).then(finishDrain)
-    }
-
-    const travelMs = shouldReverse ? elapsed : WALNUT_DURATION_MS - elapsed
-    const fallbackMs =
-      animations.length > 0
-        ? Math.ceil(travelMs / WALNUT_INTERRUPT_RATE) + 80
-        : Math.max(24, Math.ceil(travelMs / WALNUT_INTERRUPT_RATE))
+    const fallbackMs = startWalnutDrainAnimations(animations, elapsed, shouldReverse, finishDrain)
     const timer = window.setTimeout(finishDrain, fallbackMs)
 
     return () => {
@@ -284,16 +275,7 @@ export const MinimalSidebarWalnutDeck = React.memo(function MinimalSidebarWalnut
     event: React.KeyboardEvent<HTMLButtonElement>,
     slot: SlotIndex
   ): void => {
-    let targetSlot: SlotIndex | null = null
-    if (event.key === 'ArrowRight') {
-      targetSlot = NEXT_SLOT[slot]
-    } else if (event.key === 'ArrowLeft') {
-      targetSlot = PREV_SLOT[slot]
-    } else if (event.key === 'Home') {
-      targetSlot = 0
-    } else if (event.key === 'End') {
-      targetSlot = 2
-    }
+    const targetSlot = resolveWalnutTabKeySlot(event.key, slot)
     if (targetSlot === null) {
       return
     }
@@ -309,17 +291,33 @@ export const MinimalSidebarWalnutDeck = React.memo(function MinimalSidebarWalnut
     if (event.target !== event.currentTarget || phase.kind !== 'animating') {
       return
     }
-    if (isReversingRef.current || tabId !== phase.to) {
+    if (tabId !== phase.to || !event.animationName.startsWith('orca-ms-walnut-draw-')) {
       return
     }
-    if (!event.animationName.startsWith('orca-ms-walnut-draw-')) {
+    const arbiter = arbiterRef.current
+    // Single arbiter: ignore any animationend while draining, for settled/mismatched epochs, or reversed WAAPI runs.
+    if (
+      phase.to !== view ||
+      arbiter.draining !== 'none' ||
+      arbiter.epoch !== phase.epoch ||
+      arbiter.settledEpoch >= phase.epoch
+    ) {
       return
     }
-    animStartedAtRef.current = 0
-    setPhase(
-      phase.to === view
-        ? { kind: 'steady', active: phase.to, previous: phase.from }
-        : { kind: 'cooldown', active: phase.to, previous: phase.from }
+    if (
+      isAnimationReversingOrPreCutoff(
+        getElementWalnutAnimations(event.currentTarget, event.animationName)
+      )
+    ) {
+      return
+    }
+    const commitEpoch = phase.epoch
+    arbiter.settledEpoch = commitEpoch
+    arbiter.startedAt = 0
+    setPhase((current) =>
+      current.kind === 'animating' && current.epoch === commitEpoch
+        ? { kind: 'steady', active: current.to, previous: current.from, epoch: commitEpoch }
+        : current
     )
   }
 

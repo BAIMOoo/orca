@@ -110,9 +110,10 @@ export const MinimalSidebarRowItem = React.memo(function MinimalSidebarRowItem({
   ) => void
 }): React.JSX.Element {
   const t = useTranslate()
-  const rowArrival = useMinimalSidebarRowArrival(row)
   const timeLabel = formatCompactRelativeTime(row.lastActivityAt, now)
   const { status, settledState } = conversationDisplayState(row)
+  const isSettledRow = settledState === 'settled' || action === 'restore'
+  const rowArrival = useMinimalSidebarRowArrival(row, isSettledRow)
   const canMarkRead =
     settledState !== 'settled' &&
     action !== 'restore' &&

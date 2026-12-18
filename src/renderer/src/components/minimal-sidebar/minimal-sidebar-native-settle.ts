@@ -245,7 +245,8 @@ export async function closeMinimalSidebarSettledTab(
 export async function settleMinimalSidebarConversation(
   row: MinimalSidebarRow,
   liveCache: MinimalSidebarLiveBotCache,
-  openRowSettlementKeys?: ReadonlySet<string>
+  openRowSettlementKeys?: ReadonlySet<string>,
+  onCommitted?: () => void
 ): Promise<boolean> {
   const key = minimalSidebarRowSettlementKey(row)
   const stamped = Date.now()
@@ -254,6 +255,7 @@ export async function settleMinimalSidebarConversation(
     planMinimalSidebarNativeSettle(row),
     closeMinimalSidebarSettledTab,
     (closedTab) => {
+      onCommitted?.()
       if (
         closedTab &&
         row.target.kind === 'session' &&

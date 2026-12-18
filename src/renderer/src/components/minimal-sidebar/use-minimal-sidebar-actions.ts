@@ -107,15 +107,23 @@ export function useMinimalSidebarActions(input: {
   )
 
   const handleSettleRow = useCallback(
-    async (row: MinimalSidebarRow): Promise<boolean> => {
+    async (
+      row: MinimalSidebarRow,
+      options?: { readonly onCommitted?: () => void }
+    ): Promise<boolean> => {
       hidePeekImmediate()
-      return settleMinimalSidebarConversation(row, liveCache, openRowSettlementKeys)
+      return settleMinimalSidebarConversation(
+        row,
+        liveCache,
+        openRowSettlementKeys,
+        options?.onCommitted
+      )
     },
     [hidePeekImmediate, liveCache, openRowSettlementKeys]
   )
 
   const handleRestoreRow = useCallback(
-    (row: MinimalSidebarRow) => {
+    (row: MinimalSidebarRow, options?: { readonly onCommitted?: () => void }) => {
       hidePeekImmediate()
       if (isMinimalSidebarHomeChat(row)) {
         return
@@ -123,6 +131,7 @@ export function useMinimalSidebarActions(input: {
       const key = minimalSidebarRowSettlementKey(row)
       const seen = captureMinimalSidebarRowReadVersions(row)
       const restore = () => {
+        options?.onCommitted?.()
         writeMinimalSidebarRowReadState(seen, false)
         markMinimalSidebarRowUnsettled(
           key,

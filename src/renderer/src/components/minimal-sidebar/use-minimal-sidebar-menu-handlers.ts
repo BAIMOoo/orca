@@ -9,16 +9,21 @@ import type {
   MinimalSidebarSessionMenuHandlers
 } from './MinimalSidebarContextMenus'
 import type { MinimalSidebarDeviceMenuHandlers } from './MinimalSidebarDeviceMenu'
-import type { MinimalSidebarRowArrivalKind } from './MinimalSidebarRowArrivalContext'
 import type { MinimalSidebarRow } from './minimal-sidebar-types'
 import type { useMinimalSidebarController } from './use-minimal-sidebar-controller'
 
 type Controller = ReturnType<typeof useMinimalSidebarController>
 
+export type MinimalSidebarMenuMotionActions = {
+  readonly onSettleRow: (row: MinimalSidebarRow) => Promise<boolean>
+  readonly onRestoreRow: (row: MinimalSidebarRow) => void
+  readonly onPinRowArrival: (row: MinimalSidebarRow) => void
+}
+
 export function useMinimalSidebarMenuHandlers(
   ctrl: Controller,
   onOpenPixelAvatarStudio: (bot: Bot) => void,
-  onRowArrival?: (row: MinimalSidebarRow, kind: MinimalSidebarRowArrivalKind) => void
+  motionActions?: MinimalSidebarMenuMotionActions
 ) {
   const {
     menuActions,
@@ -28,6 +33,9 @@ export function useMinimalSidebarMenuHandlers(
     markRowRead,
     markRowUnread
   } = ctrl
+  const settleRow = motionActions?.onSettleRow ?? handleSettleRow
+  const restoreRow = motionActions?.onRestoreRow ?? handleRestoreRow
+  const onPinRowArrival = motionActions?.onPinRowArrival
 
   const deviceMenuHandlers = useMemo<MinimalSidebarDeviceMenuHandlers>(
     () => ({
@@ -62,25 +70,24 @@ export function useMinimalSidebarMenuHandlers(
       onMarkRowRead: markRowRead,
       onMarkRowUnread: markRowUnread,
       onSettleRow: (row) => {
-        onRowArrival?.(row, 'settle')
-        void handleSettleRow(row)
+        void settleRow(row)
       },
       onRestoreRow: (row) => {
-        onRowArrival?.(row, 'restore')
-        handleRestoreRow(row)
+        restoreRow(row)
       },
       onTogglePinSession: (row) => {
-        if (!row.isPinned) {
-          onRowArrival?.(row, 'pin')
-        }
+        const shouldMarkPin = row.target.kind === 'session' && !row.isPinned
         menuActions.handleTogglePinSession(row)
+        if (shouldMarkPin) {
+          onPinRowArrival?.(row)
+        }
       },
       onCopyText: menuActions.handleCopyText,
       onCloseSessionTab: menuActions.handleCloseSessionTab,
       onDeleteSession: menuActions.handleDeleteSession,
       onDeleteSessionBranch: menuActions.handleDeleteSessionBranch
     }),
-    [handleRestoreRow, handleSettleRow, markRowRead, markRowUnread, menuActions, onRowArrival]
+    [markRowRead, markRowUnread, menuActions, onPinRowArrival, restoreRow, settleRow]
   )
 
   const botMenuHandlers = useMemo<MinimalSidebarBotMenuHandlers>(
@@ -103,17 +110,15 @@ export function useMinimalSidebarMenuHandlers(
       onMarkRowRead: markRowRead,
       onMarkRowUnread: markRowUnread,
       onSettleRow: (row) => {
-        onRowArrival?.(row, 'settle')
-        void handleSettleRow(row)
+        void settleRow(row)
       },
       onRestoreRow: (row) => {
-        onRowArrival?.(row, 'restore')
-        handleRestoreRow(row)
+        restoreRow(row)
       },
       onCopyText: menuActions.handleCopyText,
       onDeleteSession: menuActions.handleDeleteSession
     }),
-    [handleRestoreRow, handleSettleRow, markRowRead, markRowUnread, menuActions, onRowArrival]
+    [markRowRead, markRowUnread, menuActions, restoreRow, settleRow]
   )
 
   return {

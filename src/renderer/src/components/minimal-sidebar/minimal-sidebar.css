@@ -2482,6 +2482,12 @@
     backwards;
 }
 
+.orca-ms-root[data-ms-dragging='true'] {
+  animation: none !important;
+  transform: none !important;
+  opacity: 1 !important;
+}
+
 .orca-ms-root[data-ms-dragging='true'] .orca-ms-row[data-row-arrival] {
   animation: none !important;
   transform: none !important;

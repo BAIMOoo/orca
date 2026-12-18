@@ -125,23 +125,37 @@ function MinimalSidebarView({
   )
 
   const handleSettleRowWithMotion = useCallback(
-    (row: MinimalSidebarRow) => {
-      if (!draggingRef.current) {
-        markRowArrival(row, 'settle')
-      }
-      return handleSettleRow(row)
-    },
+    (row: MinimalSidebarRow) =>
+      handleSettleRow(row, {
+        onCommitted: () => {
+          if (!draggingRef.current) {
+            markRowArrival(row, 'settle')
+          }
+        }
+      }),
     [handleSettleRow, markRowArrival]
   )
 
   const handleRestoreRowWithMotion = useCallback(
     (row: MinimalSidebarRow) => {
-      if (!draggingRef.current) {
-        markRowArrival(row, 'restore')
-      }
-      handleRestoreRow(row)
+      handleRestoreRow(row, {
+        onCommitted: () => {
+          if (!draggingRef.current) {
+            markRowArrival(row, 'restore')
+          }
+        }
+      })
     },
     [handleRestoreRow, markRowArrival]
+  )
+
+  const handlePinRowArrival = useCallback(
+    (row: MinimalSidebarRow) => {
+      if (!draggingRef.current) {
+        markRowArrival(row, 'pin')
+      }
+    },
+    [markRowArrival]
   )
 
   const handleSelectView = useCallback(
@@ -175,7 +189,11 @@ function MinimalSidebarView({
     sessionMenuHandlers,
     botMenuHandlers,
     botChatMenuHandlers
-  } = useMinimalSidebarMenuHandlers(ctrl, setPixelAvatarBot, markRowArrival)
+  } = useMinimalSidebarMenuHandlers(ctrl, setPixelAvatarBot, {
+    onSettleRow: handleSettleRowWithMotion,
+    onRestoreRow: handleRestoreRowWithMotion,
+    onPinRowArrival: handlePinRowArrival
+  })
 
   const sessionsView = activeView === 'status'
   const botsView = activeView === 'bots'

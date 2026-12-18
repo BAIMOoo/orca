@@ -120,15 +120,47 @@ export function MinimalSidebarViewStage({
       return
     }
     const rows = collectVisibleRows(stageEl)
+    const markedInert = new Set<HTMLElement>()
+    const clearWaiting = (row: HTMLElement): void => {
+      row.removeAttribute('data-ms-stagger-waiting')
+      if (markedInert.delete(row)) {
+        row.inert = false
+      }
+    }
+
     rows.forEach((row, index) => {
       row.setAttribute(
         'data-ms-stagger',
         index < WALNUT_LIST_STAGGER_LIMIT ? String(index) : 'rest'
       )
+      if (index > 0) {
+        row.setAttribute('data-ms-stagger-waiting', 'true')
+        if (!row.inert) {
+          row.inert = true
+          markedInert.add(row)
+        }
+      }
     })
+
+    const handleAnimationStart = (event: AnimationEvent): void => {
+      if (
+        event.animationName !== 'orca-ms-walnut-list-fall' &&
+        event.animationName !== 'orca-ms-walnut-list-fade'
+      ) {
+        return
+      }
+      const target = event.target
+      if (target instanceof HTMLElement && target.hasAttribute('data-ms-stagger-waiting')) {
+        clearWaiting(target)
+      }
+    }
+
+    stageEl.addEventListener('animationstart', handleAnimationStart)
     return () => {
+      stageEl.removeEventListener('animationstart', handleAnimationStart)
       for (const row of rows) {
         row.removeAttribute('data-ms-stagger')
+        clearWaiting(row)
       }
     }
   }, [activeView, isDragging, reduced, stageMotion.phase])
@@ -147,6 +179,7 @@ export function MinimalSidebarViewStage({
           data-view-stage={activeView}
           data-view-motion={effectivePhase}
           data-view-dragging={isDragging ? 'true' : undefined}
+          inert={effectivePhase === 'delay' || undefined}
           onFocusCapture={cancelMotion}
         >
           {children}

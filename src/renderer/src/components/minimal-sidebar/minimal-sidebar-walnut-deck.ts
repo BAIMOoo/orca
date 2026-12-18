@@ -11,24 +11,80 @@ export const WALNUT_INTERRUPT_RATE = 3
 
 export type SlotIndex = 0 | 1 | 2
 export type TileExposeMode = 'full' | 'left' | 'right' | 'mid'
+export type WalnutDrainDirection = 'none' | 'reverse' | 'forward'
+
+export type WalnutArbiter = {
+  epoch: number
+  draining: WalnutDrainDirection
+  settledEpoch: number
+  startedAt: number
+}
 
 export type WalnutPhase =
   | {
       readonly kind: 'steady'
       readonly active: MinimalSidebarView
       readonly previous: MinimalSidebarView | null
+      readonly epoch: number
     }
   | {
       readonly kind: 'cooldown'
       readonly active: MinimalSidebarView
       readonly previous: MinimalSidebarView | null
+      readonly epoch: number
     }
   | {
       readonly kind: 'animating'
       readonly from: MinimalSidebarView
       readonly to: MinimalSidebarView
       readonly priorPrevious: MinimalSidebarView | null
+      readonly epoch: number
     }
+
+export function createWalnutArbiter(): WalnutArbiter {
+  return {
+    epoch: 0,
+    draining: 'none',
+    settledEpoch: -1,
+    startedAt: 0
+  }
+}
+
+export function deriveWalnutPhase(
+  phase: WalnutPhase,
+  view: MinimalSidebarView,
+  reduced: boolean
+): WalnutPhase | null {
+  if (reduced) {
+    if (phase.kind === 'animating') {
+      return {
+        kind: 'steady',
+        active: view,
+        previous: phase.to === view ? phase.from : phase.to,
+        epoch: phase.epoch + 1
+      }
+    }
+    if (phase.kind === 'cooldown' || phase.active !== view) {
+      return {
+        kind: 'steady',
+        active: view,
+        previous: phase.active === view ? phase.previous : phase.active,
+        epoch: phase.epoch + 1
+      }
+    }
+    return null
+  }
+  if (phase.kind === 'steady' && phase.active !== view) {
+    return {
+      kind: 'animating',
+      from: phase.active,
+      to: view,
+      priorPrevious: phase.previous,
+      epoch: phase.epoch + 1
+    }
+  }
+  return null
+}
 
 export function viewSlotIndex(view: MinimalSidebarView): SlotIndex {
   return view === 'status' ? 0 : view === 'bots' ? 1 : 2
@@ -132,6 +188,29 @@ export function getWalnutAnimations(deck: HTMLDivElement | null): Animation[] {
   })
 }
 
+export function getElementWalnutAnimations(
+  el: HTMLElement | null,
+  animationName?: string
+): Animation[] {
+  if (!el || typeof el.getAnimations !== 'function') {
+    return []
+  }
+  return el.getAnimations().filter((anim) => {
+    const name = 'animationName' in anim ? String(anim.animationName) : ''
+    return animationName ? name === animationName : name.startsWith('orca-ms-walnut-')
+  })
+}
+
+export function isAnimationReversingOrPreCutoff(animations: readonly Animation[]): boolean {
+  return animations.some(
+    (anim) =>
+      anim.playbackRate < 0 ||
+      (typeof anim.currentTime === 'number' &&
+        Number.isFinite(anim.currentTime) &&
+        anim.currentTime < WALNUT_REVERSE_CUTOFF_MS)
+  )
+}
+
 export function readAnimationElapsedMs(
   animations: readonly Animation[],
   fallbackMs: number
@@ -143,4 +222,57 @@ export function readAnimationElapsedMs(
     }
   }
   return Math.max(0, Math.min(WALNUT_DURATION_MS, fallbackMs))
+}
+
+export function resumeWalnutForwardAnimations(animations: readonly Animation[]): void {
+  for (const anim of animations) {
+    if (anim.playbackRate !== 1) {
+      anim.playbackRate = 1
+    }
+    if (
+      anim.playState === 'finished' &&
+      typeof anim.currentTime === 'number' &&
+      anim.currentTime < WALNUT_DURATION_MS
+    ) {
+      anim.play()
+    }
+  }
+}
+
+export function startWalnutDrainAnimations(
+  animations: readonly Animation[],
+  elapsed: number,
+  shouldReverse: boolean,
+  onFinished: () => void
+): number {
+  if (animations.length > 0) {
+    const rate = shouldReverse ? -WALNUT_INTERRUPT_RATE : WALNUT_INTERRUPT_RATE
+    for (const anim of animations) {
+      if (anim.currentTime === null) {
+        anim.currentTime = elapsed
+      }
+      anim.playbackRate = rate
+    }
+    void Promise.allSettled(animations.map((anim) => anim.finished)).then(onFinished)
+  }
+  const travelMs = shouldReverse ? elapsed : WALNUT_DURATION_MS - elapsed
+  return animations.length > 0
+    ? Math.ceil(travelMs / WALNUT_INTERRUPT_RATE) + 80
+    : Math.max(24, Math.ceil(travelMs / WALNUT_INTERRUPT_RATE))
+}
+
+export function resolveWalnutTabKeySlot(key: string, slot: SlotIndex): SlotIndex | null {
+  if (key === 'ArrowRight') {
+    return NEXT_SLOT[slot]
+  }
+  if (key === 'ArrowLeft') {
+    return PREV_SLOT[slot]
+  }
+  if (key === 'Home') {
+    return 0
+  }
+  if (key === 'End') {
+    return 2
+  }
+  return null
 }
