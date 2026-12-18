@@ -1,4 +1,4 @@
-import type { CSSProperties, KeyboardEvent, MouseEvent } from 'react'
+import type { CSSProperties, FocusEvent, KeyboardEvent, MouseEvent } from 'react'
 import { cn } from '@/lib/class-names'
 import type { ChatMarginTreeLayoutDir } from './chat-margins-contracts'
 import type { ChatMarginsCopy } from './chat-margins-i18n'
@@ -18,7 +18,8 @@ export function SessionTreeNodeCard({
   onToggleBranch,
   onHoverNode,
   onFocusNode,
-  onBlurNode
+  onBlurNode,
+  onKeyDownNode
 }: {
   item: PositionedTreeNode
   direction: ChatMarginTreeLayoutDir
@@ -28,7 +29,8 @@ export function SessionTreeNodeCard({
   onToggleBranch: (nodeId: string) => void
   onHoverNode: (event: MouseEvent<HTMLDivElement> | null, item: PositionedTreeNode | null) => void
   onFocusNode: (item: PositionedTreeNode) => void
-  onBlurNode: () => void
+  onBlurNode: (event: FocusEvent<HTMLDivElement>) => void
+  onKeyDownNode?: (event: KeyboardEvent<HTMLDivElement>) => void
 }): React.JSX.Element {
   const { node, isActive, isCollapsed, hasChildren, hiddenDescendantCount } = item
   const statusLabel = copy.statusLabels[node.status]
@@ -45,7 +47,9 @@ export function SessionTreeNodeCard({
       } else {
         onSelectNode(item)
       }
+      return
     }
+    onKeyDownNode?.(event)
   }
 
   const cardStyle: TreeNodeCardStyle = {
@@ -97,10 +101,9 @@ export function SessionTreeNodeCard({
         }}
         onKeyDown={handleKeyDown}
         onFocus={() => onFocusNode(item)}
-        onBlur={onBlurNode}
+        onBlur={(event) => onBlurNode(event)}
         onMouseEnter={(event) => onHoverNode(event, item)}
-        onMouseMove={(event) => onHoverNode(event, item)}
-        onMouseLeave={() => onHoverNode(null, null)}
+        onMouseLeave={(event) => onHoverNode(event, null)}
       >
         <div className="orca-cm-card-top">
           <span className="orca-cm-card-kind">{kindLabel}</span>

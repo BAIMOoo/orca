@@ -21,11 +21,25 @@ export function resolveTreeAnchorPillBudget(
     | 'leftPillWidthPx'
     | 'leftPillLeftPx'
   >
-): { maxWidthPx: number; showNodeCount: boolean; showActiveText: boolean } {
-  if (geometry.leftPillCompact || geometry.leftPillPlacement !== 'margin') {
+): {
+  maxWidthPx: number
+  showNodeCount: boolean
+  compactCount: boolean
+  showActiveText: boolean
+} {
+  if (geometry.leftPillCompact) {
     return {
       maxWidthPx: geometry.leftPillWidthPx,
       showNodeCount: false,
+      compactCount: false,
+      showActiveText: false
+    }
+  }
+  if (geometry.leftPillPlacement !== 'margin') {
+    return {
+      maxWidthPx: geometry.leftPillWidthPx,
+      showNodeCount: geometry.leftPillWidthPx >= 64,
+      compactCount: geometry.leftPillWidthPx < 116,
       showActiveText: false
     }
   }
@@ -36,7 +50,8 @@ export function resolveTreeAnchorPillBudget(
   const maxWidthPx = Math.max(24, Math.min(176, Math.floor(safeMarginSpace)))
   return {
     maxWidthPx,
-    showNodeCount: maxWidthPx >= 116,
+    showNodeCount: maxWidthPx >= 64,
+    compactCount: maxWidthPx < 116,
     showActiveText: maxWidthPx >= 168
   }
 }
@@ -95,14 +110,23 @@ export function SessionTreeAnchor({
     const isHeaderPill = geometry.leftPillPlacement === 'header'
     const isQuiet = totalNodes <= 1
     const pillBudget = resolveTreeAnchorPillBudget(geometry)
-    const pillLabel =
-      totalNodes > 1 && pillBudget.showNodeCount
-        ? `${copy.treeBadgeLabel} · ${totalNodes}`
-        : copy.treeBadgeLabel
-    const pillTitle = geometry.leftPillCompact
-      ? copy.treeRegionLabel
-      : activeSummary
-        ? `${copy.treeOpenCanvasTitle} (${copy.treeActiveCount(activeSummary.status, activeSummary.count)})`
+    const showCount = totalNodes > 1 && pillBudget.showNodeCount
+    const isTightCount = showCount && pillBudget.compactCount
+    const activeText = activeSummary
+      ? copy.treeActiveCount(activeSummary.status, activeSummary.count)
+      : null
+    const totalSummary = totalNodes > 1 ? copy.treeRelatedNodesSummary(totalNodes) : null
+    const pillAriaLabel = totalSummary
+      ? activeText
+        ? `${copy.treeRegionLabel} · ${totalSummary} (${activeText})`
+        : `${copy.treeRegionLabel} · ${totalSummary}`
+      : copy.treeRegionLabel
+    const pillTitle = totalSummary
+      ? activeText
+        ? `${copy.treeOpenCanvasTitle} · ${totalSummary} (${activeText})`
+        : `${copy.treeOpenCanvasTitle} · ${totalSummary}`
+      : geometry.leftPillCompact
+        ? copy.treeRegionLabel
         : copy.treeOpenCanvasTitle
 
     return (
@@ -124,6 +148,7 @@ export function SessionTreeAnchor({
             'orca-cm-edge-pill',
             isHeaderPill && 'is-header',
             geometry.leftPillCompact && 'is-compact',
+            isTightCount && 'is-tight-count',
             isQuiet && 'is-quiet'
           )}
           style={{
@@ -131,32 +156,49 @@ export function SessionTreeAnchor({
             top: geometry.leftPillTopPx,
             maxWidth: pillBudget.maxWidthPx
           }}
-          aria-label={copy.treeRegionLabel}
+          aria-label={pillAriaLabel}
           aria-expanded={panelOpen}
           title={pillTitle}
           onClick={onOpenPanel}
         >
           {geometry.leftPillCompact ? (
-            <GitFork size={12} strokeWidth={1.8} aria-hidden="true" />
+            <>
+              <GitFork size={12} strokeWidth={1.8} aria-hidden="true" />
+              {activeSummary ? (
+                <span
+                  className="orca-cm-pill-compact-dot"
+                  data-status-indicator={activeSummary.status}
+                  style={{ background: treeStatusColorVar(activeSummary.status) }}
+                  aria-hidden="true"
+                />
+              ) : null}
+            </>
           ) : (
             <>
               {activeSummary ? (
                 <SessionTreeStatusIndicator status={activeSummary.status} />
               ) : (
                 <GitFork
-                  size={12}
+                  size={isTightCount ? 11 : 12}
                   strokeWidth={1.8}
                   className="orca-cm-pill-icon"
                   aria-hidden="true"
                 />
               )}
-              <span className="orca-cm-pill-label">{pillLabel}</span>
+              <span className="orca-cm-pill-text">
+                <span className="orca-cm-pill-label">{copy.treeBadgeLabel}</span>
+                {showCount ? (
+                  <span className="orca-cm-pill-count" data-tree-pill-count={totalNodes}>
+                    {pillBudget.compactCount ? `·${totalNodes}` : ` · ${totalNodes}`}
+                  </span>
+                ) : null}
+              </span>
               {activeSummary && pillBudget.showActiveText ? (
                 <span
                   className="orca-cm-pill-meta"
                   style={{ color: treeStatusColorVar(activeSummary.status) }}
                 >
-                  {copy.treeActiveCount(activeSummary.status, activeSummary.count)}
+                  {activeText}
                 </span>
               ) : null}
             </>

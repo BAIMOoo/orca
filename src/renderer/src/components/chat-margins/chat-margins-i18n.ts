@@ -17,6 +17,7 @@ export type ChatMarginsCopy = {
   treeNodeCount: (count: number) => string
   treeDirectAndTotal: (direct: number, total: number) => string
   treeRelatedTotal: (total: number) => string
+  treeRelatedNodesSummary: (total: number) => string
   treeJumpParentTitle: (label: string) => string
   treeCurrentOpenTitle: string
   treeOpenCanvasTitle: string
@@ -88,6 +89,7 @@ const ZH_COPY: ChatMarginsCopy = {
   treeNodeCount: (count) => `${count} 节点`,
   treeDirectAndTotal: (direct, total) => `${direct} 直属 · 共 ${total}`,
   treeRelatedTotal: (total) => `共 ${total} 关联`,
+  treeRelatedNodesSummary: (total) => `共 ${total} 个关联节点`,
   treeJumpParentTitle: (label) => `跳回父会话：${label}`,
   treeCurrentOpenTitle: '当前会话（点击打开悬浮画布）',
   treeOpenCanvasTitle: '打开派生树悬浮无限画布',
@@ -193,6 +195,7 @@ const EN_COPY: ChatMarginsCopy = {
   treeNodeCount: (count) => `${count} nodes`,
   treeDirectAndTotal: (direct, total) => `${direct} direct · ${total} total`,
   treeRelatedTotal: (total) => `${total} linked`,
+  treeRelatedNodesSummary: (total) => `${total} related nodes`,
   treeJumpParentTitle: (label) => `Jump to parent: ${label}`,
   treeCurrentOpenTitle: 'Current session (click to open floating canvas)',
   treeOpenCanvasTitle: 'Open floating infinite session tree canvas',

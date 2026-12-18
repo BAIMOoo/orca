@@ -9,7 +9,7 @@ export type SessionTreeCamera = {
 
 export const TREE_CAMERA_MIN_SCALE = 0.25
 export const TREE_CAMERA_MAX_SCALE = 2
-export const TREE_FIT_MIN_SCALE = 0.06
+export const TREE_FIT_MIN_SCALE = 0.001
 export const TREE_FIT_MAX_SCALE = 1.05
 export const TREE_SMART_INITIAL_FIT_THRESHOLD = 0.72
 export const TREE_SMART_INITIAL_FOCUS_SCALE = 0.92

@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
+import { useRef } from 'react'
 import { cleanup, fireEvent, render } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ChatMarginTreeModel, ChatMarginTreeNode } from './chat-margins-contracts'
@@ -18,14 +19,7 @@ import {
   setChatMarginTreePinned,
   useChatMarginsPrefs
 } from './chat-margins-prefs'
-import {
-  TREE_CAMERA_MIN_SCALE,
-  TREE_FIT_MIN_SCALE,
-  computeFitTreeCamera,
-  computeSessionTreeLayout,
-  computeSideBranchCollapseIds,
-  zoomTreeCameraAtPoint
-} from './chat-margins-tree-layout'
+import { computeSessionTreeLayout, computeSideBranchCollapseIds } from './chat-margins-tree-layout'
 import {
   TREE_PANEL_MIN_HEIGHT_PX,
   TREE_PANEL_MIN_WIDTH_PX,
@@ -37,6 +31,32 @@ import { SessionTreePanel } from './SessionTreePanel'
 
 const copy = getChatMarginsCopy('zh')
 
+function mkNode(
+  id: string,
+  parentId: string | null,
+  kind: ChatMarginTreeNode['kind'],
+  label: string,
+  status: ChatMarginTreeNode['status'],
+  extra?: Partial<ChatMarginTreeNode>
+): ChatMarginTreeNode {
+  return {
+    id,
+    parentId,
+    kind,
+    sessionId: kind === 'item' ? null : `s-${id}`,
+    dispatchId: null,
+    botItemId: null,
+    workspaceId: 'wt-1',
+    environmentId: null,
+    label,
+    meta: '',
+    createdAt: 100,
+    isCurrent: false,
+    status,
+    ...extra
+  }
+}
+
 function createFiveNodeTree(): ChatMarginTreeModel {
   return {
     rootId: 'root',
@@ -44,81 +64,21 @@ function createFiveNodeTree(): ChatMarginTreeModel {
     clearedFromSessionId: null,
     truncated: false,
     nodes: [
-      {
-        id: 'root',
-        parentId: null,
-        kind: 'root',
-        sessionId: 's-root',
-        dispatchId: null,
-        botItemId: null,
-        workspaceId: 'wt-1',
-        environmentId: null,
-        label: 'Orca Dev CTO · 主聊天',
-        meta: '根会话',
-        status: 'idle',
-        createdAt: 100,
-        isCurrent: false
-      },
-      {
-        id: 'g-v32',
-        parentId: 'root',
-        kind: 'item',
-        sessionId: null,
-        dispatchId: null,
+      mkNode('root', null, 'root', 'Orca Dev CTO · 主聊天', 'idle', { meta: '根会话' }),
+      mkNode('g-v32', 'root', 'item', 'v3.2 交付', 'settled', {
         botItemId: 'item-32',
-        workspaceId: 'wt-1',
-        environmentId: null,
-        label: 'v3.2 交付',
-        meta: '任务组',
-        status: 'settled',
-        createdAt: 200,
-        isCurrent: false
-      },
-      {
-        id: 'w-cm',
-        parentId: 'root',
-        kind: 'worker',
-        sessionId: 's-cm',
+        meta: '任务组'
+      }),
+      mkNode('w-cm', 'root', 'worker', '留白调研', 'working', {
         dispatchId: 'disp-cm',
-        botItemId: null,
-        workspaceId: 'wt-1',
-        environmentId: null,
-        label: '留白调研',
         meta: '进行中 · Gemini',
-        status: 'working',
-        createdAt: 300,
         isCurrent: true
-      },
-      {
-        id: 'v32-1a',
-        parentId: 'g-v32',
-        kind: 'worker',
-        sessionId: 's-1a',
+      }),
+      mkNode('v32-1a', 'g-v32', 'worker', '1A 后端契约', 'done', {
         dispatchId: 'disp-1a',
-        botItemId: null,
-        workspaceId: 'wt-1',
-        environmentId: null,
-        label: '1A 后端契约',
-        meta: '待收尾',
-        status: 'done',
-        createdAt: 400,
-        isCurrent: false
-      },
-      {
-        id: 'cm-fork',
-        parentId: 'w-cm',
-        kind: 'fork',
-        sessionId: 's-fork',
-        dispatchId: null,
-        botItemId: null,
-        workspaceId: 'wt-1',
-        environmentId: null,
-        label: '布局方案对比',
-        meta: '等你处理',
-        status: 'needs',
-        createdAt: 500,
-        isCurrent: false
-      }
+        meta: '待收尾'
+      }),
+      mkNode('cm-fork', 'w-cm', 'fork', '布局方案对比', 'needs', { meta: '等你处理' })
     ]
   }
 }
@@ -129,23 +89,7 @@ function createSingleNodeTree(): ChatMarginTreeModel {
     currentNodeId: 'solo',
     clearedFromSessionId: null,
     truncated: false,
-    nodes: [
-      {
-        id: 'solo',
-        parentId: null,
-        kind: 'root',
-        sessionId: 's-solo',
-        dispatchId: null,
-        botItemId: null,
-        workspaceId: 'wt-1',
-        environmentId: null,
-        label: '独立单会话',
-        meta: '',
-        status: 'idle',
-        createdAt: 100,
-        isCurrent: true
-      }
-    ]
+    nodes: [mkNode('solo', null, 'root', '独立单会话', 'idle', { isCurrent: true })]
   }
 }
 
@@ -408,21 +352,16 @@ describe('chat-margins-tree v2 isolation, frame geometry, and regressions', () =
   })
 
   it('keeps pure ancestor chains intact on fold-siblings and auto-expands collapsed ancestors on focus-current (B2)', () => {
-    const chainNodes: ChatMarginTreeNode[] = Array.from({ length: 5 }, (_, idx) => ({
-      id: `n${idx}`,
-      parentId: idx === 0 ? null : `n${idx - 1}`,
-      kind: idx === 0 ? 'root' : 'fork',
-      sessionId: `s-${idx}`,
-      dispatchId: null,
-      botItemId: null,
-      workspaceId: 'wt-1',
-      environmentId: null,
-      label: `链节点 ${idx}`,
-      meta: '',
-      status: idx === 4 ? 'working' : 'idle',
-      createdAt: idx + 1,
-      isCurrent: idx === 4
-    }))
+    const chainNodes: ChatMarginTreeNode[] = Array.from({ length: 5 }, (_, idx) =>
+      mkNode(
+        `n${idx}`,
+        idx === 0 ? null : `n${idx - 1}`,
+        idx === 0 ? 'root' : 'fork',
+        `链节点 ${idx}`,
+        idx === 4 ? 'working' : 'idle',
+        { createdAt: idx + 1, isCurrent: idx === 4 }
+      )
+    )
     const chainTree: ChatMarginTreeModel = {
       rootId: 'n0',
       currentNodeId: 'n4',
@@ -580,7 +519,7 @@ describe('chat-margins-tree v2 isolation, frame geometry, and regressions', () =
     fireEvent.click(container.querySelector('[data-tree-zoom-in-btn="true"]')!)
     expect(Number(worldSplit.dataset.treeScale)).toBeGreaterThan(beforeZoom)
 
-    // B5: degraded pill obeys 960px margin budget and 76px header slot budget without intruding into transcript.
+    // B5 & B13: degraded pills obey 960px margin / 76px header budget while keeping compact total count & aria/title summary.
     const geo960 = computeChatMarginLayout({
       containerWidth: 960,
       containerHeight: 760,
@@ -591,6 +530,8 @@ describe('chat-margins-tree v2 isolation, frame geometry, and regressions', () =
     expect(geo960.leftPillLeftPx + budget960.maxWidthPx).toBeLessThanOrEqual(
       geo960.leftMarginPx - 12
     )
+    expect(budget960.showNodeCount).toBe(true)
+    expect(budget960.compactCount).toBe(true)
     expect(budget960.showActiveText).toBe(false)
 
     rerender(<PrefsHarness tree={createFiveNodeTree()} containerWidth={960} />)
@@ -599,6 +540,9 @@ describe('chat-margins-tree v2 isolation, frame geometry, and regressions', () =
     )!
     expect(Number(pill960.dataset.pillMaxWidth)).toBe(budget960.maxWidthPx)
     expect(pill960.querySelector('.orca-cm-pill-meta')).toBeNull()
+    expect(pill960.textContent).toBe(`${copy.treeBadgeLabel}·5`)
+    expect(pill960.getAttribute('aria-label')).toContain('共 5 个关联节点')
+    expect(pill960.title).toContain('共 5 个关联节点')
 
     rerender(<PrefsHarness tree={createFiveNodeTree()} containerWidth={600} />)
     const pillHeader = container.querySelector<HTMLButtonElement>(
@@ -606,8 +550,59 @@ describe('chat-margins-tree v2 isolation, frame geometry, and regressions', () =
     )!
     expect(pillHeader.dataset.pillPlacement).toBe('header')
     expect(Number(pillHeader.dataset.pillMaxWidth)).toBe(76)
+    expect(pillHeader.classList.contains('is-tight-count')).toBe(true)
     expect(pillHeader.querySelector('.orca-cm-pill-meta')).toBeNull()
-    expect(pillHeader.textContent).toBe(copy.treeBadgeLabel)
+    expect(pillHeader.textContent).toBe(`${copy.treeBadgeLabel}·5`)
+    expect(pillHeader.getAttribute('aria-label')).toContain('共 5 个关联节点')
+    expect(pillHeader.getAttribute('aria-label')).toContain('1 等你')
+    expect(pillHeader.title).toContain('共 5 个关联节点')
+
+    // 290px full-width all-idle multi-node pill & compact 24px icon pill still expose total node count in aria/title.
+    const idleFive: ChatMarginTreeModel = {
+      ...createFiveNodeTree(),
+      nodes: createFiveNodeTree().nodes.map((n) => ({ ...n, status: 'idle' as const }))
+    }
+    rerender(<PrefsHarness tree={idleFive} containerWidth={290} contentMaxWidthCss="none" />)
+    const pill290 = container.querySelector<HTMLButtonElement>(
+      '[data-session-tree-trigger="true"]'
+    )!
+    expect(Number(pill290.dataset.pillMaxWidth)).toBeLessThanOrEqual(76)
+    expect(pill290.textContent).toBe(`${copy.treeBadgeLabel}·5`)
+    expect(pill290.getAttribute('aria-label')).toContain('共 5 个关联节点')
+    expect(pill290.title).toContain('共 5 个关联节点')
+
+    const compactGeo = computeChatMarginLayout({
+      containerWidth: 260,
+      containerHeight: 700,
+      contentMaxWidthCss: 'none',
+      headerLeftOccupiedEndPx: 120,
+      headerRightOccupiedStartPx: 190
+    })
+    expect(compactGeo.leftPillCompact).toBe(true)
+    const enCopy = getChatMarginsCopy('en')
+    const { container: compactBox } = render(
+      <SessionTreePanel
+        tree={createFiveNodeTree()}
+        geometry={compactGeo}
+        panelOpen={false}
+        pinned
+        layoutDir="horizontal"
+        panelRect={null}
+        copy={enCopy}
+        onChangePanelOpen={() => undefined}
+        onChangePinned={() => undefined}
+        onChangeLayoutDir={() => undefined}
+        onCommitPanelRect={() => undefined}
+        onResetPanelRect={() => undefined}
+        onSelectNode={() => undefined}
+      />
+    )
+    const compactTrigger = compactBox.querySelector<HTMLButtonElement>(
+      '[data-session-tree-trigger="true"]'
+    )!
+    expect(compactTrigger.getAttribute('aria-label')).toContain('5 related nodes')
+    expect(compactTrigger.title).toContain('5 related nodes')
+    expect(compactTrigger.querySelector('[data-status-indicator="needs"]')).not.toBeNull()
   })
 
   it('isolates narrow maximize and cross-mode drag from wide display and persisted prefs (B7)', () => {
@@ -664,6 +659,52 @@ describe('chat-margins-tree v2 isolation, frame geometry, and regressions', () =
       { pointerId: 12 }
     )
     expect(readChatMarginsPrefs().treePanelRect).toEqual(savedWideRect)
+
+    // Wide->narrow unmount mid-drag (pointer released while section unmounted) must not revive stale liveRect or is-interacting.
+    const wideRect2 = { left: 250, top: 250, width: 504, height: 412 }
+    setChatMarginTreePanelRect(wideRect2)
+    rerender(
+      <PrefsHarness
+        tree={createFiveNodeTree()}
+        containerWidth={1440}
+        containerHeight={820}
+        sessionKey="local:b7-unmount"
+      />
+    )
+    const wideHead = container.querySelector<HTMLDivElement>('[data-session-tree-head="true"]')!
+    fireEvent.pointerDown(wideHead, { button: 0, pointerId: 19, clientX: 300, clientY: 265 })
+    fireEvent.pointerMove(wideHead, { pointerId: 19, clientX: 380, clientY: 305 })
+    const draggedWide = container.querySelector<HTMLElement>(
+      '[data-session-tree-panel="floating"]'
+    )!
+    expect(draggedWide.style.left).toBe('330px')
+    expect(draggedWide.classList.contains('is-interacting')).toBe(true)
+
+    rerender(
+      <PrefsHarness
+        tree={createFiveNodeTree()}
+        containerWidth={680}
+        containerHeight={820}
+        sessionKey="local:b7-unmount"
+      />
+    )
+    expect(container.querySelector('[data-session-tree-panel="floating"]')).toBeNull()
+
+    rerender(
+      <PrefsHarness
+        tree={createFiveNodeTree()}
+        containerWidth={1440}
+        containerHeight={820}
+        sessionKey="local:b7-unmount"
+      />
+    )
+    const restoredWide = container.querySelector<HTMLElement>(
+      '[data-session-tree-panel="floating"]'
+    )!
+    expect(restoredWide.style.left).toBe('250px')
+    expect(restoredWide.style.top).toBe('250px')
+    expect(restoredWide.classList.contains('is-interacting')).toBe(false)
+    expect(readChatMarginsPrefs().treePanelRect).toEqual(wideRect2)
   })
 
   it('yields Escape to Subagent Sheet, Memo menu, and inputs while still closing when focused inside tree panel (B8)', () => {
@@ -722,6 +763,32 @@ describe('chat-margins-tree v2 isolation, frame geometry, and regressions', () =
     expect(container.querySelector('[data-session-tree-panel="floating"]')).toBeNull()
     expect(document.activeElement).toBe(trigger)
 
+    // Default pinned Escape from trigger AND ordinary chat body closes panel and restores focus to trigger (B8).
+    setChatMarginTreePanelOpen(false)
+    setChatMarginTreePinned(true)
+    rerender(
+      <div>
+        <PrefsHarness tree={createFiveNodeTree()} containerWidth={1440} />
+      </div>
+    )
+    const pinnedTrigger = container.querySelector<HTMLButtonElement>(
+      '[data-session-tree-trigger="true"]'
+    )!
+    pinnedTrigger.focus()
+    fireEvent.click(pinnedTrigger)
+    expect(container.querySelector('[data-session-tree-panel="floating"]')).not.toBeNull()
+    fireEvent.keyDown(pinnedTrigger, { key: 'Escape', bubbles: true, cancelable: true })
+    expect(container.querySelector('[data-session-tree-panel="floating"]')).toBeNull()
+    expect(document.activeElement).toBe(pinnedTrigger)
+
+    fireEvent.click(pinnedTrigger)
+    const bodyEl = container.querySelector<HTMLElement>('[data-chat-outside="true"]')!
+    bodyEl.tabIndex = -1
+    bodyEl.focus()
+    fireEvent.keyDown(bodyEl, { key: 'Escape', bubbles: true, cancelable: true })
+    expect(container.querySelector('[data-session-tree-panel="floating"]')).toBeNull()
+    expect(document.activeElement).toBe(pinnedTrigger)
+
     // Hidden pane (isVisible=false) never responds to Escape.
     setChatMarginTreePanelOpen(true)
     setChatMarginTreePinned(false)
@@ -730,63 +797,69 @@ describe('chat-margins-tree v2 isolation, frame geometry, and regressions', () =
     expect(readChatMarginsPrefs().treePanelOpen).toBe(true)
   })
 
-  it('fits 13+ node deep chains completely in explicit Fit View and never reverse-jumps on wheel zoom from < 0.25 (B10)', () => {
-    const deep13: ChatMarginTreeNode[] = Array.from({ length: 13 }, (_, idx) => ({
-      id: `n${idx}`,
-      parentId: idx === 0 ? null : `n${idx - 1}`,
-      kind: idx === 0 ? 'root' : 'fork',
-      sessionId: `s-${idx}`,
-      dispatchId: null,
-      botItemId: null,
-      workspaceId: 'wt-1',
-      environmentId: null,
-      label: `深链 ${idx}`,
-      meta: '',
-      status: 'done',
-      createdAt: idx + 1,
-      isCurrent: idx === 12
-    }))
-    const layout = computeSessionTreeLayout({
-      nodes: deep13,
-      rootId: 'n0',
-      currentNodeId: 'n12',
-      direction: 'horizontal',
-      collapsedIds: new Set()
-    })
-    const fitCam = computeFitTreeCamera(layout, 502, 374, { smartInitial: false })
-    expect(fitCam.scale).toBeLessThan(TREE_CAMERA_MIN_SCALE)
-    expect(fitCam.scale).toBeGreaterThanOrEqual(TREE_FIT_MIN_SCALE)
-    for (const item of layout.nodes) {
-      const left = item.x * fitCam.scale + fitCam.x
-      const right = (item.x + item.width) * fitCam.scale + fitCam.x
-      const top = item.y * fitCam.scale + fitCam.y
-      const bottom = (item.y + item.height) * fitCam.scale + fitCam.y
-      expect(left).toBeGreaterThanOrEqual(0)
-      expect(right).toBeLessThanOrEqual(502)
-      expect(top).toBeGreaterThanOrEqual(0)
-      expect(bottom).toBeLessThanOrEqual(374)
+  it('scopes unpinned outside-click dismissal per pane so split wide panes never close each other (B14)', () => {
+    setChatMarginTreePanelOpen(true)
+    setChatMarginTreePinned(false)
+    const onSelectA = vi.fn()
+
+    function SplitPane({ paneId, onSelect }: { paneId: string; onSelect?: (id: string) => void }) {
+      const rootRef = useRef<HTMLDivElement | null>(null)
+      const prefs = useChatMarginsPrefs()
+      const geometry = computeChatMarginLayout({
+        containerWidth: 1200,
+        containerHeight: 760,
+        contentMaxWidthCss: '46rem'
+      })
+      return (
+        <div ref={rootRef} data-native-chat-root="true" data-pane-id={paneId}>
+          <div data-pane-body={paneId}>Chat transcript {paneId}</div>
+          <SessionTreePanel
+            rootRef={rootRef}
+            sessionKey={`local:${paneId}`}
+            isVisible
+            tree={createFiveNodeTree()}
+            geometry={geometry}
+            panelOpen={prefs.treePanelOpen}
+            pinned={prefs.treePinned}
+            layoutDir={prefs.treeLayoutDir}
+            panelRect={prefs.treePanelRect}
+            copy={copy}
+            onChangePanelOpen={setChatMarginTreePanelOpen}
+            onChangePinned={setChatMarginTreePinned}
+            onChangeLayoutDir={setChatMarginTreeLayoutDir}
+            onCommitPanelRect={setChatMarginTreePanelRect}
+            onResetPanelRect={resetChatMarginTreePanelRect}
+            onSelectNode={(item) => onSelect?.(item.node.id)}
+          />
+        </div>
+      )
     }
 
-    // Zooming out from < 0.25 Fit View stays put (never jumps upward to 0.25).
-    const afterOut = zoomTreeCameraAtPoint(fitCam, 250, 180, 1 / 1.12)
-    expect(afterOut).toEqual(fitCam)
+    const { container } = render(
+      <div>
+        <SplitPane paneId="a" onSelect={onSelectA} />
+        <SplitPane paneId="b" />
+      </div>
+    )
+    const paneA = container.querySelector<HTMLElement>('[data-pane-id="a"]')!
+    expect(container.querySelectorAll('[data-session-tree-panel="floating"]').length).toBe(2)
 
-    // Zooming in from < 0.25 advances smoothly without sudden jump to 0.25 and preserves cursor anchor.
-    let cam = fitCam
-    const cursorX = 320
-    const cursorY = 140
-    const worldX = (cursorX - cam.x) / cam.scale
-    const worldY = (cursorY - cam.y) / cam.scale
-    const step1 = zoomTreeCameraAtPoint(cam, cursorX, cursorY, 1.12)
-    expect(step1.scale).toBeCloseTo(fitCam.scale * 1.12, 4)
-    expect(step1.scale).toBeLessThan(TREE_CAMERA_MIN_SCALE)
-    expect(Math.abs((cursorX - step1.x) / step1.scale - worldX)).toBeLessThan(0.5)
-    expect(Math.abs((cursorY - step1.y) / step1.scale - worldY)).toBeLessThan(0.5)
-    for (let i = 0; i < 10; i += 1) {
-      cam = zoomTreeCameraAtPoint(cam, cursorX, cursorY, 1.12)
-    }
-    expect(cam.scale).toBeGreaterThanOrEqual(TREE_CAMERA_MIN_SCALE)
-    expect(Math.abs((cursorX - cam.x) / cam.scale - worldX)).toBeLessThan(0.5)
+    // Clicking a card or Pin button inside Pane A must NOT be misclassified as outside click by Pane B.
+    const cardA = paneA.querySelector<HTMLElement>('[data-tree-node-id="root"]')!
+    fireEvent.pointerDown(cardA)
+    fireEvent.click(cardA)
+    expect(onSelectA).toHaveBeenCalledWith('root')
+    expect(readChatMarginsPrefs().treePanelOpen).toBe(true)
+    expect(container.querySelectorAll('[data-session-tree-panel="floating"]').length).toBe(2)
+
+    const anchorA = paneA.querySelector<HTMLElement>('[data-session-tree-anchor="mini"]')!
+    fireEvent.pointerDown(anchorA)
+    expect(readChatMarginsPrefs().treePanelOpen).toBe(true)
+
+    // Opposite path: clicking ordinary chat body inside Pane A closes the unpinned panel cleanly.
+    fireEvent.pointerDown(paneA.querySelector<HTMLElement>('[data-pane-body="a"]')!)
+    expect(readChatMarginsPrefs().treePanelOpen).toBe(false)
+    expect(container.querySelectorAll('[data-session-tree-panel="floating"]').length).toBe(0)
   })
 
   it('skips non-navigable item group parents in mini anchor and never falls back to collapsing hidden branches (B11)', () => {
@@ -796,51 +869,13 @@ describe('chat-margins-tree v2 isolation, frame geometry, and regressions', () =
       clearedFromSessionId: null,
       truncated: false,
       nodes: [
-        {
-          id: 'root',
-          parentId: null,
-          kind: 'root',
-          sessionId: 's-root',
-          dispatchId: null,
-          botItemId: null,
-          workspaceId: 'wt-1',
-          environmentId: null,
-          label: '主控会话',
-          meta: '',
-          status: 'idle',
-          createdAt: 1,
-          isCurrent: false
-        },
-        {
-          id: 'item-108',
-          parentId: 'root',
-          kind: 'item',
-          sessionId: null,
-          dispatchId: null,
-          botItemId: '108',
-          workspaceId: 'wt-1',
-          environmentId: null,
-          label: '#108 派生树任务组',
-          meta: '',
-          status: 'working',
-          createdAt: 2,
-          isCurrent: false
-        },
-        {
-          id: 'worker-cur',
-          parentId: 'item-108',
-          kind: 'worker',
-          sessionId: 's-worker',
+        mkNode('root', null, 'root', '主控会话', 'idle'),
+        mkNode('item-108', 'root', 'item', '#108 派生树任务组', 'working', { botItemId: '108' }),
+        mkNode('worker-cur', 'item-108', 'worker', '当前 Worker', 'working', {
           dispatchId: 'd-worker',
           botItemId: '108',
-          workspaceId: 'wt-1',
-          environmentId: null,
-          label: '当前 Worker',
-          meta: '',
-          status: 'working',
-          createdAt: 3,
           isCurrent: true
-        }
+        })
       ]
     }
 

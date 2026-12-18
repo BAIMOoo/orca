@@ -1,4 +1,13 @@
-import { useLayoutEffect, useRef, useState, type RefObject } from 'react'
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type FocusEvent,
+  type KeyboardEvent,
+  type MouseEvent,
+  type RefObject
+} from 'react'
 import { ChevronsDownUp, ChevronsUpDown, Crosshair, Maximize, Minus, Plus } from 'lucide-react'
 import { cn } from '@/lib/class-names'
 import type { ChatMarginsCopy } from './chat-margins-i18n'
@@ -11,16 +20,134 @@ import {
 import { SessionTreeStatusIndicator, treeStatusColorVar } from './SessionTreeStatusIndicator'
 
 const TREE_TOOLBAR_COMPACT_WIDTH_PX = 360
+const TOOLTIP_HIDE_DELAY_MS = 160
+
+/** Scrolls an overflowing detail popover with keyboard keys (PageDown/PageUp/Arrows/Home/End). */
+export function scrollTreeTooltipByKey(tipEl: HTMLElement | null, key: string): boolean {
+  if (!tipEl) {
+    return false
+  }
+  const maxScroll = tipEl.scrollHeight - tipEl.clientHeight
+  if (maxScroll <= 0) {
+    return false
+  }
+  const pageStep = Math.max(24, tipEl.clientHeight - 20)
+  const targetTop: Record<string, number> = {
+    PageDown: tipEl.scrollTop + pageStep,
+    PageUp: tipEl.scrollTop - pageStep,
+    ArrowDown: tipEl.scrollTop + 32,
+    ArrowUp: tipEl.scrollTop - 32,
+    Home: 0,
+    End: maxScroll
+  }
+  const nextTop = targetTop[key]
+  if (nextTop === undefined) {
+    return false
+  }
+  tipEl.scrollTop = Math.max(0, Math.min(maxScroll, nextTop))
+  return true
+}
+
+export function useSessionTreeTooltip(viewportRef: RefObject<HTMLDivElement | null>) {
+  const tipRef = useRef<HTMLDivElement | null>(null)
+  const hideTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const tipHoveredRef = useRef(false)
+  const [inspected, setInspected] = useState<{
+    item: PositionedTreeNode
+    anchorX: number
+    anchorY: number
+  } | null>(null)
+
+  const cancelHide = (): void => {
+    if (hideTimerRef.current !== null) {
+      clearTimeout(hideTimerRef.current)
+      hideTimerRef.current = null
+    }
+  }
+  const clearNow = (): void => {
+    cancelHide()
+    tipHoveredRef.current = false
+    setInspected(null)
+  }
+  const inTip = (node: EventTarget | null): boolean =>
+    node instanceof Node && Boolean(tipRef.current?.contains(node))
+  const isCardOrTip = (node: EventTarget | null): boolean =>
+    inTip(node) || (node instanceof Element && node.closest('[data-tree-node-id]') !== null)
+  const scheduleHide = (): void => {
+    cancelHide()
+    hideTimerRef.current = setTimeout(() => {
+      hideTimerRef.current = null
+      if (!tipHoveredRef.current && !inTip(document.activeElement)) {
+        setInspected(null)
+      }
+    }, TOOLTIP_HIDE_DELAY_MS)
+  }
+
+  useEffect(() => cancelHide, [])
+
+  return {
+    tipRef,
+    inspected,
+    clearNow,
+    onHoverNode: (event: MouseEvent<HTMLDivElement> | null, item: PositionedTreeNode | null) => {
+      if (!item) {
+        if (inTip(event?.relatedTarget ?? null)) {
+          cancelHide()
+          return
+        }
+        scheduleHide()
+        return
+      }
+      cancelHide()
+      const rect = viewportRef.current?.getBoundingClientRect()
+      setInspected({
+        item,
+        anchorX: event ? (rect ? event.clientX - rect.left : event.clientX) : 0,
+        anchorY: event ? (rect ? event.clientY - rect.top : event.clientY) : 0
+      })
+    },
+    onFocusCard: (item: PositionedTreeNode, anchorX: number, anchorY: number) => {
+      cancelHide()
+      setInspected({ item, anchorX, anchorY })
+    },
+    onBlurCard: (event: FocusEvent<HTMLDivElement>) => {
+      if (inTip(event.relatedTarget)) {
+        cancelHide()
+        return
+      }
+      if (!tipHoveredRef.current) {
+        clearNow()
+      }
+    },
+    onCardKeyDown: (event: KeyboardEvent<HTMLDivElement>) => {
+      if (scrollTreeTooltipByKey(tipRef.current, event.key)) {
+        event.preventDefault()
+        event.stopPropagation()
+      }
+    },
+    onTipMouseEnter: () => {
+      tipHoveredRef.current = true
+      cancelHide()
+    },
+    onTipMouseLeave: (event: MouseEvent<HTMLDivElement>) => {
+      tipHoveredRef.current = false
+      if (!isCardOrTip(event.relatedTarget)) {
+        scheduleHide()
+      }
+    },
+    onTipBlur: (event: FocusEvent<HTMLDivElement>) => {
+      if (!isCardOrTip(event.relatedTarget) && !tipHoveredRef.current) {
+        clearNow()
+      }
+    }
+  }
+}
 
 export function SessionTreeTooltip({
-  item,
-  anchorX,
-  anchorY,
-  viewportWidth,
-  viewportHeight,
-  bottomClearancePx,
-  copy
+  tipRef,
+  ...props
 }: {
+  tipRef: RefObject<HTMLDivElement | null>
   item: PositionedTreeNode
   anchorX: number
   anchorY: number
@@ -28,9 +155,12 @@ export function SessionTreeTooltip({
   viewportHeight: number
   bottomClearancePx?: number
   copy: ChatMarginsCopy
+  onMouseEnter: () => void
+  onMouseLeave: (event: MouseEvent<HTMLDivElement>) => void
+  onBlur: (event: FocusEvent<HTMLDivElement>) => void
 }): React.JSX.Element {
-  const tipRef = useRef<HTMLDivElement | null>(null)
-  const measureKey = `${item.node.id}:${item.node.label}:${item.node.meta}:${viewportWidth}:${viewportHeight}:${bottomClearancePx ?? ''}`
+  const { item, copy } = props
+  const measureKey = `${item.node.id}:${item.node.label}:${item.node.meta}:${props.viewportWidth}:${props.viewportHeight}:${props.bottomClearancePx ?? ''}`
   const [measured, setMeasured] = useState<{
     key: string
     width: number
@@ -42,6 +172,7 @@ export function SessionTreeTooltip({
     if (!el) {
       return
     }
+    el.scrollTop = 0
     const rect = el.getBoundingClientRect()
     const naturalHeight = Math.max(rect.height, el.scrollHeight)
     if (rect.width > 0 && naturalHeight > 0) {
@@ -53,23 +184,54 @@ export function SessionTreeTooltip({
           : { key: measureKey, width: nextW, height: nextH }
       )
     }
-  }, [measureKey])
+  }, [measureKey, tipRef])
+
+  // Handle wheel locally on the detail popover so scrolling details never reaches the canvas zoom listener.
+  useEffect(() => {
+    const el = tipRef.current
+    if (!el) {
+      return
+    }
+    const handleWheel = (event: WheelEvent): void => {
+      event.stopPropagation()
+      const maxScroll = el.scrollHeight - el.clientHeight
+      if (maxScroll <= 0 || event.deltaY === 0) {
+        return
+      }
+      const deltaPx =
+        event.deltaMode === 1
+          ? event.deltaY * 16
+          : event.deltaMode === 2
+            ? event.deltaY * el.clientHeight
+            : event.deltaY
+      const nextTop = Math.max(0, Math.min(maxScroll, el.scrollTop + deltaPx))
+      if (nextTop !== el.scrollTop) {
+        event.preventDefault()
+        el.scrollTop = nextTop
+      }
+    }
+    el.addEventListener('wheel', handleWheel, { passive: false })
+    return () => el.removeEventListener('wheel', handleWheel)
+  }, [tipRef])
 
   const activeMeasured = measured?.key === measureKey ? measured : null
   const pos = computeTreeTooltipPosition({
-    anchorX,
-    anchorY,
-    viewportWidth,
-    viewportHeight,
+    anchorX: props.anchorX,
+    anchorY: props.anchorY,
+    viewportWidth: props.viewportWidth,
+    viewportHeight: props.viewportHeight,
     tipWidth: activeMeasured?.width,
     tipHeight: activeMeasured?.height,
-    bottomClearancePx
+    bottomClearancePx: props.bottomClearancePx
   })
   const createdTime = formatTreeNodeCreatedAt(item.node.createdAt)
 
   return (
     <div
       ref={tipRef}
+      role="region"
+      tabIndex={0}
+      aria-label={item.node.label}
       className="orca-cm-tree-tip"
       data-session-tree-tooltip="true"
       style={{
@@ -77,6 +239,16 @@ export function SessionTreeTooltip({
         top: pos.top,
         maxWidth: pos.maxWidth,
         maxHeight: pos.maxHeight
+      }}
+      onPointerDown={(event) => event.stopPropagation()}
+      onMouseEnter={props.onMouseEnter}
+      onMouseLeave={props.onMouseLeave}
+      onBlur={props.onBlur}
+      onKeyDown={(event) => {
+        if (scrollTreeTooltipByKey(tipRef.current, event.key)) {
+          event.preventDefault()
+          event.stopPropagation()
+        }
       }}
     >
       <div className="orca-cm-tree-tip-title">{item.node.label}</div>
@@ -106,16 +278,7 @@ export function SessionTreeTooltip({
 
 export function SessionTreeToolbar({
   toolbarRef,
-  viewportWidth,
-  scale,
-  hasCollapsedBranches,
-  canFoldSiblings,
-  copy,
-  onFocusCurrent,
-  onFitView,
-  onToggleFoldSiblings,
-  onZoomOut,
-  onZoomIn
+  ...props
 }: {
   toolbarRef?: RefObject<HTMLDivElement | null>
   viewportWidth: number
@@ -129,7 +292,8 @@ export function SessionTreeToolbar({
   onZoomOut: () => void
   onZoomIn: () => void
 }): React.JSX.Element {
-  const compact = viewportWidth < TREE_TOOLBAR_COMPACT_WIDTH_PX
+  const { copy, hasCollapsedBranches, canFoldSiblings } = props
+  const compact = props.viewportWidth < TREE_TOOLBAR_COMPACT_WIDTH_PX
   const foldLabel = hasCollapsedBranches ? copy.treeExpandAll : copy.treeFoldSiblings
 
   return (
@@ -146,7 +310,7 @@ export function SessionTreeToolbar({
           data-tree-focus-btn="true"
           aria-label={copy.treeFocusCurrent}
           title={copy.treeFocusCurrent}
-          onClick={onFocusCurrent}
+          onClick={props.onFocusCurrent}
         >
           <Crosshair size={11} strokeWidth={1.9} aria-hidden="true" />
           {compact ? null : <span>{copy.treeFocusCurrent}</span>}
@@ -157,7 +321,7 @@ export function SessionTreeToolbar({
           data-tree-fit-btn="true"
           aria-label={copy.treeFitView}
           title={copy.treeFitView}
-          onClick={onFitView}
+          onClick={props.onFitView}
         >
           <Maximize size={11} strokeWidth={1.9} aria-hidden="true" />
           {compact ? null : <span>{copy.treeFitView}</span>}
@@ -169,7 +333,7 @@ export function SessionTreeToolbar({
             data-tree-fold-siblings-btn="true"
             aria-label={foldLabel}
             title={foldLabel}
-            onClick={onToggleFoldSiblings}
+            onClick={props.onToggleFoldSiblings}
           >
             {compact ? (
               hasCollapsedBranches ? (
@@ -191,12 +355,12 @@ export function SessionTreeToolbar({
           data-tree-zoom-out-btn="true"
           aria-label={copy.treeZoomOut}
           title={copy.treeZoomOut}
-          onClick={onZoomOut}
+          onClick={props.onZoomOut}
         >
           <Minus size={11} strokeWidth={2} aria-hidden="true" />
         </button>
         <span className="orca-cm-tree-zoom-readout" data-tree-zoom-readout="true">
-          {Math.round(scale * 100)}%
+          {Math.max(1, Math.round(props.scale * 100))}%
         </span>
         <button
           type="button"
@@ -204,7 +368,7 @@ export function SessionTreeToolbar({
           data-tree-zoom-in-btn="true"
           aria-label={copy.treeZoomIn}
           title={copy.treeZoomIn}
-          onClick={onZoomIn}
+          onClick={props.onZoomIn}
         >
           <Plus size={11} strokeWidth={2} aria-hidden="true" />
         </button>
@@ -222,8 +386,10 @@ export function SessionTreeEdges({
   width: number
   height: number
 }): React.JSX.Element {
-  const dimEdges = edges.filter((edge) => !edge.isHighlighted)
-  const hiEdges = edges.filter((edge) => edge.isHighlighted)
+  const ordered = [
+    ...edges.filter((edge) => !edge.isHighlighted),
+    ...edges.filter((edge) => edge.isHighlighted)
+  ]
   return (
     <svg
       className="orca-cm-tree-edges"
@@ -232,25 +398,14 @@ export function SessionTreeEdges({
       data-session-tree-edges="true"
       aria-hidden="true"
     >
-      {dimEdges.map((edge) => (
+      {ordered.map((edge) => (
         <path
           key={edge.id}
-          data-tree-edge="dim"
+          data-tree-edge={edge.isHighlighted ? 'active' : 'dim'}
           d={edge.pathD}
           fill="none"
-          stroke="var(--k-pencil)"
-          strokeWidth={1.25}
-          strokeLinecap="round"
-        />
-      ))}
-      {hiEdges.map((edge) => (
-        <path
-          key={edge.id}
-          data-tree-edge="active"
-          d={edge.pathD}
-          fill="none"
-          stroke="var(--k-accent)"
-          strokeWidth={1.8}
+          stroke={edge.isHighlighted ? 'var(--k-accent)' : 'var(--k-pencil)'}
+          strokeWidth={edge.isHighlighted ? 1.8 : 1.25}
           strokeLinecap="round"
         />
       ))}

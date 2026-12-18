@@ -16,31 +16,34 @@ import {
 
 const HEADER_DRAG_THRESHOLD_PX = 4
 
-type FrameInteraction =
-  | {
-      kind: 'move'
-      pointerId: number
-      startedInWideMode: boolean
-      startX: number
-      startY: number
-      startRect: ChatMarginFloatingRect
-      moved: boolean
-      lastRect: ChatMarginFloatingRect | null
-    }
-  | {
-      kind: 'resize'
-      direction: TreePanelResizeDirection
-      pointerId: number
-      startedInWideMode: boolean
-      startX: number
-      startY: number
-      startRect: ChatMarginFloatingRect
-      lastRect: ChatMarginFloatingRect | null
-    }
+type FrameInteractionBase = {
+  pointerId: number
+  startedInWideMode: boolean
+  startX: number
+  startY: number
+  startRect: ChatMarginFloatingRect
+  lastRect: ChatMarginFloatingRect | null
+}
 
-export function useSessionTreeFrameDrag(args: {
+type FrameInteraction =
+  | (FrameInteractionBase & { kind: 'move'; moved: boolean })
+  | (FrameInteractionBase & { kind: 'resize'; direction: TreePanelResizeDirection })
+
+export function useSessionTreeFrameDrag({
+  rootRef,
+  isWideMode,
+  isOpen,
+  resolvedRect,
+  stageWidth,
+  stageHeight,
+  topInsetPx,
+  maximized,
+  onExitMaximized,
+  onCommitRect
+}: {
   rootRef?: RefObject<HTMLElement | null>
   isWideMode: boolean
+  isOpen: boolean
   resolvedRect: ChatMarginFloatingRect
   stageWidth: number
   stageHeight: number
@@ -61,18 +64,6 @@ export function useSessionTreeFrameDrag(args: {
   onResizePointerMove: (event: PointerEvent<HTMLDivElement>) => void
   onFramePointerFinish: (pointerId: number, commit: boolean) => void
 } {
-  const {
-    rootRef,
-    isWideMode,
-    resolvedRect,
-    stageWidth,
-    stageHeight,
-    topInsetPx,
-    maximized,
-    onExitMaximized,
-    onCommitRect
-  } = args
-
   const readStageBounds = (): { width: number; height: number } => {
     const rect = rootRef?.current?.getBoundingClientRect()
     return {
@@ -87,7 +78,7 @@ export function useSessionTreeFrameDrag(args: {
     rect: ChatMarginFloatingRect | null
   } | null>(null)
 
-  const activeDrag = liveDrag && liveDrag.wideMode === isWideMode ? liveDrag : null
+  const activeDrag = isOpen && liveDrag && liveDrag.wideMode === isWideMode ? liveDrag : null
   const liveFrameRect = activeDrag?.rect ?? null
   const isInteracting = activeDrag !== null
 
@@ -95,6 +86,14 @@ export function useSessionTreeFrameDrag(args: {
     interactionRef.current = null
     setLiveDrag(null)
   }
+
+  useEffect(() => {
+    interactionRef.current = null
+    setLiveDrag((prev) => (prev === null ? prev : null))
+    return () => {
+      interactionRef.current = null
+    }
+  }, [isWideMode, isOpen])
 
   const onHeaderPointerDown = (event: PointerEvent<HTMLDivElement>): void => {
     if (event.button !== 0 || (event.target instanceof Element && event.target.closest('button'))) {
@@ -224,8 +223,34 @@ export function useSessionTreeFrameDrag(args: {
   }
 }
 
-/** Handles Escape (bubble-only, yielding to modals/menus/memo/inputs) and unpinned outside-click dismissal. */
-export function useSessionTreeDismiss(args: {
+const TREE_OWNED_SELECTOR =
+  '[data-session-tree-panel], [data-session-tree-anchor], [data-session-tree-trigger]'
+
+const asElement = (node: EventTarget | null): Element | null =>
+  node instanceof Element ? node : node instanceof Node ? node.parentElement : null
+
+const resolveOwnedChatRoot = (
+  rootRef: RefObject<HTMLElement | null> | undefined,
+  panelEl: HTMLElement | null,
+  anchorEl: HTMLElement | null
+): Element | null =>
+  rootRef?.current
+    ? (rootRef.current.closest('[data-native-chat-root]') ?? rootRef.current)
+    : (panelEl?.closest('[data-native-chat-root]') ??
+      anchorEl?.closest('[data-native-chat-root]') ??
+      null)
+
+/** Handles Escape (bubble-only, yielding to modals/menus/memo/inputs) and pane-scoped unpinned outside-click dismissal. */
+export function useSessionTreeDismiss({
+  rootRef,
+  isVisible,
+  effectiveOpen,
+  effectivePinned,
+  panelRef,
+  anchorRef,
+  closePanel
+}: {
+  rootRef?: RefObject<HTMLElement | null>
   isVisible: boolean
   effectiveOpen: boolean
   effectivePinned: boolean
@@ -233,7 +258,6 @@ export function useSessionTreeDismiss(args: {
   anchorRef: RefObject<HTMLElement | null>
   closePanel: (restoreFocus: boolean) => void
 }): void {
-  const { isVisible, effectiveOpen, effectivePinned, panelRef, anchorRef, closePanel } = args
   const latestRef = useRef({ effectivePinned, closePanel })
   useLayoutEffect(() => {
     latestRef.current = { effectivePinned, closePanel }
@@ -242,6 +266,11 @@ export function useSessionTreeDismiss(args: {
   useEffect(() => {
     if (!isVisible || !effectiveOpen) {
       return
+    }
+    const isForeignPane = (node: EventTarget | null): boolean => {
+      const ownRoot = resolveOwnedChatRoot(rootRef, panelRef.current, anchorRef.current)
+      const targetRoot = asElement(node)?.closest('[data-native-chat-root]') ?? null
+      return Boolean(ownRoot && targetRoot && targetRoot !== ownRoot)
     }
     const onKeyDown = (event: KeyboardEvent): void => {
       if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) {
@@ -258,7 +287,7 @@ export function useSessionTreeDismiss(args: {
         latestRef.current.closePanel(true)
         return
       }
-      if (latestRef.current.effectivePinned) {
+      if (isForeignPane(target) || isForeignPane(active)) {
         return
       }
       if (isBlockedExternalEscapeTarget(target) || isBlockedExternalEscapeTarget(active)) {
@@ -274,6 +303,9 @@ export function useSessionTreeDismiss(args: {
       if (panelRef.current?.contains(event.target) || anchorRef.current?.contains(event.target)) {
         return
       }
+      if (asElement(event.target)?.closest(TREE_OWNED_SELECTOR) || isForeignPane(event.target)) {
+        return
+      }
       latestRef.current.closePanel(false)
     }
     window.addEventListener('keydown', onKeyDown, false)
@@ -282,5 +314,5 @@ export function useSessionTreeDismiss(args: {
       window.removeEventListener('keydown', onKeyDown, false)
       window.removeEventListener('pointerdown', onPointerDown, true)
     }
-  }, [anchorRef, effectiveOpen, isVisible, panelRef])
+  }, [anchorRef, effectiveOpen, isVisible, panelRef, rootRef])
 }

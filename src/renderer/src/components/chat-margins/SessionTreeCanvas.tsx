@@ -12,19 +12,18 @@ import {
   type SessionTreeLayoutResult
 } from './chat-margins-tree-layout'
 import { TREE_TOOLTIP_BOTTOM_CLEARANCE_PX } from './chat-margins-tree-panel-geometry'
-import { SessionTreeEdges, SessionTreeToolbar, SessionTreeTooltip } from './SessionTreeCanvasChrome'
+import {
+  SessionTreeEdges,
+  SessionTreeToolbar,
+  SessionTreeTooltip,
+  useSessionTreeTooltip
+} from './SessionTreeCanvasChrome'
 import { SessionTreeNodeCard } from './SessionTreeNodeCard'
 
 export type SessionTreeFitRequest = {
   mode: 'smart' | 'fit' | 'focus'
   smooth: boolean
   seq: number
-}
-
-type InspectedNode = {
-  item: PositionedTreeNode
-  anchorX: number
-  anchorY: number
 }
 
 const WHEEL_ZOOM_STEP = 1.12
@@ -62,19 +61,16 @@ export function SessionTreeCanvas({
   const toolbarRef = useRef<HTMLDivElement | null>(null)
   const panDragRef = useRef<{
     pointerId: number
-    startX: number
-    startY: number
-    originX: number
-    originY: number
-    scale: number
+    lastClientX: number
+    lastClientY: number
   } | null>(null)
   const pulseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
 
   const [measuredSize, setMeasuredSize] = useState<{ width: number; height: number } | null>(null)
   const [toolbarClearancePx, setToolbarClearancePx] = useState(TREE_TOOLTIP_BOTTOM_CLEARANCE_PX)
   const [isPanning, setIsPanning] = useState(false)
-  const [inspected, setInspected] = useState<InspectedNode | null>(null)
   const [pulseNodeId, setPulseNodeId] = useState<string | null>(null)
+  const tooltip = useSessionTreeTooltip(viewportRef)
   const [userCamera, setUserCamera] = useState<{
     key: string
     camera: SessionTreeCamera
@@ -143,6 +139,9 @@ export function SessionTreeCanvas({
       return
     }
     const handleWheel = (event: WheelEvent): void => {
+      if (event.target instanceof Element && event.target.closest('[data-session-tree-tooltip]')) {
+        return
+      }
       event.preventDefault()
       event.stopPropagation()
       const rect = viewportEl.getBoundingClientRect()
@@ -254,12 +253,14 @@ export function SessionTreeCanvas({
         }
         if (
           event.target instanceof Element &&
-          (event.target.closest('.orca-cm-card-wrap') || event.target.closest('.orca-cm-tree-bar'))
+          (event.target.closest('.orca-cm-card-wrap') ||
+            event.target.closest('.orca-cm-tree-bar') ||
+            event.target.closest('[data-session-tree-tooltip]'))
         ) {
           return
         }
         event.preventDefault()
-        setInspected(null)
+        tooltip.clearNow()
         const { camera: startCamera, wasSmooth } = readLiveTreeWorldCamera(
           worldRef.current,
           smoothCameraRef,
@@ -268,11 +269,8 @@ export function SessionTreeCanvas({
         )
         panDragRef.current = {
           pointerId: event.pointerId,
-          startX: event.clientX,
-          startY: event.clientY,
-          originX: startCamera.x,
-          originY: startCamera.y,
-          scale: startCamera.scale
+          lastClientX: event.clientX,
+          lastClientY: event.clientY
         }
         if (wasSmooth) {
           setUserCamera({ key: cameraResetKey, camera: startCamera, smooth: false })
@@ -285,17 +283,24 @@ export function SessionTreeCanvas({
         if (!drag || drag.pointerId !== event.pointerId) {
           return
         }
+        const dx = event.clientX - drag.lastClientX
+        const dy = event.clientY - drag.lastClientY
+        if (dx === 0 && dy === 0) {
+          return
+        }
+        drag.lastClientX = event.clientX
+        drag.lastClientY = event.clientY
+        const liveCam = cameraRef.current
         const nextCam: SessionTreeCamera = {
-          x: drag.originX + (event.clientX - drag.startX),
-          y: drag.originY + (event.clientY - drag.startY),
-          scale: drag.scale
+          x: liveCam.x + dx,
+          y: liveCam.y + dy,
+          scale: liveCam.scale
+        }
+        if (worldRef.current) {
+          worldRef.current.style.transform = `translate(${nextCam.x}px, ${nextCam.y}px) scale(${nextCam.scale})`
         }
         cameraRef.current = nextCam
-        setUserCamera({
-          key: cameraResetKey,
-          camera: nextCam,
-          smooth: false
-        })
+        setUserCamera({ key: cameraKeyRef.current, camera: nextCam, smooth: false })
       }}
       onPointerUp={(event) => clearPanDrag(event.pointerId)}
       onPointerCancel={(event) => clearPanDrag(event.pointerId)}
@@ -331,19 +336,10 @@ export function SessionTreeCanvas({
               copy={copy}
               onSelectNode={onSelectNode}
               onToggleBranch={(nodeId) => {
-                setInspected(null)
+                tooltip.clearNow()
                 onToggleBranch(nodeId)
               }}
-              onHoverNode={(event, hoveredItem) => {
-                if (!event || !hoveredItem) {
-                  setInspected(null)
-                  return
-                }
-                const rect = viewportRef.current?.getBoundingClientRect()
-                const anchorX = rect ? event.clientX - rect.left : event.clientX
-                const anchorY = rect ? event.clientY - rect.top : event.clientY
-                setInspected({ item: hoveredItem, anchorX, anchorY })
-              }}
+              onHoverNode={tooltip.onHoverNode}
               onFocusNode={(focusedItem) => {
                 const nextCam = computePanToRevealNode(
                   focusedItem,
@@ -355,28 +351,32 @@ export function SessionTreeCanvas({
                 if (nextCam !== activeCamera) {
                   setUserCamera({ key: cameraResetKey, camera: nextCam, smooth: true })
                 }
-                setInspected({
-                  item: focusedItem,
-                  anchorX:
-                    (focusedItem.x + focusedItem.width) * effectiveCam.scale + effectiveCam.x,
-                  anchorY: focusedItem.y * effectiveCam.scale + effectiveCam.y
-                })
+                tooltip.onFocusCard(
+                  focusedItem,
+                  (focusedItem.x + focusedItem.width) * effectiveCam.scale + effectiveCam.x,
+                  focusedItem.y * effectiveCam.scale + effectiveCam.y
+                )
               }}
-              onBlurNode={() => setInspected(null)}
+              onBlurNode={tooltip.onBlurCard}
+              onKeyDownNode={tooltip.onCardKeyDown}
             />
           ))}
         </div>
       </div>
 
-      {inspected ? (
+      {tooltip.inspected ? (
         <SessionTreeTooltip
-          item={inspected.item}
-          anchorX={inspected.anchorX}
-          anchorY={inspected.anchorY}
+          tipRef={tooltip.tipRef}
+          item={tooltip.inspected.item}
+          anchorX={tooltip.inspected.anchorX}
+          anchorY={tooltip.inspected.anchorY}
           viewportWidth={viewWidth}
           viewportHeight={viewHeight}
           bottomClearancePx={toolbarClearancePx}
           copy={copy}
+          onMouseEnter={tooltip.onTipMouseEnter}
+          onMouseLeave={tooltip.onTipMouseLeave}
+          onBlur={tooltip.onTipBlur}
         />
       ) : null}
 

@@ -137,6 +137,7 @@ export function SessionTreePanel({
   const frameDrag = useSessionTreeFrameDrag({
     rootRef,
     isWideMode,
+    isOpen: effectiveOpen && isVisible,
     resolvedRect: baseRect,
     stageWidth,
     stageHeight,
@@ -258,6 +259,7 @@ export function SessionTreePanel({
   }
 
   useSessionTreeDismiss({
+    rootRef,
     isVisible,
     effectiveOpen,
     effectivePinned,

@@ -135,11 +135,45 @@
   flex-shrink: 0;
 }
 
+.orca-cm-pill-text {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
 .orca-cm-pill-label {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.orca-cm-pill-count {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.orca-cm-tree-anchor-host .orca-cm-edge-pill.is-tight-count {
+  padding: 3px 6px;
+  gap: 3px;
+  font-size: 11px;
+}
+
+.orca-cm-tree-anchor-host .orca-cm-edge-pill.is-header.is-tight-count {
+  padding: 0 5px;
+  gap: 3px;
+  font-size: 11px;
+}
+
+.orca-cm-pill-compact-dot {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  width: 5px;
+  height: 5px;
+  border-radius: 999px;
+  pointer-events: none;
 }
 
 .orca-cm-pill-meta {
@@ -695,6 +729,7 @@
   z-index: 30;
   box-sizing: border-box;
   overflow-y: auto;
+  overscroll-behavior: contain;
   padding: 8px 10px;
   border-radius: 8px;
   background: var(--k-elevated);
@@ -702,7 +737,12 @@
   backdrop-filter: blur(12px);
   border: 1px solid var(--k-line-strong);
   box-shadow: var(--k-shadow);
-  pointer-events: none;
+  pointer-events: auto;
+}
+
+.orca-cm-tree-tip:focus-visible {
+  outline: 2px solid var(--k-accent);
+  outline-offset: 1px;
 }
 
 .orca-cm-tree-tip-title {
@@ -1412,6 +1452,7 @@
   .orca-cm-mini-row,
   .orca-cm-tree-head-btn,
   .orca-cm-tree-world,
+  .orca-cm-tree-world.is-smooth,
   .orca-cm-card,
   .orca-cm-fold-btn,
   .orca-cm-tree-bar-btn,

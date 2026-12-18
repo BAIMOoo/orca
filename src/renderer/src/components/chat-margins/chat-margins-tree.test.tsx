@@ -1,7 +1,13 @@
 // @vitest-environment happy-dom
-import { cleanup, fireEvent, render } from '@testing-library/react'
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
+import { act, cleanup, fireEvent, render } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { ChatMarginTreeLayoutDir, ChatMarginTreeModel } from './chat-margins-contracts'
+import type {
+  ChatMarginTreeLayoutDir,
+  ChatMarginTreeModel,
+  ChatMarginTreeNode
+} from './chat-margins-contracts'
 import { computeChatMarginLayout } from './chat-margins-geometry'
 import { getChatMarginsCopy } from './chat-margins-i18n'
 import {
@@ -18,6 +24,7 @@ import {
 import {
   TREE_CAMERA_MAX_SCALE,
   TREE_CAMERA_MIN_SCALE,
+  TREE_FIT_MIN_SCALE,
   computeFitTreeCamera,
   computeSessionTreeLayout,
   zoomTreeCameraAtPoint,
@@ -42,6 +49,32 @@ function makeRect(left: number, top: number, width: number, height: number): DOM
   }
 }
 
+function mkNode(
+  id: string,
+  parentId: string | null,
+  kind: ChatMarginTreeNode['kind'],
+  label: string,
+  status: ChatMarginTreeNode['status'],
+  extra?: Partial<ChatMarginTreeNode>
+): ChatMarginTreeNode {
+  return {
+    id,
+    parentId,
+    kind,
+    sessionId: kind === 'item' || kind === 'subagent' ? null : `s-${id}`,
+    dispatchId: null,
+    botItemId: null,
+    workspaceId: kind === 'subagent' ? null : 'wt-1',
+    environmentId: null,
+    label,
+    meta: '',
+    status,
+    createdAt: 1_700_000_000_000,
+    isCurrent: false,
+    ...extra
+  }
+}
+
 function createFiveNodeTree(): ChatMarginTreeModel {
   return {
     rootId: 'root',
@@ -49,81 +82,23 @@ function createFiveNodeTree(): ChatMarginTreeModel {
     clearedFromSessionId: null,
     truncated: false,
     nodes: [
-      {
-        id: 'root',
-        parentId: null,
-        kind: 'root',
-        sessionId: 's-root',
-        dispatchId: null,
-        botItemId: null,
-        workspaceId: 'wt-1',
-        environmentId: null,
-        label: 'Orca Dev CTO · 主聊天',
-        meta: '根会话',
-        status: 'idle',
-        createdAt: 1_700_000_000_000,
-        isCurrent: false
-      },
-      {
-        id: 'g-v32',
-        parentId: 'root',
-        kind: 'item',
-        sessionId: null,
-        dispatchId: null,
+      mkNode('root', null, 'root', 'Orca Dev CTO · 主聊天', 'idle', { meta: '根会话' }),
+      mkNode('g-v32', 'root', 'item', 'v3.2 交付专题任务组', 'settled', {
         botItemId: 'item-32',
-        workspaceId: 'wt-1',
-        environmentId: null,
-        label: 'v3.2 交付专题任务组',
-        meta: '任务组',
-        status: 'settled',
-        createdAt: 1_700_000_060_000,
-        isCurrent: false
-      },
-      {
-        id: 'w-cm',
-        parentId: 'root',
-        kind: 'worker',
-        sessionId: 's-cm',
+        meta: '任务组'
+      }),
+      mkNode('w-cm', 'root', 'worker', '留白区悬浮画布调研实现', 'working', {
         dispatchId: 'disp-cm',
-        botItemId: null,
-        workspaceId: 'wt-1',
-        environmentId: null,
-        label: '留白区悬浮画布调研实现',
         meta: '进行中 · Gemini',
-        status: 'working',
-        createdAt: 1_700_000_120_000,
         isCurrent: true
-      },
-      {
-        id: 'v32-1a',
-        parentId: 'g-v32',
-        kind: 'worker',
-        sessionId: 's-1a',
+      }),
+      mkNode('v32-1a', 'g-v32', 'worker', '1A 后端契约与存储', 'done', {
         dispatchId: 'disp-1a',
-        botItemId: null,
-        workspaceId: 'wt-1',
-        environmentId: null,
-        label: '1A 后端契约与存储',
-        meta: '待收尾',
-        status: 'done',
-        createdAt: 1_700_000_180_000,
-        isCurrent: false
-      },
-      {
-        id: 'cm-fork',
-        parentId: 'w-cm',
-        kind: 'fork',
-        sessionId: 's-fork',
-        dispatchId: null,
-        botItemId: null,
-        workspaceId: 'wt-1',
-        environmentId: null,
-        label: '布局方案对比与回滚验证',
-        meta: '等你处理 · Fork',
-        status: 'needs',
-        createdAt: 1_700_000_240_000,
-        isCurrent: false
-      }
+        meta: '待收尾'
+      }),
+      mkNode('cm-fork', 'w-cm', 'fork', '布局方案对比与回滚验证', 'needs', {
+        meta: '等你处理 · Fork'
+      })
     ]
   }
 }
@@ -135,203 +110,53 @@ function createThirteenNodeTruncatedTree(): ChatMarginTreeModel {
     clearedFromSessionId: null,
     truncated: true,
     nodes: [
-      {
-        id: 'c1',
-        parentId: null,
-        kind: 'root',
-        sessionId: 's1',
-        dispatchId: null,
-        botItemId: null,
-        workspaceId: 'wt-1',
-        environmentId: null,
-        label: 'Orca 侧边栏 v3.6 需求总控',
-        meta: 'Bot Home',
-        status: 'idle',
-        createdAt: 1_700_000_000_000,
-        isCurrent: false
-      },
-      {
-        id: 'c2',
-        parentId: 'c1',
-        kind: 'item',
-        sessionId: null,
-        dispatchId: null,
+      mkNode('c1', null, 'root', 'Orca 侧边栏 v3.6 需求总控', 'idle', { meta: 'Bot Home' }),
+      mkNode('c2', 'c1', 'item', '#100 派生树悬浮无限画布大改', 'working', {
         botItemId: '100',
-        workspaceId: 'wt-1',
-        environmentId: null,
-        label: '#100 派生树悬浮无限画布大改',
-        meta: '专题任务组',
-        status: 'working',
-        createdAt: 1_700_000_100_000,
-        isCurrent: false
-      },
-      {
-        id: 'c3',
-        parentId: 'c2',
-        kind: 'worker',
-        sessionId: 's3',
+        meta: '专题任务组'
+      }),
+      mkNode('c3', 'c2', 'worker', '只读源码与几何短板审计', 'settled', {
         dispatchId: 'd3',
-        botItemId: null,
-        workspaceId: 'wt-1',
-        environmentId: null,
-        label: '只读源码与几何短板审计',
-        meta: '已收尾',
-        status: 'settled',
-        createdAt: 1_700_000_200_000,
-        isCurrent: false
-      },
-      {
-        id: 'c4',
-        parentId: 'c2',
-        kind: 'worker',
-        sessionId: 's4',
+        meta: '已收尾'
+      }),
+      mkNode('c4', 'c2', 'worker', '悬浮无限画布交互原型与实现', 'needs', {
         dispatchId: 'd4',
-        botItemId: null,
-        workspaceId: 'wt-1',
-        environmentId: null,
-        label: '悬浮无限画布交互原型与实现',
         meta: '等你拍板',
-        status: 'needs',
-        createdAt: 1_700_000_300_000,
         isCurrent: true
-      },
-      {
-        id: 'c4a',
-        parentId: 'c4',
-        kind: 'subagent',
+      }),
+      mkNode('c4a', 'c4', 'subagent', '子代理 · 核对深浅主题色板规范', 'done', {
         subagentId: 'sub-a',
-        sessionId: null,
-        dispatchId: null,
-        botItemId: null,
-        workspaceId: null,
-        environmentId: null,
-        label: '子代理 · 核对深浅主题色板规范',
-        meta: '待收尾',
-        status: 'done',
-        createdAt: 1_700_000_350_000,
-        isCurrent: false
-      },
-      {
-        id: 'c4b',
-        parentId: 'c4',
-        kind: 'subagent',
+        meta: '待收尾'
+      }),
+      mkNode('c4b', 'c4', 'subagent', '子代理 · 核验窄分屏避让规则', 'working', {
         subagentId: 'sub-b',
-        sessionId: null,
-        dispatchId: null,
-        botItemId: null,
-        workspaceId: null,
-        environmentId: null,
-        label: '子代理 · 核验窄分屏避让规则',
-        meta: '进行中',
-        status: 'working',
-        createdAt: 1_700_000_360_000,
-        isCurrent: false
-      },
-      {
-        id: 'c5',
-        parentId: 'c2',
-        kind: 'fork',
-        sessionId: 's5',
-        dispatchId: null,
-        botItemId: null,
-        workspaceId: 'wt-1',
-        environmentId: null,
-        label: 'Fork · 实验横向思维导图排布',
-        meta: '分支会话',
-        status: 'working',
-        createdAt: 1_700_000_400_000,
-        isCurrent: false
-      },
-      {
-        id: 'c6',
-        parentId: 'c1',
-        kind: 'item',
-        sessionId: null,
-        dispatchId: null,
+        meta: '进行中'
+      }),
+      mkNode('c5', 'c2', 'fork', 'Fork · 实验横向思维导图排布', 'working', { meta: '分支会话' }),
+      mkNode('c6', 'c1', 'item', '#106 备忘栏常驻会话发起时间', 'needs', {
         botItemId: '106',
-        workspaceId: 'wt-1',
-        environmentId: null,
-        label: '#106 备忘栏常驻会话发起时间',
-        meta: '任务组',
-        status: 'needs',
-        createdAt: 1_700_000_500_000,
-        isCurrent: false
-      },
-      {
-        id: 'c7',
-        parentId: 'c6',
-        kind: 'worker',
-        sessionId: 's7',
+        meta: '任务组'
+      }),
+      mkNode('c7', 'c6', 'worker', '核查 RPC createdAt 与 /clear 边界', 'done', {
         dispatchId: 'd7',
-        botItemId: null,
-        workspaceId: 'wt-1',
-        environmentId: null,
-        label: '核查 RPC createdAt 与 /clear 边界',
-        meta: '83/83 单测通过',
-        status: 'done',
-        createdAt: 1_700_000_550_000,
-        isCurrent: false
-      },
-      {
-        id: 'c8',
-        parentId: 'c6',
-        kind: 'worker',
-        sessionId: 's8',
+        meta: '83/83 单测通过'
+      }),
+      mkNode('c8', 'c6', 'worker', '备忘栏 UI 预览打包冒烟', 'failed', {
         dispatchId: 'd8',
-        botItemId: null,
-        workspaceId: 'wt-1',
-        environmentId: null,
-        label: '备忘栏 UI 预览打包冒烟',
-        meta: '异常失败',
-        status: 'failed',
-        createdAt: 1_700_000_600_000,
-        isCurrent: false
-      },
-      {
-        id: 'c9',
-        parentId: 'c1',
-        kind: 'item',
-        sessionId: null,
-        dispatchId: null,
+        meta: '异常失败'
+      }),
+      mkNode('c9', 'c1', 'item', '#104 侧边栏右侧元素纵向对齐', 'working', {
         botItemId: '104',
-        workspaceId: 'wt-1',
-        environmentId: null,
-        label: '#104 侧边栏右侧元素纵向对齐',
-        meta: '任务组',
-        status: 'working',
-        createdAt: 1_700_000_700_000,
-        isCurrent: false
-      },
-      {
-        id: 'c10',
-        parentId: 'c9',
-        kind: 'worker',
-        sessionId: 's10',
+        meta: '任务组'
+      }),
+      mkNode('c10', 'c9', 'worker', '状态胶囊与计数像素对齐实现', 'working', {
         dispatchId: 'd10',
-        botItemId: null,
-        workspaceId: 'wt-1',
-        environmentId: null,
-        label: '状态胶囊与计数像素对齐实现',
-        meta: '进行中',
-        status: 'working',
-        createdAt: 1_700_000_750_000,
-        isCurrent: false
-      },
-      {
-        id: 'c11',
-        parentId: 'c9',
-        kind: 'worker',
-        sessionId: 's11',
+        meta: '进行中'
+      }),
+      mkNode('c11', 'c9', 'worker', '跨家族双主题视觉复核', 'idle', {
         dispatchId: 'd11',
-        botItemId: null,
-        workspaceId: 'wt-1',
-        environmentId: null,
-        label: '跨家族双主题视觉复核',
-        meta: '空闲',
-        status: 'idle',
-        createdAt: 1_700_000_800_000,
-        isCurrent: false
-      }
+        meta: '空闲'
+      })
     ]
   }
 }
@@ -751,10 +576,190 @@ describe('chat-margins-tree v2 floating infinite canvas', () => {
     expect(tip.textContent).toContain('等你处理')
     expect(Number.parseInt(tip.style.left, 10)).toBeLessThan(460)
 
-    // Keyboard focus also displays detail popover cleanly.
-    fireEvent.mouseLeave(forkCard)
-    expect(container.querySelector('[data-session-tree-tooltip="true"]')).toBeNull()
+    // Keyboard focus also displays detail popover cleanly after hover grace delay hides mouse hover.
+    vi.useFakeTimers()
+    try {
+      fireEvent.mouseLeave(forkCard)
+      act(() => {
+        vi.advanceTimersByTime(220)
+      })
+      expect(container.querySelector('[data-session-tree-tooltip="true"]')).toBeNull()
+    } finally {
+      vi.useRealTimers()
+    }
     fireEvent.focus(forkCard)
     expect(container.querySelector('[data-session-tree-tooltip="true"]')).not.toBeNull()
+  })
+
+  it('keeps zoomed scale on wheel mid-pan (B12) and makes overflowing long tooltips hoverable, wheel-scrollable without canvas zoom, and keyboard-scrollable (B4)', () => {
+    const css = readFileSync(resolve(__dirname, 'chat-margins.css'), 'utf8')
+    expect(css).toMatch(/\.orca-cm-tree-tip\s*\{[^}]*pointer-events:\s*auto;/)
+    expect(css).not.toMatch(/\.orca-cm-tree-tip\s*\{[^}]*pointer-events:\s*none;/)
+
+    const longLabel = `${'超长中文标题详情验证'.repeat(20)}`
+    expect(longLabel.length).toBe(200)
+    const tree = createFiveNodeTree()
+    tree.nodes[2] = { ...tree.nodes[2]!, label: longLabel }
+    setChatMarginTreePanelOpen(true)
+    const { container } = render(<PrefsTreeHarness tree={tree} onSelect={() => undefined} />)
+
+    const canvas = container.querySelector<HTMLDivElement>('[data-session-tree-canvas="true"]')!
+    const world = container.querySelector<HTMLElement>('[data-tree-world="true"]')!
+    canvas.getBoundingClientRect = () => makeRect(0, 0, 504, 412)
+
+    // B12: pan 20px, wheel zoom in while still holding pointer, then pan another 15px -> scale stays zoomed.
+    fireEvent.pointerDown(canvas, { button: 0, pointerId: 7, clientX: 100, clientY: 100 })
+    fireEvent.pointerMove(canvas, { pointerId: 7, clientX: 120, clientY: 100 })
+    const scaleBeforeWheel = Number(world.dataset.treeScale)
+    const wheelMidPan = new WheelEvent('wheel', { bubbles: true, cancelable: true, deltaY: -120 })
+    Object.defineProperties(wheelMidPan, {
+      clientX: { value: 120 },
+      clientY: { value: 100 }
+    })
+    fireEvent(canvas, wheelMidPan)
+    const zoomedScale = Number(world.dataset.treeScale)
+    const zoomedX = Number(world.dataset.treeCamX)
+    const zoomedY = Number(world.dataset.treeCamY)
+    expect(zoomedScale).toBeGreaterThan(scaleBeforeWheel)
+
+    fireEvent.pointerMove(canvas, { pointerId: 7, clientX: 135, clientY: 108 })
+    expect(Number(world.dataset.treeScale)).toBeCloseTo(zoomedScale, 4)
+    expect(Number(world.dataset.treeCamX)).toBeCloseTo(zoomedX + 15, 1)
+    expect(Number(world.dataset.treeCamY)).toBeCloseTo(zoomedY + 8, 1)
+    fireEvent.pointerUp(canvas, { pointerId: 7 })
+
+    // B4: hover long card -> move pointer into tooltip -> wheel scrolls natively without zooming canvas.
+    const card = container.querySelector<HTMLElement>('[data-tree-node-id="w-cm"]')!
+    fireEvent.mouseEnter(card, { clientX: 200, clientY: 140 })
+    const tip = container.querySelector<HTMLDivElement>('[data-session-tree-tooltip="true"]')!
+    expect(tip.tabIndex).toBe(0)
+    Object.defineProperties(tip, {
+      scrollHeight: { value: 200, configurable: true },
+      clientHeight: { value: 120, configurable: true }
+    })
+    vi.useFakeTimers()
+    try {
+      fireEvent.mouseLeave(card, { relatedTarget: tip })
+      fireEvent.mouseEnter(tip)
+      act(() => {
+        vi.advanceTimersByTime(220)
+      })
+      expect(container.querySelector('[data-session-tree-tooltip="true"]')).toBe(tip)
+
+      const scaleBeforeTipWheel = Number(world.dataset.treeScale)
+      const tipWheel = new WheelEvent('wheel', { bubbles: true, cancelable: true, deltaY: 120 })
+      tip.dispatchEvent(tipWheel)
+      expect(tip.scrollTop).toBe(80)
+      expect(Number(world.dataset.treeScale)).toBeCloseTo(scaleBeforeTipWheel, 4)
+
+      // Pointerdown on tooltip scrollbar does not dismiss tooltip or pan canvas.
+      fireEvent.pointerDown(tip, { button: 0, pointerId: 8, clientX: 220, clientY: 160 })
+      expect(container.querySelector('[data-session-tree-tooltip="true"]')).toBe(tip)
+      expect(canvas.classList.contains('is-panning')).toBe(false)
+
+      // Focus transfer card -> tooltip keeps tooltip open; PageDown/ArrowDown/End scroll to bottom.
+      fireEvent.mouseLeave(tip)
+      act(() => {
+        vi.advanceTimersByTime(220)
+      })
+      expect(container.querySelector('[data-session-tree-tooltip="true"]')).toBeNull()
+    } finally {
+      vi.useRealTimers()
+    }
+    fireEvent.focus(card)
+    const tipFocused = container.querySelector<HTMLDivElement>(
+      '[data-session-tree-tooltip="true"]'
+    )!
+    Object.defineProperties(tipFocused, {
+      scrollHeight: { value: 200, configurable: true },
+      clientHeight: { value: 120, configurable: true }
+    })
+    fireEvent.keyDown(card, { key: 'PageDown' })
+    expect(tipFocused.scrollTop).toBeGreaterThan(0)
+    fireEvent.blur(card, { relatedTarget: tipFocused })
+    expect(container.querySelector('[data-session-tree-tooltip="true"]')).toBe(tipFocused)
+    fireEvent.keyDown(tipFocused, { key: 'End' })
+    expect(tipFocused.scrollTop).toBe(80)
+    fireEvent.keyDown(tipFocused, { key: 'Home' })
+    expect(tipFocused.scrollTop).toBe(0)
+  })
+
+  it('fits deep chains and 60-200 node wide sibling trees completely in explicit Fit View without reverse-jump on wheel zoom from < 0.25 (B10)', () => {
+    const deep13 = Array.from({ length: 13 }, (_, idx) =>
+      mkNode(
+        `n${idx}`,
+        idx === 0 ? null : `n${idx - 1}`,
+        idx === 0 ? 'root' : 'fork',
+        `深链 ${idx}`,
+        'done',
+        { isCurrent: idx === 12 }
+      )
+    )
+    const deepLayout = computeSessionTreeLayout({
+      nodes: deep13,
+      rootId: 'n0',
+      currentNodeId: 'n12',
+      direction: 'horizontal',
+      collapsedIds: new Set()
+    })
+    const fitCam = computeFitTreeCamera(deepLayout, 502, 374, { smartInitial: false })
+    expect(fitCam.scale).toBeLessThan(TREE_CAMERA_MIN_SCALE)
+    expect(fitCam.scale).toBeGreaterThanOrEqual(TREE_FIT_MIN_SCALE)
+    for (const item of deepLayout.nodes) {
+      expect(item.x * fitCam.scale + fitCam.x).toBeGreaterThanOrEqual(0)
+      expect((item.x + item.width) * fitCam.scale + fitCam.x).toBeLessThanOrEqual(502)
+      expect(item.y * fitCam.scale + fitCam.y).toBeGreaterThanOrEqual(0)
+      expect((item.y + item.height) * fitCam.scale + fitCam.y).toBeLessThanOrEqual(374)
+    }
+
+    // Zooming out from < 0.25 Fit View stays put; zooming in smoothly advances to >= 0.25 preserving cursor anchor.
+    expect(zoomTreeCameraAtPoint(fitCam, 250, 180, 1 / 1.12)).toEqual(fitCam)
+    let cam = fitCam
+    const cursorX = 320
+    const cursorY = 140
+    const worldX = (cursorX - cam.x) / cam.scale
+    const worldY = (cursorY - cam.y) / cam.scale
+    const step1 = zoomTreeCameraAtPoint(cam, cursorX, cursorY, 1.12)
+    expect(step1.scale).toBeCloseTo(fitCam.scale * 1.12, 4)
+    expect(step1.scale).toBeLessThan(TREE_CAMERA_MIN_SCALE)
+    expect(Math.abs((cursorX - step1.x) / step1.scale - worldX)).toBeLessThan(0.5)
+    expect(Math.abs((cursorY - step1.y) / step1.scale - worldY)).toBeLessThan(0.5)
+    for (let i = 0; i < 10; i += 1) {
+      cam = zoomTreeCameraAtPoint(cam, cursorX, cursorY, 1.12)
+    }
+    expect(cam.scale).toBeGreaterThanOrEqual(TREE_CAMERA_MIN_SCALE)
+    expect(Math.abs((cursorX - cam.x) / cam.scale - worldX)).toBeLessThan(0.5)
+
+    // Production wide sibling trees up to 200 nodes (60/100/199 siblings, horizontal & vertical) fit with 0 out-of-bounds cards.
+    const makeWideSiblings = (siblings: number): ChatMarginTreeNode[] => [
+      mkNode('root', null, 'root', 'Root', 'idle'),
+      ...Array.from({ length: siblings }, (_, i) =>
+        mkNode(`s${i}`, 'root', 'worker', `W${i}`, 'working', { isCurrent: i === 0 })
+      )
+    ]
+    for (const [siblings, direction, vw, vh] of [
+      [60, 'horizontal', 298, 180],
+      [100, 'horizontal', 502, 374],
+      [40, 'vertical', 298, 180],
+      [199, 'vertical', 298, 180]
+    ] as const) {
+      const wideLayout = computeSessionTreeLayout({
+        nodes: makeWideSiblings(siblings),
+        rootId: 'root',
+        currentNodeId: 's0',
+        direction,
+        collapsedIds: new Set()
+      })
+      const wideFit = computeFitTreeCamera(wideLayout, vw, vh, { smartInitial: false })
+      expect(wideFit.scale).toBeLessThan(0.06)
+      expect(wideFit.scale).toBeGreaterThanOrEqual(TREE_FIT_MIN_SCALE)
+      for (const item of wideLayout.nodes) {
+        expect(item.x * wideFit.scale + wideFit.x).toBeGreaterThanOrEqual(0)
+        expect((item.x + item.width) * wideFit.scale + wideFit.x).toBeLessThanOrEqual(vw)
+        expect(item.y * wideFit.scale + wideFit.y).toBeGreaterThanOrEqual(0)
+        expect((item.y + item.height) * wideFit.scale + wideFit.y).toBeLessThanOrEqual(vh)
+      }
+      expect(zoomTreeCameraAtPoint(wideFit, vw / 2, vh / 2, 1 / 1.12)).toEqual(wideFit)
+    }
   })
 })
