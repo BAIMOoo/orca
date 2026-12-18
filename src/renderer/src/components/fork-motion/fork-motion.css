@@ -1,0 +1,306 @@
+:root {
+  --fm-duration-enter: 480ms;
+  --fm-duration-exit: 280ms;
+  --fm-stagger: 42ms;
+  --fm-ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --fm-distance: 6px;
+  --fm-modal-scale: 0.97;
+}
+
+.orca-fm-fade-up,
+.orca-fm-panel-in,
+.orca-fm-popover {
+  animation: orca-fm-enter var(--fm-duration-enter) var(--fm-ease-out) both;
+}
+
+.orca-fm-modal {
+  animation: orca-fm-modal-enter var(--fm-duration-enter) var(--fm-ease-out) both;
+}
+
+.orca-fm-overlay {
+  animation: orca-fm-fade-in var(--fm-duration-enter) var(--fm-ease-out) both;
+}
+
+:is(
+  .orca-fm-fade-up,
+  .orca-fm-panel-in,
+  .orca-fm-popover,
+  .orca-fm-modal,
+  .orca-fm-overlay
+)[data-fm-state='open'] {
+  animation: none;
+}
+
+:is(.orca-fm-fade-up, .orca-fm-panel-in, .orca-fm-popover, .orca-fm-modal, .orca-fm-overlay):is(
+  [data-fm-state='exiting'],
+  [data-state='closed']
+) {
+  animation: orca-fm-fade-out var(--fm-duration-exit) var(--fm-ease-out) both;
+  pointer-events: none;
+}
+
+[data-fm-state='exiting'] {
+  pointer-events: none;
+}
+
+@keyframes orca-fm-enter {
+  from {
+    opacity: 0;
+    translate: 0 var(--fm-distance);
+  }
+  to {
+    opacity: 1;
+    translate: 0 0;
+  }
+}
+
+@keyframes orca-fm-modal-enter {
+  from {
+    opacity: 0;
+    scale: var(--fm-modal-scale);
+  }
+  to {
+    opacity: 1;
+    scale: 1;
+  }
+}
+
+@keyframes orca-fm-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes orca-fm-fade-out {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+  }
+}
+
+.orca-fm-collapse {
+  display: grid;
+  grid-template-rows: 1fr;
+  transition: grid-template-rows var(--fm-collapse-duration, var(--fm-duration-enter))
+    var(--fm-ease-out);
+}
+
+.orca-fm-collapse[data-fm-state='exiting'] {
+  grid-template-rows: 0fr;
+  transition-duration: var(--fm-collapse-duration, var(--fm-duration-exit));
+}
+
+.orca-fm-collapse[hidden] {
+  display: none;
+}
+
+.orca-fm-collapse-inner {
+  min-height: 0;
+  overflow: clip;
+}
+
+@starting-style {
+  .orca-fm-collapse:not([data-fm-state='exiting']) {
+    grid-template-rows: 0fr;
+  }
+}
+
+.orca-fm-border-trail {
+  position: relative;
+}
+
+.orca-fm-border-trail::after {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  padding: 1px;
+  content: '';
+  pointer-events: none;
+  background: linear-gradient(
+      115deg,
+      transparent 25%,
+      color-mix(in srgb, var(--muted-foreground) 40%, transparent) 50%,
+      transparent 75%
+    )
+    0 0 / 300% 300%;
+  mask:
+    linear-gradient(black 0 0) content-box,
+    linear-gradient(black 0 0);
+  mask-composite: exclude;
+  animation: orca-fm-border-sweep 3s linear infinite;
+}
+
+@keyframes orca-fm-border-sweep {
+  0% {
+    background-position: 100% 100%;
+  }
+  100% {
+    background-position: 0 0;
+  }
+}
+
+.orca-fm-odometer {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.orca-fm-odometer-value {
+  display: inline-flex;
+  align-items: baseline;
+}
+
+.orca-fm-odometer-slot {
+  display: inline-block;
+  height: 1lh;
+  overflow: hidden;
+  vertical-align: bottom;
+}
+
+.orca-fm-odometer-wheel {
+  display: flex;
+  flex-direction: column;
+  transition: transform var(--fm-duration-enter) var(--fm-ease-out);
+}
+
+.orca-fm-odometer-wheel > span {
+  height: 1lh;
+  line-height: inherit;
+}
+
+.orca-fm-hold-progress {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: color-mix(in srgb, currentColor 12%, transparent);
+  transform: scaleX(0);
+  transform-origin: left;
+  transition: transform var(--fm-duration-exit) var(--fm-ease-out);
+}
+
+.orca-fm-hold-content {
+  gap: inherit;
+}
+
+[data-fm-holding='true'] > .orca-fm-hold-progress {
+  transform: scaleX(1);
+  transition: transform var(--fm-hold-duration) linear;
+}
+
+.orca-fm-capsule {
+  display: inline-flex;
+  width: auto;
+  max-width: 100%;
+  flex: none;
+  min-height: 36px;
+  align-items: center;
+  overflow: clip;
+  white-space: nowrap;
+  box-sizing: border-box;
+  padding: 3px;
+}
+
+.orca-fm-capsule-inner {
+  display: inline-flex;
+  width: max-content;
+  flex: none;
+  align-items: center;
+  gap: 2px;
+  white-space: nowrap;
+}
+
+.orca-fm-capsule-inner > button,
+.orca-fm-capsule-inner > input {
+  flex: none;
+  white-space: nowrap;
+}
+
+.orca-fm-capsule-separator {
+  width: 1px;
+  height: 14px;
+  margin-inline: 2px;
+  flex: none;
+  background: var(--border);
+}
+
+.orca-fm-copy-icon {
+  display: inline-grid;
+  flex: none;
+  align-items: center;
+  justify-items: center;
+}
+
+.orca-fm-copy-icon-idle,
+.orca-fm-copy-icon-done {
+  grid-area: 1 / 1;
+  transition:
+    opacity var(--fm-duration-exit) var(--fm-ease-out),
+    scale var(--fm-duration-enter) var(--fm-ease-out);
+}
+
+.orca-fm-copy-icon[data-fm-copied='false'] .orca-fm-copy-icon-done,
+.orca-fm-copy-icon[data-fm-copied='true'] .orca-fm-copy-icon-idle {
+  opacity: 0;
+  scale: 0.85;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :is(
+    .orca-fm-fade-up,
+    .orca-fm-panel-in,
+    .orca-fm-popover,
+    .orca-fm-modal,
+    .orca-fm-overlay,
+    .orca-fm-collapse,
+    .orca-fm-odometer-wheel,
+    [data-fm-holding],
+    .orca-fm-hold-progress,
+    .orca-fm-capsule,
+    .orca-fm-copy-icon-idle,
+    .orca-fm-copy-icon-done
+  ),
+  .orca-fm-capsule-inner > button,
+  .orca-fm-capsule-inner > input,
+  .orca-fm-border-trail::after,
+  [data-fm-holding='true'] > .orca-fm-hold-progress {
+    animation: none !important;
+    transition: none !important;
+  }
+  .orca-fm-border-trail::after {
+    background: var(--muted-foreground);
+  }
+  [data-fm-holding='true'] > .orca-fm-hold-progress {
+    opacity: 0;
+  }
+  [data-fm-holding='true'] {
+    outline: 1px solid currentColor;
+    outline-offset: -2px;
+  }
+}
+
+.theme-transition-disabled
+  :is(
+    .orca-fm-fade-up,
+    .orca-fm-panel-in,
+    .orca-fm-popover,
+    .orca-fm-modal,
+    .orca-fm-overlay,
+    .orca-fm-collapse,
+    .orca-fm-odometer-wheel,
+    [data-fm-holding],
+    .orca-fm-hold-progress,
+    .orca-fm-capsule,
+    .orca-fm-copy-icon-idle,
+    .orca-fm-copy-icon-done
+  ),
+.theme-transition-disabled .orca-fm-capsule-inner > button,
+.theme-transition-disabled .orca-fm-capsule-inner > input,
+.theme-transition-disabled .orca-fm-border-trail::after,
+.theme-transition-disabled [data-fm-holding='true'] > .orca-fm-hold-progress {
+  animation: none !important;
+  transition: none !important;
+}
