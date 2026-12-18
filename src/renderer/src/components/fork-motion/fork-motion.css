@@ -102,6 +102,9 @@
 .orca-fm-collapse-inner {
   min-height: 0;
   overflow: clip;
+}
+
+.orca-fm-collapse[data-fm-state='open'] > .orca-fm-collapse-inner {
   overflow-clip-margin: 6px;
 }
 

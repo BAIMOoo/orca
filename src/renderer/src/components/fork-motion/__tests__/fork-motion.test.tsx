@@ -336,6 +336,19 @@ it('floating_capsule_blur_outside_collapses_empty', () => {
 
 const motionCss = readFileSync(resolve(__dirname, '../fork-motion.css'), 'utf8')
 
+it('collapse_clip_margin_scoped_to_open_only', () => {
+  const rule = motionCss.match(/(?:^|\n)\.orca-fm-collapse-inner\s*\{([^{}]*)\}/)?.[1]
+  expect(rule).toContain('overflow: clip;')
+  expect(rule).not.toContain('overflow-clip-margin')
+})
+
+it('collapse_open_state_preserves_clip_margin', () => {
+  const rule = motionCss.match(
+    /\.orca-fm-collapse\[data-fm-state='open'\]\s*>\s*\.orca-fm-collapse-inner\s*\{([^{}]*)\}/
+  )?.[1]
+  expect(rule).toContain('overflow-clip-margin: 6px;')
+})
+
 it('theme_disabled_keeps_animation', () => {
   const rule = motionCss.match(/\.theme-transition-disabled[^{}]*\{([^{}]*)\}/)?.[1]
   expect(rule?.trim()).toBe('transition: none !important;')
