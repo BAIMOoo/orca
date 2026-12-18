@@ -12,7 +12,11 @@ const MAX_SYNC_PAGES = 16
 const MAX_ATOMIC_RESET_RETRIES = 2
 
 export type AtomicV2SyncResult =
-  | { readonly status: 'fenced' }
+  | {
+      readonly status: 'fenced'
+      readonly staleRevision?: true
+      readonly job?: UsageDashboardSyncReply['job']
+    }
   | {
       readonly status: 'applied'
       readonly state: UsageDashboardSyncReply['state']
@@ -121,11 +125,14 @@ export async function fetchAtomicV2Sync(input: {
     const initialLive = readExistingV2()
     if (
       initialLive &&
-      !initialLive.fromReplica &&
       initialLive.publication.epoch === expectedEpoch &&
       expectedRevision < initialLive.publication.revision
     ) {
-      return { status: 'fenced' }
+      return {
+        status: 'fenced',
+        staleRevision: true,
+        ...(firstPage.job ? { job: firstPage.job } : {})
+      }
     }
     const accumulatedReplace = new Map<string, UsageDashboardReportBlock>()
     const accumulatedRemove = new Set<string>()
@@ -209,11 +216,14 @@ export async function fetchAtomicV2Sync(input: {
     const liveExisting = readExistingV2()
     if (
       liveExisting &&
-      !liveExisting.fromReplica &&
       liveExisting.publication.epoch === expectedEpoch &&
       expectedRevision < liveExisting.publication.revision
     ) {
-      return { status: 'fenced' }
+      return {
+        status: 'fenced',
+        staleRevision: true,
+        ...(latestJob ? { job: latestJob } : {})
+      }
     }
 
     const finalManifestMap = new Map<string, UsageDashboardManifestEntry>()

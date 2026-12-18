@@ -1,11 +1,18 @@
+import type { UsageDashboardReplica } from '../../../../../shared/usage-dashboard/replica-types'
 import type {
   UsageDashboardBlockBucket,
-  UsageDashboardReportBlock
+  UsageDashboardReportBlock,
+  UsageDashboardSyncReply
 } from '../../../../../shared/usage-dashboard/sync-types'
 import type { UsageDashboardRange } from '../usage-dashboard-contract'
 import { alignToLocalHourMs, formatLocalDayKey } from '../usage-dashboard-buckets'
 import type { AtomicV2SyncResult } from './sync-v2-fetcher'
-import type { UsageDashboardSliceEntry, UsageDashboardV2HostData } from './types'
+import {
+  blockKey,
+  type UsageDashboardHostFreshness,
+  type UsageDashboardSliceEntry,
+  type UsageDashboardV2HostData
+} from './types'
 
 const ALL_RANGES: readonly UsageDashboardRange[] = ['24h', '7d', '30d', '90d']
 
@@ -130,11 +137,14 @@ export function shouldRejectStaleV2Install(
   myFetchSeq: number,
   lastAppliedV2FetchSeq: number
 ): boolean {
-  if (!currentV2 || currentV2.fromReplica) {
+  if (!currentV2) {
     return false
   }
   if (currentV2.publication.epoch === result.publication.epoch) {
     return result.publication.revision < currentV2.publication.revision
+  }
+  if (currentV2.fromReplica) {
+    return false
   }
   return (
     myFetchSeq < lastAppliedV2FetchSeq &&
@@ -199,4 +209,37 @@ export function buildInstalledV2Data(
     observedAtMs: result.observedAtMs,
     fromReplica: false
   }
+}
+
+export function resolveSettledV2Freshness(
+  settledState: UsageDashboardSyncReply['state'] | undefined,
+  isComplete: boolean,
+  fromReplica: boolean
+): UsageDashboardHostFreshness {
+  if (settledState === 'building') {
+    return 'building'
+  }
+  if (settledState === 'partial' || !isComplete) {
+    return 'partial'
+  }
+  return fromReplica ? 'stale' : 'fresh'
+}
+
+export function buildPersistableV2Replicas(
+  installedV2: UsageDashboardV2HostData,
+  allowAllScope: boolean
+): UsageDashboardReplica[] {
+  return [...installedV2.blocks.values()]
+    .filter((block) => block.scope === 'orca' || allowAllScope)
+    .map((block) => {
+      const m = installedV2.manifest.get(blockKey(block.scope, block.provider))
+      return {
+        kind: 'v2',
+        block,
+        publication: installedV2.publication,
+        status: m?.status ?? 'ready',
+        observedAtMs: m?.observedAtMs ?? installedV2.observedAtMs,
+        verifiedAtMs: installedV2.verifiedAtMs
+      }
+    })
 }

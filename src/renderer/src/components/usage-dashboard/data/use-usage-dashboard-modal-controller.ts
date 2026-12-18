@@ -129,8 +129,11 @@ export function useUsageDashboardModalController(options: {
   const [clearingCache, setClearingCache] = useState(false)
   const handledUsageRefreshIdRef = useRef(0)
   const lastForegroundSelectionRef = useRef<string | null>(null)
+  const lastNonEnvSelectionRef = useRef<string | null>(null)
   const lastControllerRef = useRef<UsageDashboardDataController | null>(null)
   const foregroundSelectionKey = `${selection.envFilter}|${selection.providerFilter}|${selection.range}|${selection.scope}`
+  const nonEnvSelectionKey = `${selection.providerFilter}|${selection.range}|${selection.scope}`
+  const passiveEnvFallback = envFilter !== effectiveEnvFilter
 
   useEffect(() => {
     if (open && envFilter !== effectiveEnvFilter) {
@@ -142,6 +145,7 @@ export function useUsageDashboardModalController(options: {
     if (!open) {
       handledUsageRefreshIdRef.current = 0
       lastForegroundSelectionRef.current = null
+      lastNonEnvSelectionRef.current = null
       setLimitsLoading(false)
       return
     }
@@ -168,19 +172,38 @@ export function useUsageDashboardModalController(options: {
     if (!open || !isUsageMode) {
       return
     }
+    const sameController = lastControllerRef.current === activeController
+    const isPassiveFallbackChange =
+      sameController &&
+      lastForegroundSelectionRef.current !== null &&
+      passiveEnvFallback &&
+      lastNonEnvSelectionRef.current === nonEnvSelectionKey
     const selectionChanged =
-      lastControllerRef.current !== activeController ||
-      lastForegroundSelectionRef.current !== foregroundSelectionKey
+      !sameController ||
+      (!isPassiveFallbackChange && lastForegroundSelectionRef.current !== foregroundSelectionKey)
     lastControllerRef.current = activeController
     if (isDocumentHidden()) {
+      if (isPassiveFallbackChange) {
+        lastForegroundSelectionRef.current = foregroundSelectionKey
+      }
       activeController.ensureSelection(catalogContext, selection, { trigger: 'background' })
       return
     }
     lastForegroundSelectionRef.current = foregroundSelectionKey
+    lastNonEnvSelectionRef.current = nonEnvSelectionKey
     activeController.ensureSelection(catalogContext, selection, {
       trigger: selectionChanged ? 'foreground' : 'background'
     })
-  }, [open, isUsageMode, activeController, catalogContext, selection, foregroundSelectionKey])
+  }, [
+    open,
+    isUsageMode,
+    activeController,
+    catalogContext,
+    selection,
+    foregroundSelectionKey,
+    nonEnvSelectionKey,
+    passiveEnvFallback
+  ])
 
   const reachableRemoteIds = useMemo(
     () =>

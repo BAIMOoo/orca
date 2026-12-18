@@ -36,10 +36,12 @@ export async function runHostProtocolFetch(
   const capturedSessionEpoch = entry.sessionEpoch
   const capturedGen = entry.requestGen
   const capturedProtocolGen = entry.protocolGen
+  const capturedModalSessionGen = runtime.getModalSessionGen()
   const isFenced = (): boolean =>
     entry.bindingKey !== capturedBindingKey ||
     entry.sessionEpoch !== capturedSessionEpoch ||
-    entry.requestGen !== capturedGen
+    entry.requestGen !== capturedGen ||
+    (trigger === 'verify' && runtime.getModalSessionGen() !== capturedModalSessionGen)
   const taskKey = `fetch:${selection.scope}:${selection.range}:${selection.providerFilter}:${force ? 'f' : 'n'}`
   if (entry.inFlightTasks.has(taskKey)) {
     return
@@ -179,6 +181,24 @@ export async function runHostProtocolFetch(
       const prevV1 = entry.v1Responses.get(v1Key)
       if (prevV1 && myFetchSeq < prevV1.fetchSeq) {
         return
+      }
+      if (selection.providerFilter === 'all') {
+        const hasNewerSingle = USAGE_DASHBOARD_PROVIDERS.some((provider) => {
+          const single = entry.v1Responses.get(
+            v1ResponseKey(selection.scope, selection.range, provider)
+          )
+          return single !== undefined && single.fetchSeq > myFetchSeq
+        })
+        if (hasNewerSingle) {
+          return
+        }
+      } else {
+        const existingAll = entry.v1Responses.get(
+          v1ResponseKey(selection.scope, selection.range, 'all')
+        )
+        if (existingAll && existingAll.fetchSeq > myFetchSeq) {
+          return
+        }
       }
       const evictFirst = entry.protocol !== null && entry.protocol !== 'v1'
       if (evictFirst) {
