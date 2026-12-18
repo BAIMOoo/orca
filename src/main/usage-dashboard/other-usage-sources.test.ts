@@ -4,8 +4,7 @@ import { writeOpenCodeUsageDatabase } from '../opencode-usage/opencode-usage-sql
 import Database from '../sqlite/sync-database'
 import { parseOpenCodeUsageEvents } from './opencode-usage-events'
 import { aggregateUsageDashboard } from './usage-dashboard-aggregator'
-import { UsageDashboardService } from './usage-dashboard-service'
-import { dashboardFixture, writeDashboardFixture } from './usage-dashboard-test-fixture'
+import { dashboardFixture, writeDashboardFixture } from './worker/dashboard-index-test-fixture'
 
 const nowMs = Date.parse('2026-12-15T12:00:00Z')
 const eventMs = nowMs - 3_600_000
@@ -121,7 +120,8 @@ it('opencode-v2-claude-1m-muse-subagent', async () => {
     }
     const museQuery = { ...query, provider: 'muse' }
     expect.soft((await fixture.service.query(museQuery)).totals.totalProcessedTokens).toBe(6600)
-    const restarted = new UsageDashboardService(fixture.host, fixture.home, {})
+    await fixture.service.dispose()
+    const restarted = fixture.createService()
     expect.soft((await restarted.query(museQuery)).totals.totalProcessedTokens).toBe(6600)
   } finally {
     await fixture.cleanup()

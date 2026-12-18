@@ -1,7 +1,11 @@
 import { unlink } from 'node:fs/promises'
 import { join } from 'node:path'
 import { expect, it } from 'vitest'
-import { agyFixture, dashboardFixture, writeDashboardFixture } from './usage-dashboard-test-fixture'
+import {
+  agyFixture,
+  dashboardFixture,
+  writeDashboardFixture
+} from './worker/dashboard-index-test-fixture'
 
 it('dedupes mirror files and treats input_tokens as exclusive', async () => {
   const fixture = await dashboardFixture()

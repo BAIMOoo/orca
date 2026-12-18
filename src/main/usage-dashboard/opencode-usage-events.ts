@@ -88,6 +88,7 @@ export function parseOpenCodeUsageEvents(path: string) {
   const parsed: ParsedUsageFile = { events: [], corrupt: false }
   const claimed = new Set<string>()
   try {
+    db.exec('BEGIN DEFERRED')
     const hasSessionV2 = tableExists(db, 'session_v2')
     if (tableExists(db, 'session_message') && hasSessionV2) {
       collectMessages(db, 'session_message', 'session_v2', parsed, claimed)
@@ -103,7 +104,13 @@ export function parseOpenCodeUsageEvents(path: string) {
     if (!hasSessionV2) {
       collectUsageRows(selectOpenCodeSessionUsageRows(db), parsed, claimed, true)
     }
+    db.exec('COMMIT')
     return parsed
+  } catch (error) {
+    if (db.isTransaction) {
+      db.exec('ROLLBACK')
+    }
+    throw error
   } finally {
     db.close()
   }

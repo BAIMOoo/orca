@@ -49,6 +49,8 @@ export function publishUsageDashboard(
 ): LedgerPublicationSnapshot {
   const { nowMs, targets, indexedAtMs, lastReconciledMs } = options
   usageCutSchema.parse(nowMs)
+  usageCutSchema.parse(indexedAtMs)
+  usageCutSchema.parse(lastReconciledMs)
   checkTargets(targets)
   transaction(db, () => {
     if (nowMs !== liveCutMs(db)) {

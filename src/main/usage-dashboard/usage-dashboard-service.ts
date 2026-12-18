@@ -5,6 +5,7 @@ import {
   UsageDashboardQueryParams
 } from '../../shared/usage-dashboard/protocol'
 import type {
+  UsageDashboardProviderId,
   UsageDashboardQueryRequest,
   UsageDashboardQueryResponse
 } from '../../shared/usage-dashboard/types'
@@ -21,25 +22,70 @@ import {
 import { supportsUsageZstd } from './read-usage-jsonl'
 import { aggregateUsageDashboard, type DashboardEvent } from './usage-dashboard-aggregator'
 import { UsageDashboardFileCache } from './usage-dashboard-file-cache'
+import type { UsageDashboardSyncRequest } from '../../shared/usage-dashboard/sync-types'
+import { DashboardIndexService } from './worker/dashboard-index-service'
+import { DashboardIndexError } from './worker/dashboard-index-worker-client'
 
 export class UsageDashboardService {
   private readonly cache: UsageDashboardFileCache
+  private readonly index: DashboardIndexService
   private pending: Promise<unknown> = Promise.resolve()
 
   constructor(
     private readonly host: UsageStoreHost,
     private readonly home = homedir(),
-    private readonly environment = process.env
+    private readonly environment = process.env,
+    workerPath?: string
   ) {
     this.cache = new UsageDashboardFileCache(host.userDataPath)
+    this.index = new DashboardIndexService(host, home, environment, workerPath)
   }
 
   async query(raw: unknown): Promise<UsageDashboardQueryResponse> {
     const request = UsageDashboardQueryParams.parse(raw)
     const nowMs = request.nowMs ?? Date.now()
-    const query = this.pending.then(() => this.scan(request, nowMs))
-    this.pending = query.catch(() => {})
-    return query
+    try {
+      return await this.index.query(request, nowMs)
+    } catch (error) {
+      if (!(error instanceof DashboardIndexError) || error.reason !== 'sqlite-unavailable') {
+        throw error
+      }
+      const query = this.pending.then(() => this.scan(request, nowMs))
+      this.pending = query.catch(() => {})
+      return query
+    }
+  }
+
+  getLatestPublication() {
+    return this.index.getLatestPublication()
+  }
+
+  sync(request: UsageDashboardSyncRequest) {
+    return this.index.sync(request)
+  }
+
+  verify(request: UsageDashboardSyncRequest) {
+    return this.index.verify(request)
+  }
+
+  reconcile(providers?: UsageDashboardProviderId[]) {
+    return this.index.reconcile(providers)
+  }
+
+  notifyDirtyHint(hint: {
+    provider: UsageDashboardProviderId
+    reason: string
+    pathHint?: string
+  }): void {
+    this.index.notifyDirtyHint(hint)
+  }
+
+  setAllScopeAdmitted(admitted: boolean) {
+    return this.index.setAllScopeAdmitted(admitted)
+  }
+
+  dispose() {
+    return this.index.dispose()
   }
 
   private async scan(request: UsageDashboardQueryRequest, nowMs: number) {

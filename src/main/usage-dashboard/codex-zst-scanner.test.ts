@@ -3,12 +3,11 @@ import { join } from 'node:path'
 import { zstdCompressSync } from 'node:zlib'
 import { expect, it } from 'vitest'
 import { parseDashboardCodexFile } from './codex-zst-scanner'
-import { UsageDashboardService } from './usage-dashboard-service'
 import {
   codexFixture,
   dashboardFixture,
   writeDashboardFixture
-} from './usage-dashboard-test-fixture'
+} from './worker/dashboard-index-test-fixture'
 
 it('parses zst archives and skips corrupt files', async () => {
   const fixture = await dashboardFixture()
@@ -49,12 +48,13 @@ it('parses zst archives and skips corrupt files', async () => {
       zstFilesScanned: 1
     })
 
+    await fixture.service.dispose()
     const cache = await readFile(
-      join(fixture.userData, 'orca-usage-dashboard-cache-v1.json'),
+      join(fixture.userData, 'usage-dashboard', 'index-v2.sqlite'),
       'utf8'
     )
     expect(cache).not.toContain('last_token_usage')
-    const restarted = new UsageDashboardService(fixture.host, fixture.home, {})
+    const restarted = fixture.createService()
     const cached = await restarted.query(request)
     expect(cached.totals).toEqual(result.totals)
     expect(cached.diagnostics.zstFilesScanned).toBe(0)

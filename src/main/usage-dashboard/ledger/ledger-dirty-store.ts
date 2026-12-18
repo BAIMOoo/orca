@@ -59,7 +59,9 @@ export function markProjectionDirty(db: SyncDatabase): void {
 
 export function publicationDirtyWatermark(db: SyncDatabase): number {
   const row = db
-    .prepare("SELECT COALESCE(MAX(dirty_seq), 0) AS seq FROM dirty WHERE kind = 'publication'")
+    .prepare(
+      "SELECT COALESCE(MAX(dirty_seq), 0) AS seq FROM dirty WHERE kind = 'publication' AND target_key = 'blocks'"
+    )
     .get()
   return row ? integer(row, 'seq') : 0
 }

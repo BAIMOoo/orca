@@ -1,4 +1,4 @@
-import { parentPort } from 'node:worker_threads'
+import { parentPort, workerData } from 'node:worker_threads'
 import { scanClaudeUsageFiles } from '../../claude-usage/scanner'
 import { scanCodexUsageFiles } from '../../codex-usage/scanner'
 import { scanOpenCodeUsageDatabases } from '../../opencode-usage/scanner'
@@ -29,6 +29,7 @@ import {
 } from '../cache/usage-source-cache-file'
 import { installWorkerSendLedger } from '../../worker-threads/worker-send-ledger'
 import { parseOpenCodeUsageEvents } from '../../usage-dashboard/opencode-usage-events'
+import { startDashboardIndexWorker } from '../../usage-dashboard/worker/dashboard-index-worker-entry'
 
 installWorkerSendLedger('orca-usage-scan')
 
@@ -189,17 +190,21 @@ async function handleRequest(request: UsageScanWorkerRequest): Promise<UsageScan
   }
 }
 
-port.on('message', (request: UsageScanWorkerRequest) => {
-  void handleRequest(request).then((response) => {
-    try {
-      port.postMessage(response)
-    } catch {
-      // Reject non-cloneable results immediately instead of leaving the caller to time out.
-      port.postMessage({
-        id: request.id,
-        ok: false,
-        error: 'Usage scan worker result could not be serialized.'
-      })
-    }
+if (workerData?.mode === 'dashboard-index') {
+  startDashboardIndexWorker(port, workerData.baseDir)
+} else {
+  port.on('message', (request: UsageScanWorkerRequest) => {
+    void handleRequest(request).then((response) => {
+      try {
+        port.postMessage(response)
+      } catch {
+        // Reject non-cloneable results immediately instead of leaving the caller to time out.
+        port.postMessage({
+          id: request.id,
+          ok: false,
+          error: 'Usage scan worker result could not be serialized.'
+        })
+      }
+    })
   })
-})
+}

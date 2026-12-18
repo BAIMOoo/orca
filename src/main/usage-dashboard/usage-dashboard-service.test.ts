@@ -6,7 +6,7 @@ import {
   codexFixture,
   dashboardFixture,
   writeDashboardFixture
-} from './usage-dashboard-test-fixture'
+} from './worker/dashboard-index-test-fixture'
 
 it('isolates orca scope from external cli sessions', async () => {
   const fixture = await dashboardFixture()
