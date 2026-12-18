@@ -593,8 +593,8 @@ describe('chat-margins-tree v2 floating infinite canvas', () => {
 
   it('keeps zoomed scale on wheel mid-pan (B12) and makes overflowing long tooltips hoverable, wheel-scrollable without canvas zoom, and keyboard-scrollable (B4)', () => {
     const css = readFileSync(resolve(__dirname, 'chat-margins.css'), 'utf8')
-    expect(css).toMatch(/\.orca-cm-tree-tip\s*\{[^}]*pointer-events:\s*auto;/)
-    expect(css).not.toMatch(/\.orca-cm-tree-tip\s*\{[^}]*pointer-events:\s*none;/)
+    expect(css).toMatch(/\.orca-cm-tree-tip\s*\{[^}]*pointer-events:\s*none;/)
+    expect(css).toMatch(/\.orca-cm-tree-tip\.is-scrollable\s*\{[^}]*pointer-events:\s*auto;/)
 
     const longLabel = `${'超长中文标题详情验证'.repeat(20)}`
     expect(longLabel.length).toBe(200)
@@ -628,15 +628,19 @@ describe('chat-margins-tree v2 floating infinite canvas', () => {
     expect(Number(world.dataset.treeCamY)).toBeCloseTo(zoomedY + 8, 1)
     fireEvent.pointerUp(canvas, { pointerId: 7 })
 
-    // B4: hover long card -> move pointer into tooltip -> wheel scrolls natively without zooming canvas.
+    // B4 & R3-Delta1: non-overflowing tip stays passive; overflowing tip enables .is-scrollable & tabIndex=0.
     const card = container.querySelector<HTMLElement>('[data-tree-node-id="w-cm"]')!
     fireEvent.mouseEnter(card, { clientX: 200, clientY: 140 })
     const tip = container.querySelector<HTMLDivElement>('[data-session-tree-tooltip="true"]')!
-    expect(tip.tabIndex).toBe(0)
+    expect(tip.classList.contains('is-scrollable')).toBe(false)
+    expect(tip.getAttribute('tabindex')).toBeNull()
     Object.defineProperties(tip, {
       scrollHeight: { value: 200, configurable: true },
       clientHeight: { value: 120, configurable: true }
     })
+    fireEvent.mouseEnter(card, { clientX: 201, clientY: 140 })
+    expect(tip.classList.contains('is-scrollable')).toBe(true)
+    expect(tip.tabIndex).toBe(0)
     vi.useFakeTimers()
     try {
       fireEvent.mouseLeave(card, { relatedTarget: tip })
@@ -682,6 +686,63 @@ describe('chat-margins-tree v2 floating infinite canvas', () => {
     expect(tipFocused.scrollTop).toBe(80)
     fireEvent.keyDown(tipFocused, { key: 'Home' })
     expect(tipFocused.scrollTop).toBe(0)
+  })
+
+  it('keeps tooltips off the trigger pointer in 300x240 panels and preserves hover anchor on click-focus (R3-Delta1)', () => {
+    // 300x240 canvas (298x180, toolbar clearance 48): tooltip never covers pointerY across all card positions & lengths.
+    const sampleAnchors = [14, 43.32, 55.95, 67.2, 70, 71.84, 78.45, 118, 130]
+    for (const anchorY of sampleAnchors) {
+      for (const tipHeight of [79, 276]) {
+        const pos = computeTreeTooltipPosition({
+          anchorX: 113,
+          anchorY,
+          viewportWidth: 298,
+          viewportHeight: 180,
+          tipWidth: 248,
+          tipHeight,
+          bottomClearancePx: 48
+        })
+        const bottom = pos.top + pos.maxHeight
+        expect(pos.top).toBeGreaterThanOrEqual(8)
+        expect(bottom).toBeLessThanOrEqual(180 - 48)
+        expect(pos.maxHeight).toBeGreaterThanOrEqual(52)
+        expect(pos.top >= anchorY + 10 || bottom <= anchorY - 10).toBe(true)
+      }
+    }
+
+    // Tighter clearance fallback (54px toolbar clearance at exact midpoint) still preserves 52px height & pointer clearance.
+    const tight = computeTreeTooltipPosition({
+      anchorX: 113,
+      anchorY: 67,
+      viewportWidth: 298,
+      viewportHeight: 180,
+      tipWidth: 248,
+      tipHeight: 276,
+      bottomClearancePx: 54
+    })
+    expect(tight.top).toBeGreaterThanOrEqual(8)
+    expect(tight.top + tight.maxHeight).toBeLessThanOrEqual(180 - 54)
+    expect(tight.maxHeight).toBeGreaterThanOrEqual(52)
+    expect(tight.top >= 67 + 4 || tight.top + tight.maxHeight <= 67 - 4).toBe(true)
+
+    // Focusing the same card during mouse click keeps hover anchor instead of jumping tooltip onto pointer.
+    const onSelect = vi.fn()
+    setChatMarginTreePanelOpen(true)
+    const { container } = render(
+      <PrefsTreeHarness tree={createFiveNodeTree()} onSelect={onSelect} />
+    )
+    const canvas = container.querySelector<HTMLDivElement>('[data-session-tree-canvas="true"]')!
+    canvas.getBoundingClientRect = () => makeRect(0, 0, 502, 374)
+    const rootCard = container.querySelector<HTMLElement>('[data-tree-node-id="root"]')!
+    fireEvent.mouseEnter(rootCard, { clientX: 190, clientY: 148 })
+    const tip = container.querySelector<HTMLElement>('[data-session-tree-tooltip="true"]')!
+    const beforeLeft = tip.style.left
+    const beforeTop = tip.style.top
+    fireEvent.focus(rootCard)
+    expect(tip.style.left).toBe(beforeLeft)
+    expect(tip.style.top).toBe(beforeTop)
+    fireEvent.click(rootCard)
+    expect(onSelect).toHaveBeenCalledWith('root')
   })
 
   it('fits deep chains and 60-200 node wide sibling trees completely in explicit Fit View without reverse-jump on wheel zoom from < 0.25 (B10)', () => {

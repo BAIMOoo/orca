@@ -108,7 +108,9 @@ export function useSessionTreeTooltip(viewportRef: RefObject<HTMLDivElement | nu
     },
     onFocusCard: (item: PositionedTreeNode, anchorX: number, anchorY: number) => {
       cancelHide()
-      setInspected({ item, anchorX, anchorY })
+      setInspected((prev) =>
+        prev?.item.node.id === item.node.id ? { ...prev, item } : { item, anchorX, anchorY }
+      )
     },
     onBlurCard: (event: FocusEvent<HTMLDivElement>) => {
       if (inTip(event.relatedTarget)) {
@@ -143,6 +145,8 @@ export function useSessionTreeTooltip(viewportRef: RefObject<HTMLDivElement | nu
   }
 }
 
+type TipMeasure = { key: string; width: number; height: number; scrollable: boolean }
+
 export function SessionTreeTooltip({
   tipRef,
   ...props
@@ -161,30 +165,34 @@ export function SessionTreeTooltip({
 }): React.JSX.Element {
   const { item, copy } = props
   const measureKey = `${item.node.id}:${item.node.label}:${item.node.meta}:${props.viewportWidth}:${props.viewportHeight}:${props.bottomClearancePx ?? ''}`
-  const [measured, setMeasured] = useState<{
-    key: string
-    width: number
-    height: number
-  } | null>(null)
+  const [measured, setMeasured] = useState<TipMeasure | null>(null)
+  const active = measured?.key === measureKey ? measured : null
+  const isScrollable = Boolean(active?.scrollable)
 
   useLayoutEffect(() => {
     const el = tipRef.current
     if (!el) {
       return
     }
-    el.scrollTop = 0
-    const rect = el.getBoundingClientRect()
-    const naturalHeight = Math.max(rect.height, el.scrollHeight)
-    if (rect.width > 0 && naturalHeight > 0) {
-      const nextW = Math.ceil(rect.width)
-      const nextH = Math.ceil(naturalHeight)
-      setMeasured((prev) =>
-        prev?.key === measureKey && prev.width === nextW && prev.height === nextH
-          ? prev
-          : { key: measureKey, width: nextW, height: nextH }
-      )
+    if (active?.width === undefined) {
+      el.scrollTop = 0
     }
-  }, [measureKey, tipRef])
+    const { width: rw, height: rh } = el.getBoundingClientRect()
+    const scrollable = el.scrollHeight > el.clientHeight + 1
+    const natH = scrollable ? Math.max(rh, el.scrollHeight + Math.max(0, rh - el.clientHeight)) : rh
+    const width = Math.ceil(rw)
+    const height = Math.ceil(natH)
+    const next =
+      width > 0 || height > 0 || scrollable ? { key: measureKey, width, height, scrollable } : null
+    setMeasured((prev) =>
+      prev?.key === next?.key &&
+      prev?.width === next?.width &&
+      prev?.height === next?.height &&
+      prev?.scrollable === next?.scrollable
+        ? prev
+        : next
+    )
+  }, [measureKey, props.anchorX, props.anchorY, active?.width, active?.height, tipRef])
 
   // Handle wheel locally on the detail popover so scrolling details never reaches the canvas zoom listener.
   useEffect(() => {
@@ -214,14 +222,13 @@ export function SessionTreeTooltip({
     return () => el.removeEventListener('wheel', handleWheel)
   }, [tipRef])
 
-  const activeMeasured = measured?.key === measureKey ? measured : null
   const pos = computeTreeTooltipPosition({
     anchorX: props.anchorX,
     anchorY: props.anchorY,
     viewportWidth: props.viewportWidth,
     viewportHeight: props.viewportHeight,
-    tipWidth: activeMeasured?.width,
-    tipHeight: activeMeasured?.height,
+    tipWidth: active?.width,
+    tipHeight: active?.height,
     bottomClearancePx: props.bottomClearancePx
   })
   const createdTime = formatTreeNodeCreatedAt(item.node.createdAt)
@@ -230,16 +237,11 @@ export function SessionTreeTooltip({
     <div
       ref={tipRef}
       role="region"
-      tabIndex={0}
+      tabIndex={isScrollable ? 0 : undefined}
       aria-label={item.node.label}
-      className="orca-cm-tree-tip"
+      className={cn('orca-cm-tree-tip', isScrollable && 'is-scrollable')}
       data-session-tree-tooltip="true"
-      style={{
-        left: pos.left,
-        top: pos.top,
-        maxWidth: pos.maxWidth,
-        maxHeight: pos.maxHeight
-      }}
+      style={pos}
       onPointerDown={(event) => event.stopPropagation()}
       onMouseEnter={props.onMouseEnter}
       onMouseLeave={props.onMouseLeave}

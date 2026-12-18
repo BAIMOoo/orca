@@ -179,30 +179,54 @@ export function computeTreeTooltipPosition(args: {
     args.tipWidth !== undefined && args.tipWidth > 0 ? Math.ceil(args.tipWidth) : maxWidth,
     maxWidth
   )
-  const tipH = Math.min(
+  const rawTipH =
     args.tipHeight !== undefined && args.tipHeight > 0
       ? Math.ceil(args.tipHeight)
-      : TREE_TOOLTIP_DEFAULT_HEIGHT_PX,
-    maxHeight
-  )
+      : TREE_TOOLTIP_DEFAULT_HEIGHT_PX
   const maxLeft = Math.max(margin, vpW - tipW - margin)
-  const maxTop = Math.max(margin, vpH - bottomClearance - tipH)
 
   let left = args.anchorX + 14
   if (left + tipW > vpW - margin) {
     left = args.anchorX - tipW - 12
   }
-  let top = args.anchorY + 14
-  if (top + tipH > vpH - bottomClearance) {
-    top = args.anchorY - tipH - 12
+  const maxBottom = Math.max(margin, vpH - bottomClearance)
+  const pointerGap = 10
+  const minBand = 52
+  const aboveBottom = Math.min(maxBottom, Math.floor(args.anchorY - pointerGap))
+  const aboveSpace = Math.max(0, aboveBottom - margin)
+  const belowTop = Math.max(margin, Math.ceil(args.anchorY + pointerGap))
+  const belowSpace = Math.max(0, maxBottom - belowTop)
+
+  let top: number
+  let resolvedMaxH: number
+  if (belowSpace >= rawTipH) {
+    top = belowTop
+    resolvedMaxH = belowSpace
+  } else if (aboveSpace >= rawTipH) {
+    top = aboveBottom - rawTipH
+    resolvedMaxH = rawTipH
+  } else {
+    const strictAbove = Math.max(0, Math.min(maxBottom, Math.floor(args.anchorY - 4)) - margin)
+    const strictBelow = Math.max(0, maxBottom - Math.max(margin, Math.ceil(args.anchorY + 4)))
+    const placeAbove =
+      aboveSpace > belowSpace || (aboveSpace === belowSpace && strictAbove > strictBelow)
+    const space = placeAbove ? aboveSpace : belowSpace
+    const strict = placeAbove ? strictAbove : strictBelow
+    const band = space >= minBand ? space : Math.min(strict, Math.max(space, minBand))
+    resolvedMaxH = band > 0 ? band : Math.min(maxHeight, minBand)
+    top = placeAbove
+      ? margin
+      : space >= minBand
+        ? belowTop
+        : Math.max(margin, maxBottom - resolvedMaxH)
   }
 
-  const clampedTop = Math.round(Math.max(margin, Math.min(maxTop, top)))
+  const clampedTop = Math.round(top)
   return {
     left: Math.round(Math.max(margin, Math.min(maxLeft, left))),
     top: clampedTop,
     maxWidth,
-    maxHeight: Math.max(48, Math.min(maxHeight, vpH - bottomClearance - clampedTop))
+    maxHeight: Math.max(1, Math.min(resolvedMaxH, Math.max(1, maxBottom - clampedTop)))
   }
 }
 
