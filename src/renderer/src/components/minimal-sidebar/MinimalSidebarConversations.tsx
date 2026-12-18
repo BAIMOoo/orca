@@ -1,5 +1,6 @@
 import { ChevronRight } from 'lucide-react'
 import type { ComponentProps } from 'react'
+import { ForkCollapse } from '@/components/fork-motion'
 import { useTranslate } from '@/i18n/use-translate'
 import { cn } from '@/lib/class-names'
 import { MinimalSidebarBotChatContextMenu } from './MinimalSidebarBotMenus'
@@ -184,7 +185,7 @@ export function MinimalSidebarFallbackGroup({
         ) : null}
         <span className="orca-ms-sec-pill">{rows.length}</span>
       </button>
-      {expanded ? (
+      <ForkCollapse open={expanded} unmountOnExit className="orca-ms-fallback-collapse">
         <div className="orca-ms-fallback-body scrollbar-sleek">
           <MinimalSidebarConversationList
             {...rowProps}
@@ -195,7 +196,7 @@ export function MinimalSidebarFallbackGroup({
             }
           />
         </div>
-      ) : null}
+      </ForkCollapse>
     </div>
   )
 }

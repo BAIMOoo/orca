@@ -1,5 +1,6 @@
 import React, { useEffect, useLayoutEffect, useRef } from 'react'
 import { createPortal } from 'react-dom'
+import type { ForkPresenceState } from '@/components/fork-motion'
 import { useTranslate, type Translate } from '@/i18n/use-translate'
 import { cn } from '@/lib/class-names'
 import type { Bot } from '../../../../shared/bot-types'
@@ -8,6 +9,7 @@ import {
   minimalSidebarStatusAccessibleLabel,
   statusDotClassName
 } from './MinimalSidebarRow'
+import { pickBotOverviewSummary } from './minimal-sidebar-peek-summary'
 import { clampPeekTop } from './use-minimal-sidebar-peek'
 import type {
   MinimalSidebarBotGroup,
@@ -147,83 +149,6 @@ function peekStatusCopy(
   return minimalSidebarConversationStatusLabel(row, t)
 }
 
-function botOverviewStatusCount({ dotStatus, counts }: MinimalSidebarBotGroup): number {
-  return dotStatus === 'needs_you'
-    ? counts.needsYou
-    : dotStatus === 'failed'
-      ? counts.failed
-      : dotStatus === 'working'
-        ? counts.working
-        : dotStatus === 'done_unread'
-          ? counts.doneUnread
-          : 0
-}
-
-function formatBotOverviewSource(title: string, detail: string): string {
-  const cleanTitle = title.trim()
-  const cleanDetail = detail.trim()
-  if (cleanTitle && cleanDetail && cleanDetail !== cleanTitle) {
-    return `${cleanTitle} · ${cleanDetail}`
-  }
-  return cleanTitle || cleanDetail
-}
-
-function pickBotOverviewSummary(group: MinimalSidebarBotGroup, t: Translate): string {
-  const { bot, rows, unassignedItems = [], dotStatus } = group
-  if (Boolean(bot.paused ?? bot.bot.paused) || dotStatus === 'idle') {
-    const mostRecent = [...rows].sort((a, b) => b.lastActivityAt - a.lastActivityAt)[0]
-    return mostRecent?.question || mostRecent?.summary || mostRecent?.title || ''
-  }
-
-  const preferQuestion = dotStatus === 'needs_you'
-  const byRelevance = <T extends { readonly lastActivityAt: number; readonly question?: string }>(
-    a: T,
-    b: T
-  ): number =>
-    (preferQuestion ? Number(Boolean(b.question)) - Number(Boolean(a.question)) : 0) ||
-    b.lastActivityAt - a.lastActivityAt
-  const leadRow = rows.filter((row) => row.status === dotStatus).sort(byRelevance)[0]
-  const leadItem = unassignedItems.filter((item) => item.status === dotStatus).sort(byRelevance)[0]
-  const pickItem =
-    Boolean(leadItem) &&
-    (!leadRow ||
-      (preferQuestion && Boolean(leadItem?.question) !== Boolean(leadRow.question)
-        ? Boolean(leadItem?.question)
-        : (leadItem?.lastActivityAt ?? 0) > leadRow.lastActivityAt))
-
-  let sourceSummary = ''
-  if (pickItem && leadItem) {
-    sourceSummary = formatBotOverviewSource(
-      `#${leadItem.number} ${leadItem.title}`,
-      leadItem.question || leadItem.summary
-    )
-  } else if (leadRow) {
-    sourceSummary = formatBotOverviewSource(leadRow.title, leadRow.question || leadRow.summary)
-  } else if (dotStatus === 'needs_you') {
-    sourceSummary = t('minimalSidebar.workingBackgroundNeedsYouTitle', 'Background task needs you')
-  } else if (dotStatus === 'failed') {
-    sourceSummary =
-      (bot.fallbackFailedWorkers?.length ?? 0) > 0
-        ? t('minimalSidebar.workingBackgroundFailedWorkerTitle', 'Background worker failed')
-        : t('minimalSidebar.workingBackgroundFailedTitle', 'Background task failed')
-  } else if (dotStatus === 'working') {
-    sourceSummary = t('minimalSidebar.workingBackgroundWorkingTitle', 'Background activity running')
-  } else {
-    sourceSummary = t('minimalSidebar.kindBotBackground', 'Bot background')
-  }
-
-  const topCount = botOverviewStatusCount(group)
-  const statusLabel = minimalSidebarStatusAccessibleLabel({ status: dotStatus }, t)
-  const countPrefix =
-    topCount > 0
-      ? t('minimalSidebar.botOverviewCount', '{{count}} {{status}}', {
-          count: topCount,
-          status: statusLabel
-        })
-      : ''
-  return [countPrefix, sourceSummary].filter(Boolean).join(' · ')
-}
-
 export function buildBotOverviewPeekRow(
   group: MinimalSidebarBotGroup,
   t: Translate
@@ -275,6 +200,8 @@ export function buildBotOverviewPeekRow(
 
 export function MinimalSidebarHoverPeek({
   peek,
+  presenceState,
+  onPresenceAnimationEnd,
   onOpenAttributedItem,
   onMouseEnter,
   onMouseLeave,
@@ -282,6 +209,8 @@ export function MinimalSidebarHoverPeek({
   onFocusOut
 }: {
   peek: MinimalSidebarPeekState | null
+  presenceState?: ForkPresenceState
+  onPresenceAnimationEnd?: React.AnimationEventHandler<HTMLDivElement>
   onOpenAttributedItem?: (bot: Bot, uid: string) => void
   onMouseEnter?: () => void
   onMouseLeave?: () => void
@@ -290,18 +219,19 @@ export function MinimalSidebarHoverPeek({
 }): React.JSX.Element | null {
   const t = useTranslate()
   const cardRef = useRef<HTMLDivElement | null>(null)
-  const pinnedRowId = peek?.pinned ? peek.row.id : null
+  const isExiting = presenceState === 'exiting'
+  const pinnedRowId = !isExiting && peek?.pinned ? peek.row.id : null
 
   useLayoutEffect(() => {
     const card = cardRef.current
-    if (!peek || !card) {
+    if (!peek || !card || isExiting) {
       return
     }
     const measuredHeight = card.getBoundingClientRect().height || card.offsetHeight
     if (measuredHeight > 0) {
       card.style.top = `${clampPeekTop(peek.top, measuredHeight, window.innerHeight)}px`
     }
-  }, [peek])
+  }, [isExiting, peek])
 
   // Move keyboard focus into the pinned linked-items popover so keyboard users can navigate items via Tab/Enter/Escape (B25).
   useEffect(() => {
@@ -338,10 +268,14 @@ export function MinimalSidebarHoverPeek({
       ref={cardRef}
       role={pinned ? 'dialog' : 'tooltip'}
       aria-label={pinned ? row.title : undefined}
-      tabIndex={pinned ? -1 : undefined}
-      className="orca-ms-peek"
+      tabIndex={pinned && !isExiting ? -1 : undefined}
+      className="orca-ms-peek orca-fm-popover"
       data-peek-kind={displayKind}
+      data-fm-state={presenceState}
+      inert={isExiting || undefined}
+      aria-hidden={isExiting || undefined}
       style={{ top, left }}
+      onAnimationEnd={onPresenceAnimationEnd}
       onMouseEnter={onMouseEnter}
       onMouseLeave={onMouseLeave}
       onFocus={onFocusIn}
@@ -375,11 +309,7 @@ export function MinimalSidebarHoverPeek({
               type="button"
               className="orca-ms-peek-item"
               disabled={!targetBot || !onOpenAttributedItem}
-              onClick={() => {
-                if (targetBot && onOpenAttributedItem) {
-                  onOpenAttributedItem(targetBot, entry.uid)
-                }
-              }}
+              onClick={() => targetBot && onOpenAttributedItem?.(targetBot, entry.uid)}
             >
               <span
                 aria-hidden="true"

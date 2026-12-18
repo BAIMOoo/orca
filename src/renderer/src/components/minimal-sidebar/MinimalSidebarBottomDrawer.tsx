@@ -1,5 +1,6 @@
 import React from 'react'
 import { ChevronRight } from 'lucide-react'
+import { ForkCollapse } from '@/components/fork-motion'
 import { cn } from '@/lib/class-names'
 
 export const MinimalSidebarBottomDrawer = React.memo(function MinimalSidebarBottomDrawer({
@@ -51,7 +52,7 @@ export const MinimalSidebarBottomDrawer = React.memo(function MinimalSidebarBott
         )}
       </button>
 
-      {open ? (
+      <ForkCollapse open={open} unmountOnExit>
         <div
           className="orca-ms-drawer-body scrollbar-sleek"
           onScroll={onScroll}
@@ -59,7 +60,7 @@ export const MinimalSidebarBottomDrawer = React.memo(function MinimalSidebarBott
         >
           {count > 0 ? children : <div className="orca-ms-empty">{emptyText}</div>}
         </div>
-      ) : null}
+      </ForkCollapse>
     </section>
   )
 })

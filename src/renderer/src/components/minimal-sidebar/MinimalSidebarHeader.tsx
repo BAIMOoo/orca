@@ -18,13 +18,14 @@ import {
   DropdownMenuTrigger
 } from '@/components/ui/dropdown-menu'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
-import { useTranslate, type Translate } from '@/i18n/use-translate'
+import { useTranslate } from '@/i18n/use-translate'
 import { useShortcutLabel } from '@/lib/keyboard/useShortcutLabel'
 import { cn } from '@/lib/class-names'
 import {
   MinimalSidebarDeviceMenu,
   type MinimalSidebarDeviceMenuHandlers
 } from './MinimalSidebarDeviceMenu'
+import { MinimalSidebarWalnutDeck } from './MinimalSidebarWalnutDeck'
 import type {
   MinimalDeviceDotTone,
   MinimalSidebarDevice,
@@ -41,48 +42,6 @@ function deviceDotToneClass(tone: MinimalDeviceDotTone): string {
 
 function urgentToneClass(tone: MinimalUrgentTone | null): string {
   return tone ? `is-${tone}` : ''
-}
-
-function workingStatusTone(status: MinimalSidebarWorkingStatus | null): MinimalUrgentTone | null {
-  return status === 'needs_you'
-    ? 'yellow'
-    : status === 'failed'
-      ? 'red'
-      : status === 'working'
-        ? 'blue'
-        : null
-}
-
-function formatTabBadgeCount(count: number, cap: 9 | 99): string {
-  return count > cap ? `${cap}+` : String(count)
-}
-
-function directoryTabAriaLabel(
-  label: string,
-  doneUnreadCount: number,
-  urgentCount: number,
-  workingCount: number,
-  t: Translate
-): string {
-  if (doneUnreadCount > 0) {
-    return t('minimalSidebar.viewTabUnreadAria', '{{label}}, {{count}} unread', {
-      label,
-      count: doneUnreadCount
-    })
-  }
-  if (urgentCount > 0) {
-    return t('minimalSidebar.viewTabNeedsAttentionAria', '{{label}}, {{count}} needing attention', {
-      label,
-      count: urgentCount
-    })
-  }
-  if (workingCount > 0) {
-    return t('minimalSidebar.viewTabWorkingAria', '{{label}}, {{count}} working', {
-      label,
-      count: workingCount
-    })
-  }
-  return t('minimalSidebar.viewTabIdleAria', '{{label}}, 0 active', { label })
 }
 
 type MinimalSidebarHeaderProps = {
@@ -147,62 +106,6 @@ export const MinimalSidebarHeader = React.memo(function MinimalSidebarHeader({
     }
   }
 
-  // Directory view badges reflect each view's own green done_unread count (cap 99); vanish at 0 with no fallback.
-  const workingBadgeTone = workingCount > 0 ? workingStatusTone(workingBadgeStatus) : null
-
-  const sessionsLabel = t('minimalSidebar.viewTodos', 'Sessions')
-  const botsLabel = t('minimalSidebar.viewBots', 'Bots')
-  const workingLabel = t('minimalSidebar.viewWorking', 'Working')
-  const viewTabs: readonly {
-    readonly id: MinimalSidebarView
-    readonly label: string
-    readonly ariaLabel: string
-    readonly count: number | null
-    readonly tone: MinimalUrgentTone | null
-    readonly badgeCap: 9 | 99
-  }[] = [
-    {
-      id: 'status',
-      label: sessionsLabel,
-      ariaLabel: directoryTabAriaLabel(
-        sessionsLabel,
-        sessionDoneUnreadCount,
-        sessionUrgentCount,
-        sessionWorkingCount,
-        t
-      ),
-      count: sessionDoneUnreadCount > 0 ? sessionDoneUnreadCount : null,
-      tone: sessionDoneUnreadCount > 0 ? 'green' : null,
-      badgeCap: 99
-    },
-    {
-      id: 'bots',
-      label: botsLabel,
-      ariaLabel: directoryTabAriaLabel(
-        botsLabel,
-        botDoneUnreadCount,
-        botUrgentCount,
-        botWorkingCount,
-        t
-      ),
-      count: botDoneUnreadCount > 0 ? botDoneUnreadCount : null,
-      tone: botDoneUnreadCount > 0 ? 'green' : null,
-      badgeCap: 99
-    },
-    {
-      id: 'working',
-      label: workingLabel,
-      ariaLabel: t(
-        'minimalSidebar.viewTabWorkingFollowUpAria',
-        '{{label}}, {{count}} active to follow up',
-        { label: workingLabel, count: workingCount }
-      ),
-      count: workingCount,
-      tone: workingBadgeTone,
-      badgeCap: isUltraNarrow ? 9 : 99
-    }
-  ]
-
   const collapseDisabled = hasQuery || !canCollapseAll
   const collapseActionLabel = allCollapsed
     ? t('minimalSidebar.expandAllGroups', 'Expand all')
@@ -216,33 +119,19 @@ export const MinimalSidebarHeader = React.memo(function MinimalSidebarHeader({
   return (
     <div ref={headerRef} className="orca-ms-top">
       <div className="orca-ms-view-bar">
-        <div
-          className="orca-ms-view-seg"
-          role="tablist"
-          aria-label={t('minimalSidebar.viewsLabel', 'Sidebar views')}
-        >
-          {viewTabs.map((tab) => (
-            <button
-              key={tab.id}
-              type="button"
-              role="tab"
-              aria-selected={view === tab.id}
-              aria-label={tab.ariaLabel}
-              className={cn('orca-ms-view-btn', view === tab.id && 'is-active')}
-              onClick={() => props.onSelectView(tab.id)}
-            >
-              <span className="orca-ms-view-label">{tab.label}</span>
-              {tab.count !== null ? (
-                <span
-                  aria-hidden="true"
-                  className={cn('orca-ms-view-cnt', urgentToneClass(tab.tone))}
-                >
-                  {formatTabBadgeCount(tab.count, tab.badgeCap)}
-                </span>
-              ) : null}
-            </button>
-          ))}
-        </div>
+        <MinimalSidebarWalnutDeck
+          view={view}
+          sessionDoneUnreadCount={sessionDoneUnreadCount}
+          sessionUrgentCount={sessionUrgentCount}
+          sessionWorkingCount={sessionWorkingCount}
+          botDoneUnreadCount={botDoneUnreadCount}
+          botUrgentCount={botUrgentCount}
+          botWorkingCount={botWorkingCount}
+          workingCount={workingCount}
+          workingBadgeStatus={workingBadgeStatus}
+          isUltraNarrow={isUltraNarrow}
+          onSelectView={props.onSelectView}
+        />
 
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
@@ -342,7 +231,7 @@ export const MinimalSidebarHeader = React.memo(function MinimalSidebarHeader({
           {query.length > 0 ? (
             <button
               type="button"
-              className="orca-ms-search-action"
+              className="orca-ms-search-action orca-ms-search-clear"
               aria-label={t('minimalSidebar.clearSearch', 'Clear search')}
               onClick={() => {
                 props.onQueryChange('')

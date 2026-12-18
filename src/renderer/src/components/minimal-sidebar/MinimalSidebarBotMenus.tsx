@@ -3,7 +3,6 @@ import {
   Archive,
   Check,
   CheckCheck,
-  Copy,
   Grid2x2,
   MessageSquarePlus,
   Pause,
@@ -35,6 +34,7 @@ import {
 } from '@/runtime/hosts/shared-bot-hosts/shared-bot-host-catalog'
 import type { Bot } from '../../../../shared/bot-types'
 import { botChatOffersDelete } from '../../../../shared/bots/bot-chat-tree'
+import { MinimalSidebarCopyMenuItem } from './MinimalSidebarCopyMenuItem'
 import {
   minimalSidebarRowToRegenerateSource,
   useStructuredChatRegenerateTitle
@@ -125,10 +125,11 @@ function BotMenuBody({
         {t('minimalSidebar.markRead', 'Mark as read')}
       </ContextMenuItem>
       <ContextMenuSeparator />
-      <ContextMenuItem disabled={!resolvedFolderPath} onSelect={handleCopyPath}>
-        <Copy className="size-3.5" />
-        {t('minimalSidebar.copyFolderPath', 'Copy folder path')}
-      </ContextMenuItem>
+      <MinimalSidebarCopyMenuItem
+        disabled={!resolvedFolderPath}
+        label={t('minimalSidebar.copyFolderPath', 'Copy folder path')}
+        onCopy={handleCopyPath}
+      />
       <ContextMenuItem
         disabled={offline}
         onSelect={() => {
@@ -208,10 +209,10 @@ function BotChatMenuBody({
       <>
         {tabReference ? <CopyTabIdMenuItem menuKind="context" reference={tabReference} /> : null}
         {sessionId ? (
-          <ContextMenuItem onSelect={() => handlers.onCopyText(sessionId)}>
-            <Copy className="size-3.5" />
-            {t('minimalSidebar.copySessionId', 'Copy session ID')}
-          </ContextMenuItem>
+          <MinimalSidebarCopyMenuItem
+            label={t('minimalSidebar.copySessionId', 'Copy session ID')}
+            onCopy={() => handlers.onCopyText(sessionId)}
+          />
         ) : null}
       </>
     ) : null

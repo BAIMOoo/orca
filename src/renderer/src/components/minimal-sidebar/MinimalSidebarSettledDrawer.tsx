@@ -45,17 +45,15 @@ export function MinimalSidebarSettledDrawer({
       onScroll={onScroll}
       onMouseLeave={rowProps.onHoverEnd}
     >
-      {open
-        ? rows.map((row) => (
-            <MinimalSidebarConversation
-              {...rowProps}
-              key={row.id}
-              row={row}
-              settled
-              trailingTag={settledTag(row)}
-            />
-          ))
-        : null}
+      {rows.map((row) => (
+        <MinimalSidebarConversation
+          {...rowProps}
+          key={row.id}
+          row={row}
+          settled
+          trailingTag={settledTag(row)}
+        />
+      ))}
     </MinimalSidebarBottomDrawer>
   )
 }

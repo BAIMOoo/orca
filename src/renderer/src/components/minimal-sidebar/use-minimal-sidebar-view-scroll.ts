@@ -1,5 +1,8 @@
 import { useCallback, useLayoutEffect, useRef, useState, type RefObject } from 'react'
+import { motionSafeScrollBehavior } from '@/hooks/theme/usePrefersReducedMotion'
 import type { MinimalSidebarView } from './minimal-sidebar-types'
+
+const FLOATING_CAPSULE_SCROLL_THRESHOLD_PX = 48
 
 export function useMinimalSidebarElementWidth(
   elementRef: RefObject<HTMLElement | null>
@@ -48,11 +51,20 @@ function findLowerScrollContainer(root: HTMLElement): HTMLElement | null {
 export function useMinimalSidebarViewScroll(
   rootRef: RefObject<HTMLDivElement | null>,
   activeView: MinimalSidebarView
-): { readonly captureScroll: (view: MinimalSidebarView) => void } {
+): {
+  readonly captureScroll: (view: MinimalSidebarView) => void
+  readonly isScrolled: boolean
+  readonly scrollToTop: () => void
+} {
   const scrollByViewRef = useRef<Record<MinimalSidebarView, { primary: number; lower: number }>>({
     status: { primary: 0, lower: 0 },
     bots: { primary: 0, lower: 0 },
     working: { primary: 0, lower: 0 }
+  })
+  const [scrolledByView, setScrolledByView] = useState<Record<MinimalSidebarView, boolean>>({
+    status: false,
+    bots: false,
+    working: false
   })
 
   const captureScroll = useCallback(
@@ -63,13 +75,39 @@ export function useMinimalSidebarViewScroll(
       }
       const primary = root.querySelector<HTMLElement>(PRIMARY_SCROLL_SELECTOR)
       const lower = findLowerScrollContainer(root)
+      const primaryTop = primary?.scrollTop ?? 0
       scrollByViewRef.current[view] = {
-        primary: primary?.scrollTop ?? 0,
+        primary: primaryTop,
         lower: lower?.scrollTop ?? 0
       }
+      const nextScrolled = primaryTop > FLOATING_CAPSULE_SCROLL_THRESHOLD_PX
+      setScrolledByView((prev) =>
+        prev[view] === nextScrolled ? prev : { ...prev, [view]: nextScrolled }
+      )
     },
     [rootRef]
   )
+
+  const scrollToTop = useCallback(() => {
+    const root = rootRef.current
+    if (!root) {
+      return
+    }
+    const primary = root.querySelector<HTMLElement>(PRIMARY_SCROLL_SELECTOR)
+    if (primary) {
+      const behavior = motionSafeScrollBehavior('smooth')
+      if (behavior === 'smooth' && typeof primary.scrollTo === 'function') {
+        primary.scrollTo({ top: 0, behavior: 'smooth' })
+      } else {
+        primary.scrollTop = 0
+      }
+    }
+    scrollByViewRef.current[activeView] = {
+      ...scrollByViewRef.current[activeView],
+      primary: 0
+    }
+    setScrolledByView((prev) => (prev[activeView] ? { ...prev, [activeView]: false } : prev))
+  }, [activeView, rootRef])
 
   useLayoutEffect(() => {
     const root = rootRef.current
@@ -87,5 +125,5 @@ export function useMinimalSidebarViewScroll(
     }
   }, [activeView, rootRef])
 
-  return { captureScroll }
+  return { captureScroll, isScrolled: scrolledByView[activeView], scrollToTop }
 }

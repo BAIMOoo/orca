@@ -3,7 +3,6 @@ import {
   Archive,
   Check,
   Code2,
-  Copy,
   FolderOpen,
   GitBranch,
   Pencil,
@@ -31,6 +30,7 @@ import { useTranslate } from '@/i18n/use-translate'
 import { useAppStore } from '@/store/index'
 import { parseWorkspaceKey } from '../../../../shared/workspace/identity/workspace-scope'
 import type { Worktree } from '../../../../shared/worktree/types'
+import { MinimalSidebarCopyMenuItem } from './MinimalSidebarCopyMenuItem'
 import {
   minimalSidebarRowToRegenerateSource,
   useStructuredChatRegenerateTitle
@@ -109,10 +109,10 @@ export const MinimalSidebarProjectContextMenu = React.memo(
                 {t('minimalSidebar.showInFileManager', 'Show in file manager')}
               </ContextMenuItem>
               <ContextMenuSeparator />
-              <ContextMenuItem onSelect={() => handlers.onCopyText(project.path)}>
-                <Copy className="size-3.5" />
-                {t('minimalSidebar.copyPath', 'Copy path')}
-              </ContextMenuItem>
+              <MinimalSidebarCopyMenuItem
+                label={t('minimalSidebar.copyPath', 'Copy path')}
+                onCopy={() => handlers.onCopyText(project.path)}
+              />
             </ContextMenuSubContent>
           </ContextMenuSub>
 
@@ -256,10 +256,10 @@ function SessionMenuBody({
       {tabReference ? <CopyTabIdMenuItem menuKind="context" reference={tabReference} /> : null}
 
       {sessionId ? (
-        <ContextMenuItem onSelect={() => handlers.onCopyText(sessionId)}>
-          <Copy className="size-3.5" />
-          {t('minimalSidebar.copySessionId', 'Copy session ID')}
-        </ContextMenuItem>
+        <MinimalSidebarCopyMenuItem
+          label={t('minimalSidebar.copySessionId', 'Copy session ID')}
+          onCopy={() => handlers.onCopyText(sessionId)}
+        />
       ) : null}
 
       {isOpenSession ? (
