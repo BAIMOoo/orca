@@ -78,7 +78,7 @@ export const usageDashboardPublicationSchema = lazyZodSchema(
         .string()
         .min(1)
         .max(128)
-        .regex(/^[a-zA-Z0-9_+-]+(?:\/[a-zA-Z0-9_+-]+)*$/),
+        .regex(/^(?:[a-zA-Z0-9_+-]+(?:\/[a-zA-Z0-9_+-]+)*|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/),
       calendarVersion: usageCountSchema,
       pricingVersion: usageCountSchema,
       attributionVersion: usageCountSchema,

@@ -1,9 +1,34 @@
-import { expect, it } from 'vitest'
+import { expect, it, vi } from 'vitest'
 import { projectReportBlocksToQueryResponse } from '../../../shared/usage-dashboard'
 import { liveCutMs } from '../ledger/ledger-fact-store'
 import { readPublication } from '../ledger/ledger-publication-store'
 import { projectReportBlocks, publishUsageDashboard } from './block-publisher'
 import { event, ledgerFixture, source, targets, writeEvents } from './ledger-fixture'
+
+it.each(['GMT+5', 'GMT-8'])('publishes the runtime fixed-offset timezone (%s)', (zone) => {
+  vi.stubEnv('TZ', zone)
+  const fixture = ledgerFixture()
+  const { ledger, db } = fixture
+  try {
+    const nowMs = Date.parse('2026-12-18T10:43:00Z')
+    writeEvents(ledger, source('codex', 'offset-zone'), [event('codex', 'current', nowMs, 'gpt-5')])
+    const snapshot = publishUsageDashboard(db, {
+      nowMs,
+      indexedAtMs: nowMs,
+      lastReconciledMs: nowMs,
+      targets: targets(['orca'])
+    })
+    expect(snapshot.publication.zone).toBe(Intl.DateTimeFormat().resolvedOptions().timeZone)
+    expect(
+      snapshot.blocks.find((block) => block.provider === 'codex')?.windows['24h'].providerSummary
+        .totalProcessedTokens
+    ).toBe(10)
+    expect(readPublication(db)).toEqual(snapshot)
+  } finally {
+    fixture.close()
+    vi.unstubAllEnvs()
+  }
+})
 
 it('session-last-future-and-historical-isolation', () => {
   const fixture = ledgerFixture()

@@ -63,6 +63,9 @@ it('strict sync reply rejects unknown fields, mismatched manifest keys and unsaf
     remove: []
   }
   expect(usageDashboardSyncReplySchema.safeParse(reply).success).toBe(true)
+  for (const zone of ['UTC', 'Asia/Kolkata', 'Etc/GMT+5', '+05:00', '-08:00', '+05:30']) {
+    expect(usageDashboardSyncReplySchema.safeParse({ ...reply, zone }).success).toBe(true)
+  }
   for (const invalid of [
     { revision: Number.MAX_SAFE_INTEGER + 1 },
     { asOfMs: Infinity },
@@ -71,6 +74,12 @@ it('strict sync reply rejects unknown fields, mismatched manifest keys and unsaf
     { manifest: [{ ...entry, observedAtMs: -1 }] },
     { remove: [{ scope: 'orca', provider: 'codex' }] },
     { job: { id: 'job', state: 'running', retryAfterMs: -1 } },
+    { zone: '+24:00' },
+    { zone: '-08:60' },
+    { zone: '+5:00' },
+    { zone: 'UTC:00' },
+    { zone: 'Asia//Kolkata' },
+    { zone: '/private/path' },
     { sessionId: 'private' }
   ]) {
     expect(usageDashboardSyncReplySchema.safeParse({ ...reply, ...invalid }).success).toBe(false)

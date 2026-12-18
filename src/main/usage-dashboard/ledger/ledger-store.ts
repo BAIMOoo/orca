@@ -10,8 +10,10 @@ import {
   writeSource,
   writeCandidates,
   replaceSourcePaths,
+  truncateCandidatesFrom,
   writeRoot,
   type LedgerCandidate,
+  type LedgerEventKey,
   type LedgerRoot,
   type LedgerSource,
   type LedgerSourcePath
@@ -49,13 +51,23 @@ export class UsageDashboardLedger {
     return this.writeBatch(batch)
   }
 
-  appendSource(batch: LedgerSourceBatch & { expectedByteOffset: number }): number {
-    return this.writeBatch(batch, batch.expectedByteOffset)
+  appendSource(
+    batch: LedgerSourceBatch & { expectedByteOffset: number; truncateFromOrdinal?: number }
+  ): number {
+    const { truncateFromOrdinal } = batch
+    if (
+      truncateFromOrdinal !== undefined &&
+      (!Number.isSafeInteger(truncateFromOrdinal) || truncateFromOrdinal < 0)
+    ) {
+      throw new Error('Invalid ledger tail truncation ordinal')
+    }
+    return this.writeBatch(batch, batch.expectedByteOffset, truncateFromOrdinal)
   }
 
   private writeBatch(
     { source, candidates, paths, resolveOrca, receipt }: LedgerSourceBatch,
-    expectedByteOffset?: number
+    expectedByteOffset?: number,
+    truncateFromOrdinal?: number
   ): number {
     const db = this.db
     return transaction(db, () => {
@@ -84,12 +96,16 @@ export class UsageDashboardLedger {
           fileId
         )
       }
-      if (paths) {
-        replaceSourcePaths(db, fileId, paths)
-      }
+      const truncatedKeys =
+        truncateFromOrdinal === undefined
+          ? []
+          : truncateCandidatesFrom(db, fileId, source.fileGen, truncateFromOrdinal)
+      const displacedKeys = paths ? this.replacePaths(fileId, paths) : []
       writeCandidates(db, fileId, source, candidates, resolveOrca)
       reclaimEventKeys(db, [
         ...oldKeys,
+        ...truncatedKeys,
+        ...displacedKeys,
         ...candidates.map(({ event }) => ({ provider: source.provider, eventKey: event.key }))
       ])
       this.dirtyDependents(fileId)
@@ -118,12 +134,12 @@ export class UsageDashboardLedger {
       if (!result.changes) {
         throw new Error('Stale ledger source generation')
       }
-      replaceSourcePaths(db, fileId, paths)
+      const displacedKeys = this.replacePaths(fileId, paths)
       db.prepare('UPDATE candidate SET managed_source = ? WHERE file_id = ?').run(
         Number(managed),
         fileId
       )
-      reclaimEventKeys(db, candidateKeysForFile(db, fileId))
+      reclaimEventKeys(db, [...candidateKeysForFile(db, fileId), ...displacedKeys])
       this.dirtyDependents(fileId)
       markProjectionDirty(db)
     })
@@ -142,6 +158,16 @@ export class UsageDashboardLedger {
       }
       reclaimEventKeys(db, keys)
       markProjectionDirty(db)
+    })
+  }
+
+  private replacePaths(fileId: number, paths: readonly LedgerSourcePath[]): LedgerEventKey[] {
+    const orphaned = replaceSourcePaths(this.db, fileId, paths)
+    return orphaned.flatMap((oldFileId) => {
+      const keys = candidateKeysForFile(this.db, oldFileId)
+      this.dirtyDependents(oldFileId)
+      this.db.prepare('DELETE FROM source WHERE file_id = ?').run(oldFileId)
+      return keys
     })
   }
 

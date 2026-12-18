@@ -37,13 +37,17 @@ export function uniqueBlockKeys(items: { scope: string; provider: string }[]): b
 }
 
 const money = lazyZodSchema(() => z.number().finite().nonnegative().max(Number.MAX_SAFE_INTEGER))
+export function isPathSafeUsageModelId(value: string): boolean {
+  return !/^[a-z]:\/|\/\/|(?:^|\/)\.\.?\//i.test(value)
+}
+
 const modelId = lazyZodSchema(() =>
   z
     .string()
     .min(1)
     .max(160)
     .regex(/^[a-z0-9][a-z0-9._:/-]*(?:@\d{8})?(?:\[1m\])?(?: \([a-z]+\))?$/i)
-    .refine((value) => !/^[a-z]:\/|\/\/|(?:^|\/)\.\.?\//i.test(value))
+    .refine(isPathSafeUsageModelId)
 )
 const boundary = lazyZodSchema(() =>
   z.number().int().min(-8_640_000_000_000_000).max(8_640_000_000_000_000)

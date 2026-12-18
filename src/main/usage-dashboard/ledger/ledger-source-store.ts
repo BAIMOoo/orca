@@ -1,6 +1,9 @@
 import type SyncDatabase from '../../sqlite/sync-database'
 import type { UsageDashboardProviderId } from '../../../shared/usage-dashboard/types'
-import { usageProviderSchema } from '../../../shared/usage-dashboard/sync-block-schema'
+import {
+  isPathSafeUsageModelId,
+  usageProviderSchema
+} from '../../../shared/usage-dashboard/sync-block-schema'
 import {
   normalizeFsPath,
   normalizeComparablePath,
@@ -132,16 +135,34 @@ export function writeSource(db: SyncDatabase, source: LedgerSource): number {
   return integer(row, 'file_id')
 }
 
+/** Returns displaced sources that lost their last alias in the caller's transaction. */
 export function replaceSourcePaths(
   db: SyncDatabase,
   fileId: number,
   paths: readonly LedgerSourcePath[]
-): void {
+): number[] {
   db.prepare('DELETE FROM source_path WHERE file_id = ?').run(fileId)
-  const insert = db.prepare('INSERT INTO source_path(root_id, path_key, file_id) VALUES (?, ?, ?)')
+  const previous = db.prepare(
+    'SELECT file_id FROM source_path WHERE root_id = ? AND path_key = ? AND file_id <> ?'
+  )
+  const insert = db.prepare(`INSERT INTO source_path(root_id, path_key, file_id) VALUES (?, ?, ?)
+    ON CONFLICT(root_id, path_key) DO UPDATE SET file_id = excluded.file_id`)
+  const displaced = new Set<number>()
+  const visited = new Set<string>()
   for (const { rootId, pathKey } of paths) {
+    const key = JSON.stringify([rootId, pathKey])
+    if (visited.has(key)) {
+      continue
+    }
+    visited.add(key)
+    const old = previous.get(rootId, pathKey, fileId)
+    if (old) {
+      displaced.add(integer(old, 'file_id'))
+    }
     insert.run(rootId, pathKey, fileId)
   }
+  const remaining = db.prepare('SELECT file_id FROM source_path WHERE file_id = ? LIMIT 1')
+  return [...displaced].filter((oldFileId) => !remaining.get(oldFileId))
 }
 
 export function setSourceDependency(
@@ -161,6 +182,27 @@ export function candidateKeysForFile(db: SyncDatabase, fileId: number): LedgerEv
   return eventKeys(
     db.prepare('SELECT DISTINCT provider, event_key FROM candidate WHERE file_id = ?').all(fileId)
   )
+}
+
+export function truncateCandidatesFrom(
+  db: SyncDatabase,
+  fileId: number,
+  fileGen: number,
+  ordinal: number
+): LedgerEventKey[] {
+  const keys = eventKeys(
+    db
+      .prepare(
+        'SELECT DISTINCT provider, event_key FROM candidate WHERE file_id = ? AND file_gen = ? AND ordinal >= ?'
+      )
+      .all(fileId, fileGen, ordinal)
+  )
+  db.prepare('DELETE FROM candidate WHERE file_id = ? AND file_gen = ? AND ordinal >= ?').run(
+    fileId,
+    fileGen,
+    ordinal
+  )
+  return keys
 }
 
 export function eventKeys(rows: ReturnType<SyncDatabase.Statement['all']>): LedgerEventKey[] {
@@ -231,7 +273,9 @@ export function writeCandidates(
       checked.sessionId,
       checked.timestampMs,
       cwdId(db, checked.cwd, resolveOrca),
-      checked.rawModel,
+      checked.rawModel !== null && isPathSafeUsageModelId(checked.rawModel)
+        ? checked.rawModel
+        : null,
       ...tokenBindings(checked),
       Number(source.managed),
       checked.inheritModel ? '{"inheritModel":true}' : null
