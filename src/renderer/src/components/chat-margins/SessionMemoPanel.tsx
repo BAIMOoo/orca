@@ -1,6 +1,5 @@
-import { useEffect, useRef, useState, type CSSProperties, type RefObject } from 'react'
+import { useLayoutEffect, useRef, useState, type CSSProperties, type RefObject } from 'react'
 import { ForkCollapse } from '@/components/fork-motion/ForkCollapse'
-import { useForkPresence } from '@/components/fork-motion/use-fork-presence'
 import { SessionMemoCopyButton } from './SessionMemoCopyButton'
 import { cn } from '@/lib/class-names'
 import { useNow } from '@/lib/window-activity/use-now'
@@ -19,6 +18,8 @@ import type { ChatMarginMemoHydrationStatus } from './use-chat-margin-memo'
 import { SessionMemoHead, SessionMemoTrigger } from './SessionMemoHead'
 import { SessionMemoPreClearStrip, useMemoFloatingDrag } from './SessionMemoModelPicker'
 import { SessionMemoNotes } from './SessionMemoNotes'
+
+const COLLAPSE_IN_MOTION = '.orca-fm-collapse:not([data-fm-state="open"]):not([hidden])'
 
 type SessionMemoPanelProps = {
   rootRef: RefObject<HTMLElement | null>
@@ -134,35 +135,13 @@ export function SessionMemoPanel(props: SessionMemoPanelProps): React.JSX.Elemen
     isNarrowMode && narrowOverlay !== null && narrowOverlay.sessionKey === sessionKey
   const shouldRetreatToPill = isNarrowMode && !isNarrowTransientOpen
   const effectiveCollapsed = isNarrowMode ? false : collapsed
-  const bodyPresence = useForkPresence(!effectiveCollapsed)
-  const bodyClosing = effectiveCollapsed && bodyPresence.present
-  const effectiveLifted =
-    isNarrowTransientOpen ||
-    drag.isDragging ||
-    (!isNarrowMode && lifted && floatingPosition !== null)
+  const [bodyPresent, setBodyPresent] = useState(!effectiveCollapsed)
+  const [collapseAnimating, setCollapseAnimating] = useState(!effectiveCollapsed)
+  const bodyClosing = effectiveCollapsed && bodyPresent
+  const compact = effectiveCollapsed && !bodyClosing
+  const persistedLifted = !isNarrowMode && lifted && floatingPosition !== null
+  const effectiveLifted = isNarrowTransientOpen || drag.isDragging || persistedLifted
   const notesDisabled = hydrationStatus !== 'ready'
-
-  useKeepFloatingTerminalTriggerClear(
-    memoRef,
-    isVisible && !shouldRetreatToPill && !effectiveCollapsed && !effectiveLifted
-  )
-
-  useEffect(() => {
-    const el = memoRef.current
-    if (!el || shouldRetreatToPill || typeof ResizeObserver === 'undefined') {
-      return
-    }
-    const update = (): void => {
-      const nextHeight = Math.round(el.getBoundingClientRect().height)
-      if (nextHeight > 0) {
-        setMeasuredHeight((prev) => (prev === nextHeight ? prev : nextHeight))
-      }
-    }
-    update()
-    const observer = new ResizeObserver(update)
-    observer.observe(el)
-    return () => observer.disconnect()
-  }, [effectiveCollapsed, isNarrowTransientOpen, shouldRetreatToPill])
 
   const preClearKey = preClearMemo
     ? `${sessionKey}:${preClearMemo.storageKey}:${preClearMemo.updatedAt}`
@@ -172,6 +151,49 @@ export function SessionMemoPanel(props: SessionMemoPanelProps): React.JSX.Elemen
     Boolean(preClearMemo) &&
     brief === null &&
     ((preClearMemo?.brief?.text.trim().length ?? 0) > 0 || (preClearMemo?.notes.length ?? 0) > 0)
+
+  const keepClear = isVisible && !shouldRetreatToPill && !effectiveCollapsed && !effectiveLifted
+  useKeepFloatingTerminalTriggerClear(memoRef, keepClear && !collapseAnimating)
+  useLayoutEffect(() => {
+    const el = memoRef.current
+    if (!el || shouldRetreatToPill) {
+      return
+    }
+    // Follow the actual collapse lifecycle, including nested panels and timeout completion.
+    const sync = () => {
+      setBodyPresent(el.querySelector('.orca-cm-memo-collapse') !== null)
+      setCollapseAnimating(el.querySelector(COLLAPSE_IN_MOTION) !== null)
+    }
+    const observer = new MutationObserver(sync)
+    observer.observe(el, {
+      subtree: true,
+      childList: true,
+      attributes: true,
+      attributeFilter: ['data-fm-state']
+    })
+    sync()
+    return () => observer.disconnect()
+  }, [effectiveCollapsed, preClearExpanded, shouldRetreatToPill, showPreClearStrip])
+  const shouldMeasure = !shouldRetreatToPill && !collapseAnimating && !bodyClosing
+  useLayoutEffect(() => {
+    const el = memoRef.current
+    if (!el || !shouldMeasure || typeof ResizeObserver === 'undefined') {
+      return
+    }
+    const update = (): void => {
+      if (el.querySelector(COLLAPSE_IN_MOTION) || el.classList.contains('is-collapsing')) {
+        return
+      }
+      const nextHeight = Math.round(el.getBoundingClientRect().height)
+      if (nextHeight > 0) {
+        setMeasuredHeight((prev) => (prev === nextHeight ? prev : nextHeight))
+      }
+    }
+    update()
+    const observer = new ResizeObserver(update)
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [effectiveCollapsed, preClearExpanded, shouldMeasure, showPreClearStrip])
 
   if (shouldRetreatToPill) {
     return (
@@ -187,18 +209,13 @@ export function SessionMemoPanel(props: SessionMemoPanelProps): React.JSX.Elemen
     )
   }
 
-  const defaultNarrowPos: ChatMarginFloatingPoint = {
-    left: Math.max(
-      8,
-      geometry.containerWidth - geometry.rightMemoWidth - geometry.rightRailOffsetPx
-    ),
-    top: geometry.memoDockedTopPx
-  }
+  const dockedLeft = geometry.containerWidth - geometry.rightMemoWidth - geometry.rightRailOffsetPx
+  const defaultNarrowPos = { left: Math.max(8, dockedLeft), top: geometry.memoDockedTopPx }
   const anchorFloatingPos =
     drag.dragPos ??
     (isNarrowTransientOpen
       ? (narrowOverlay?.position ?? defaultNarrowPos)
-      : !isNarrowMode && lifted && floatingPosition
+      : persistedLifted
         ? floatingPosition
         : null)
 
@@ -207,18 +224,16 @@ export function SessionMemoPanel(props: SessionMemoPanelProps): React.JSX.Elemen
         position: anchorFloatingPos,
         cardWidth: geometry.rightMemoWidth,
         measuredHeight,
-        collapsed: effectiveCollapsed && !bodyClosing,
+        collapsed: compact,
         containerWidth: geometry.containerWidth,
         containerHeight: geometry.containerHeight,
         topInsetPx: geometry.topInsetPx
       })
     : null
 
-  const cardWidth = resolvedFloatingBox ? resolvedFloatingBox.width : geometry.rightMemoWidth
-  const cardLeft = resolvedFloatingBox
-    ? resolvedFloatingBox.left
-    : Math.max(0, geometry.containerWidth - geometry.rightRailOffsetPx - cardWidth)
-  const cardTop = resolvedFloatingBox ? resolvedFloatingBox.top : geometry.memoDockedTopPx
+  const cardWidth = resolvedFloatingBox?.width ?? geometry.rightMemoWidth
+  const cardLeft = resolvedFloatingBox?.left ?? Math.max(0, dockedLeft)
+  const cardTop = resolvedFloatingBox?.top ?? geometry.memoDockedTopPx
   const menuAlignLeft = cardLeft < 180
   const menuSpaceBelow = geometry.containerHeight - (cardTop + 36)
   const menuSpaceAbove = cardTop - geometry.topInsetPx
@@ -226,19 +241,15 @@ export function SessionMemoPanel(props: SessionMemoPanelProps): React.JSX.Elemen
   const menuAvailableVertical = menuOpenUpward ? menuSpaceAbove : menuSpaceBelow
   const menuMaxHeightPx = Math.min(220, Math.max(96, Math.floor(menuAvailableVertical - 12)))
 
-  const panelStyle: CSSProperties = resolvedFloatingBox
-    ? {
-        left: resolvedFloatingBox.left,
-        top: resolvedFloatingBox.top,
-        width: effectiveCollapsed && !bodyClosing ? undefined : resolvedFloatingBox.width,
-        maxHeight: resolvedFloatingBox.maxHeight
-      }
-    : {
-        right: geometry.rightRailOffsetPx,
-        top: geometry.memoDockedTopPx,
-        width: effectiveCollapsed && !bodyClosing ? undefined : geometry.rightMemoWidth,
-        maxHeight: effectiveCollapsed && !bodyClosing ? undefined : geometry.memoMaxDockedHeightPx
-      }
+  const panelStyle: CSSProperties = {
+    left: resolvedFloatingBox?.left,
+    right: resolvedFloatingBox ? undefined : geometry.rightRailOffsetPx,
+    top: cardTop,
+    width: compact ? undefined : cardWidth,
+    maxHeight: compact
+      ? undefined
+      : (resolvedFloatingBox?.maxHeight ?? geometry.memoMaxDockedHeightPx)
+  }
 
   return (
     <aside

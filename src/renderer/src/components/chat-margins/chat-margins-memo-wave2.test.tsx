@@ -119,6 +119,7 @@ function MemoHarness({
 }
 
 function installMockBridge(overrides: Partial<ChatMarginsBridgeApi>) {
+  let updatedAt = 1_700_000_000_000
   const bridge: ChatMarginsBridgeApi = {
     getMemo: vi.fn().mockResolvedValue({ memo: null, preClearMemo: null }),
     saveMemo: vi.fn().mockImplementation(async (req) => ({
@@ -129,7 +130,7 @@ function installMockBridge(overrides: Partial<ChatMarginsBridgeApi>) {
         sessionId: req.sessionId,
         brief: req.brief ?? null,
         notes: req.notes ?? [],
-        updatedAt: Date.now()
+        updatedAt: ++updatedAt
       }
     })),
     deleteMemo: vi.fn().mockResolvedValue(undefined),
@@ -146,6 +147,56 @@ function installMockBridge(overrides: Partial<ChatMarginsBridgeApi>) {
   return { bridge }
 }
 
+function mockMemoResize(initialHeight: number) {
+  let height = initialHeight
+  const observers: { callback: () => void; targets: Set<Element> }[] = []
+  vi.stubGlobal(
+    'ResizeObserver',
+    class {
+      private readonly entry: (typeof observers)[number]
+      constructor(callback: () => void) {
+        this.entry = { callback, targets: new Set() }
+        observers.push(this.entry)
+      }
+      observe(target: Element) {
+        this.entry.targets.add(target)
+      }
+      disconnect() {
+        this.entry.targets.clear()
+      }
+    }
+  )
+  const original = HTMLElement.prototype.getBoundingClientRect
+  const measure = vi.fn(() => makeRect(420, 404, 240, height))
+  vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
+    this: HTMLElement
+  ) {
+    return this.matches('[data-session-memo-panel]') ? measure() : original.call(this)
+  })
+  return {
+    measure,
+    resize(panel: HTMLElement, nextHeight: number) {
+      height = nextHeight
+      act(() => {
+        for (const observer of observers) {
+          if (observer.targets.has(panel)) {
+            observer.callback()
+          }
+        }
+      })
+    },
+    setHeight(nextHeight: number) {
+      height = nextHeight
+    }
+  }
+}
+
+function finishCollapse(element: Element) {
+  const event = new Event('transitionend', { bubbles: true })
+  Object.defineProperty(event, 'propertyName', { value: 'grid-template-rows' })
+  fireEvent(element, event)
+}
+
 describe('chat-margins-memo Wave 2 regressions (B1/B2/B3)', () => {
   beforeEach(() => {
     window.localStorage.clear()
@@ -157,7 +208,115 @@ describe('chat-margins-memo Wave 2 regressions (B1/B2/B3)', () => {
 
   afterEach(() => {
     cleanup()
+    vi.restoreAllMocks()
+    vi.unstubAllGlobals()
     Reflect.deleteProperty(window, 'api')
+  })
+
+  it('memo_collapse_pauses_resize_observer_and_preserves_floating_top', async () => {
+    installMockBridge({})
+    setChatMarginMemoFloatingPosition({ left: 420, top: 620 })
+    const resize = mockMemoResize(280)
+    const { container } = render(<MemoHarness sessionId="collapse-resize" containerHeight={700} />)
+    const panel = container.querySelector<HTMLElement>('[data-session-memo-panel="lifted"]')!
+    const body = panel.querySelector('.orca-cm-memo-collapse')!
+    finishCollapse(body)
+    await waitFor(() => expect(panel.style.top).toBe('404px'))
+    expect(panel.style.maxHeight).toBe('280px')
+
+    fireEvent.click(panel.querySelector('[data-memo-collapse-btn]')!)
+    expect(body.getAttribute('data-fm-state')).toBe('exiting')
+    const measurements = resize.measure.mock.calls.length
+    resize.resize(panel, 220)
+    expect(panel.style.top).toBe('404px')
+    expect(panel.style.maxHeight).toBe('280px')
+    resize.resize(panel, 160)
+    expect(panel.style.top).toBe('404px')
+    expect(resize.measure.mock.calls.length).toBe(measurements)
+
+    resize.setHeight(36)
+    await act(async () => finishCollapse(body))
+    expect(panel.style.top).toBe('620px')
+    expect(panel.querySelector('.orca-cm-memo-collapse')).toBeNull()
+    expect(panel.classList.contains('is-collapsing')).toBe(false)
+  })
+
+  it('memo_settled_and_reduced_motion_updates_measured_height', async () => {
+    const preClearMemo: ChatMarginMemoRecord = {
+      schemaVersion: 1,
+      storageKey: 'local:settled-resize',
+      executionHostId: 'local',
+      sessionId: 'settled-resize',
+      brief: null,
+      notes: [{ id: 'old-note', text: 'Previous note', createdAt: 100, updatedAt: 100 }],
+      updatedAt: 100
+    }
+    installMockBridge({ getMemo: vi.fn().mockResolvedValue({ memo: null, preClearMemo }) })
+    setChatMarginMemoFloatingPosition({ left: 420, top: 680 })
+    const resize = mockMemoResize(280)
+    const { container } = render(<MemoHarness sessionId="settled-resize" containerHeight={700} />)
+    const panel = container.querySelector<HTMLElement>('[data-session-memo-panel="lifted"]')!
+    const body = panel.querySelector('.orca-cm-memo-collapse')!
+    const previewToggle = await screen.findByRole('button', { name: copy.memoPreClearToggleShow })
+    const strip = previewToggle.closest('.orca-fm-collapse')!
+    expect(resize.measure).not.toHaveBeenCalled()
+    resize.resize(panel, 280)
+    expect(resize.measure).not.toHaveBeenCalled()
+    await act(async () => {
+      finishCollapse(body)
+      finishCollapse(strip)
+    })
+    expect(panel.style.top).toBe('404px')
+    resize.resize(panel, 320)
+    expect(panel.style.top).toBe('364px')
+
+    fireEvent.click(previewToggle)
+    const preview = strip.querySelector('.orca-fm-collapse')!
+    expect(preview.getAttribute('data-fm-state')).toBe('entering')
+    const measurements = resize.measure.mock.calls.length
+    resize.resize(panel, 360)
+    expect(panel.style.top).toBe('364px')
+    expect(resize.measure.mock.calls.length).toBe(measurements)
+    await act(async () => finishCollapse(preview))
+    expect(panel.style.top).toBe('324px')
+    resize.resize(panel, 340)
+    expect(panel.style.top).toBe('344px')
+
+    fireEvent.click(previewToggle)
+    expect(preview.getAttribute('data-fm-state')).toBe('exiting')
+    const closingMeasurements = resize.measure.mock.calls.length
+    resize.resize(panel, 300)
+    expect(panel.style.top).toBe('344px')
+    expect(resize.measure.mock.calls.length).toBe(closingMeasurements)
+    resize.setHeight(280)
+    await act(async () => finishCollapse(preview))
+    expect(panel.style.top).toBe('404px')
+
+    cleanup()
+    const matchMedia = window.matchMedia.bind(window)
+    vi.spyOn(window, 'matchMedia').mockImplementation((query) => {
+      const result = matchMedia(query)
+      if (query === '(prefers-reduced-motion: reduce)') {
+        Object.defineProperty(result, 'matches', { value: true })
+      }
+      return result
+    })
+    const reduced = render(<MemoHarness sessionId="reduced-resize" containerHeight={700} />)
+    const reducedPanel = reduced.container.querySelector<HTMLElement>(
+      '[data-session-memo-panel="lifted"]'
+    )!
+    expect(
+      reducedPanel.querySelector('.orca-cm-memo-collapse')?.getAttribute('data-fm-state')
+    ).toBe('open')
+    expect(reducedPanel.style.top).toBe('404px')
+    resize.setHeight(36)
+    fireEvent.click(reducedPanel.querySelector('[data-memo-collapse-btn]')!)
+    expect(reducedPanel.querySelector('.orca-cm-memo-collapse')).toBeNull()
+    expect(reducedPanel.classList.contains('is-collapsing')).toBe(false)
+    expect(reducedPanel.style.top).toBe('648px')
+    resize.setHeight(280)
+    fireEvent.click(reducedPanel.querySelector('[data-memo-collapse-btn]')!)
+    expect(reducedPanel.style.top).toBe('404px')
   })
 
   it('keeps paired remote /clear isolated with preClearMemo intact across remount and simulated desktop restart (Wave2 B1)', async () => {
