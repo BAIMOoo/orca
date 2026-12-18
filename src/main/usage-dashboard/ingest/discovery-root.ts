@@ -2,6 +2,7 @@ import { lstat, readdir } from 'node:fs/promises'
 import { isDefinitiveAbsence } from '../../../shared/errors/definitive-filesystem-absence'
 import type { UsageDashboardProviderId } from '../../../shared/usage-dashboard/types'
 import { usageKey } from '../usage-dashboard-event'
+import { assertWslUncPathRunning } from '../../wsl/filesystem/wsl-unc-access-gate'
 
 export type RootsSnapshot = {
   userDataPath: string
@@ -28,6 +29,7 @@ export type DiscoveredRoot = {
   provider: UsageDashboardProviderId
   status: 'complete' | 'partial' | 'unreadable'
   files: DiscoveredSourceFile[]
+  watchDirs?: string[]
   errorCode?: string
 }
 
@@ -49,8 +51,17 @@ export function noteGap(result: DiscoveredRoot, error: unknown) {
 
 export async function entries(result: DiscoveredRoot, path: string) {
   try {
+    await assertWslUncPathRunning(path)
     if (!(await lstat(path)).isDirectory()) {
       return []
+    }
+    const dirs = (result.watchDirs ??= [])
+    if (!dirs.includes(path)) {
+      dirs.push(path)
+      dirs.sort((a, b) => a.length - b.length)
+      if (dirs.length > 16) {
+        dirs.pop()
+      }
     }
     return await readdir(path, { withFileTypes: true })
   } catch (error) {

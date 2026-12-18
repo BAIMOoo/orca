@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { beforeAll, afterAll } from 'vitest'
 import type { UsageStoreHost } from '../../usage/usage-store-host'
+import type { DashboardSyncPages } from '../maintenance/dashboard-sync-pages'
 import { UsageDashboardService } from '../usage-dashboard-service'
 
 export { agyFixture, codexFixture, writeDashboardFixture } from '../usage-dashboard-test-fixture'
@@ -39,8 +40,8 @@ export async function dashboardFixture() {
     telemetry: { isEnabled: async () => false, capture: async () => false }
   }
   const services: UsageDashboardService[] = []
-  const createService = () => {
-    const service = new UsageDashboardService(host, home, {}, workerPath)
+  const createService = (pages?: DashboardSyncPages) => {
+    const service = new UsageDashboardService(host, home, {}, workerPath, pages)
     services.push(service)
     return service
   }

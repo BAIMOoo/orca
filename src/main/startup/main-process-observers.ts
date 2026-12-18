@@ -3,8 +3,16 @@ import type { Store } from '../persistence/loading-store/store'
 import type { UsageWorktreeHistory } from '../usage/worktree-attribution/usage-worktree-history'
 import type { AutomationUsageClient } from '../../shared/backend/backend-service-contract'
 import { BackendSupervisor } from '../backend-desktop/backend-supervisor'
-import { provideHostUsageAnalytics } from '../usage/host-usage-analytics'
-import { BACKEND_PUBLIC_USAGE_METHOD } from '../../shared/backend/backend-service-contract'
+import { subscribeUsageDashboardHints } from '../usage-dashboard/maintenance/host-dirty-hints'
+import {
+  provideHostUsageAnalytics,
+  provideHostUsageDashboardSync
+} from '../usage/host-usage-analytics'
+import {
+  BACKEND_PUBLIC_USAGE_METHOD,
+  BACKEND_USAGE_DASHBOARD_SYNC_METHOD,
+  BACKEND_USAGE_DIRTY_HINT_METHOD
+} from '../../shared/backend/backend-service-contract'
 import { AgentAwakeService } from '../power/agent-awake-service'
 import { bindAgentAwakeToHookStatus } from '../power/agent-awake-hook-status-binding'
 import { normalizeComputerAwakeMode } from '../../shared/app-lifecycle/computer-awake-mode'
@@ -247,6 +255,24 @@ export function startUsageBackend(usageWorktrees: UsageWorktreeHistory): {
   state.backend = backend
   // Paired clients get a renderer's usage privileges, never the automation-only methods.
   provideHostUsageAnalytics((call) => backend.callControl(BACKEND_PUBLIC_USAGE_METHOD, call))
+  provideHostUsageDashboardSync((request, caller) =>
+    backend.callControl(BACKEND_USAGE_DASHBOARD_SYNC_METHOD, { request, caller })
+  )
+  let unsubscribeHints: (() => void) | undefined
+  backend.onConnectionStateChanged(({ connected }) => {
+    unsubscribeHints?.()
+    unsubscribeHints = connected
+      ? subscribeUsageDashboardHints(usageWorktrees, (hint) => {
+          if (backend.getConnectionState().connected) {
+            void backend
+              .callRuntimeControl(BACKEND_USAGE_DIRTY_HINT_METHOD, hint, undefined, {
+                idleExempt: true
+              })
+              .catch(() => {})
+          }
+        })
+      : undefined
+  })
   return {
     claudeUsage: backend.automationClient('claudeUsage'),
     codexUsage: backend.automationClient('codexUsage')

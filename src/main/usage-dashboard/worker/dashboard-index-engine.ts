@@ -5,7 +5,7 @@ import type {
   UsageDashboardScope
 } from '../../../shared/usage-dashboard/types'
 import { createUsageWorktreeResolver } from '../../usage/worktree-attribution/usage-worktree-resolver'
-import { usageDashboardBuckets } from '../usage-dashboard-buckets'
+import { publicationNeedsProjection } from '../maintenance/publication-boundary'
 import { usageKey } from '../usage-dashboard-event'
 import { readPublication, type LedgerPublicationSnapshot } from '../ledger/ledger-publication-store'
 import { meta, setMeta, integer, transaction } from '../ledger/ledger-sql'
@@ -17,6 +17,7 @@ import { reattributeByCatalog } from '../project/catalog-reattribution'
 import { reconcileProvider } from '../ingest/reconcile-sources'
 import { externalAgyRootId } from '../ingest/source-discovery'
 import { ExcludedSources, removeExternalSources } from '../ingest/admitted-sources'
+import { targetsChanged } from './dashboard-index-target-changed'
 import type { IndexCommand, IndexResult } from './dashboard-index-protocol'
 
 const noDiagnostics = {
@@ -35,7 +36,16 @@ export class DashboardIndexEngine {
 
   constructor(
     private readonly ledger: UsageDashboardLedger,
-    private readonly publish: (snapshot: LedgerPublicationSnapshot, admitted: boolean) => void
+    private readonly publish: (
+      snapshot: LedgerPublicationSnapshot,
+      admitted: boolean,
+      nextFutureMs?: number
+    ) => void,
+    private readonly watchRoots?: (
+      provider: UsageDashboardProviderId,
+      paths: string[],
+      admitted: boolean
+    ) => void
   ) {
     this.snapshot = readPublication(ledger.db)
     const saved = ledger.db.prepare("SELECT value FROM meta WHERE key = 'all_scope_admitted'").get()
@@ -67,13 +77,18 @@ export class DashboardIndexEngine {
   }
 
   get initial() {
-    return { snapshot: this.snapshot, admitted: this.admitted }
+    return { snapshot: this.snapshot, admitted: this.admitted, nextFutureMs: this.nextFutureMs() }
   }
 
+  private nextFutureMs(): number | undefined {
+    const row = this.ledger.db
+      .prepare('SELECT MIN(event_ms) AS next_ms FROM fact WHERE event_ms > ?')
+      .get(this.snapshot?.publication.asOfMs ?? Date.now())
+    return typeof row?.next_ms === 'number' ? row.next_ms : undefined
+  }
   private get scopes(): UsageDashboardScope[] {
     return this.admitted ? ['orca', 'all'] : ['orca']
   }
-
   private blockTargets(
     scopes = this.scopes,
     providers: readonly UsageDashboardProviderId[] = USAGE_DASHBOARD_PROVIDERS
@@ -91,7 +106,6 @@ export class DashboardIndexEngine {
       )
     )
   }
-
   private commit(
     nowMs: number,
     lastReconciledMs = this.snapshot?.publication.lastReconciledMs ?? 0
@@ -103,9 +117,8 @@ export class DashboardIndexEngine {
       lastReconciledMs,
       targets: this.blockTargets()
     })
-    this.publish(this.snapshot, this.admitted)
+    this.publish(this.snapshot, this.admitted, this.nextFutureMs())
   }
-
   private revoke() {
     this.admitted = false
     const { db } = this.ledger
@@ -130,7 +143,6 @@ export class DashboardIndexEngine {
     this.commit(Math.max(Date.now(), this.snapshot?.publication.asOfMs ?? 0))
     this.purgeAllPublications()
   }
-
   private purgeAllPublications() {
     const { db } = this.ledger
     if (db.prepare("SELECT 1 FROM published_block WHERE scope = 'all' LIMIT 1").get()) {
@@ -141,14 +153,19 @@ export class DashboardIndexEngine {
       })
     }
   }
-
   interrupt(): void {
     this.active?.abort()
   }
-
   async run(command: Exclude<IndexCommand, { operation: 'shutdown' }>): Promise<IndexResult> {
     if (command.operation === 'revokeAll') {
       this.revoke()
+      return { blocks: this.snapshot?.blocks ?? [], parsedBytes: 0 }
+    }
+    if (command.operation === 'rollover') {
+      const now = Math.max(Date.now(), this.snapshot?.publication.asOfMs ?? 0)
+      if (this.snapshot && publicationNeedsProjection(this.snapshot, now, this.nextFutureMs())) {
+        this.commit(now)
+      }
       return { blocks: this.snapshot?.blocks ?? [], parsedBytes: 0 }
     }
     const controller = new AbortController()
@@ -159,9 +176,8 @@ export class DashboardIndexEngine {
       this.active = null
     }
   }
-
   private async reconcile(
-    command: Exclude<IndexCommand, { operation: 'shutdown' | 'revokeAll' }>,
+    command: Exclude<IndexCommand, { operation: 'shutdown' | 'revokeAll' | 'rollover' }>,
     signal: AbortSignal
   ): Promise<IndexResult> {
     const { db } = this.ledger
@@ -188,11 +204,13 @@ export class DashboardIndexEngine {
     ]
     const catalogFingerprint = usageKey(JSON.stringify(worktrees.map((worktree) => worktree.path)))
     const resolveOrca = await createUsageWorktreeResolver(worktrees)
-    const catalogChanged = meta(db, 'catalog_fingerprint') !== catalogFingerprint
+    const previousCatalog = meta(db, 'catalog_fingerprint')
+    const catalogChanged = previousCatalog !== catalogFingerprint
     const force =
       command.operation === 'verify' || (command.operation === 'projectAt' && command.forceRefresh)
     if (catalogChanged || force) {
-      reattributeByCatalog(db, catalogFingerprint, resolveOrca)
+      // The old fingerprint remains durable until every affected provider finishes.
+      reattributeByCatalog(db, previousCatalog, resolveOrca)
       this.excluded.clear()
       if (!this.admitted) {
         removeExternalSources(this.ledger)
@@ -219,6 +237,7 @@ export class DashboardIndexEngine {
         signal,
         this.excluded
       )
+      this.watchRoots?.(provider, result.watchDirs, this.admitted)
       parsedBytes += result.parsedBytes
       const observedAtMs = Date.now()
       for (const scope of this.scopes) {
@@ -241,32 +260,13 @@ export class DashboardIndexEngine {
       }
     }
     signal.throwIfAborted()
+    if (catalogChanged) {
+      reattributeByCatalog(db, catalogFingerprint, resolveOrca)
+    }
     const liveNow = Math.max(Date.now(), this.snapshot?.publication.asOfMs ?? 0)
-    const lastCut = this.snapshot?.publication.asOfMs
-    const crossedBoundary =
-      lastCut === undefined ||
-      this.snapshot?.publication.zone !== Intl.DateTimeFormat().resolvedOptions().timeZone ||
-      liveNow < lastCut ||
-      usageDashboardBuckets('24h', lastCut).at(-1)?.bucketStartMs !==
-        usageDashboardBuckets('24h', liveNow).at(-1)?.bucketStartMs
-    const futureEntered =
-      lastCut !== undefined &&
-      db
-        .prepare('SELECT 1 FROM fact WHERE event_ms > ? AND event_ms <= ? LIMIT 1')
-        .get(lastCut, liveNow)
-    const targetChanged = this.blockTargets().some((target) => {
-      const matches = (key: Pick<ReportBlockTarget, 'scope' | 'provider'>) =>
-        key.scope === target.scope && key.provider === target.provider
-      const block = this.snapshot?.blocks.find(matches)
-      const observedAtMs = this.snapshot?.publication.manifest.find(matches)?.observedAtMs
-      return (
-        !block ||
-        block.coverage !== target.coverage ||
-        observedAtMs !== target.observedAtMs ||
-        JSON.stringify(block.degradedReasons ?? []) !==
-          JSON.stringify([...(target.degradedReasons ?? [])].sort())
-      )
-    })
+    const projectionDue =
+      !this.snapshot || publicationNeedsProjection(this.snapshot, liveNow, this.nextFutureMs())
+    const targetChanged = targetsChanged(this.snapshot, this.blockTargets())
     const lastReconciledMs =
       providers.size === USAGE_DASHBOARD_PROVIDERS.length ? Date.now() : undefined
     if (
@@ -275,8 +275,7 @@ export class DashboardIndexEngine {
       (lastReconciledMs !== undefined &&
         lastReconciledMs !== this.snapshot?.publication.lastReconciledMs) ||
       publicationDirtyWatermark(db) ||
-      crossedBoundary ||
-      futureEntered ||
+      projectionDue ||
       force ||
       !this.snapshot
     ) {

@@ -10,8 +10,11 @@ export function startDashboardIndexWorker(port: MessagePort, baseDir: string): v
   let engine: DashboardIndexEngine
   try {
     ledger = UsageDashboardLedger.open(baseDir)
-    engine = new DashboardIndexEngine(ledger, (snapshot, admitted) =>
-      send({ type: 'publication-updated', snapshot, admitted })
+    engine = new DashboardIndexEngine(
+      ledger,
+      (snapshot, admitted, nextFutureMs) =>
+        send({ type: 'publication-updated', snapshot, admitted, nextFutureMs }),
+      (provider, paths, admitted) => send({ type: 'watch-roots', provider, paths, admitted })
     )
     send({ type: 'ready', ...engine.initial })
   } catch (error) {

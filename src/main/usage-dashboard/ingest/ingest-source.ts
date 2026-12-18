@@ -1,4 +1,5 @@
 import { lstat } from 'node:fs/promises'
+import { assertWslUncPathRunning } from '../../wsl/filesystem/wsl-unc-access-gate'
 import type { BigIntStats } from 'node:fs'
 import { isDefinitiveAbsence } from '../../../shared/errors/definitive-filesystem-absence'
 import type { UsageWorktreeResolver } from '../../usage/worktree-attribution/usage-worktree-resolver'
@@ -39,6 +40,7 @@ export type IngestResult = {
 }
 
 export async function fingerprint(source: DiscoveredSourceFile): Promise<SourceFingerprint | null> {
+  await assertWslUncPathRunning(source.path)
   const stat = await lstat(source.path, { bigint: true })
   if (!stat.isFile()) {
     return null
@@ -87,8 +89,7 @@ async function readStable<T>(file: IngestFile, parse: () => T | Promise<T>): Pro
 }
 
 function aliasKeys(paths: readonly LedgerSourcePath[]) {
-  return paths
-    .map(({ rootId, pathKey }) => JSON.stringify([rootId, pathKey]))
+  return [...new Set(paths.map(({ rootId, pathKey }) => JSON.stringify([rootId, pathKey])))]
     .sort()
     .join('\n')
 }

@@ -14,6 +14,7 @@ type HistoryStore = Pick<
   UsageWorktreeSource,
   'getRepos' | 'getFolderWorkspaces' | 'getProjectGroups' | 'getAllWorktreeMeta'
 > & {
+  onStateWritten?: (listener: (domains: readonly string[] | undefined) => void) => () => void
   onWorktreeMetaWritten: (listener: (write: { worktreeId: string }) => void) => () => void
 }
 
@@ -32,7 +33,9 @@ export class UsageWorktreeHistory implements UsageWorktreeSource {
   private readonly writer: UsageCacheSnapshotWriter
   private readonly loaded: Promise<void>
   private readonly unsubscribe: () => void
+  private readonly unsubscribeState?: () => void
   private persistTimer: ReturnType<typeof setTimeout> | null = null
+  private readonly catalogListeners = new Set<() => void>()
   private dirty = false
   private disposed = false
   private writable = true
@@ -57,6 +60,19 @@ export class UsageWorktreeHistory implements UsageWorktreeSource {
       const live = store.getAllWorktreeMeta()[worktreeId]
       if (live && this.remember(worktreeId, live.displayName)) {
         this.schedulePersist()
+        for (const listener of this.catalogListeners) {
+          listener()
+        }
+      }
+    })
+    this.unsubscribeState = store.onStateWritten?.((domains) => {
+      if (
+        !domains ||
+        domains.some((domain) => ['repos', 'folderWorkspaces', 'projectGroups'].includes(domain))
+      ) {
+        for (const listener of this.catalogListeners) {
+          listener()
+        }
       }
     })
     this.loaded = readHistoryFile(file).then((saved) => {
@@ -77,6 +93,11 @@ export class UsageWorktreeHistory implements UsageWorktreeSource {
         }
       }
     })
+  }
+
+  subscribeCatalogChanges(listener: () => void): () => void {
+    this.catalogListeners.add(listener)
+    return () => this.catalogListeners.delete(listener)
   }
 
   getRepos(): Repo[] {
@@ -118,6 +139,8 @@ export class UsageWorktreeHistory implements UsageWorktreeSource {
     this.disposed = true
     this.clearPersistTimer()
     this.unsubscribe()
+    this.unsubscribeState?.()
+    this.catalogListeners.clear()
   }
 
   private remember(worktreeId: string, displayName: string | undefined): boolean {

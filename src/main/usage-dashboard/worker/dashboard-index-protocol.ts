@@ -23,6 +23,7 @@ export type IndexCommand =
       forceRefresh: boolean
     } & IndexOptions)
   | ({ operation: 'setAllScopeAdmitted' } & IndexOptions)
+  | { operation: 'rollover' }
   | { operation: 'revokeAll' }
   | { operation: 'shutdown' }
 
@@ -33,8 +34,19 @@ export type IndexResult = {
 }
 export type IndexRequest = IndexCommand & { id: number }
 export type IndexMessage =
-  | { type: 'ready'; snapshot: LedgerPublicationSnapshot | null; admitted: boolean }
-  | { type: 'publication-updated'; snapshot: LedgerPublicationSnapshot; admitted: boolean }
+  | {
+      type: 'ready'
+      snapshot: LedgerPublicationSnapshot | null
+      admitted: boolean
+      nextFutureMs?: number
+    }
+  | {
+      type: 'publication-updated'
+      snapshot: LedgerPublicationSnapshot
+      admitted: boolean
+      nextFutureMs?: number
+    }
+  | { type: 'watch-roots'; provider: UsageDashboardProviderId; paths: string[]; admitted: boolean }
   | { type: 'unavailable'; reason: string }
   | { type: 'result'; id: number; result: IndexResult }
   | { type: 'error'; id: number; reason: string }

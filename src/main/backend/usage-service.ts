@@ -4,6 +4,7 @@ import { ClaudeUsageStore } from '../claude-usage/store'
 import { CodexUsageStore } from '../codex-usage/store'
 import { OpenCodeUsageStore } from '../opencode-usage/store'
 import { MuseUsageStore } from '../muse-usage/store'
+import type { UsageDashboardSyncRequest } from '../../shared/usage-dashboard/sync-types'
 import type { UsageStoreHost } from '../usage/usage-store-host'
 import { stopUsageScanWorker } from '../usage/scan-worker/usage-scan-worker-spawn'
 import type { UsageProviderKey } from '../../shared/backend/backend-service-contract'
@@ -98,12 +99,11 @@ export function createUsageService(host: UsageStoreHost) {
   const all = Object.values(stores)
   const handlers = new Map<string, Handler>()
   let dashboard: Promise<UsageDashboardService> | undefined
-  handlers.set(USAGE_DASHBOARD_QUERY_METHOD, async (raw) => {
-    dashboard ??= import('../usage-dashboard/usage-dashboard-service').then(
+  const getDashboard = () =>
+    (dashboard ??= import('../usage-dashboard/usage-dashboard-service').then(
       ({ UsageDashboardService }) => new UsageDashboardService(host)
-    )
-    return (await dashboard).query(raw)
-  })
+    ))
+  handlers.set(USAGE_DASHBOARD_QUERY_METHOD, async (raw) => (await getDashboard()).query(raw))
   registerUsageQueries(handlers, 'claudeUsage', stores.claudeUsage)
   registerUsageQueries(handlers, 'codexUsage', stores.codexUsage)
   registerUsageQueries(handlers, 'openCodeUsage', stores.openCodeUsage)
@@ -116,6 +116,7 @@ export function createUsageService(host: UsageStoreHost) {
       store.stopScanAdmission()
     }
     await ready
+    await (await dashboard?.catch(() => undefined))?.dispose()
     await stopUsageScanWorker()
     await Promise.allSettled(active)
     await Promise.all(all.map((store) => store.settleScansForShutdown()))
@@ -145,6 +146,12 @@ export function createUsageService(host: UsageStoreHost) {
   }
   return {
     ready,
+    async syncDashboard(request: UsageDashboardSyncRequest, caller: string) {
+      if (!accepting) {
+        throw new Error('Usage service is stopping.')
+      }
+      return (await getDashboard()).sync(request, caller)
+    },
     invoke(
       method: string,
       params: unknown,

@@ -54,7 +54,7 @@ export function projectReportBlock(
     .update(
       JSON.stringify({
         ...block,
-        diagnostics: { ...block.diagnostics, scanDurationMs: 0 }
+        diagnostics: { ...block.diagnostics, scanDurationMs: 0, zstFilesScanned: 0 }
       })
     )
     .digest('hex')

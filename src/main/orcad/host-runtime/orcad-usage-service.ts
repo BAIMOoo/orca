@@ -6,7 +6,11 @@ import type { BackendServiceCleanup } from '../../backend/service-composition'
 import type { createUsageService } from '../../backend/usage-service'
 import { claudeProfileTranscriptDirs } from '../../claude-usage/transcript-file-discovery'
 import { managedOpenCodeAccountDataDirs } from '../../opencode/accounts/opencode-managed-account-data-dirs'
-import { provideHostUsageAnalytics } from '../../usage/host-usage-analytics'
+import { subscribeUsageDashboardHints } from '../../usage-dashboard/maintenance/host-dirty-hints'
+import {
+  provideHostUsageAnalytics,
+  provideHostUsageDashboardSync
+} from '../../usage/host-usage-analytics'
 import { UsageWorktreeHistory } from '../../usage/worktree-attribution/usage-worktree-history'
 import { readUsageWorktreeCatalog } from '../../usage/worktree-attribution/usage-worktree-metadata'
 
@@ -41,6 +45,8 @@ export function installOrcadUsageService(
       createUsageService({
         signal: abort.signal,
         userDataPath,
+        subscribeDashboardDirtyHints: (listener) =>
+          subscribeUsageDashboardHints(worktrees, listener),
         readCatalog: () => readUsageWorktreeCatalog(worktrees),
         claudeProfileDirs: async () => claudeProfileTranscriptDirs(),
         openCodeAccountDataDirs: async () => managedOpenCodeAccountDataDirs(),
@@ -65,6 +71,9 @@ export function installOrcadUsageService(
     await worktrees.flush()
   })
   provideHostUsageAnalytics(async (call) => (await start()).invoke(call.method, call.params, false))
+  provideHostUsageDashboardSync(async (request, caller) =>
+    (await start()).syncDashboard(request, caller)
+  )
   const automationClient = (provider: keyof OrcadUsageClients): AutomationUsageClient => ({
     getAutomationRunUsage: async (input) => {
       const usage = await start()

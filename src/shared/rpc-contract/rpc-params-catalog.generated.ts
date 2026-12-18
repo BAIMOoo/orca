@@ -1234,6 +1234,7 @@ import {
   SkillUploadCommitRequestSchema
 } from '../skills/sharing/skill-upload-session-contract'
 import { UsageDashboardQueryParams } from '../usage-dashboard/protocol'
+import { UsageDashboardSyncParams } from '../usage-dashboard/sync-protocol'
 import { NetworkPortForwardAttachParams } from '../workspace/ports/port-forward-loopback-host'
 
 // Why: the host parses params with these schemas, so a client that matches this map
@@ -2499,6 +2500,7 @@ export const RPC_PARAMS_BY_METHOD = {
   'updater.restartImpact': null,
   'usage.call': UsageCallParams,
   'usageDashboard.query': UsageDashboardQueryParams,
+  'usageDashboard.sync': UsageDashboardSyncParams,
   'webhooks.call': WebhookCallShow,
   'webhooks.calls': WebhookCalls,
   'webhooks.card': WebhookCard,

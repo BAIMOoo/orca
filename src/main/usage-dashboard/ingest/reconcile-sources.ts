@@ -1,3 +1,4 @@
+import { watchDirectories } from '../maintenance/watch-directories'
 import type { UsageDashboardProviderId } from '../../../shared/usage-dashboard/types'
 import { isDefinitiveAbsence } from '../../../shared/errors/definitive-filesystem-absence'
 import type { UsageWorktreeResolver } from '../../usage/worktree-attribution/usage-worktree-resolver'
@@ -33,6 +34,7 @@ type ProviderResult = {
   orcaPartial: boolean
   orcaDiagnostics: IngestDiagnostics
   parsedBytes: number
+  watchDirs: string[]
 }
 
 function oldPaths(ledger: UsageDashboardLedger, fileId: number): LedgerSourcePath[] {
@@ -155,7 +157,13 @@ export async function reconcileProvider(
         const alias = { rootId: root.rootId, pathKey }
         const prior = files.get(version.physicalKey)
         if (prior) {
-          prior.paths.push(alias)
+          if (
+            !prior.paths.some(
+              (path) => path.rootId === alias.rootId && path.pathKey === alias.pathKey
+            )
+          ) {
+            prior.paths.push(alias)
+          }
         } else {
           files.set(version.physicalKey, {
             ...source,
@@ -277,6 +285,7 @@ export async function reconcileProvider(
   diagnostics.scanDurationMs = Math.round(performance.now() - started)
   orcaDiagnostics.scanDurationMs = diagnostics.scanDurationMs
   return {
+    watchDirs: watchDirectories(roots, files.values()),
     diagnostics,
     orcaDiagnostics,
     parsedBytes,

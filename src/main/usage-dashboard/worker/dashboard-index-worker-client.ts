@@ -1,3 +1,4 @@
+import type { UsageDashboardProviderId } from '../../../shared/usage-dashboard/types'
 import type { Worker } from 'node:worker_threads'
 import { spawnWorkerThread } from '../../worker-threads/worker-thread-spawn'
 import {
@@ -31,12 +32,14 @@ export class DashboardIndexWorkerClient {
   private disposed = false
   private admitted = false
   private admissionOverride: boolean | undefined
+  nextFutureMs?: number
   private latestPublication: LedgerPublicationSnapshot | null = null
   private closing: Promise<void> | null = null
 
   constructor(
     private readonly baseDir: string,
-    private readonly workerPath?: string
+    private readonly workerPath?: string,
+    private readonly onWatchRoots?: (provider: UsageDashboardProviderId, paths: string[]) => void
   ) {}
 
   get state(): 'idle' | 'reconciling' | 'verifying' | 'unavailable' {
@@ -152,6 +155,7 @@ export class DashboardIndexWorkerClient {
           clearTimeout(startupTimer)
           this.consecutiveFailures = 0
           this.admitted = message.admitted
+          this.nextFutureMs = message.nextFutureMs
           this.acceptPublication(message.snapshot)
           ready.resolve()
           if (!this.pending.size) {
@@ -159,8 +163,14 @@ export class DashboardIndexWorkerClient {
           }
           break
         case 'publication-updated':
+          this.nextFutureMs = message.nextFutureMs
           this.admitted = message.admitted
           this.acceptPublication(message.snapshot)
+          break
+        case 'watch-roots':
+          if (!this.disposed && message.admitted === this.allScopeAdmitted) {
+            this.onWatchRoots?.(message.provider, message.paths)
+          }
           break
         case 'unavailable':
           fail(message.reason)
@@ -189,12 +199,19 @@ export class DashboardIndexWorkerClient {
     return ready.promise
   }
 
+  whenReady(): Promise<void> {
+    return this.start()
+  }
+
   async request(command: Exclude<IndexCommand, { operation: 'shutdown' }>): Promise<IndexResult> {
     await this.start()
     return this.dispatch(command)
   }
 
   private dispatch(command: IndexCommand): Promise<IndexResult> {
+    if (this.disposed && command.operation !== 'shutdown') {
+      return Promise.reject(new DashboardIndexError('disposed'))
+    }
     const worker = this.worker
     if (!worker) {
       return Promise.reject(new DashboardIndexError(this.startupReason))

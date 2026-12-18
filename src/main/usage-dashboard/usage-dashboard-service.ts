@@ -23,22 +23,28 @@ import { supportsUsageZstd } from './read-usage-jsonl'
 import { aggregateUsageDashboard, type DashboardEvent } from './usage-dashboard-aggregator'
 import { UsageDashboardFileCache } from './usage-dashboard-file-cache'
 import type { UsageDashboardSyncRequest } from '../../shared/usage-dashboard/sync-types'
+import type { DashboardSyncPages } from './maintenance/dashboard-sync-pages'
 import { DashboardIndexService } from './worker/dashboard-index-service'
 import { DashboardIndexError } from './worker/dashboard-index-worker-client'
 
 export class UsageDashboardService {
   private readonly cache: UsageDashboardFileCache
   private readonly index: DashboardIndexService
+  private readonly unsubscribeDirtyHints?: () => void
   private pending: Promise<unknown> = Promise.resolve()
 
   constructor(
     private readonly host: UsageStoreHost,
     private readonly home = homedir(),
     private readonly environment = process.env,
-    workerPath?: string
+    workerPath?: string,
+    pages?: DashboardSyncPages
   ) {
     this.cache = new UsageDashboardFileCache(host.userDataPath)
-    this.index = new DashboardIndexService(host, home, environment, workerPath)
+    this.index = new DashboardIndexService(host, home, environment, workerPath, pages)
+    this.unsubscribeDirtyHints = host.subscribeDashboardDirtyHints?.((hint) =>
+      this.notifyDirtyHint(hint)
+    )
   }
 
   async query(raw: unknown): Promise<UsageDashboardQueryResponse> {
@@ -60,8 +66,8 @@ export class UsageDashboardService {
     return this.index.getLatestPublication()
   }
 
-  sync(request: UsageDashboardSyncRequest) {
-    return this.index.sync(request)
+  sync(request: UsageDashboardSyncRequest, caller = 'local') {
+    return this.index.sync(request, caller)
   }
 
   verify(request: UsageDashboardSyncRequest) {
@@ -85,6 +91,7 @@ export class UsageDashboardService {
   }
 
   dispose() {
+    this.unsubscribeDirtyHints?.()
     return this.index.dispose()
   }
 

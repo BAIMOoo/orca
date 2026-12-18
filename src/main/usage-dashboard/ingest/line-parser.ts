@@ -158,6 +158,9 @@ export function parseLine(
   let event: UsageEvent | null
   switch (state.provider) {
     case 'codex': {
+      if (row.type !== 'session_meta' && row.type !== 'turn_context' && row.type !== 'event_msg') {
+        return []
+      }
       const usage = parseCodexUsageRecord(line, state.context)
       if (!usage) {
         return []

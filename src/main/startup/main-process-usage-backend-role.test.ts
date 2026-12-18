@@ -18,6 +18,9 @@ vi.mock('../backend-desktop/backend-supervisor', () => ({
     callControl(): Promise<unknown> {
       return Promise.resolve(null)
     }
+    onConnectionStateChanged(): () => void {
+      return () => {}
+    }
     automationClient(): unknown {
       return {}
     }

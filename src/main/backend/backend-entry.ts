@@ -4,6 +4,10 @@ import {
   BackendBootstrapSchema,
   BACKEND_CAPABILITIES,
   BACKEND_PUBLIC_USAGE_METHOD,
+  BACKEND_USAGE_DASHBOARD_SYNC_METHOD,
+  BACKEND_USAGE_DIRTY_HINT_METHOD,
+  BackendUsageDashboardSyncParams,
+  UsageDashboardDirtyHintSchema,
   UsageCallParams
 } from '../../shared/backend/backend-service-contract'
 import { BACKEND_RUNTIME_RPC_LIMITS } from '../../shared/backend/backend-runtime-contract'
@@ -24,7 +28,7 @@ import { dropE2eSpawnLogOutsideE2e } from '../startup/testing/e2e-spawn-log-env'
 import { ignoreInheritedWslHostsGateState } from '../../shared/remote-runtime/wsl-hosts/wsl-host-internal-gate'
 import type { createUsageService } from './usage-service'
 import type { DesktopBackendRuntimeHost } from './backend-runtime-host'
-import type { UsageWorktreeCatalog } from '../usage/usage-store-host'
+import type { UsageDashboardDirtyHint, UsageWorktreeCatalog } from '../usage/usage-store-host'
 import { installFatalSignalListenerGuard } from '../crash-reporting/fatal-signal-listener-guard'
 import { stripElectronJsFlagsFromExecArgv } from '../worker-threads/strip-electron-js-flags'
 import { stripInternalCompileCacheEnv } from '../worker-threads/worker-compile-cache-env'
@@ -48,6 +52,7 @@ const lifetime = new BackendServiceLifetime()
 const abort = new AbortController()
 let control: BackendPortRpc | undefined
 let usage: ReturnType<typeof createUsageService> | undefined
+const dashboardHintListeners = new Set<(hint: UsageDashboardDirtyHint) => void>()
 let runtimeHost: DesktopBackendRuntimeHost | undefined
 const documents = new BackendDocumentPeers(incarnation, async (binding, method, params, signal) => {
   if (runtimeHost) {
@@ -164,6 +169,17 @@ async function bootstrap(raw: unknown, port: BackendNativePort): Promise<void> {
         const call = UsageCallParams.parse(params)
         return usage.invoke(call.method, call.params, false, signal)
       }
+      if (method === BACKEND_USAGE_DASHBOARD_SYNC_METHOD) {
+        const { request, caller } = BackendUsageDashboardSyncParams.parse(params)
+        return usage.syncDashboard(request, caller)
+      }
+      if (method === BACKEND_USAGE_DIRTY_HINT_METHOD) {
+        const hint = UsageDashboardDirtyHintSchema.parse(params)
+        for (const listener of dashboardHintListeners) {
+          listener(hint)
+        }
+        return null
+      }
       return usage.invoke(method, params, true, signal)
     },
     () => {
@@ -210,6 +226,10 @@ async function bootstrap(raw: unknown, port: BackendNativePort): Promise<void> {
       usage = createUsageService({
         signal: abort.signal,
         userDataPath: config.paths.userData,
+        subscribeDashboardDirtyHints: (listener) => {
+          dashboardHintListeners.add(listener)
+          return () => dashboardHintListeners.delete(listener)
+        },
         // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: The private control peer returns the catalog directly from its typed Store adapter.
         readCatalog: async () => (await call('usage.catalog')) as UsageWorktreeCatalog,
         // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: The private control peer returns the account owner's typed string array.

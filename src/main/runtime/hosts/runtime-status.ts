@@ -43,11 +43,11 @@ import {
   RUNTIME_CAPABILITIES,
   RUNTIME_PROTOCOL_VERSION
 } from '../../../shared/remote-runtime/protocol/protocol-version'
-
 import {
   MANAGED_SERVER_MOBILE_RUNTIME_CAPABILITY,
   MANAGED_SERVER_RUNTIME_CAPABILITY,
-  REMOTE_RUNTIME_SHARED_CONTROL_CAPABILITY
+  REMOTE_RUNTIME_SHARED_CONTROL_CAPABILITY,
+  USAGE_DASHBOARD_SYNC_V2_CAPABILITY
 } from '../../../shared/remote-runtime/protocol/host-runtime-capabilities'
 import { SESSION_TABS_AUTHORITATIVE_INVENTORY_RUNTIME_CAPABILITY } from '../../../shared/remote-runtime/protocol/session-tabs-runtime-capabilities'
 import {
@@ -55,7 +55,6 @@ import {
   TERMINAL_PAIRED_PARKING_RUNTIME_CAPABILITY
 } from '../../../shared/terminal/runtime-policy/terminal-runtime-capabilities'
 import type { RuntimeDegradation } from '../../../shared/remote-runtime/protocol/runtime-capability-degradation'
-
 import {
   type RuntimeStatus,
   BROWSER_UNAVAILABLE_ERROR_CODE,
@@ -71,7 +70,6 @@ import { hasValidBundledMobileWebBundle } from '../rpc/methods/mobile-delivery/b
 import { runtimeTerminalDegradation } from '../terminal/launch/native-terminal-availability'
 import { isWindowsProcessStartTimeAvailable } from '../../windows/windows-process-table'
 import { WORKTREE_CREATE_MIN_RETENTION_MS } from '../workspaces/creation/worktree-create-idempotency'
-
 import { MACHINE_NAME_PUBLISH_WAIT_MS } from './platform-probe/runtime-machine-name'
 import { getManagedServerActions } from './management/managed-server-actions-registry'
 import { isRemoteServerUpdaterConfigured } from './management/remote-server-updater'
@@ -94,19 +92,15 @@ import { supportsDurableTerminalPromptDelivery } from '../terminal/input/durable
 import { RuntimeWorkspaceChangeEvents } from '../workspaces/catalog/runtime-workspace-change-events'
 import { BOTS_ITEM_SET_VERSION_RUNTIME_CAPABILITY } from '../../../shared/bots/bot-item-version-capability'
 import { resolveAvailableWindowsTerminalShell } from '../../../shared/shell/launch/windows-terminal-shell'
+import { isSqliteAvailable } from '../../sqlite/sync-database'
 import { readCachedGitBashAvailability } from '../../pty/shell-startup/git-bash'
-
 export abstract class OrcaRuntimeWithGetStatus extends RuntimeWorkspaceChangeEvents {
   private cachedCapabilitiesMask = -1
   private cachedCapabilities: NonNullable<RuntimeStatus['capabilities']> | null = null
-
-  /** Graph readiness alone, for the small liveness probe a restarting CLI polls. */
   getGraphStatus(): RuntimeStatus['graphStatus'] {
     return this.graphStatus
   }
-
   getStatus(): RuntimeStatus {
-    // Advertise screencast for renderer/offscreen backends; headless ownership prevents client-local fallback.
     const hasRenderer = Boolean(this.hasAuthoritativeWindow())
     const hasOffscreen = !hasRenderer && Boolean(this.offscreenBrowserBackend)
     const hasHeadlessCommands = runtimeBrowserCommandsFactoryIsHeadless()
@@ -140,13 +134,12 @@ export abstract class OrcaRuntimeWithGetStatus extends RuntimeWorkspaceChangeEve
     const desktopBrowserBridge = isDesktopBrowserBridgeHostEnabled()
     const olderUnreadHost = process.env.ORCA_E2E_OLDER_UNREAD_HOST === '1'
     const mobileWebBundle = hasValidBundledMobileWebBundle()
-
     const settings = this.store?.getSettings?.()
     const floatingWorkspaceEnabled = settings?.floatingTerminalEnabled === true
-    // Renderer-backed floating browser tabs mount only while the floating panel setting is enabled.
     const supportsFloatingWorkspaceBrowser = hasRenderer
       ? floatingWorkspaceEnabled
       : hasOffscreen || hasHeadlessCommands || canHostClientPages
+    const sqliteAvailable = isSqliteAvailable()
     const capabilitiesMask =
       (hasRenderer ? 1 : 0) |
       (hasOffscreen ? 1 << 1 : 0) |
@@ -172,18 +165,16 @@ export abstract class OrcaRuntimeWithGetStatus extends RuntimeWorkspaceChangeEve
       (olderUnreadHost ? 1 << 21 : 0) |
       (mobileWebBundle ? 1 << 22 : 0) |
       (clientPagesTakeAnyProfile ? 1 << 23 : 0) |
-      (floatingWorkspaceEnabled ? 1 << 24 : 0)
-
+      (floatingWorkspaceEnabled ? 1 << 24 : 0) |
+      (sqliteAvailable ? 1 << 25 : 0)
     let capabilities = this.cachedCapabilities
     if (capabilities === null || capabilitiesMask !== this.cachedCapabilitiesMask) {
       capabilities = RUNTIME_CAPABILITIES.filter(
         (capability) =>
-          // The browser engine (an orcad's sidecar app may be older) holds the profiles these clear.
           (capability !== BROWSER_GOOGLE_COOKIE_CLEAR_CAPABILITY || supportsGoogleCookieClear) &&
           (capability !== BROWSER_PROFILE_COOKIE_CLEAR_CAPABILITY || supportsProfileCookieClear) &&
           (capability !== 'browser.screencast.v1' || canBrowse) &&
           (capability !== BROWSER_CLIENT_HOST_RUNTIME_CAPABILITY || canHostClientPages) &&
-          // A host whose client pages all take Default cannot apply a Profile switch; hide the submenu.
           (capability !== BROWSER_CLIENT_PROFILE_SWITCH_RUNTIME_CAPABILITY ||
             clientPagesTakeAnyProfile) &&
           (capability !== BROWSER_TAB_CREATE_KNOWN_ID_RUNTIME_CAPABILITY ||
@@ -192,7 +183,6 @@ export abstract class OrcaRuntimeWithGetStatus extends RuntimeWorkspaceChangeEve
             canHostClientPages) &&
           (capability !== BROWSER_FLOATING_WORKSPACE_RUNTIME_CAPABILITY ||
             supportsFloatingWorkspaceBrowser) &&
-          // Nested-runtime E2E exercises legacy transport without maintaining an old binary.
           (!disableSharedControl || capability !== REMOTE_RUNTIME_SHARED_CONTROL_CAPABILITY) &&
           (!disablePairedParking || capability !== TERMINAL_PAIRED_PARKING_RUNTIME_CAPABILITY) &&
           (!disableAuthSessionTabs ||
@@ -200,32 +190,18 @@ export abstract class OrcaRuntimeWithGetStatus extends RuntimeWorkspaceChangeEve
           (capability !== TERMINAL_PROMPT_DELIVERY_RUNTIME_CAPABILITY || durablePromptDelivery) &&
           (capability !== REMOTE_SERVER_UPDATE_CAPABILITY || remoteUpdater) &&
           (capability !== REMOTE_SERVER_UPDATE_PINNED_CAPABILITY || remoteUpdater) &&
-          // Only hosts running their own usage poller can consume saved keys or spend Claude resets.
           (hasUsageRateLimits || !USAGE_POLLER_REQUIRED_CAPABILITIES.has(capability)) &&
-          (capability !== MOBILE_HOST_ACCOUNT_SIGN_IN_RUNTIME_CAPABILITY || hostAccountSignIn)
+          (capability !== MOBILE_HOST_ACCOUNT_SIGN_IN_RUNTIME_CAPABILITY || hostAccountSignIn) &&
+          (capability !== USAGE_DASHBOARD_SYNC_V2_CAPABILITY || sqliteAvailable)
       )
-      capabilities.push(BOTS_ITEM_SET_VERSION_RUNTIME_CAPABILITY)
-      if (hasOffscreen || hasHeadlessCommands) {
-        capabilities.push(BROWSER_HEADLESS_RUNTIME_CAPABILITY)
-      }
-      // Only initialized identity stores can serve this process-wide, pre-ready mode; orcad serves its engine's.
-      if (hasBrowserIdentity) {
-        capabilities.push(BROWSER_IDENTITY_RUNTIME_CAPABILITY)
-      }
-      // Only the daemon inside a distro can receive that distro's projects.
-      if (localWslSource) {
-        capabilities.push(ORCAD_MIGRATION_LOCAL_WSL_SOURCE_RUNTIME_CAPABILITY)
-      }
-      // Advertise only installed blob kinds; senders refuse unsupported kinds instead of silently losing staged data.
-      capabilities.push(...advertisedOrcadMigrationDestinationCapabilities())
-      if (canBrowse) {
-        capabilities.push(...PAGE_HOSTING_RUNTIME_CAPABILITIES)
-      }
-      // Only an offscreen page swap keeps its viewers' streams; a window's webview remount does not yet.
-      if (hasOffscreen) {
-        capabilities.push(BROWSER_TAB_PROFILE_SWITCH_RUNTIME_CAPABILITY)
-      }
       capabilities.push(
+        BOTS_ITEM_SET_VERSION_RUNTIME_CAPABILITY,
+        ...(hasOffscreen || hasHeadlessCommands ? [BROWSER_HEADLESS_RUNTIME_CAPABILITY] : []),
+        ...(hasBrowserIdentity ? [BROWSER_IDENTITY_RUNTIME_CAPABILITY] : []),
+        ...(localWslSource ? [ORCAD_MIGRATION_LOCAL_WSL_SOURCE_RUNTIME_CAPABILITY] : []),
+        ...advertisedOrcadMigrationDestinationCapabilities(),
+        ...(canBrowse ? PAGE_HOSTING_RUNTIME_CAPABILITIES : []),
+        ...(hasOffscreen ? [BROWSER_TAB_PROFILE_SWITCH_RUNTIME_CAPABILITY] : []),
         ...(hasOrcaAccount ? orcaAccountRuntimeCapabilities() : []),
         ...(hasGoogleConnect ? googleRuntimeCapabilities() : []),
         ...(hasManagedServer
@@ -234,18 +210,15 @@ export abstract class OrcaRuntimeWithGetStatus extends RuntimeWorkspaceChangeEve
         ...(hasRecipeVmWaker ? [HOST_RECIPE_VM_WAKE_CAPABILITY] : []),
         ...(desktopBrowserBridge ? [DESKTOP_BROWSER_BRIDGE_RUNTIME_CAPABILITY] : []),
         ...darkSwitchRuntimeCapabilities(),
-        // Dev/serve installs may lack or have a partial out/mobile-web; advertise only when manifest.json validates.
         ...(mobileWebBundle ? [MOBILE_WEB_BUNDLE_CAPABILITY] : [])
       )
       Object.freeze(capabilities)
       this.cachedCapabilitiesMask = capabilitiesMask
       this.cachedCapabilities = capabilities
     }
-
     // TEMPORARY compatibility field: older clients otherwise re-probe WSL capabilities indefinitely.
     const windowsProcessStartTimeAvailable =
       process.platform === 'win32' && isWindowsProcessStartTimeAvailable()
-    // Report the actual failure so operators are not told to fix already-correct configuration.
     const rawCause = canBrowse || hasHeadlessCommands ? null : runtimeBrowserUnavailableCause()
     const leases =
       rawCause?.reason === 'unconfigured' ? peekBrowserHostLeaseRegistry(this) : undefined
@@ -272,7 +245,6 @@ export abstract class OrcaRuntimeWithGetStatus extends RuntimeWorkspaceChangeEve
       if (terminalDegradation) {
         degradations.push(terminalDegradation)
       }
-      // Hosts that never wire this check default to true and claim nothing.
       if (persistentPtysUnavailable) {
         degradations.push({
           code: TERMINAL_PERSISTENCE_UNAVAILABLE_CODE,
@@ -311,16 +283,12 @@ export abstract class OrcaRuntimeWithGetStatus extends RuntimeWorkspaceChangeEve
       minCompatibleMobileVersion: MIN_COMPATIBLE_RUNTIME_CLIENT_VERSION
     }
   }
-
   readMachineName(): string {
     return this.machineName.read()
   }
-
   readPairedDeviceName(deviceId: string): string | null {
     return this.getPairedDeviceNameFn(deviceId)
   }
-
-  /** Bound machine-name lookup; slow lookups temporarily publish hostname, then their result on the next read. */
   machineNameReady(): Promise<void> {
     return this.machineName.readyWithin(MACHINE_NAME_PUBLISH_WAIT_MS)
   }
