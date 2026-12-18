@@ -1,13 +1,11 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react'
+import React, { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { useAppStore } from '@/store/index'
 import { useIntlLocale, useTranslate } from '@/i18n/use-translate'
 import { callRuntimeRpc } from '@/runtime/rpc/calls/runtime-rpc-call'
 import {
   applyOwnerAccountsSnapshot,
   currentOwnerAccountsStream,
-  readOwnerAccounts,
-  subscribeOwnerAccounts,
-  type OwnerAccountsState
+  readOwnerAccounts
 } from '@/runtime/provider-accounts/observations/owner-accounts-stream'
 import type { ProviderAccountsSnapshot } from '@/runtime/provider-accounts/observations/runtime-provider-accounts-client'
 import { ProviderIcon } from '@/components/status-bar/usage/provider-usage-panel'
@@ -29,6 +27,7 @@ import type {
   UsageDashboardProviderFilter,
   UsageDashboardRefreshRequest
 } from './usage-dashboard-store'
+import { UsageDashboardLimitsLease } from './data/limits-lease'
 
 // Align with status-bar explicit remote usage refresh timeout (use-owner-usage-rate-limits.ts).
 const REMOTE_LIMITS_REFRESH_TIMEOUT_MS = 30_000
@@ -53,6 +52,8 @@ export type UsageDashboardLimitsViewProps = {
   readonly refreshRequest?: UsageDashboardRefreshRequest | null
   readonly onConsumeRefreshRequest?: (id: number) => void
   readonly onLoadingChange?: (loading: boolean) => void
+  /** Modal-owned stream lease; keeps subscriptions open when switching between Usage and Limits. */
+  readonly limitsLease?: UsageDashboardLimitsLease
   /** Optional test/caller override for deterministic limits rendering without live store/RPC. */
   readonly sourcesOverride?: readonly LimitsEnvironmentSource[]
   /** Optional test override for explicit remote force-refresh RPC. */
@@ -66,15 +67,20 @@ export const UsageDashboardLimitsView = React.memo(function UsageDashboardLimits
   refreshRequest = null,
   onConsumeRefreshRequest,
   onLoadingChange,
+  limitsLease,
   sourcesOverride,
   refreshRemoteLimits
 }: UsageDashboardLimitsViewProps): React.JSX.Element {
   const t = useTranslate()
   const intlLocale = useIntlLocale()
   const localRateLimits = useAppStore((s) => s.rateLimits)
-  const [ownerStates, setOwnerStates] = useState<
-    Readonly<Record<string, OwnerAccountsState | null>>
-  >({})
+  const [standaloneLease] = useState(() => (limitsLease ? null : new UsageDashboardLimitsLease()))
+  const activeLease = limitsLease ?? standaloneLease!
+  const ownerStates = useSyncExternalStore(
+    activeLease.subscribe,
+    activeLease.getSnapshot,
+    activeLease.getSnapshot
+  )
   const [localRefresh, setLocalRefresh] = useState<HostLimitsRefreshState>({
     refreshing: false,
     error: null
@@ -91,12 +97,10 @@ export const UsageDashboardLimitsView = React.memo(function UsageDashboardLimits
       mountedRef.current = false
     }
   }, [])
-
   const effectiveEnvFilter = useMemo(
     () => resolveEffectiveEnvFilter(envFilter, environments),
     [envFilter, environments]
   )
-
   const selectedEnvironments = useMemo(
     () =>
       effectiveEnvFilter === 'all'
@@ -104,12 +108,10 @@ export const UsageDashboardLimitsView = React.memo(function UsageDashboardLimits
         : environments.filter((env) => env.id === effectiveEnvFilter),
     [environments, effectiveEnvFilter]
   )
-
   const selectedHasLocal = useMemo(
     () => selectedEnvironments.some((env) => env.kind === 'local'),
     [selectedEnvironments]
   )
-
   const reachableRemoteEnvironments = useMemo(
     () =>
       selectedEnvironments.filter(
@@ -117,36 +119,20 @@ export const UsageDashboardLimitsView = React.memo(function UsageDashboardLimits
       ),
     [selectedEnvironments]
   )
-
-  const remoteEnvIdsKey = useMemo(
-    () => reachableRemoteEnvironments.map((env) => env.id).join('\u0000'),
+  const remoteEnvIds = useMemo(
+    () => reachableRemoteEnvironments.map((env) => env.id),
     [reachableRemoteEnvironments]
   )
-
-  // Subscribe to each selected remote's live accounts stream (no implicit forced accounts.list on mount).
   useEffect(() => {
-    if (sourcesOverride || remoteEnvIdsKey.length === 0) {
-      return
+    if (!sourcesOverride && !limitsLease && standaloneLease) {
+      standaloneLease.activate(remoteEnvIds)
     }
-    const ids = remoteEnvIdsKey.split('\u0000')
-    setOwnerStates((prev) => {
-      const next: Record<string, OwnerAccountsState | null> = { ...prev }
-      for (const id of ids) {
-        next[id] = readOwnerAccounts(id)
-      }
-      return next
-    })
-    const unsubscribes = ids.map((id) =>
-      subscribeOwnerAccounts(id, () => {
-        if (mountedRef.current) {
-          setOwnerStates((prev) => ({ ...prev, [id]: readOwnerAccounts(id) }))
-        }
-      })
-    )
+  }, [sourcesOverride, limitsLease, standaloneLease, remoteEnvIds])
+  useEffect(() => {
     return () => {
-      unsubscribes.forEach((unsubscribe) => unsubscribe())
+      standaloneLease?.releaseAll()
     }
-  }, [remoteEnvIdsKey, sourcesOverride])
+  }, [standaloneLease])
 
   // Explicit user-initiated refresh: refresh ONLY currently selected hosts, independently per host.
   useEffect(() => {

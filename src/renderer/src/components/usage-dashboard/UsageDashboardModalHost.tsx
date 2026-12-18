@@ -10,6 +10,10 @@ import {
 
 const UsageDashboardModal = lazy(() => import('./UsageDashboardModal'))
 
+function loadUsageDashboardPrefetch() {
+  return import('./data/controller-singleton')
+}
+
 function isEditableElement(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) {
     return false
@@ -76,6 +80,23 @@ export function UsageDashboardModalHost(): React.JSX.Element | null {
     window.addEventListener('keydown', onKeyDown)
     return () => {
       window.removeEventListener('keydown', onKeyDown)
+    }
+  }, [])
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.api?.usageDashboard?.readReplicas) {
+      return
+    }
+    let cancelled = false
+    let cancelSchedule: (() => void) | null = null
+    void loadUsageDashboardPrefetch().then((mod) => {
+      if (!cancelled) {
+        cancelSchedule = mod.scheduleIdleUsageDashboardPrefetch()
+      }
+    })
+    return () => {
+      cancelled = true
+      cancelSchedule?.()
     }
   }, [])
 
