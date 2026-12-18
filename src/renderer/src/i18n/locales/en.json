@@ -34559,7 +34559,7 @@
     "openTooltipWithShortcut": "Usage dashboard ({{shortcut}})",
     "providerCostShare": "{{share}} of cost · {{tokens}}",
     "providerTokenShare": "{{share}} of tokens · {{cost}}",
-    "range24h": "Past 24h",
+    "range24h": "24h",
     "range30d": "30d",
     "range7d": "7d",
     "range90d": "90d",

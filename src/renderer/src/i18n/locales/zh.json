@@ -32292,7 +32292,7 @@
     "openTooltipWithShortcut": "用量看板（{{shortcut}}）",
     "providerCostShare": "占费用的 {{share}} · {{tokens}}",
     "providerTokenShare": "占 token 的 {{share}} · {{cost}}",
-    "range24h": "过去 24 小时",
+    "range24h": "24 小时",
     "range30d": "30 天",
     "range7d": "7 天",
     "range90d": "90 天",

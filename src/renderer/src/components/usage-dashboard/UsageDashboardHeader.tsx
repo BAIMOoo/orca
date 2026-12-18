@@ -89,7 +89,7 @@ export const UsageDashboardHeader = React.memo(function UsageDashboardHeader({
   ]
 
   const rangeOptions: readonly { value: UsageDashboardRange; label: string }[] = [
-    { value: '24h', label: t('usageDashboard.range24h', 'Past 24h') },
+    { value: '24h', label: t('usageDashboard.range24h', '24h') },
     { value: '7d', label: t('usageDashboard.range7d', '7d') },
     { value: '30d', label: t('usageDashboard.range30d', '30d') },
     { value: '90d', label: t('usageDashboard.range90d', '90d') }
@@ -115,128 +115,132 @@ export const UsageDashboardHeader = React.memo(function UsageDashboardHeader({
   }
 
   return (
-    <header className="orca-ud-topbar">
-      <div className="orca-ud-breadcrumbs">
-        <span className="orca-ud-title">{t('usageDashboard.title', 'Usage')}</span>
-        <span aria-hidden="true" className="orca-ud-sep">
-          /
-        </span>
+    <header className="orca-ud-topbar" data-testid="usage-dashboard-topbar">
+      <div className="orca-ud-topbar-main" data-testid="usage-dashboard-topbar-main">
+        <div className="orca-ud-breadcrumbs">
+          <span className="orca-ud-title">{t('usageDashboard.title', 'Usage')}</span>
+          <span aria-hidden="true" className="orca-ud-sep">
+            /
+          </span>
 
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild>
-            <button
-              type="button"
-              className="orca-ud-dd-trigger"
-              aria-label={t('usageDashboard.filterEnvironmentAria', 'Filter by environment')}
-            >
-              <span>{activeEnvLabel}</span>
-              <ChevronDown className="size-3.5 text-muted-foreground" />
-            </button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="start">
-            <DropdownMenuRadioGroup
-              value={effectiveEnvFilter}
-              onValueChange={(value) => onEnvFilterChange(value)}
-            >
-              <DropdownMenuRadioItem value="all" indicator="check">
-                <span className="flex w-full items-center justify-between gap-4">
-                  <span>{t('usageDashboard.allEnvironments', 'All environments')}</span>
-                  {environments.length > 1 ? (
-                    <span className="text-2xs text-muted-foreground">
-                      {t('usageDashboard.environmentCount', '{{count}} hosts', {
-                        count: environments.length
-                      })}
-                    </span>
-                  ) : null}
-                </span>
-              </DropdownMenuRadioItem>
-              {environments.map((env) => (
-                <DropdownMenuRadioItem key={env.id} value={env.id} indicator="check">
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <button
+                type="button"
+                className="orca-ud-dd-trigger"
+                aria-label={t('usageDashboard.filterEnvironmentAria', 'Filter by environment')}
+              >
+                <span className="orca-ud-dd-label">{activeEnvLabel}</span>
+                <ChevronDown className="size-3.5 shrink-0 text-muted-foreground" />
+              </button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="start">
+              <DropdownMenuRadioGroup
+                value={effectiveEnvFilter}
+                onValueChange={(value) => onEnvFilterChange(value)}
+              >
+                <DropdownMenuRadioItem value="all" indicator="check">
                   <span className="flex w-full items-center justify-between gap-4">
-                    <span>{env.label}</span>
-                    <span className="text-2xs text-muted-foreground">{envBadgeLabel(env)}</span>
+                    <span>{t('usageDashboard.allEnvironments', 'All environments')}</span>
+                    {environments.length > 1 ? (
+                      <span className="text-2xs text-muted-foreground">
+                        {t('usageDashboard.environmentCount', '{{count}} hosts', {
+                          count: environments.length
+                        })}
+                      </span>
+                    ) : null}
                   </span>
                 </DropdownMenuRadioItem>
-              ))}
-            </DropdownMenuRadioGroup>
-          </DropdownMenuContent>
-        </DropdownMenu>
-
-        <span aria-hidden="true" className="orca-ud-sep">
-          /
-        </span>
-
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild>
-            <button
-              type="button"
-              className="orca-ud-dd-trigger"
-              aria-label={t('usageDashboard.filterProviderAria', 'Filter by provider')}
-            >
-              <span>{activeProviderLabel}</span>
-              <ChevronDown className="size-3.5 text-muted-foreground" />
-            </button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="start">
-            <DropdownMenuRadioGroup
-              value={providerFilter}
-              onValueChange={(value) => {
-                if (isUsageDashboardProviderFilter(value)) {
-                  onProviderFilterChange(value)
-                }
-              }}
-            >
-              <DropdownMenuRadioItem value="all" indicator="check">
-                {t('usageDashboard.allProviders', 'All providers')}
-              </DropdownMenuRadioItem>
-              {USAGE_DASHBOARD_PROVIDER_ORDER.map((providerId) => {
-                const meta = getUsageDashboardProviderMeta(providerId)
-                return (
-                  <DropdownMenuRadioItem key={providerId} value={providerId} indicator="check">
-                    <span className="inline-flex items-center gap-2">
-                      <ProviderIcon
-                        provider={providerId === 'opencode' ? 'opencode-go' : providerId}
-                        size={13}
-                      />
-                      <span>{meta.displayName}</span>
+                {environments.map((env) => (
+                  <DropdownMenuRadioItem key={env.id} value={env.id} indicator="check">
+                    <span className="flex w-full items-center justify-between gap-4">
+                      <span>{env.label}</span>
+                      <span className="text-2xs text-muted-foreground">{envBadgeLabel(env)}</span>
                     </span>
                   </DropdownMenuRadioItem>
-                )
-              })}
-            </DropdownMenuRadioGroup>
-          </DropdownMenuContent>
-        </DropdownMenu>
+                ))}
+              </DropdownMenuRadioGroup>
+            </DropdownMenuContent>
+          </DropdownMenu>
 
-        {mode !== 'limits' ? (
-          <div className="orca-ud-scope-wrap">
-            <SettingsSegmentedControl
-              value={scope}
-              onChange={onScopeChange}
-              options={scopeOptions}
-              size="sm"
-              ariaLabel={t('usageDashboard.scopeAria', 'Session scope')}
-            />
-          </div>
-        ) : null}
+          <span aria-hidden="true" className="orca-ud-sep">
+            /
+          </span>
+
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <button
+                type="button"
+                className="orca-ud-dd-trigger"
+                aria-label={t('usageDashboard.filterProviderAria', 'Filter by provider')}
+              >
+                <span className="orca-ud-dd-label">{activeProviderLabel}</span>
+                <ChevronDown className="size-3.5 shrink-0 text-muted-foreground" />
+              </button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="start">
+              <DropdownMenuRadioGroup
+                value={providerFilter}
+                onValueChange={(value) => {
+                  if (isUsageDashboardProviderFilter(value)) {
+                    onProviderFilterChange(value)
+                  }
+                }}
+              >
+                <DropdownMenuRadioItem value="all" indicator="check">
+                  {t('usageDashboard.allProviders', 'All providers')}
+                </DropdownMenuRadioItem>
+                {USAGE_DASHBOARD_PROVIDER_ORDER.map((providerId) => {
+                  const meta = getUsageDashboardProviderMeta(providerId)
+                  return (
+                    <DropdownMenuRadioItem key={providerId} value={providerId} indicator="check">
+                      <span className="inline-flex items-center gap-2">
+                        <ProviderIcon
+                          provider={providerId === 'opencode' ? 'opencode-go' : providerId}
+                          size={13}
+                        />
+                        <span>{meta.displayName}</span>
+                      </span>
+                    </DropdownMenuRadioItem>
+                  )
+                })}
+              </DropdownMenuRadioGroup>
+            </DropdownMenuContent>
+          </DropdownMenu>
+
+          {mode !== 'limits' ? (
+            <div className="orca-ud-scope-wrap">
+              <SettingsSegmentedControl
+                value={scope}
+                onChange={onScopeChange}
+                options={scopeOptions}
+                size="sm"
+                ariaLabel={t('usageDashboard.scopeAria', 'Session scope')}
+              />
+            </div>
+          ) : null}
+        </div>
+
+        <div className="orca-ud-topbar-controls" data-testid="usage-dashboard-topbar-controls">
+          <SettingsSegmentedControl
+            value={range}
+            onChange={onRangeChange}
+            options={rangeOptions}
+            size="sm"
+            ariaLabel={t('usageDashboard.rangeAria', 'Time range')}
+          />
+
+          <SettingsSegmentedControl
+            value={mode}
+            onChange={onModeChange}
+            options={modeOptions}
+            size="sm"
+            ariaLabel={t('usageDashboard.modeAria', 'Display metric')}
+          />
+        </div>
       </div>
 
-      <div className="orca-ud-topbar-right">
-        <SettingsSegmentedControl
-          value={range}
-          onChange={onRangeChange}
-          options={rangeOptions}
-          size="sm"
-          ariaLabel={t('usageDashboard.rangeAria', 'Time range')}
-        />
-
-        <SettingsSegmentedControl
-          value={mode}
-          onChange={onModeChange}
-          options={modeOptions}
-          size="sm"
-          ariaLabel={t('usageDashboard.modeAria', 'Display metric')}
-        />
-
+      <div className="orca-ud-topbar-util" data-testid="usage-dashboard-topbar-util">
         <Tooltip>
           <TooltipTrigger asChild>
             <Button
