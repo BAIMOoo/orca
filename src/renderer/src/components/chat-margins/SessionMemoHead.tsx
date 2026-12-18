@@ -139,11 +139,9 @@ export function SessionMemoHead(props: SessionMemoHeadProps): React.JSX.Element 
       onDoubleClick={onDoubleClick}
     >
       <span className="orca-cm-memo-title">{copy.memoTitle}</span>
-      {collapsed ? (
-        <div className="orca-cm-memo-ops">{collapseButton}</div>
-      ) : (
-        <div className="orca-cm-memo-head-right">
-          {createdDisplay.state === 'ready' ? (
+      <div className="orca-cm-memo-head-right">
+        {!collapsed ? (
+          createdDisplay.state === 'ready' ? (
             <time
               className="orca-cm-memo-created"
               data-memo-created-at="true"
@@ -165,8 +163,10 @@ export function SessionMemoHead(props: SessionMemoHeadProps): React.JSX.Element 
             >
               {createdDisplay.shortLabel}
             </span>
-          )}
-          <div className="orca-cm-memo-ops">
+          )
+        ) : null}
+        <div className="orca-cm-memo-ops">
+          {!collapsed ? (
             <SessionMemoModelPicker
               models={models}
               preferredModelId={preferredModelId}
@@ -181,10 +181,10 @@ export function SessionMemoHead(props: SessionMemoHeadProps): React.JSX.Element 
               onSelectModelId={onSelectModelId}
               onTriggerBrief={onTriggerBrief}
             />
-            {collapseButton}
-          </div>
+          ) : null}
+          {collapseButton}
         </div>
-      )}
+      </div>
     </div>
   )
 }

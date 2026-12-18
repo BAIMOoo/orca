@@ -2,7 +2,7 @@
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { act, cleanup, fireEvent, render } from '@testing-library/react'
-import { useRef } from 'react'
+import { useRef, useState } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type {
   ChatMarginBriefModelOption,
@@ -115,7 +115,8 @@ function MemoCreatedPanelHarness({
   models = EMPTY_MODELS,
   containerWidth = 1440,
   containerHeight = 800,
-  rightPillCompact = false
+  rightPillCompact = false,
+  onChangeCollapsed
 }: {
   locale?: ChatMarginsLocale
   sessionKey?: string
@@ -131,6 +132,7 @@ function MemoCreatedPanelHarness({
   containerWidth?: number
   containerHeight?: number
   rightPillCompact?: boolean
+  onChangeCollapsed?: (collapsed: boolean) => void
 }) {
   const rootRef = useRef<HTMLDivElement | null>(null)
   const copy = getChatMarginsCopy(locale)
@@ -169,7 +171,7 @@ function MemoCreatedPanelHarness({
         copy={copy}
         onLoadModels={vi.fn()}
         onSelectModelId={vi.fn()}
-        onChangeCollapsed={vi.fn()}
+        onChangeCollapsed={onChangeCollapsed ?? vi.fn()}
         onCommitFloatingPosition={vi.fn()}
         onResetDock={vi.fn()}
         onTriggerBrief={vi.fn()}
@@ -690,5 +692,71 @@ describe('chat-margins memo session created-at (Item 106)', () => {
     expect(touchBlock).toContain('opacity: 1;')
     expect(touchBlock).toContain('.orca-cm-memo-created')
     expect(touchBlock).toContain('opacity: 0;')
+  })
+
+  it('preserves collapse toggle DOM identity and focus across wide docked collapse and expand transitions (B2)', () => {
+    const createdAt = localEpoch(2026, 12, 18, 9, 42, 16)
+    const models: ChatMarginBriefModelOption[] = [
+      {
+        id: 'm1',
+        agentId: 'codex',
+        model: 'gpt-5.4-mini',
+        label: 'Codex Mini',
+        isDefault: true,
+        leavesCliHistory: false
+      },
+      {
+        id: 'm2',
+        agentId: 'claude',
+        model: 'haiku',
+        label: 'Claude Haiku',
+        isDefault: false,
+        leavesCliHistory: true
+      }
+    ]
+
+    function StatefulWideMemo() {
+      const [collapsed, setCollapsed] = useState(false)
+      return (
+        <MemoCreatedPanelHarness
+          locale="en"
+          sessionCreatedAt={createdAt}
+          models={models}
+          collapsed={collapsed}
+          onChangeCollapsed={setCollapsed}
+        />
+      )
+    }
+
+    const { container } = render(<StatefulWideMemo />)
+    const initialToggle = container.querySelector<HTMLButtonElement>(
+      '[data-memo-collapse-btn="true"]'
+    )!
+    expect(initialToggle).not.toBeNull()
+    expect(initialToggle.textContent).toBe('Hide')
+
+    initialToggle.focus()
+    expect(document.activeElement).toBe(initialToggle)
+
+    fireEvent.click(initialToggle)
+    const afterCollapseToggle = container.querySelector<HTMLButtonElement>(
+      '[data-memo-collapse-btn="true"]'
+    )
+    expect(afterCollapseToggle).toBe(initialToggle)
+    expect(afterCollapseToggle?.textContent).toBe('Expand')
+    expect(document.activeElement).toBe(initialToggle)
+    expect(container.querySelector('[data-memo-created-at="true"]')).toBeNull()
+
+    fireEvent.click(initialToggle)
+    const afterExpandToggle = container.querySelector<HTMLButtonElement>(
+      '[data-memo-collapse-btn="true"]'
+    )
+    expect(afterExpandToggle).toBe(initialToggle)
+    expect(afterExpandToggle?.textContent).toBe('Hide')
+    expect(document.activeElement).toBe(initialToggle)
+    expect(
+      container.querySelector('[data-session-memo-head="true"]')?.contains(document.activeElement)
+    ).toBe(true)
+    expect(container.querySelector('[data-memo-created-at="true"]')).not.toBeNull()
   })
 })
