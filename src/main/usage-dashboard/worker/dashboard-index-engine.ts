@@ -48,7 +48,13 @@ export class DashboardIndexEngine {
         provider: block.provider,
         coverage: block.coverage,
         degradedReasons: block.degradedReasons,
-        diagnostics: block.diagnostics
+        diagnostics: block.diagnostics,
+        observedAtMs:
+          block.coverage === 'building'
+            ? 0
+            : (this.snapshot?.publication.manifest.find(
+                (entry) => entry.scope === block.scope && entry.provider === block.provider
+              )?.observedAtMs ?? 0)
       })
     }
     if (!this.admitted) {
@@ -79,18 +85,22 @@ export class DashboardIndexEngine {
             scope,
             provider,
             coverage: 'building',
-            diagnostics: noDiagnostics
+            diagnostics: noDiagnostics,
+            observedAtMs: 0
           }
       )
     )
   }
 
-  private commit(nowMs: number) {
+  private commit(
+    nowMs: number,
+    lastReconciledMs = this.snapshot?.publication.lastReconciledMs ?? 0
+  ) {
     const indexedAtMs = Date.now()
     this.snapshot = publishUsageDashboard(this.ledger.db, {
       nowMs,
       indexedAtMs,
-      lastReconciledMs: indexedAtMs,
+      lastReconciledMs,
       targets: this.blockTargets()
     })
     this.publish(this.snapshot, this.admitted)
@@ -210,6 +220,7 @@ export class DashboardIndexEngine {
         this.excluded
       )
       parsedBytes += result.parsedBytes
+      const observedAtMs = Date.now()
       for (const scope of this.scopes) {
         const partial = scope === 'orca' ? result.orcaPartial : result.partial
         const diagnostics = scope === 'orca' ? result.orcaDiagnostics : result.diagnostics
@@ -223,7 +234,8 @@ export class DashboardIndexEngine {
           provider,
           coverage: degradedReasons.length ? 'partial' : 'complete',
           diagnostics,
-          degradedReasons
+          degradedReasons,
+          observedAtMs
         }
         this.targets.set(`${scope}:${provider}`, target)
       }
@@ -242,15 +254,33 @@ export class DashboardIndexEngine {
       db
         .prepare('SELECT 1 FROM fact WHERE event_ms > ? AND event_ms <= ? LIMIT 1')
         .get(lastCut, liveNow)
+    const targetChanged = this.blockTargets().some((target) => {
+      const matches = (key: Pick<ReportBlockTarget, 'scope' | 'provider'>) =>
+        key.scope === target.scope && key.provider === target.provider
+      const block = this.snapshot?.blocks.find(matches)
+      const observedAtMs = this.snapshot?.publication.manifest.find(matches)?.observedAtMs
+      return (
+        !block ||
+        block.coverage !== target.coverage ||
+        observedAtMs !== target.observedAtMs ||
+        JSON.stringify(block.degradedReasons ?? []) !==
+          JSON.stringify([...(target.degradedReasons ?? [])].sort())
+      )
+    })
+    const lastReconciledMs =
+      providers.size === USAGE_DASHBOARD_PROVIDERS.length ? Date.now() : undefined
     if (
       admissionChanged ||
+      targetChanged ||
+      (lastReconciledMs !== undefined &&
+        lastReconciledMs !== this.snapshot?.publication.lastReconciledMs) ||
       publicationDirtyWatermark(db) ||
       crossedBoundary ||
       futureEntered ||
       force ||
       !this.snapshot
     ) {
-      this.commit(liveNow)
+      this.commit(liveNow, lastReconciledMs)
     }
     const scopes =
       'scopes' in command

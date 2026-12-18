@@ -10,7 +10,49 @@ import { reconcileProvider } from './reconcile-sources'
 
 vi.mock('node:fs/promises', async (original) => {
   const actual = await original<typeof fs>()
-  return { ...actual, readdir: vi.fn(actual.readdir) }
+  return { ...actual, readdir: vi.fn(actual.readdir), open: vi.fn(actual.open) }
+})
+
+it('does not mark a newly discovered root complete before the first file is read', async () => {
+  const fixture = ledgerFixture()
+  try {
+    const snapshot = {
+      userDataPath: fixture.directory,
+      home: join(fixture.directory, 'home'),
+      environment: {},
+      claudeProfileDirs: [],
+      openCodeAccountDataDirs: []
+    }
+    const log = join(fixture.directory, 'codex-runtime-home', 'home', 'sessions', 'log.jsonl')
+    await writeDashboardFixture(
+      log,
+      codexFixture('root', fixture.directory, '2026-12-15T12:00:00Z')
+    )
+    const run = () =>
+      reconcileProvider(
+        fixture.ledger,
+        snapshot,
+        'codex',
+        true,
+        () => null,
+        false,
+        new AbortController().signal
+      )
+    const root = () =>
+      fixture.db
+        .prepare(
+          "SELECT status, discovery_gen, last_complete_gen FROM root WHERE provider = 'codex'"
+        )
+        .get()
+    vi.mocked(fs.open).mockRejectedValueOnce(Object.assign(new Error('denied'), { code: 'EACCES' }))
+    expect((await run()).partial).toBe(true)
+    expect.soft(root()).toEqual({ status: 'partial', discovery_gen: 1, last_complete_gen: 0 })
+    expect((await run()).partial).toBe(false)
+    expect.soft(root()).toEqual({ status: 'complete', discovery_gen: 2, last_complete_gen: 2 })
+  } finally {
+    vi.mocked(fs.open).mockReset()
+    fixture.close()
+  }
 })
 
 it('handles-partial-dir-atomic-replace-agy-flip-and-opencode-delete', async () => {

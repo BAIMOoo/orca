@@ -12,7 +12,7 @@ import type {
 } from '../../../shared/usage-dashboard/types'
 import type { UsageStoreHost } from '../../usage/usage-store-host'
 import { DashboardIndexWorkerClient } from './dashboard-index-worker-client'
-import type { IndexOptions } from './dashboard-index-protocol'
+import type { IndexCommand, IndexOptions } from './dashboard-index-protocol'
 import { DashboardVerifyJobs } from './dashboard-index-verify-jobs'
 import { DashboardIndexRoots } from './dashboard-index-roots'
 
@@ -25,6 +25,7 @@ export class DashboardIndexService {
   private readonly verifyJobs = new DashboardVerifyJobs()
   private disposed = false
   private scopeRevision = 0
+  private grantsInFlight = 0
 
   constructor(
     private readonly host: UsageStoreHost,
@@ -61,7 +62,8 @@ export class DashboardIndexService {
     scopeRevision = this.scopeRevision
   ): Promise<IndexOptions> {
     await this.client.start()
-    const allScopeAdmitted = admit ?? this.client.allScopeAdmitted
+    const allScopeAdmitted =
+      admit ?? (this.client.allScopeAdmitted && this.client.persistedAdmission)
     const roots = await this.roots.collect(
       providers,
       allScopeAdmitted !== this.client.persistedAdmission,
@@ -70,15 +72,30 @@ export class DashboardIndexService {
     if (scopeRevision !== this.scopeRevision) {
       throw new Error('Usage dashboard scope changed')
     }
-    if (admit !== undefined) {
-      this.client.setAdmission(admit)
+    return { ...roots, allScopeAdmitted, nowMs, providers }
+  }
+
+  private requestWithAdmission(
+    scopeRevision: number,
+    command: Exclude<IndexCommand, { operation: 'shutdown' | 'revokeAll' }>
+  ) {
+    if (scopeRevision !== this.scopeRevision) {
+      throw new Error('Usage dashboard scope changed')
     }
-    return {
-      ...roots,
-      allScopeAdmitted,
-      nowMs,
-      providers
+    if (!command.allScopeAdmitted) {
+      return this.client.request(command)
     }
+    // Accept publication during an explicit grant; retain admission only after worker confirmation.
+    this.grantsInFlight++
+    this.client.setAdmission(true)
+    return this.client.request(command).finally(() => {
+      if (scopeRevision === this.scopeRevision) {
+        this.grantsInFlight--
+        if (!this.grantsInFlight && !this.client.persistedAdmission) {
+          this.client.setAdmission(false)
+        }
+      }
+    })
   }
 
   query(request: UsageDashboardQueryRequest, nowMs: number) {
@@ -94,7 +111,7 @@ export class DashboardIndexService {
         request.scope === 'all' ? true : undefined,
         scopeRevision
       )
-      const result = await this.client.request({
+      const result = await this.requestWithAdmission(scopeRevision, {
         ...options,
         operation: 'projectAt',
         scopes: [request.scope],
@@ -158,18 +175,16 @@ export class DashboardIndexService {
   setAllScopeAdmitted(admitted: boolean): Promise<void> {
     if (!admitted) {
       this.scopeRevision++
+      this.grantsInFlight = 0
       this.client.setAdmission(false)
       return this.client.request({ operation: 'revokeAll' }).then(() => {})
     }
     const scopeRevision = this.scopeRevision
     return this.serialize(async () => {
-      const options = await this.options(
-        [...USAGE_DASHBOARD_PROVIDERS],
-        Date.now(),
-        admitted,
-        scopeRevision
-      )
-      await this.client.request({ ...options, operation: 'setAllScopeAdmitted' })
+      await this.requestWithAdmission(scopeRevision, {
+        ...(await this.options([...USAGE_DASHBOARD_PROVIDERS], Date.now(), true, scopeRevision)),
+        operation: 'setAllScopeAdmitted'
+      })
     })
   }
 
@@ -185,7 +200,7 @@ export class DashboardIndexService {
       scopeRevision
     )
     started?.()
-    return this.client.request({
+    return this.requestWithAdmission(scopeRevision, {
       ...options,
       operation: 'verify',
       scopes: request.scopes,
@@ -197,28 +212,30 @@ export class DashboardIndexService {
     const request = usageDashboardSyncRequestSchema.parse(raw)
     const providers =
       request.providers === 'all' ? [...USAGE_DASHBOARD_PROVIDERS] : request.providers
+    const snapshot = this.getLatestPublication()
+    const manifest = (snapshot?.publication.manifest ?? []).filter(
+      (entry) => request.scopes.includes(entry.scope) && providers.includes(entry.provider)
+    )
+    const missingProviders = providers.filter(
+      (provider) =>
+        manifest.filter((entry) => entry.provider === provider && entry.coverage !== 'building')
+          .length < request.scopes.length
+    )
     let job: UsageDashboardSyncReply['job']
     if (request.action === 'verify') {
       job = this.verifyJobs.request(request, (verifyRequest, started) =>
         this.verify(verifyRequest, started)
       )
-    } else if (request.scopes.includes('all') && !this.client.allScopeAdmitted) {
-      void this.setAllScopeAdmitted(true).catch(() => {})
-    } else if (
-      request.action === 'validate' ||
-      !this.getLatestPublication() ||
-      this.getLatestPublication()?.publication.manifest.some(
-        (entry) =>
-          request.scopes.includes(entry.scope) &&
-          providers.includes(entry.provider) &&
-          entry.coverage === 'building'
-      )
-    ) {
-      for (const provider of providers) {
-        this.notifyDirtyHint({ provider, reason: 'sync' })
+    }
+    if (job?.state !== 'queued' && job?.state !== 'running') {
+      if (request.scopes.includes('all') && !this.client.allScopeAdmitted) {
+        void this.setAllScopeAdmitted(true).catch(() => {})
+      } else {
+        for (const provider of request.action === 'validate' ? providers : missingProviders) {
+          this.notifyDirtyHint({ provider, reason: 'sync' })
+        }
       }
     }
-    const snapshot = this.getLatestPublication()
     const now = request.targetCutMs ?? Date.now()
     const publication = snapshot?.publication ?? {
       epoch: 'building',
@@ -232,9 +249,6 @@ export class DashboardIndexService {
       attributionVersion: 1,
       manifest: []
     }
-    const manifest = publication.manifest.filter(
-      (entry) => request.scopes.includes(entry.scope) && providers.includes(entry.provider)
-    )
     const known = request.known?.epoch === publication.epoch ? request.known : undefined
     const matches = (
       a: { scope: string; provider: string },
@@ -255,14 +269,11 @@ export class DashboardIndexService {
             !manifest.some((entry) => matches(entry, key)))
       )
       .map(({ scope, provider }) => ({ scope, provider }))
-    const incomplete =
-      manifest.length < request.scopes.length * providers.length ||
-      manifest.some((entry) => entry.coverage === 'building')
     return {
       ...publication,
       manifest,
       schema: 2,
-      state: incomplete
+      state: missingProviders.length
         ? !snapshot && this.client.state === 'unavailable'
           ? 'partial'
           : 'building'

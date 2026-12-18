@@ -41,10 +41,14 @@ it('matches-legacy-service-on-real-five-provider-fixture', async () => {
   const outside = join(home, 'outside')
   const claudeProfile = join(userData, 'claude-profiles', 'profile', 'projects')
   const opencode = join(userData, 'opencode')
-  host.readCatalog = async () => ({
-    repoIds: ['folder'],
-    worktreesByRepo: [['folder', [{ path: cwd, worktreeId: 'folder', displayName: 'Folder' }]]]
-  })
+  let catalogReads = 0
+  host.readCatalog = async () => {
+    catalogReads++
+    return {
+      repoIds: ['folder'],
+      worktreesByRepo: [['folder', [{ path: cwd, worktreeId: 'folder', displayName: 'Folder' }]]]
+    }
+  }
   host.claudeProfileDirs = async () => [claudeProfile]
   host.openCodeAccountDataDirs = async () => [opencode]
   const oldClient = new UsageScanWorkerClient({
@@ -214,6 +218,22 @@ it('matches-legacy-service-on-real-five-provider-fixture', async () => {
     expect(numericReport(await fixture.service.query(after))).toEqual(
       numericReport(await legacy.query(after))
     )
+    const { epoch, revision, manifest } = fixture.service.getLatestPublication()!.publication
+    const beforeRead = catalogReads
+    const read = await fixture.service.sync({
+      scopes: ['orca', 'all'],
+      providers: 'all',
+      action: 'read',
+      known: {
+        epoch,
+        revision,
+        blocks: manifest.map(({ scope, provider, version }) => ({ scope, provider, version }))
+      }
+    })
+    expect(read).toMatchObject({ state: 'unchanged', revision, replace: [], remove: [] })
+    // Drain any scheduled reconciliation behind the read.
+    await fixture.service.reconcile(['codex'])
+    expect(catalogReads - beforeRead).toBe(1)
   } finally {
     legacyRead.mockRestore()
     await legacy?.dispose()

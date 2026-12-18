@@ -135,7 +135,13 @@ export async function reconcileProvider(
   let parsedBytes = 0
   for (const root of roots) {
     if (!ledger.db.prepare('SELECT 1 FROM root WHERE root_id = ?').get(root.rootId)) {
-      persistRoot(ledger, root)
+      writeRoot(ledger.db, {
+        rootId: root.rootId,
+        provider,
+        status: 'building',
+        discoveryGen: 0,
+        lastCompleteGen: 0
+      })
     }
     for (const source of root.files) {
       signal.throwIfAborted()
