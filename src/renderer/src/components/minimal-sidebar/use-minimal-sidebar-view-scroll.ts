@@ -115,14 +115,31 @@ export function useMinimalSidebarViewScroll(
       return
     }
     const saved = scrollByViewRef.current[activeView]
-    const primary = root.querySelector<HTMLElement>(PRIMARY_SCROLL_SELECTOR)
-    const lower = findLowerScrollContainer(root)
-    if (primary) {
-      primary.scrollTop = saved.primary
+    const applySaved = (): boolean => {
+      const primary = root.querySelector<HTMLElement>(PRIMARY_SCROLL_SELECTOR)
+      const lower = findLowerScrollContainer(root)
+      let needsRetry = false
+      if (primary) {
+        primary.scrollTop = saved.primary
+        if (saved.primary > 0 && primary.scrollTop < saved.primary) {
+          needsRetry = true
+        }
+      }
+      if (lower) {
+        lower.scrollTop = saved.lower
+        if (saved.lower > 0 && lower.scrollTop < saved.lower) {
+          needsRetry = true
+        }
+      }
+      return needsRetry
     }
-    if (lower) {
-      lower.scrollTop = saved.lower
+    if (!applySaved() || typeof window === 'undefined') {
+      return
     }
+    const frame = window.requestAnimationFrame(() => {
+      applySaved()
+    })
+    return () => window.cancelAnimationFrame(frame)
   }, [activeView, rootRef])
 
   return { captureScroll, isScrolled: scrolledByView[activeView], scrollToTop }

@@ -16,7 +16,6 @@ import {
 } from 'lucide-react'
 import { MarkUnreadIcon } from '@/components/icons/MarkUnreadIcon'
 import {
-  ContextMenu,
   ContextMenuContent,
   ContextMenuItem,
   ContextMenuSeparator,
@@ -30,7 +29,10 @@ import { useTranslate } from '@/i18n/use-translate'
 import { useAppStore } from '@/store/index'
 import { parseWorkspaceKey } from '../../../../shared/workspace/identity/workspace-scope'
 import type { Worktree } from '../../../../shared/worktree/types'
-import { MinimalSidebarCopyMenuItem } from './MinimalSidebarCopyMenuItem'
+import {
+  MinimalSidebarContextMenuRoot,
+  MinimalSidebarCopyMenuItem
+} from './MinimalSidebarCopyMenuItem'
 import {
   minimalSidebarRowToRegenerateSource,
   useStructuredChatRegenerateTitle
@@ -80,7 +82,7 @@ export const MinimalSidebarProjectContextMenu = React.memo(
     const emptyBranches = project.emptyChildWorktrees
 
     return (
-      <ContextMenu>
+      <MinimalSidebarContextMenuRoot>
         <ContextMenuTrigger asChild>{children}</ContextMenuTrigger>
         <ContextMenuContent className="w-56">
           <ContextMenuItem onSelect={() => handlers.onNewProjectSession(project)}>
@@ -162,7 +164,7 @@ export const MinimalSidebarProjectContextMenu = React.memo(
             {t('minimalSidebar.removeProject', 'Remove project…')}
           </ContextMenuItem>
         </ContextMenuContent>
-      </ContextMenu>
+      </MinimalSidebarContextMenuRoot>
     )
   }
 )
@@ -300,12 +302,12 @@ export const MinimalSidebarSessionContextMenu = React.memo(
     children: React.ReactElement
   }): React.JSX.Element {
     return (
-      <ContextMenu>
+      <MinimalSidebarContextMenuRoot>
         <ContextMenuTrigger asChild>{children}</ContextMenuTrigger>
         <ContextMenuContent className="w-56">
           <SessionMenuBody row={row} settled={settled} handlers={handlers} />
         </ContextMenuContent>
-      </ContextMenu>
+      </MinimalSidebarContextMenuRoot>
     )
   }
 )

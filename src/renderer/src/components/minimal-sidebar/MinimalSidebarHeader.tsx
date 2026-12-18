@@ -1,4 +1,4 @@
-import React, { useRef } from 'react'
+import React, { useRef, useState } from 'react'
 import {
   Bot as BotIcon,
   ChevronsDownUp,
@@ -18,6 +18,10 @@ import {
   DropdownMenuTrigger
 } from '@/components/ui/dropdown-menu'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
+import {
+  readPrefersReducedMotion,
+  usePrefersReducedMotion
+} from '@/hooks/theme/usePrefersReducedMotion'
 import { useTranslate } from '@/i18n/use-translate'
 import { useShortcutLabel } from '@/lib/keyboard/useShortcutLabel'
 import { cn } from '@/lib/class-names'
@@ -42,6 +46,55 @@ function deviceDotToneClass(tone: MinimalDeviceDotTone): string {
 
 function urgentToneClass(tone: MinimalUrgentTone | null): string {
   return tone ? `is-${tone}` : ''
+}
+
+function DeviceCountSlot({
+  urgentCount,
+  countTone
+}: {
+  urgentCount: number
+  countTone: MinimalUrgentTone | null
+}): React.JSX.Element {
+  const prefersReduced = usePrefersReducedMotion()
+  const reduced = prefersReduced || readPrefersReducedMotion()
+  const isOpen = urgentCount > 0
+  const [display, setDisplay] = useState<{
+    readonly count: number
+    readonly tone: MinimalUrgentTone | null
+  }>(() => ({ count: urgentCount, tone: countTone }))
+
+  if (isOpen && (display.count !== urgentCount || display.tone !== countTone)) {
+    setDisplay({ count: urgentCount, tone: countTone })
+  } else if (!isOpen && reduced && display.count !== 0) {
+    setDisplay({ count: 0, tone: null })
+  }
+
+  return (
+    <span
+      className={cn('orca-ms-dev-cnt-slot', isOpen && 'is-open')}
+      data-dev-count-open={isOpen ? 'true' : 'false'}
+      aria-hidden={!isOpen || undefined}
+      onTransitionEnd={(event) => {
+        if (
+          event.target === event.currentTarget &&
+          event.propertyName === 'grid-template-columns' &&
+          !isOpen
+        ) {
+          setDisplay({ count: 0, tone: null })
+        }
+      }}
+    >
+      <span className="orca-ms-dev-cnt-inner">
+        <span className="orca-ms-dev-cnt-pad">
+          {display.count > 0 ? (
+            <span className={cn('orca-ms-dev-cnt', urgentToneClass(display.tone))}>
+              {display.count}
+            </span>
+          ) : null}
+        </span>
+      </span>
+    </span>
+  )
 }
 
 type MinimalSidebarHeaderProps = {
@@ -132,6 +185,52 @@ export const MinimalSidebarHeader = React.memo(function MinimalSidebarHeader({
           isUltraNarrow={isUltraNarrow}
           onSelectView={props.onSelectView}
         />
+      </div>
+
+      <div className="orca-ms-device-row">
+        <div
+          className="orca-ms-device-strip"
+          role="group"
+          aria-label={t('minimalSidebar.deviceFilterLabel', 'Filter by device')}
+          onWheel={handleDeviceWheel}
+        >
+          {props.devices.map((device) => {
+            const isActive = props.activeDevice === device.id
+            return (
+              <MinimalSidebarDeviceMenu
+                key={device.id}
+                device={device}
+                handlers={props.deviceMenuHandlers}
+              >
+                <button
+                  type="button"
+                  aria-pressed={isActive}
+                  title={device.fullName}
+                  className={cn(
+                    'orca-ms-dev-pill',
+                    isActive && 'is-active',
+                    !device.online && 'is-offline'
+                  )}
+                  onClick={() => props.onSelectDevice(device.id)}
+                >
+                  {device.id !== 'all' ? (
+                    <span
+                      aria-hidden="true"
+                      className={cn('orca-ms-dev-dot', deviceDotToneClass(device.dotTone))}
+                    />
+                  ) : null}
+                  <span>{device.label}</span>
+                  {device.id !== 'all' ? (
+                    <DeviceCountSlot
+                      urgentCount={device.urgentCount}
+                      countTone={device.countTone}
+                    />
+                  ) : null}
+                </button>
+              </MinimalSidebarDeviceMenu>
+            )
+          })}
+        </div>
 
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
@@ -160,49 +259,6 @@ export const MinimalSidebarHeader = React.memo(function MinimalSidebarHeader({
             </DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>
-      </div>
-
-      <div
-        className="orca-ms-device-strip"
-        role="group"
-        aria-label={t('minimalSidebar.deviceFilterLabel', 'Filter by device')}
-        onWheel={handleDeviceWheel}
-      >
-        {props.devices.map((device) => {
-          const isActive = props.activeDevice === device.id
-          return (
-            <MinimalSidebarDeviceMenu
-              key={device.id}
-              device={device}
-              handlers={props.deviceMenuHandlers}
-            >
-              <button
-                type="button"
-                aria-pressed={isActive}
-                title={device.fullName}
-                className={cn(
-                  'orca-ms-dev-pill',
-                  isActive && 'is-active',
-                  !device.online && 'is-offline'
-                )}
-                onClick={() => props.onSelectDevice(device.id)}
-              >
-                {device.id !== 'all' ? (
-                  <span
-                    aria-hidden="true"
-                    className={cn('orca-ms-dev-dot', deviceDotToneClass(device.dotTone))}
-                  />
-                ) : null}
-                <span>{device.label}</span>
-                {device.id !== 'all' && device.urgentCount > 0 ? (
-                  <span className={cn('orca-ms-dev-cnt', urgentToneClass(device.countTone))}>
-                    {device.urgentCount}
-                  </span>
-                ) : null}
-              </button>
-            </MinimalSidebarDeviceMenu>
-          )
-        })}
       </div>
 
       <div className="orca-ms-search-row">

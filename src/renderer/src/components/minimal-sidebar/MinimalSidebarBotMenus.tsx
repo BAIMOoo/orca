@@ -16,7 +16,6 @@ import {
 } from 'lucide-react'
 import { MarkUnreadIcon } from '@/components/icons/MarkUnreadIcon'
 import {
-  ContextMenu,
   ContextMenuContent,
   ContextMenuItem,
   ContextMenuSeparator,
@@ -34,7 +33,10 @@ import {
 } from '@/runtime/hosts/shared-bot-hosts/shared-bot-host-catalog'
 import type { Bot } from '../../../../shared/bot-types'
 import { botChatOffersDelete } from '../../../../shared/bots/bot-chat-tree'
-import { MinimalSidebarCopyMenuItem } from './MinimalSidebarCopyMenuItem'
+import {
+  MinimalSidebarContextMenuRoot,
+  MinimalSidebarCopyMenuItem
+} from './MinimalSidebarCopyMenuItem'
 import {
   minimalSidebarRowToRegenerateSource,
   useStructuredChatRegenerateTitle
@@ -170,12 +172,12 @@ export const MinimalSidebarBotContextMenu = React.memo(function MinimalSidebarBo
   children: React.ReactElement
 }): React.JSX.Element {
   return (
-    <ContextMenu>
+    <MinimalSidebarContextMenuRoot>
       <ContextMenuTrigger asChild>{children}</ContextMenuTrigger>
       <ContextMenuContent className="w-52">
         <BotMenuBody group={group} handlers={handlers} />
       </ContextMenuContent>
-    </ContextMenu>
+    </MinimalSidebarContextMenuRoot>
   )
 })
 
@@ -318,12 +320,12 @@ export const MinimalSidebarBotChatContextMenu = React.memo(
     children: React.ReactElement
   }): React.JSX.Element {
     return (
-      <ContextMenu>
+      <MinimalSidebarContextMenuRoot>
         <ContextMenuTrigger asChild>{children}</ContextMenuTrigger>
         <ContextMenuContent className="w-52">
           <BotChatMenuBody row={row} settled={settled} handlers={handlers} />
         </ContextMenuContent>
-      </ContextMenu>
+      </MinimalSidebarContextMenuRoot>
     )
   }
 )

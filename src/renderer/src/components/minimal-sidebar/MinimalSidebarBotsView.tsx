@@ -1,6 +1,6 @@
 import React from 'react'
 import { ChevronRight } from 'lucide-react'
-import { ForkCollapse } from '@/components/fork-motion'
+import { MinimalSidebarCollapse } from './MinimalSidebarCollapse'
 import { useTranslate, type Translate } from '@/i18n/use-translate'
 import { cn } from '@/lib/class-names'
 import { formatCompactRelativeTime } from './minimal-sidebar-model'
@@ -234,7 +234,7 @@ export const MinimalSidebarBotGroupList = React.memo(function MinimalSidebarBotG
           </div>
         </MinimalSidebarBotContextMenu>
 
-        <ForkCollapse open={isOpen} unmountOnExit>
+        <MinimalSidebarCollapse open={isOpen} unmountOnExit>
           <div
             className="orca-ms-bot-children"
             data-bot-conversations={isOpen ? bot.botKey : undefined}
@@ -260,7 +260,7 @@ export const MinimalSidebarBotGroupList = React.memo(function MinimalSidebarBotG
               </div>
             )}
           </div>
-        </ForkCollapse>
+        </MinimalSidebarCollapse>
       </>
     )
     return isInactiveList ? (

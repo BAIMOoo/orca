@@ -1,90 +1,33 @@
-import React, { useRef, useState, type CSSProperties } from 'react'
+import React, { useEffect, useRef, useState, type CSSProperties } from 'react'
 import { woodWalnut3x } from '@/components/fork-motion'
 import {
   readPrefersReducedMotion,
   usePrefersReducedMotion
 } from '@/hooks/theme/usePrefersReducedMotion'
-import { useTranslate, type Translate } from '@/i18n/use-translate'
+import { useTranslate } from '@/i18n/use-translate'
 import { cn } from '@/lib/class-names'
 import type { MinimalSidebarView, MinimalUrgentTone } from './minimal-sidebar-types'
+import {
+  NEXT_SLOT,
+  PREV_SLOT,
+  VIEW_SLOT_ORDER,
+  WALNUT_DURATION_MS,
+  WALNUT_INTERRUPT_RATE,
+  WALNUT_REVERSE_CUTOFF_MS,
+  directoryTabAriaLabel,
+  formatTabBadgeCount,
+  getWalnutAnimations,
+  readAnimationElapsedMs,
+  resolveTileExpose,
+  resolveWalnutState,
+  slotClassName,
+  urgentToneClass,
+  workingStatusTone,
+  type SlotIndex,
+  type WalnutPhase
+} from './minimal-sidebar-walnut-deck'
 import type { MinimalSidebarWorkingStatus } from './minimal-sidebar-working-view'
 import './minimal-sidebar-walnut.css'
-
-const VIEW_SLOT_ORDER: readonly MinimalSidebarView[] = ['status', 'bots', 'working']
-const NEXT_SLOT: readonly [0 | 1 | 2, 0 | 1 | 2, 0 | 1 | 2] = [1, 2, 0]
-const PREV_SLOT: readonly [0 | 1 | 2, 0 | 1 | 2, 0 | 1 | 2] = [2, 0, 1]
-
-function viewSlotIndex(view: MinimalSidebarView): 0 | 1 | 2 {
-  return view === 'status' ? 0 : view === 'bots' ? 1 : 2
-}
-
-function slotClassName(slot: 0 | 1 | 2): string {
-  return slot === 0 ? 'is-slot-0' : slot === 1 ? 'is-slot-1' : 'is-slot-2'
-}
-
-function urgentToneClass(tone: MinimalUrgentTone | null): string {
-  return tone ? `is-${tone}` : ''
-}
-
-function workingStatusTone(status: MinimalSidebarWorkingStatus | null): MinimalUrgentTone | null {
-  return status === 'needs_you'
-    ? 'yellow'
-    : status === 'failed'
-      ? 'red'
-      : status === 'working'
-        ? 'blue'
-        : null
-}
-
-function formatTabBadgeCount(count: number, cap: 9 | 99): string {
-  return count > cap ? `${cap}+` : String(count)
-}
-
-function directoryTabAriaLabel(
-  label: string,
-  doneUnreadCount: number,
-  urgentCount: number,
-  workingCount: number,
-  t: Translate
-): string {
-  if (doneUnreadCount > 0) {
-    return t('minimalSidebar.viewTabUnreadAria', '{{label}}, {{count}} unread', {
-      label,
-      count: doneUnreadCount
-    })
-  }
-  if (urgentCount > 0) {
-    return t('minimalSidebar.viewTabNeedsAttentionAria', '{{label}}, {{count}} needing attention', {
-      label,
-      count: urgentCount
-    })
-  }
-  if (workingCount > 0) {
-    return t('minimalSidebar.viewTabWorkingAria', '{{label}}, {{count}} working', {
-      label,
-      count: workingCount
-    })
-  }
-  return t('minimalSidebar.viewTabIdleAria', '{{label}}, 0 active', { label })
-}
-
-type DeckHistory = {
-  readonly current: MinimalSidebarView
-  readonly previous: MinimalSidebarView | null
-}
-
-function resolveWalnutState(
-  current: MinimalSidebarView,
-  previous: MinimalSidebarView | null,
-  reduced: boolean
-): string {
-  const to = viewSlotIndex(current)
-  if (previous === null || previous === current) {
-    return `init-${to}`
-  }
-  const from = viewSlotIndex(previous)
-  return reduced ? `steady-${from}${to}` : `${from}${to}`
-}
 
 export type MinimalSidebarWalnutDeckProps = {
   view: MinimalSidebarView
@@ -120,19 +63,149 @@ export const MinimalSidebarWalnutDeck = React.memo(function MinimalSidebarWalnut
   const t = useTranslate()
   const prefersReduced = usePrefersReducedMotion()
   const reduced = prefersReduced || readPrefersReducedMotion()
+  const deckRef = useRef<HTMLDivElement | null>(null)
+  const animStartedAtRef = useRef(0)
+  const isReversingRef = useRef(false)
   const tabRefs = useRef<
     readonly [HTMLButtonElement | null, HTMLButtonElement | null, HTMLButtonElement | null]
   >([null, null, null])
-  const [history, setHistory] = useState<DeckHistory>(() => ({
-    current: view,
+
+  const [phase, setPhase] = useState<WalnutPhase>(() => ({
+    kind: 'steady',
+    active: view,
     previous: null
   }))
-  if (history.current !== view) {
-    setHistory({
-      current: view,
-      previous: history.current
+
+  if (reduced) {
+    if (phase.kind === 'animating') {
+      setPhase({
+        kind: 'steady',
+        active: view,
+        previous: phase.to === view ? phase.from : phase.to
+      })
+    } else if (phase.kind === 'cooldown' || phase.active !== view) {
+      setPhase({
+        kind: 'steady',
+        active: view,
+        previous: phase.active === view ? phase.previous : phase.active
+      })
+    }
+  } else if (phase.kind === 'steady' && phase.active !== view) {
+    setPhase({
+      kind: 'animating',
+      from: phase.active,
+      to: view,
+      priorPrevious: phase.previous
     })
   }
+
+  useEffect(() => {
+    if (reduced) {
+      isReversingRef.current = false
+      return
+    }
+    if (phase.kind === 'cooldown') {
+      isReversingRef.current = false
+      const frame = window.requestAnimationFrame(() => {
+        setPhase((current) => {
+          if (current.kind !== 'cooldown') {
+            return current
+          }
+          if (current.active === view) {
+            return { kind: 'steady', active: current.active, previous: current.previous }
+          }
+          return {
+            kind: 'animating',
+            from: current.active,
+            to: view,
+            priorPrevious: current.previous
+          }
+        })
+      })
+      return () => window.cancelAnimationFrame(frame)
+    }
+    if (phase.kind !== 'animating') {
+      isReversingRef.current = false
+      return
+    }
+
+    const animations = getWalnutAnimations(deckRef.current)
+    const now = performance.now()
+    if (animStartedAtRef.current === 0) {
+      animStartedAtRef.current = now
+    }
+    let cancelled = false
+
+    // Normal completion or resumed target: keep playback forward at 1x.
+    if (phase.to === view) {
+      isReversingRef.current = false
+      for (const anim of animations) {
+        if (anim.playbackRate !== 1) {
+          anim.playbackRate = 1
+        }
+      }
+      const elapsed = readAnimationElapsedMs(animations, now - animStartedAtRef.current)
+      const remaining = Math.max(0, WALNUT_DURATION_MS - elapsed)
+      const timer = window.setTimeout(() => {
+        if (!cancelled) {
+          animStartedAtRef.current = 0
+          setPhase({ kind: 'steady', active: phase.to, previous: phase.from })
+        }
+      }, remaining + 120)
+      return () => {
+        cancelled = true
+        window.clearTimeout(timer)
+      }
+    }
+
+    // Interrupted mid-flight: reverse smoothly before z-flip or accelerate forward after z-flip.
+    const elapsed = readAnimationElapsedMs(animations, now - animStartedAtRef.current)
+    const shouldReverse = elapsed < WALNUT_REVERSE_CUTOFF_MS
+    isReversingRef.current = shouldReverse
+    const settledPhase: WalnutPhase = shouldReverse
+      ? { kind: 'cooldown', active: phase.from, previous: phase.priorPrevious }
+      : { kind: 'cooldown', active: phase.to, previous: phase.from }
+
+    const finishDrain = (): void => {
+      if (cancelled) {
+        return
+      }
+      cancelled = true
+      animStartedAtRef.current = 0
+      isReversingRef.current = false
+      setPhase(settledPhase)
+    }
+
+    if (shouldReverse && elapsed <= 1) {
+      finishDrain()
+      return () => {
+        cancelled = true
+      }
+    }
+
+    if (animations.length > 0) {
+      const rate = shouldReverse ? -WALNUT_INTERRUPT_RATE : WALNUT_INTERRUPT_RATE
+      for (const anim of animations) {
+        if (anim.currentTime === null) {
+          anim.currentTime = elapsed
+        }
+        anim.playbackRate = rate
+      }
+      void Promise.allSettled(animations.map((anim) => anim.finished)).then(finishDrain)
+    }
+
+    const travelMs = shouldReverse ? elapsed : WALNUT_DURATION_MS - elapsed
+    const fallbackMs =
+      animations.length > 0
+        ? Math.ceil(travelMs / WALNUT_INTERRUPT_RATE) + 80
+        : Math.max(24, Math.ceil(travelMs / WALNUT_INTERRUPT_RATE))
+    const timer = window.setTimeout(finishDrain, fallbackMs)
+
+    return () => {
+      cancelled = true
+      window.clearTimeout(timer)
+    }
+  }, [phase, reduced, view])
 
   const workingBadgeTone = workingCount > 0 ? workingStatusTone(workingBadgeStatus) : null
   const sessionsLabel = t('minimalSidebar.viewTodos', 'Sessions')
@@ -141,7 +214,7 @@ export const MinimalSidebarWalnutDeck = React.memo(function MinimalSidebarWalnut
 
   const tabs: readonly {
     readonly id: MinimalSidebarView
-    readonly slot: 0 | 1 | 2
+    readonly slot: SlotIndex
     readonly label: string
     readonly ariaLabel: string
     readonly count: number | null
@@ -193,8 +266,11 @@ export const MinimalSidebarWalnutDeck = React.memo(function MinimalSidebarWalnut
     }
   ]
 
-  const deckState = resolveWalnutState(history.current, history.previous, reduced)
-  const setTabRef = (slot: 0 | 1 | 2, node: HTMLButtonElement | null): void => {
+  const deckState = resolveWalnutState(phase, reduced)
+  const visualActive = phase.kind === 'animating' ? phase.to : phase.active
+  const visualPrev = phase.kind === 'animating' ? phase.from : (phase.previous ?? '')
+
+  const setTabRef = (slot: SlotIndex, node: HTMLButtonElement | null): void => {
     const next: [HTMLButtonElement | null, HTMLButtonElement | null, HTMLButtonElement | null] = [
       tabRefs.current[0],
       tabRefs.current[1],
@@ -206,9 +282,9 @@ export const MinimalSidebarWalnutDeck = React.memo(function MinimalSidebarWalnut
 
   const handleTabKeyDown = (
     event: React.KeyboardEvent<HTMLButtonElement>,
-    slot: 0 | 1 | 2
+    slot: SlotIndex
   ): void => {
-    let targetSlot: 0 | 1 | 2 | null = null
+    let targetSlot: SlotIndex | null = null
     if (event.key === 'ArrowRight') {
       targetSlot = NEXT_SLOT[slot]
     } else if (event.key === 'ArrowLeft') {
@@ -226,59 +302,118 @@ export const MinimalSidebarWalnutDeck = React.memo(function MinimalSidebarWalnut
     onSelectView(VIEW_SLOT_ORDER[targetSlot]!)
   }
 
+  const handleTileAnimationEnd = (
+    event: React.AnimationEvent<HTMLDivElement>,
+    tabId: MinimalSidebarView
+  ): void => {
+    if (event.target !== event.currentTarget || phase.kind !== 'animating') {
+      return
+    }
+    if (isReversingRef.current || tabId !== phase.to) {
+      return
+    }
+    if (!event.animationName.startsWith('orca-ms-walnut-draw-')) {
+      return
+    }
+    animStartedAtRef.current = 0
+    setPhase(
+      phase.to === view
+        ? { kind: 'steady', active: phase.to, previous: phase.from }
+        : { kind: 'cooldown', active: phase.to, previous: phase.from }
+    )
+  }
+
   return (
     <div
+      ref={deckRef}
       className="orca-ms-walnut-deck"
       role="tablist"
       aria-label={t('minimalSidebar.viewsLabel', 'Sidebar views')}
       data-walnut-state={deckState}
-      data-walnut-active={history.current}
-      data-walnut-prev={history.previous ?? ''}
+      data-walnut-phase={phase.kind}
+      data-walnut-active={visualActive}
+      data-walnut-prev={visualPrev}
       data-walnut-motion={reduced ? 'reduced' : 'full'}
       style={DECK_GRAIN_STYLE}
     >
       <div className="orca-ms-walnut-well" aria-hidden="true" />
       {tabs.map((tab) => {
-        const isActive = view === tab.id
+        const isVisualActive = visualActive === tab.id
+        const expose = resolveTileExpose(deckState, tab.slot)
+        const badgeText = tab.count !== null ? formatTabBadgeCount(tab.count, tab.badgeCap) : null
         return (
-          <button
+          <div
             key={tab.id}
-            ref={(node) => setTabRef(tab.slot, node)}
-            type="button"
-            role="tab"
-            tabIndex={isActive ? 0 : -1}
-            aria-selected={isActive}
-            aria-label={tab.ariaLabel}
+            aria-hidden="true"
             data-walnut-slot={tab.slot}
-            className={cn('orca-ms-walnut-tile', slotClassName(tab.slot), isActive && 'is-active')}
-            onClick={() => onSelectView(tab.id)}
-            onKeyDown={(event) => handleTabKeyDown(event, tab.slot)}
+            data-walnut-expose={expose}
+            data-walnut-has-count={badgeText !== null ? 'true' : undefined}
+            className={cn(
+              'orca-ms-walnut-tile',
+              slotClassName(tab.slot),
+              isVisualActive && 'is-active'
+            )}
+            onAnimationEnd={(event) => handleTileAnimationEnd(event, tab.id)}
           >
-            <span className="orca-ms-walnut-air-shadow" aria-hidden="true" />
+            <span className="orca-ms-walnut-air-shadow" />
             <span className="orca-ms-walnut-face">
-              <span className="orca-ms-walnut-grain" aria-hidden="true" />
-              <span className="orca-ms-walnut-dim" aria-hidden="true" />
-              <span className="orca-ms-walnut-sheen" aria-hidden="true" />
+              <span className="orca-ms-walnut-grain" />
+              <span className="orca-ms-walnut-dim" />
+              <span className="orca-ms-walnut-sheen" />
               <span className="orca-ms-walnut-lbl">
                 <span className="orca-ms-view-label">{tab.label}</span>
-                {tab.count !== null ? (
+                {badgeText !== null ? (
                   <span
-                    aria-hidden="true"
                     className={cn(
-                      'orca-ms-view-cnt orca-ms-walnut-cnt',
+                      'orca-ms-walnut-cnt',
                       urgentToneClass(tab.tone),
                       tab.count === 0 && 'is-zero'
                     )}
                   >
-                    {formatTabBadgeCount(tab.count, tab.badgeCap)}
+                    {badgeText}
                   </span>
                 ) : null}
               </span>
             </span>
-          </button>
+          </div>
         )
       })}
       <div className="orca-ms-walnut-lip" aria-hidden="true" />
+      <div className="orca-ms-walnut-hits">
+        {tabs.map((tab) => {
+          const isActive = view === tab.id
+          const badgeText = tab.count !== null ? formatTabBadgeCount(tab.count, tab.badgeCap) : null
+          return (
+            <button
+              key={tab.id}
+              ref={(node) => setTabRef(tab.slot, node)}
+              type="button"
+              role="tab"
+              tabIndex={isActive ? 0 : -1}
+              aria-selected={isActive}
+              aria-label={tab.ariaLabel}
+              title={tab.label}
+              data-walnut-slot={tab.slot}
+              className={cn('orca-ms-walnut-hit', slotClassName(tab.slot), isActive && 'is-active')}
+              onClick={() => onSelectView(tab.id)}
+              onKeyDown={(event) => handleTabKeyDown(event, tab.slot)}
+            >
+              {badgeText !== null ? (
+                <span
+                  aria-hidden="true"
+                  className={cn(
+                    'orca-ms-view-cnt sr-only',
+                    urgentToneClass(tab.tone),
+                    tab.count === 0 && 'is-zero'
+                  )}
+                >
+                  {badgeText}
+                </span>
+              ) : null}
+            </button>
+          )
+        })}
+      </div>
     </div>
   )
 })

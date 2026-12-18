@@ -9,15 +9,25 @@ import type {
   MinimalSidebarSessionMenuHandlers
 } from './MinimalSidebarContextMenus'
 import type { MinimalSidebarDeviceMenuHandlers } from './MinimalSidebarDeviceMenu'
+import type { MinimalSidebarRowArrivalKind } from './MinimalSidebarRowArrivalContext'
+import type { MinimalSidebarRow } from './minimal-sidebar-types'
 import type { useMinimalSidebarController } from './use-minimal-sidebar-controller'
 
 type Controller = ReturnType<typeof useMinimalSidebarController>
 
 export function useMinimalSidebarMenuHandlers(
   ctrl: Controller,
-  onOpenPixelAvatarStudio: (bot: Bot) => void
+  onOpenPixelAvatarStudio: (bot: Bot) => void,
+  onRowArrival?: (row: MinimalSidebarRow, kind: MinimalSidebarRowArrivalKind) => void
 ) {
-  const { menuActions } = ctrl
+  const {
+    menuActions,
+    handleNewProjectSession,
+    handleSettleRow,
+    handleRestoreRow,
+    markRowRead,
+    markRowUnread
+  } = ctrl
 
   const deviceMenuHandlers = useMemo<MinimalSidebarDeviceMenuHandlers>(
     () => ({
@@ -35,31 +45,42 @@ export function useMinimalSidebarMenuHandlers(
 
   const projectMenuHandlers = useMemo<MinimalSidebarProjectMenuHandlers>(
     () => ({
-      onNewProjectSession: ctrl.handleNewProjectSession,
+      onNewProjectSession: handleNewProjectSession,
       onNewProjectWorktree: menuActions.handleNewProjectWorktree,
       onOpenProjectDir: menuActions.handleOpenProjectDir,
       onCopyText: menuActions.handleCopyText,
       onCleanupEmptyBranch: menuActions.handleCleanupEmptyBranch,
       onRemoveProject: menuActions.handleRemoveProject
     }),
-    [ctrl.handleNewProjectSession, menuActions]
+    [handleNewProjectSession, menuActions]
   )
 
   const sessionMenuHandlers = useMemo<MinimalSidebarSessionMenuHandlers>(
     () => ({
       onRenameSession: menuActions.handleRenameSession,
       onRegenerateSessionTitle: menuActions.handleRegenerateSessionTitle,
-      onMarkRowRead: ctrl.markRowRead,
-      onMarkRowUnread: ctrl.markRowUnread,
-      onSettleRow: ctrl.handleSettleRow,
-      onRestoreRow: ctrl.handleRestoreRow,
-      onTogglePinSession: menuActions.handleTogglePinSession,
+      onMarkRowRead: markRowRead,
+      onMarkRowUnread: markRowUnread,
+      onSettleRow: (row) => {
+        onRowArrival?.(row, 'settle')
+        void handleSettleRow(row)
+      },
+      onRestoreRow: (row) => {
+        onRowArrival?.(row, 'restore')
+        handleRestoreRow(row)
+      },
+      onTogglePinSession: (row) => {
+        if (!row.isPinned) {
+          onRowArrival?.(row, 'pin')
+        }
+        menuActions.handleTogglePinSession(row)
+      },
       onCopyText: menuActions.handleCopyText,
       onCloseSessionTab: menuActions.handleCloseSessionTab,
       onDeleteSession: menuActions.handleDeleteSession,
       onDeleteSessionBranch: menuActions.handleDeleteSessionBranch
     }),
-    [ctrl.handleRestoreRow, ctrl.handleSettleRow, ctrl.markRowRead, ctrl.markRowUnread, menuActions]
+    [handleRestoreRow, handleSettleRow, markRowRead, markRowUnread, menuActions, onRowArrival]
   )
 
   const botMenuHandlers = useMemo<MinimalSidebarBotMenuHandlers>(
@@ -79,14 +100,20 @@ export function useMinimalSidebarMenuHandlers(
     () => ({
       onRenameSession: menuActions.handleRenameSession,
       onRegenerateSessionTitle: menuActions.handleRegenerateSessionTitle,
-      onMarkRowRead: ctrl.markRowRead,
-      onMarkRowUnread: ctrl.markRowUnread,
-      onSettleRow: ctrl.handleSettleRow,
-      onRestoreRow: ctrl.handleRestoreRow,
+      onMarkRowRead: markRowRead,
+      onMarkRowUnread: markRowUnread,
+      onSettleRow: (row) => {
+        onRowArrival?.(row, 'settle')
+        void handleSettleRow(row)
+      },
+      onRestoreRow: (row) => {
+        onRowArrival?.(row, 'restore')
+        handleRestoreRow(row)
+      },
       onCopyText: menuActions.handleCopyText,
       onDeleteSession: menuActions.handleDeleteSession
     }),
-    [ctrl.handleRestoreRow, ctrl.handleSettleRow, ctrl.markRowRead, ctrl.markRowUnread, menuActions]
+    [handleRestoreRow, handleSettleRow, markRowRead, markRowUnread, menuActions, onRowArrival]
   )
 
   return {

@@ -12,6 +12,7 @@ import {
   splitHighlightSegments
 } from './minimal-sidebar-model'
 import { MinimalSidebarPixelAvatar } from './MinimalSidebarPixelAvatar'
+import { useMinimalSidebarRowArrival } from './MinimalSidebarRowArrivalContext'
 import { canDragSettleRow } from './minimal-sidebar-settlement'
 import { conversationDisplayState } from './minimal-sidebar-tab-status'
 import {
@@ -109,6 +110,7 @@ export const MinimalSidebarRowItem = React.memo(function MinimalSidebarRowItem({
   ) => void
 }): React.JSX.Element {
   const t = useTranslate()
+  const rowArrival = useMinimalSidebarRowArrival(row)
   const timeLabel = formatCompactRelativeTime(row.lastActivityAt, now)
   const { status, settledState } = conversationDisplayState(row)
   const canMarkRead =
@@ -185,6 +187,7 @@ export const MinimalSidebarRowItem = React.memo(function MinimalSidebarRowItem({
         {...dragActivator?.row}
         {...dragActivator?.button}
         className={rowClassName}
+        data-row-arrival={rowArrival}
         aria-current={row.selected ? 'page' : undefined}
         onClick={(event) => onSelect(row, event.detail)}
         onMouseEnter={(event) => onHoverStart(row, event.currentTarget)}
@@ -208,6 +211,7 @@ export const MinimalSidebarRowItem = React.memo(function MinimalSidebarRowItem({
     <div
       className={rowClassName}
       {...dragActivator?.row}
+      data-row-arrival={rowArrival}
       data-has-row-action={hasAction ? '' : undefined}
       onMouseEnter={(event) => onHoverStart(row, event.currentTarget)}
       onMouseLeave={onHoverEnd}

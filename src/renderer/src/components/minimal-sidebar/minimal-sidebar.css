@@ -162,11 +162,14 @@
   }
 }
 
+.orca-ms-device-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
 .orca-ms-add-btn {
-  position: absolute;
-  top: 4px;
-  right: 0;
-  z-index: 6;
   appearance: none;
   border: 1px solid var(--ms-border);
   background: var(--ms-canvas);
@@ -191,6 +194,8 @@
 }
 
 .orca-ms-device-strip {
+  flex: 1 1 auto;
+  min-width: 0;
   display: flex;
   align-items: center;
   gap: 4px;
@@ -216,7 +221,7 @@
   white-space: nowrap;
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: 0;
   flex: 0 0 auto;
   transition:
     background-color var(--fm-duration-exit, 280ms)
@@ -246,13 +251,15 @@
 .orca-ms-dev-dot {
   width: 6px;
   height: 6px;
+  margin-right: 5px;
   border-radius: 50%;
   flex: 0 0 6px;
   background: var(--ms-faint);
   transition:
     background-color var(--fm-duration-exit, 280ms)
       var(--fm-ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
-    border-color var(--fm-duration-exit, 280ms) var(--fm-ease-out, cubic-bezier(0.22, 1, 0.36, 1));
+    border-color var(--fm-duration-exit, 280ms) var(--fm-ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
+    transform var(--fm-duration-exit, 280ms) var(--fm-ease-out, cubic-bezier(0.22, 1, 0.36, 1));
 }
 
 .orca-ms-dev-dot.is-red {
@@ -278,6 +285,37 @@
 .orca-ms-dev-dot.is-off {
   background: transparent;
   border: 1.5px solid var(--ms-idle-ring);
+  transform: scale(0.88);
+}
+
+.orca-ms-dev-cnt-slot {
+  display: inline-grid;
+  grid-template-columns: 0fr;
+  opacity: 0;
+  transition:
+    grid-template-columns var(--fm-duration-exit, 280ms)
+      var(--fm-ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
+    opacity var(--fm-duration-exit, 280ms) var(--fm-ease-out, cubic-bezier(0.22, 1, 0.36, 1));
+}
+
+.orca-ms-dev-cnt-slot.is-open {
+  grid-template-columns: 1fr;
+  opacity: 1;
+  transition-duration: var(--fm-duration-enter, 480ms), var(--fm-duration-exit, 280ms);
+}
+
+.orca-ms-dev-cnt-inner {
+  min-width: 0;
+  overflow: hidden;
+  display: inline-flex;
+  align-items: center;
+}
+
+.orca-ms-dev-cnt-pad {
+  display: inline-flex;
+  align-items: center;
+  padding-left: 5px;
+  flex: 0 0 auto;
 }
 
 .orca-ms-dev-cnt {
@@ -403,7 +441,7 @@
   flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
-  padding: 6px 8px 14px;
+  padding: 6px 8px 56px;
 }
 
 .orca-ms-sec-hd {
@@ -1219,7 +1257,7 @@
   flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
-  padding: 6px 8px 14px;
+  padding: 6px 8px 56px;
 }
 
 .orca-ms-split-pane.is-compact-scroll .orca-ms-split-single {
@@ -1245,7 +1283,7 @@
   flex: 1 1 0;
   min-height: 96px;
   overflow-y: auto;
-  padding: 6px 8px 8px;
+  padding: 6px 8px 56px;
 }
 
 .orca-ms-split-pane.is-lower-collapsed .orca-ms-split-upper {
@@ -1326,7 +1364,7 @@
   display: flex;
   flex-direction: column;
   overflow-y: auto;
-  padding: 0 8px 10px;
+  padding: 0 8px 56px;
 }
 
 .orca-ms-split-pane.is-dragging .orca-ms-split-lower {
@@ -1385,7 +1423,10 @@
   min-height: 0;
 }
 
-.orca-ms-split-lower:not(.is-collapsed) .orca-ms-fallback-collapse > .orca-fm-collapse-inner {
+.orca-ms-split-lower:not(.is-collapsed) .orca-ms-fallback-collapse > .orca-fm-collapse-inner,
+.orca-ms-split-lower:not(.is-collapsed)
+  .orca-ms-fallback-collapse
+  > .orca-ms-collapse-static-inner {
   display: flex;
   flex-direction: column;
   min-height: 0;
@@ -1395,7 +1436,7 @@
   flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
-  padding-bottom: 10px;
+  padding-bottom: 56px;
 }
 
 .orca-ms-split-single,
@@ -2380,6 +2421,7 @@
   display: flex;
   flex-direction: column;
   overflow: hidden;
+  container-type: inline-size;
 }
 
 .orca-ms-view-stage {
@@ -2397,9 +2439,52 @@
   max-width: calc(100% - 20px);
 }
 
-.orca-ms-drawer-body .orca-ms-row {
-  animation: orca-ms-settled-row-in 220ms var(--fm-ease-out, cubic-bezier(0.22, 1, 0.36, 1))
+.orca-ms-floating-capsule-slot .orca-fm-capsule-inner > input {
+  width: clamp(96px, calc(100cqi - 96px), 160px);
+  min-width: 0;
+}
+
+.orca-ms-collapse-static {
+  display: grid;
+  grid-template-rows: 1fr;
+  transition: grid-template-rows var(--fm-duration-enter, 480ms)
+    var(--fm-ease-out, cubic-bezier(0.22, 1, 0.36, 1));
+}
+
+.orca-ms-collapse-static.is-collapsing {
+  grid-template-rows: 0fr;
+  transition-duration: var(--fm-duration-exit, 280ms);
+}
+
+.orca-ms-collapse-static-inner {
+  min-height: 0;
+  overflow: clip;
+  overflow-clip-margin: 6px;
+}
+
+.orca-ms-collapse-static.is-collapsing > .orca-ms-collapse-static-inner {
+  overflow-clip-margin: 0;
+}
+
+/* Non-drag arrival motion (#5): gentle translateY + opacity; suppressed during drag & reduced motion */
+.orca-ms-row[data-row-arrival='settle'] {
+  animation: orca-ms-row-arrive-down var(--fm-duration-enter, 480ms)
+    var(--fm-ease-out, cubic-bezier(0.22, 1, 0.36, 1)) backwards;
+}
+
+.orca-ms-row[data-row-arrival='restore'] {
+  animation: orca-ms-row-arrive-up var(--fm-duration-enter, 480ms)
+    var(--fm-ease-out, cubic-bezier(0.22, 1, 0.36, 1)) backwards;
+}
+
+.orca-ms-row[data-row-arrival='pin'] {
+  animation: orca-ms-row-pin-arrive 320ms var(--fm-ease-out, cubic-bezier(0.22, 1, 0.36, 1))
     backwards;
+}
+
+.orca-ms-root[data-ms-dragging='true'] .orca-ms-row[data-row-arrival] {
+  animation: none !important;
+  transform: none !important;
 }
 
 @keyframes orca-ms-root-enter {
@@ -2468,12 +2553,36 @@
   }
 }
 
-@keyframes orca-ms-settled-row-in {
+@keyframes orca-ms-row-arrive-down {
   from {
     opacity: 0;
+    transform: translate3d(0, -8px, 0);
   }
   to {
     opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes orca-ms-row-arrive-up {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 8px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes orca-ms-row-pin-arrive {
+  from {
+    opacity: 0.6;
+    transform: translate3d(0, 6px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
   }
 }
 
@@ -2483,12 +2592,14 @@
   .orca-ms-dev-pill,
   .orca-ms-dev-dot,
   .orca-ms-dev-cnt,
+  .orca-ms-dev-cnt-slot,
   .orca-ms-search-wrap,
   .orca-ms-search-action,
   .orca-ms-search-clear,
   .orca-ms-chev,
   .orca-ms-sec-pill,
   .orca-ms-row,
+  .orca-ms-row[data-row-arrival],
   .orca-ms-row-action,
   .orca-ms-row-actions,
   .orca-ms-row-time,
@@ -2501,7 +2612,7 @@
   .orca-ms-item-badge,
   .orca-ms-working-row,
   .orca-ms-drawer,
-  .orca-ms-drawer-body .orca-ms-row,
+  .orca-ms-collapse-static,
   .orca-ms-drag-item,
   .orca-ms-drag-item[data-insert]::after,
   .orca-ms-drag-preview,
@@ -2517,6 +2628,7 @@
 .theme-transition-disabled .orca-ms-dev-pill,
 .theme-transition-disabled .orca-ms-dev-dot,
 .theme-transition-disabled .orca-ms-dev-cnt,
+.theme-transition-disabled .orca-ms-dev-cnt-slot,
 .theme-transition-disabled .orca-ms-search-wrap,
 .theme-transition-disabled .orca-ms-search-action,
 .theme-transition-disabled .orca-ms-chev,
@@ -2534,6 +2646,7 @@
 .theme-transition-disabled .orca-ms-item-badge,
 .theme-transition-disabled .orca-ms-working-row,
 .theme-transition-disabled .orca-ms-drawer,
+.theme-transition-disabled .orca-ms-collapse-static,
 .theme-transition-disabled .orca-ms-drag-item {
   transition: none !important;
 }

@@ -4,12 +4,27 @@ import path from 'node:path'
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { useState } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { ContextMenu, ContextMenuContent, ContextMenuTrigger } from '@/components/ui/context-menu'
-import { MinimalSidebarCopyMenuItem } from './MinimalSidebarCopyMenuItem'
+import { ContextMenuContent, ContextMenuTrigger } from '@/components/ui/context-menu'
+import { MinimalSidebarCollapse } from './MinimalSidebarCollapse'
+import {
+  COPY_CONFIRM_HOLD_MS,
+  MinimalSidebarContextMenuRoot,
+  MinimalSidebarCopyMenuItem
+} from './MinimalSidebarCopyMenuItem'
+import { MinimalSidebarHeader } from './MinimalSidebarHeader'
 import { MinimalSidebarHoverPeekPresence } from './MinimalSidebarHoverPeekPresence'
+import { MinimalSidebarRowItem } from './MinimalSidebarRow'
+import {
+  MinimalSidebarRowArrivalProvider,
+  useMinimalSidebarRowArrivals
+} from './MinimalSidebarRowArrivalContext'
 import { MinimalSidebarViewStage } from './MinimalSidebarViewStage'
 import { MinimalSidebarWalnutDeck } from './MinimalSidebarWalnutDeck'
-import type { MinimalSidebarRow, MinimalSidebarView } from './minimal-sidebar-types'
+import type {
+  MinimalSidebarDevice,
+  MinimalSidebarRow,
+  MinimalSidebarView
+} from './minimal-sidebar-types'
 
 let reducedMotion = false
 
@@ -33,9 +48,9 @@ function extractKeyframesBlocks(css: string): string[] {
   return blocks
 }
 
-function makePeekRow(): MinimalSidebarRow {
+function makeRow(id = 'row-peek-1'): MinimalSidebarRow {
   return {
-    id: 'row-peek-1',
+    id,
     kind: 'session',
     title: 'Inspect motion pipeline',
     projectKey: 'orca',
@@ -80,6 +95,67 @@ function WalnutDeckHarness({ initial = 'status' }: { initial?: MinimalSidebarVie
   )
 }
 
+function ArrivalHarness({ row }: { row: MinimalSidebarRow }) {
+  const { arrivals, markRowArrival, clearArrivals } = useMinimalSidebarRowArrivals()
+  return (
+    <MinimalSidebarRowArrivalProvider value={arrivals}>
+      <button type="button" onClick={() => markRowArrival(row, 'settle')}>
+        Trigger Settle
+      </button>
+      <button type="button" onClick={() => markRowArrival(row, 'restore')}>
+        Trigger Restore
+      </button>
+      <button type="button" onClick={() => markRowArrival(row, 'pin')}>
+        Trigger Pin
+      </button>
+      <button type="button" onClick={clearArrivals}>
+        Start Drag
+      </button>
+      <MinimalSidebarRowItem
+        row={row}
+        query=""
+        now={2000}
+        onSelect={() => {}}
+        onHoverStart={() => {}}
+        onHoverEnd={() => {}}
+      />
+    </MinimalSidebarRowArrivalProvider>
+  )
+}
+
+function makeDevice(urgentCount: number): MinimalSidebarDevice {
+  return {
+    id: 'local',
+    kind: 'local',
+    label: 'Local',
+    defaultLabel: 'Local',
+    fullName: 'Local Machine',
+    hasAlias: false,
+    online: true,
+    counts: {
+      needsYou: urgentCount,
+      failed: 0,
+      working: 0,
+      doneUnread: 0,
+      urgent: urgentCount
+    },
+    dotTone: urgentCount > 0 ? 'yellow' : 'online',
+    urgentCount,
+    countTone: urgentCount > 0 ? 'yellow' : null
+  }
+}
+
+const NOOP_DEVICE_MENU = {
+  hiddenDeviceCount: 0,
+  onRenameDevice: () => {},
+  onResetDeviceAlias: () => {},
+  onToggleDeviceConnection: () => {},
+  onHideDevice: () => {},
+  onRemoveDevice: () => {},
+  onOpenHiddenDevices: () => {},
+  onOpenRemoteSettings: () => {}
+}
+
 beforeEach(() => {
   reducedMotion = false
   const nativeMatchMedia = window.matchMedia.bind(window)
@@ -98,57 +174,430 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-describe('MinimalSidebar Wave 2A walnut deck and motion contracts', () => {
-  it('W2A-WALNUT-GPU: drives directed 6-state arcs across Sessions -> Working -> Bots with fixed slots, keyboard tablist semantics, and zero GPU redline violations', () => {
-    const { container } = render(<WalnutDeckHarness initial="status" />)
+describe('MinimalSidebar Wave 2A motion state machines and invariants', () => {
+  it('walnut_fixed_hit_layer_and_interrupt_and_copy_confirm', async () => {
+    vi.useFakeTimers()
+    let nowMs = 1000
+    vi.spyOn(performance, 'now').mockImplementation(() => nowMs)
+
+    // 1. B1: Painted tiles are inert aria-hidden layers separated from the fixed z=20 hit tabs.
+    const { container, unmount } = render(<WalnutDeckHarness initial="status" />)
     const deck = container.querySelector<HTMLElement>('.orca-ms-walnut-deck')!
-    expect(deck.getAttribute('role')).toBe('tablist')
+    const paintedTiles = Array.from(deck.querySelectorAll<HTMLElement>('.orca-ms-walnut-tile'))
+    const hitTabs = screen.getAllByRole('tab')
+    expect(paintedTiles).toHaveLength(3)
+    expect(hitTabs).toHaveLength(3)
+    for (const tile of paintedTiles) {
+      expect(tile.tagName).toBe('DIV')
+      expect(tile.getAttribute('aria-hidden')).toBe('true')
+    }
+    for (const tab of hitTabs) {
+      expect(tab.closest('.orca-ms-walnut-hits')).toBeTruthy()
+    }
+    expect(paintedTiles.map((tile) => tile.getAttribute('data-walnut-expose'))).toEqual([
+      'full',
+      'right',
+      'right'
+    ])
+
+    // 2. B2: Rapid click at 200ms (0 -> 2 -> 1) does NOT teleport straight to 21; reverses to 0 then launches 01.
+    fireEvent.click(hitTabs[2]!)
+    expect(deck.getAttribute('data-walnut-state')).toBe('02')
+    expect(deck.getAttribute('data-walnut-phase')).toBe('animating')
+    expect(paintedTiles.map((tile) => tile.getAttribute('data-walnut-expose'))).toEqual([
+      'full',
+      'mid',
+      'full'
+    ])
+
+    nowMs += 200
+    fireEvent.click(hitTabs[1]!)
+    // Mid-flight state remains 02 while draining backward (no instant 02 -> 21 teleport).
+    expect(deck.getAttribute('data-walnut-state')).toBe('02')
+    expect(hitTabs[1]!.getAttribute('aria-selected')).toBe('true')
+
+    act(() => {
+      vi.advanceTimersByTime(100)
+    })
+    // Drain completes into 1-frame cooldown at slot 0, then rAF launches 01 cleanly.
     expect(deck.getAttribute('data-walnut-state')).toBe('init-0')
-    expect(deck.getAttribute('data-walnut-motion')).toBe('full')
-    expect(deck.style.getPropertyValue('--ms-walnut-grain')).toContain('url(')
-    expect(deck.querySelector('.orca-ms-walnut-well')).toBeTruthy()
-    expect(deck.querySelector('.orca-ms-walnut-lip')).toBeTruthy()
+    expect(deck.getAttribute('data-walnut-phase')).toBe('cooldown')
+    act(() => {
+      vi.advanceTimersByTime(32)
+    })
+    expect(deck.getAttribute('data-walnut-state')).toBe('01')
+    expect(deck.getAttribute('data-walnut-phase')).toBe('animating')
+    expect(paintedTiles.map((tile) => tile.getAttribute('data-walnut-expose'))).toEqual([
+      'left',
+      'full',
+      'right'
+    ])
 
-    const tabs = screen.getAllByRole('tab')
-    expect(tabs).toHaveLength(3)
-    expect(tabs.map((tab) => tab.getAttribute('data-walnut-slot'))).toEqual(['0', '1', '2'])
-    expect(tabs[0]!.getAttribute('aria-selected')).toBe('true')
-    expect(tabs[0]!.tabIndex).toBe(0)
-    expect(tabs[1]!.tabIndex).toBe(-1)
-    expect(tabs[2]!.tabIndex).toBe(-1)
+    // Real animationend on drawn slot settles 01 -> steady-01.
+    const drawEnd = new Event('animationend', { bubbles: true })
+    Object.defineProperty(drawEnd, 'animationName', { value: 'orca-ms-walnut-draw-mid' })
+    act(() => {
+      paintedTiles[1]!.dispatchEvent(drawEnd)
+    })
+    expect(deck.getAttribute('data-walnut-state')).toBe('steady-01')
+    expect(deck.getAttribute('data-walnut-phase')).toBe('steady')
 
-    // Sessions (0) -> Working (2) -> Bots (1)
-    fireEvent.click(tabs[2]!)
-    expect(deck.getAttribute('data-walnut-state')).toBe('02')
-    expect(deck.getAttribute('data-walnut-active')).toBe('working')
-    expect(deck.getAttribute('data-walnut-prev')).toBe('status')
-    expect(tabs[2]!.getAttribute('aria-selected')).toBe('true')
-    expect(tabs[0]!.getAttribute('aria-selected')).toBe('false')
-
-    fireEvent.click(tabs[1]!)
-    expect(deck.getAttribute('data-walnut-state')).toBe('21')
-    expect(deck.getAttribute('data-walnut-active')).toBe('bots')
-    expect(deck.getAttribute('data-walnut-prev')).toBe('working')
-    expect(tabs[1]!.getAttribute('aria-selected')).toBe('true')
-
-    // Keyboard roving focus: ArrowRight -> Working (12), ArrowLeft -> Bots (21), Home -> Sessions (10), End -> Working (02)
-    fireEvent.keyDown(tabs[1]!, { key: 'ArrowRight' })
+    // Rapid click at 700ms (after 500ms z-flip cutoff: 1 -> 2 -> 0) accelerates forward to 2, then starts 20.
+    nowMs = 5000
+    fireEvent.keyDown(hitTabs[1]!, { key: 'ArrowRight' })
+    expect(document.activeElement).toBe(hitTabs[2])
     expect(deck.getAttribute('data-walnut-state')).toBe('12')
-    expect(document.activeElement).toBe(tabs[2])
 
-    fireEvent.keyDown(tabs[2]!, { key: 'ArrowLeft' })
-    expect(deck.getAttribute('data-walnut-state')).toBe('21')
-    expect(document.activeElement).toBe(tabs[1])
+    nowMs += 700
+    fireEvent.keyDown(hitTabs[2]!, { key: 'Home' })
+    expect(document.activeElement).toBe(hitTabs[0])
+    expect(deck.getAttribute('data-walnut-state')).toBe('12')
 
-    fireEvent.keyDown(tabs[1]!, { key: 'Home' })
-    expect(deck.getAttribute('data-walnut-state')).toBe('10')
-    expect(document.activeElement).toBe(tabs[0])
+    act(() => {
+      vi.advanceTimersByTime(150)
+    })
+    expect(deck.getAttribute('data-walnut-state')).toBe('steady-12')
+    act(() => {
+      vi.advanceTimersByTime(32)
+    })
+    expect(deck.getAttribute('data-walnut-state')).toBe('20')
+    unmount()
 
-    fireEvent.keyDown(tabs[0]!, { key: 'End' })
-    expect(deck.getAttribute('data-walnut-state')).toBe('02')
-    expect(document.activeElement).toBe(tabs[2])
+    // 3. B5: Stage delays visibility/interactivity for 690ms, staggers first 6 rows, and cancels immediately on pointerdown/drag.
+    const rows = Array.from({ length: 8 }, (_, idx) => (
+      <div key={idx} className="orca-ms-row">
+        Row {idx}
+      </div>
+    ))
+    const stageView = render(
+      <MinimalSidebarViewStage
+        activeView="status"
+        isScrolled={false}
+        isDragging={false}
+        query=""
+        onQueryChange={() => {}}
+        onScrollToTop={() => {}}
+      >
+        <div>{rows}</div>
+      </MinimalSidebarViewStage>
+    )
+    expect(
+      stageView.container.querySelector('.orca-ms-view-stage')?.getAttribute('data-view-motion')
+    ).toBe('steady')
 
-    // Static CSS GPU 120 FPS & half-pocket invariants
+    stageView.rerender(
+      <MinimalSidebarViewStage
+        activeView="bots"
+        isScrolled={false}
+        isDragging={false}
+        query=""
+        onQueryChange={() => {}}
+        onScrollToTop={() => {}}
+      >
+        <div>{rows}</div>
+      </MinimalSidebarViewStage>
+    )
+    const stageEl = stageView.container.querySelector<HTMLElement>('.orca-ms-view-stage')!
+    expect(stageEl.getAttribute('data-view-motion')).toBe('delay')
+
+    act(() => {
+      vi.advanceTimersByTime(690)
+    })
+    expect(stageEl.getAttribute('data-view-motion')).toBe('cascade')
+    const staggerValues = Array.from(stageEl.querySelectorAll('.orca-ms-row')).map((el) =>
+      el.getAttribute('data-ms-stagger')
+    )
+    expect(staggerValues).toEqual(['0', '1', '2', '3', '4', '5', 'rest', 'rest'])
+
+    // PointerDown during cascade cancels immediately and strips all stagger attributes.
+    fireEvent.pointerDown(stageView.container.querySelector('.orca-ms-list-host')!)
+    expect(stageEl.getAttribute('data-view-motion')).toBe('steady')
+    expect(stageEl.querySelector('[data-ms-stagger]')).toBeNull()
+
+    // Switching view while dragging stays steady immediately (Item 103 §3.2 #2).
+    stageView.rerender(
+      <MinimalSidebarViewStage
+        activeView="working"
+        isScrolled={false}
+        isDragging
+        query=""
+        onQueryChange={() => {}}
+        onScrollToTop={() => {}}
+      >
+        <div>{rows}</div>
+      </MinimalSidebarViewStage>
+    )
+    expect(
+      stageView.container.querySelector('.orca-ms-view-stage')?.getAttribute('data-view-motion')
+    ).toBe('steady')
+    expect(
+      stageView.container.querySelector('.orca-ms-view-stage')?.getAttribute('data-view-dragging')
+    ).toBe('true')
+    stageView.unmount()
+
+    // 4. B6 #1: Device capsule keeps count slot mounted for 0fr -> 1fr transition without conditional mount jump.
+    const inputRef = { current: null }
+    const headerView = render(
+      <MinimalSidebarHeader
+        view="status"
+        sessionDoneUnreadCount={0}
+        sessionUrgentCount={0}
+        botDoneUnreadCount={0}
+        botUrgentCount={0}
+        devices={[makeDevice(0)]}
+        activeDevice="all"
+        query=""
+        searchInputRef={inputRef}
+        onSelectView={() => {}}
+        onSelectDevice={() => {}}
+        onQueryChange={() => {}}
+        onOpenPalette={() => {}}
+        onOpenAddProject={() => {}}
+        onOpenNewWorkspace={() => {}}
+        onOpenNewBot={() => {}}
+        deviceMenuHandlers={NOOP_DEVICE_MENU}
+      />
+    )
+    const countSlot = headerView.container.querySelector<HTMLElement>('.orca-ms-dev-cnt-slot')!
+    expect(countSlot).toBeTruthy()
+    expect(countSlot.getAttribute('data-dev-count-open')).toBe('false')
+    expect(
+      headerView.container.querySelector('[data-minimal-create-btn]')?.closest('.orca-ms-view-bar')
+    ).toBeNull()
+    expect(
+      headerView.container
+        .querySelector('[data-minimal-create-btn]')
+        ?.closest('.orca-ms-device-row')
+    ).toBeTruthy()
+
+    headerView.rerender(
+      <MinimalSidebarHeader
+        view="status"
+        sessionDoneUnreadCount={0}
+        sessionUrgentCount={0}
+        botDoneUnreadCount={0}
+        botUrgentCount={0}
+        devices={[makeDevice(4)]}
+        activeDevice="all"
+        query=""
+        searchInputRef={inputRef}
+        onSelectView={() => {}}
+        onSelectDevice={() => {}}
+        onQueryChange={() => {}}
+        onOpenPalette={() => {}}
+        onOpenAddProject={() => {}}
+        onOpenNewWorkspace={() => {}}
+        onOpenNewBot={() => {}}
+        deviceMenuHandlers={NOOP_DEVICE_MENU}
+      />
+    )
+    expect(countSlot.getAttribute('data-dev-count-open')).toBe('true')
+    expect(countSlot.querySelector('.orca-ms-dev-cnt')?.textContent).toBe('4')
+    headerView.unmount()
+
+    // 5. B7: Copy menu item prevents immediate close, displays check icon during 360ms hold, then auto-closes.
+    const onCopy = vi.fn()
+    const copyView = render(
+      <MinimalSidebarContextMenuRoot>
+        <ContextMenuTrigger asChild>
+          <button type="button">Row Trigger</button>
+        </ContextMenuTrigger>
+        <ContextMenuContent>
+          <MinimalSidebarCopyMenuItem label="Copy session ID" onCopy={onCopy} />
+        </ContextMenuContent>
+      </MinimalSidebarContextMenuRoot>
+    )
+    fireEvent.contextMenu(screen.getByRole('button', { name: 'Row Trigger' }))
+    const copyItem = screen.getByRole('menuitem', { name: 'Copy session ID' })
+    expect(copyItem.querySelector('[data-fm-copied="false"]')).toBeTruthy()
+    const clearTimeoutSpy = vi.spyOn(window, 'clearTimeout')
+
+    fireEvent.click(copyItem)
+    expect(onCopy).toHaveBeenCalledTimes(1)
+    // Menu stays open with confirmed checkmark visible during the 360ms hold.
+    const confirmedItem = screen.getByRole('menuitem', { name: 'Copy session ID' })
+    expect(confirmedItem.querySelector('[data-fm-copied="true"]')).toBeTruthy()
+
+    act(() => {
+      vi.advanceTimersByTime(COPY_CONFIRM_HOLD_MS - 1)
+    })
+    expect(screen.getByRole('menuitem', { name: 'Copy session ID' })).toBeTruthy()
+    act(() => {
+      vi.advanceTimersByTime(1)
+    })
+    expect(screen.queryByRole('menuitem', { name: 'Copy session ID' })).toBeNull()
+
+    // Escape closes immediately during the 360ms hold and clears the hold timer on unmount.
+    clearTimeoutSpy.mockClear()
+    fireEvent.contextMenu(screen.getByRole('button', { name: 'Row Trigger' }))
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Copy session ID' }))
+    expect(
+      screen
+        .getByRole('menuitem', { name: 'Copy session ID' })
+        .querySelector('[data-fm-copied="true"]')
+    ).toBeTruthy()
+    fireEvent.keyDown(document.body, { key: 'Escape' })
+    expect(screen.queryByRole('menuitem', { name: 'Copy session ID' })).toBeNull()
+    expect(clearTimeoutSpy).toHaveBeenCalled()
+    copyView.unmount()
+  })
+
+  it('walnut_reduced_motion_and_default_open_no_replay', () => {
+    reducedMotion = true
+    vi.useFakeTimers()
+
+    // 1. Reduced motion switches walnut deck and view stage synchronously in 0ms with 0 timers.
+    const { container, rerender, unmount } = render(<WalnutDeckHarness initial="status" />)
+    const deck = container.querySelector<HTMLElement>('.orca-ms-walnut-deck')!
+    const tabs = screen.getAllByRole('tab')
+    expect(deck.getAttribute('data-walnut-motion')).toBe('reduced')
+    fireEvent.click(tabs[2]!)
+    expect(deck.getAttribute('data-walnut-state')).toBe('steady-02')
+    expect(deck.getAttribute('data-walnut-phase')).toBe('steady')
+    fireEvent.click(tabs[1]!)
+    expect(deck.getAttribute('data-walnut-state')).toBe('steady-21')
+    expect(vi.getTimerCount()).toBe(0)
+
+    // Toggling reduced-motion OFF later does NOT replay the historical 2->1 animation (F4).
+    reducedMotion = false
+    rerender(<WalnutDeckHarness initial="status" />)
+    expect(deck.getAttribute('data-walnut-state')).toBe('steady-21')
+    expect(deck.getAttribute('data-walnut-phase')).toBe('steady')
+    unmount()
+
+    reducedMotion = true
+    const stageView = render(
+      <MinimalSidebarViewStage
+        activeView="status"
+        isScrolled={false}
+        query=""
+        onQueryChange={() => {}}
+        onScrollToTop={() => {}}
+      >
+        <div className="orca-ms-row">Row A</div>
+      </MinimalSidebarViewStage>
+    )
+    stageView.rerender(
+      <MinimalSidebarViewStage
+        activeView="working"
+        isScrolled={false}
+        query=""
+        onQueryChange={() => {}}
+        onScrollToTop={() => {}}
+      >
+        <div className="orca-ms-row">Row B</div>
+      </MinimalSidebarViewStage>
+    )
+    expect(
+      stageView.container.querySelector('.orca-ms-view-stage')?.getAttribute('data-view-motion')
+    ).toBe('steady')
+    expect(stageView.container.querySelector('[data-ms-stagger]')).toBeNull()
+    expect(vi.getTimerCount()).toBe(0)
+    stageView.unmount()
+
+    // 2. Reduced motion copy menu closes immediately with 0ms hold and schedules no hold timer.
+    const onCopy = vi.fn()
+    const copyView = render(
+      <MinimalSidebarContextMenuRoot>
+        <ContextMenuTrigger asChild>
+          <button type="button">Reduced Copy Trigger</button>
+        </ContextMenuTrigger>
+        <ContextMenuContent>
+          <MinimalSidebarCopyMenuItem label="Copy path" onCopy={onCopy} />
+        </ContextMenuContent>
+      </MinimalSidebarContextMenuRoot>
+    )
+    fireEvent.contextMenu(screen.getByRole('button', { name: 'Reduced Copy Trigger' }))
+    const setTimeoutSpy = vi.spyOn(window, 'setTimeout')
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Copy path' }))
+    expect(onCopy).toHaveBeenCalledTimes(1)
+    expect(screen.queryByRole('menuitem', { name: 'Copy path' })).toBeNull()
+    const holdTimers = setTimeoutSpy.mock.calls.filter(
+      ([, delay]) => delay === COPY_CONFIRM_HOLD_MS
+    )
+    expect(holdTimers).toHaveLength(0)
+    copyView.unmount()
+    vi.clearAllTimers()
+
+    // 3. B3: Default-open MinimalSidebarCollapse renders statically (no ForkCollapse @starting-style replay), then animates on user toggle.
+    reducedMotion = false
+    const collapseView = render(
+      <MinimalSidebarCollapse open>
+        <div>Expanded project rows</div>
+      </MinimalSidebarCollapse>
+    )
+    expect(collapseView.container.querySelector('.orca-ms-collapse-static')).toBeTruthy()
+    expect(collapseView.container.querySelector('.orca-fm-collapse')).toBeNull()
+    expect(vi.getTimerCount()).toBe(0)
+
+    // User collapses default-open section -> smooth inert collapsing, then unmounts after 280ms exit.
+    collapseView.rerender(
+      <MinimalSidebarCollapse open={false}>
+        <div>Expanded project rows</div>
+      </MinimalSidebarCollapse>
+    )
+    const closingEl = collapseView.container.querySelector<HTMLElement>('.orca-ms-collapse-static')!
+    expect(closingEl.classList.contains('is-collapsing')).toBe(true)
+    expect(closingEl.inert).toBe(true)
+    act(() => {
+      vi.advanceTimersByTime(280)
+    })
+    expect(collapseView.container.querySelector('.orca-ms-collapse-static')).toBeNull()
+    expect(collapseView.container.textContent).toBe('')
+
+    // Subsequent user re-expand delegates to ForkCollapse.
+    collapseView.rerender(
+      <MinimalSidebarCollapse open>
+        <div>Expanded project rows</div>
+      </MinimalSidebarCollapse>
+    )
+    expect(collapseView.container.querySelector('.orca-fm-collapse')).toBeTruthy()
+    collapseView.unmount()
+  })
+
+  it('item104_alignment_and_drag_preserved', () => {
+    vi.useFakeTimers()
+    const row = makeRow('row-arrival-1')
+
+    // 1. B6 #5: Non-drag pin/settle/restore triggers arrival motion; drag start clears immediately (0ms hot path).
+    const arrivalView = render(<ArrivalHarness row={row} />)
+    const rowEl = arrivalView.container.querySelector<HTMLElement>('.orca-ms-row')!
+    expect(rowEl.getAttribute('data-row-arrival')).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Trigger Settle' }))
+    expect(rowEl.getAttribute('data-row-arrival')).toBe('settle')
+    fireEvent.click(screen.getByRole('button', { name: 'Start Drag' }))
+    expect(rowEl.getAttribute('data-row-arrival')).toBeNull()
+    expect(vi.getTimerCount()).toBe(0)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Trigger Restore' }))
+    expect(rowEl.getAttribute('data-row-arrival')).toBe('restore')
+    act(() => {
+      vi.advanceTimersByTime(480)
+    })
+    expect(rowEl.getAttribute('data-row-arrival')).toBeNull()
+    expect(vi.getTimerCount()).toBe(0)
+    arrivalView.unmount()
+
+    // 2. HoverPeek soft-exit stays inert until 280ms; immediateDismiss unmounts synchronously with 0 timers.
+    const peek = { row: makeRow('row-peek-2'), top: 24, left: 260 }
+    const peekView = render(<MinimalSidebarHoverPeekPresence peek={peek} />)
+    peekView.rerender(<MinimalSidebarHoverPeekPresence peek={null} immediateDismiss={false} />)
+    const exitingPeek = document.querySelector<HTMLElement>('.orca-ms-peek')!
+    expect(exitingPeek.inert).toBe(true)
+    expect(exitingPeek.getAttribute('aria-hidden')).toBe('true')
+    act(() => {
+      vi.advanceTimersByTime(280)
+    })
+    expect(document.querySelector('.orca-ms-peek')).toBeNull()
+
+    peekView.rerender(<MinimalSidebarHoverPeekPresence peek={peek} immediateDismiss={false} />)
+    peekView.rerender(<MinimalSidebarHoverPeekPresence peek={null} immediateDismiss />)
+    expect(document.querySelector('.orca-ms-peek')).toBeNull()
+    expect(vi.getTimerCount()).toBe(0)
+    peekView.unmount()
+
+    // 3. Static GPU 120 FPS & drag-geometry redlines on walnut & sidebar CSS.
     const walnutCss = readFileSync(path.resolve(__dirname, 'minimal-sidebar-walnut.css'), 'utf8')
     const keyframes = extractKeyframesBlocks(walnutCss)
     expect(keyframes.length).toBeGreaterThanOrEqual(13)
@@ -161,171 +610,15 @@ describe('MinimalSidebar Wave 2A walnut deck and motion contracts', () => {
     expect(walnutCss).not.toContain('filter:')
     expect(walnutCss).not.toContain(':has(')
     expect(walnutCss).not.toMatch(/transition[^;]*\bcolor\b/)
-    expect(walnutCss).toMatch(/\.orca-ms-walnut-deck\s*\{[^}]*width:\s*214px;/)
-    expect(walnutCss).toMatch(/\.orca-ms-walnut-deck\s*\{[^}]*height:\s*100px;/)
-    expect(walnutCss).toMatch(/\.orca-ms-walnut-deck\s*\{[^}]*contain:\s*layout style;/)
-    expect(walnutCss).toMatch(/\.orca-ms-walnut-lip\s*\{[^}]*top:\s*70px;[^}]*z-index:\s*8;/)
-    expect(walnutCss).toMatch(/\.orca-ms-walnut-lip\s*\{[^}]*background:\s*var\(--ms-sidebar\);/)
-    expect(walnutCss).toContain('background-size: 110px 62px;')
-    expect(walnutCss).toContain('rgba(12, 7, 4, 0.18)')
-    expect(walnutCss).toContain('translate3d(0, -4.5px, 0)')
-    expect(walnutCss).toContain('@media (prefers-reduced-motion: reduce)')
+    expect(walnutCss).toMatch(/\.orca-ms-walnut-lip\s*\{[^}]*pointer-events:\s*none;/)
+    expect(walnutCss).toMatch(/\.orca-ms-walnut-tile\s*\{[^}]*pointer-events:\s*none;/)
+    expect(walnutCss).toMatch(/\.orca-ms-walnut-hits\s*\{[^}]*z-index:\s*20;/)
 
-    // Ensure main minimal-sidebar CSS preserves drag-safety and reduced-motion closure
     const mainCss = readFileSync(path.resolve(__dirname, 'minimal-sidebar.css'), 'utf8')
     const splitLowerRule = /\.orca-ms-split-lower\s*\{([^}]*)\}/.exec(mainCss)?.[1] ?? ''
     expect(splitLowerRule).not.toContain('flex-basis')
     expect(splitLowerRule).not.toContain('transition')
-    const reducedBlock = mainCss.slice(
-      mainCss.lastIndexOf('@media (prefers-reduced-motion: reduce)')
-    )
-    for (const selector of [
-      '.orca-ms-chev',
-      '.orca-ms-row',
-      '.orca-ms-split-handle::before',
-      '.orca-ms-split-handle::after',
-      '.orca-ms-dev-pill',
-      '.orca-ms-drawer'
-    ]) {
-      expect(reducedBlock).toContain(selector)
-    }
-  })
-
-  it('W2A-WALNUT-REDUCED: switches views and list stage synchronously in 0ms under prefers-reduced-motion', () => {
-    reducedMotion = true
-    vi.useFakeTimers()
-
-    const { container } = render(<WalnutDeckHarness initial="status" />)
-    const deck = container.querySelector<HTMLElement>('.orca-ms-walnut-deck')!
-    const tabs = screen.getAllByRole('tab')
-
-    expect(deck.getAttribute('data-walnut-motion')).toBe('reduced')
-    fireEvent.click(tabs[2]!)
-    expect(deck.getAttribute('data-walnut-state')).toBe('steady-02')
-    fireEvent.click(tabs[1]!)
-    expect(deck.getAttribute('data-walnut-state')).toBe('steady-21')
-
-    const stageView = render(
-      <MinimalSidebarViewStage
-        activeView="status"
-        isScrolled={false}
-        query=""
-        onQueryChange={() => {}}
-        onScrollToTop={() => {}}
-      >
-        <div>List body</div>
-      </MinimalSidebarViewStage>
-    )
-    stageView.rerender(
-      <MinimalSidebarViewStage
-        activeView="working"
-        isScrolled={false}
-        query=""
-        onQueryChange={() => {}}
-        onScrollToTop={() => {}}
-      >
-        <div>Working body</div>
-      </MinimalSidebarViewStage>
-    )
-    const stageEl = stageView.container.querySelector<HTMLElement>('.orca-ms-view-stage')!
-    expect(stageEl.classList.contains('is-view-entering')).toBe(false)
-    expect(stageEl.getAttribute('data-view-motion')).toBe('steady')
-
-    const peek = { row: makePeekRow(), top: 24, left: 260 }
-    const peekView = render(<MinimalSidebarHoverPeekPresence peek={peek} />)
-    expect(document.querySelector('.orca-ms-peek')).toBeTruthy()
-    peekView.rerender(<MinimalSidebarHoverPeekPresence peek={null} />)
-    expect(document.querySelector('.orca-ms-peek')).toBeNull()
-    expect(vi.getTimerCount()).toBe(0)
-  })
-
-  it('keeps HoverPeek inert during soft exit, unmounts immediately on immediateDismiss, and wires floating capsule and copy micro-feedback', async () => {
-    vi.useFakeTimers()
-    const peek = { row: makePeekRow(), top: 24, left: 260 }
-
-    // 1. Soft hover-leave keeps exiting card inert for 280ms before unmounting.
-    const peekView = render(<MinimalSidebarHoverPeekPresence peek={peek} />)
-    expect(document.querySelector('.orca-ms-peek')?.getAttribute('data-fm-state')).toBe('entering')
-    peekView.rerender(<MinimalSidebarHoverPeekPresence peek={null} immediateDismiss={false} />)
-    const exitingPeek = document.querySelector<HTMLElement>('.orca-ms-peek')!
-    expect(exitingPeek).toBeTruthy()
-    expect(exitingPeek.getAttribute('data-fm-state')).toBe('exiting')
-    expect(exitingPeek.inert).toBe(true)
-    expect(exitingPeek.getAttribute('aria-hidden')).toBe('true')
-    act(() => {
-      vi.advanceTimersByTime(280)
-    })
-    expect(document.querySelector('.orca-ms-peek')).toBeNull()
-    expect(vi.getTimerCount()).toBe(0)
-
-    // 2. Immediate dismiss (scroll/drag/collapse-all) removes peek synchronously with zero timers.
-    peekView.rerender(<MinimalSidebarHoverPeekPresence peek={peek} immediateDismiss={false} />)
-    expect(document.querySelector('.orca-ms-peek')).toBeTruthy()
-    peekView.rerender(<MinimalSidebarHoverPeekPresence peek={null} immediateDismiss />)
-    expect(document.querySelector('.orca-ms-peek')).toBeNull()
-    expect(vi.getTimerCount()).toBe(0)
-    peekView.unmount()
-
-    // 3. FloatingActionCapsule appears when scrolled, syncs query, and triggers scroll-to-top.
-    const onQueryChange = vi.fn()
-    const onScrollToTop = vi.fn()
-    const stage = render(
-      <MinimalSidebarViewStage
-        activeView="status"
-        isScrolled={false}
-        query=""
-        onQueryChange={onQueryChange}
-        onScrollToTop={onScrollToTop}
-      >
-        <div>Sessions list</div>
-      </MinimalSidebarViewStage>
-    )
-    expect(stage.container.querySelector('[data-minimal-floating-capsule]')).toBeNull()
-    expect(
-      stage.container.querySelector('.orca-ms-view-stage')?.getAttribute('data-view-motion')
-    ).toBe('steady')
-
-    stage.rerender(
-      <MinimalSidebarViewStage
-        activeView="bots"
-        isScrolled
-        query=""
-        onQueryChange={onQueryChange}
-        onScrollToTop={onScrollToTop}
-      >
-        <div>Bots list</div>
-      </MinimalSidebarViewStage>
-    )
-    expect(
-      stage.container.querySelector('.orca-ms-view-stage')?.classList.contains('is-view-entering')
-    ).toBe(true)
-    expect(stage.container.querySelector('[data-minimal-floating-capsule]')).toBeTruthy()
-    fireEvent.click(screen.getByRole('button', { name: 'Quick search' }))
-    const floatingInput = screen.getByRole('textbox', { name: 'Quick search' })
-    fireEvent.change(floatingInput, { target: { value: 'walnut' } })
-    expect(onQueryChange).toHaveBeenCalledWith('walnut')
-    fireEvent.click(screen.getByRole('button', { name: 'Back to top' }))
-    expect(onScrollToTop).toHaveBeenCalledTimes(1)
-    stage.unmount()
-
-    // 4. Copy menu item invokes onCopy and toggles CopyFeedbackIcon without timer leaks.
-    vi.useRealTimers()
-    const onCopy = vi.fn()
-    const copyView = render(
-      <ContextMenu>
-        <ContextMenuTrigger asChild>
-          <button type="button">Row Trigger</button>
-        </ContextMenuTrigger>
-        <ContextMenuContent>
-          <MinimalSidebarCopyMenuItem label="Copy session ID" onCopy={onCopy} />
-        </ContextMenuContent>
-      </ContextMenu>
-    )
-    fireEvent.contextMenu(screen.getByRole('button', { name: 'Row Trigger' }))
-    const copyItem = await screen.findByRole('menuitem', { name: 'Copy session ID' })
-    expect(copyItem.querySelector('[data-fm-copied="false"]')).toBeTruthy()
-    fireEvent.click(copyItem)
-    expect(onCopy).toHaveBeenCalledTimes(1)
-    copyView.unmount()
+    const addBtnRule = /\.orca-ms-add-btn\s*\{([^}]*)\}/.exec(mainCss)?.[1] ?? ''
+    expect(addBtnRule).not.toContain('position: absolute')
   })
 })

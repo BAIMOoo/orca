@@ -1,6 +1,6 @@
 import React from 'react'
 import { ChevronRight, Plus } from 'lucide-react'
-import { ForkCollapse } from '@/components/fork-motion'
+import { MinimalSidebarCollapse } from './MinimalSidebarCollapse'
 import { useTranslate } from '@/i18n/use-translate'
 import { cn } from '@/lib/class-names'
 import {
@@ -187,7 +187,7 @@ export const MinimalSidebarProjectsView = React.memo(function MinimalSidebarProj
                     </div>
                   </MinimalSidebarProjectContextMenu>
 
-                  <ForkCollapse open={!isCollapsed && hasSessions} unmountOnExit>
+                  <MinimalSidebarCollapse open={!isCollapsed && hasSessions} unmountOnExit>
                     <div className="orca-ms-proj-children">
                       <MinimalSidebarConversationList
                         {...rowProps}
@@ -200,7 +200,7 @@ export const MinimalSidebarProjectsView = React.memo(function MinimalSidebarProj
                         }
                       />
                     </div>
-                  </ForkCollapse>
+                  </MinimalSidebarCollapse>
                 </div>
               )}
             </MinimalSidebarDragItem>
