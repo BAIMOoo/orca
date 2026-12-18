@@ -3,6 +3,10 @@ import { Archive, Check, Pin, RotateCcw } from 'lucide-react'
 import { useTranslate } from '@/i18n/use-translate'
 import { cn } from '@/lib/class-names'
 import {
+  minimalSidebarDragBoundary,
+  type MinimalSidebarDragActivator
+} from './minimal-sidebar-drag-activator'
+import {
   formatCompactRelativeTime,
   highestStatus,
   splitHighlightSegments
@@ -73,7 +77,7 @@ export const MinimalSidebarRowItem = React.memo(function MinimalSidebarRowItem({
   now,
   indented = false,
   trailingTag,
-  dragHandle,
+  dragActivator,
   action,
   pinnedPeekRowId,
   onSelect,
@@ -89,7 +93,7 @@ export const MinimalSidebarRowItem = React.memo(function MinimalSidebarRowItem({
   now: number
   indented?: boolean
   trailingTag?: string
-  dragHandle?: React.ReactNode
+  dragActivator?: MinimalSidebarDragActivator
   action?: 'settle' | 'restore'
   pinnedPeekRowId?: string | null
   onSelect: (row: MinimalSidebarRow, clickCount?: number) => void
@@ -121,12 +125,13 @@ export const MinimalSidebarRowItem = React.memo(function MinimalSidebarRowItem({
   const hasAction = canMarkRead || canSettle || canRestore
   const attributedItems = row.attributedItems ?? []
   const hasInteractiveBadge = attributedItems.length > 0
-  const useSplitLayout = hasAction || hasInteractiveBadge || Boolean(dragHandle)
+  const useSplitLayout = hasAction || hasInteractiveBadge
   const isUnreadBold = settledState ? settledState === 'unread' : row.unread
   const isMuted = settledState === 'settled' || (!settledState && status === 'idle')
   const statusAccessibleLabel = minimalSidebarConversationStatusLabel(row, t)
   const rowClassName = cn(
     'orca-ms-row',
+    dragActivator && 'touch-manipulation',
     useSplitLayout && 'is-actionable',
     row.selected && 'is-selected',
     isUnreadBold && 'is-unread',
@@ -177,6 +182,8 @@ export const MinimalSidebarRowItem = React.memo(function MinimalSidebarRowItem({
     return (
       <button
         type="button"
+        {...dragActivator?.row}
+        {...dragActivator?.button}
         className={rowClassName}
         aria-current={row.selected ? 'page' : undefined}
         onClick={(event) => onSelect(row, event.detail)}
@@ -200,12 +207,14 @@ export const MinimalSidebarRowItem = React.memo(function MinimalSidebarRowItem({
   return (
     <div
       className={rowClassName}
+      {...dragActivator?.row}
       data-has-row-action={hasAction ? '' : undefined}
       onMouseEnter={(event) => onHoverStart(row, event.currentTarget)}
       onMouseLeave={onHoverEnd}
     >
       <button
         type="button"
+        {...dragActivator?.button}
         className="orca-ms-row-main"
         aria-current={row.selected ? 'page' : undefined}
         onClick={(event) => onSelect(row, event.detail)}
@@ -223,6 +232,7 @@ export const MinimalSidebarRowItem = React.memo(function MinimalSidebarRowItem({
       {hasInteractiveBadge ? (
         <button
           type="button"
+          {...minimalSidebarDragBoundary}
           className={cn('orca-ms-item-badge', attributedBadgeToneClass(attributedItems))}
           data-attributed-items={attributedItems.length}
           aria-label={attributedItemsLabel}
@@ -240,61 +250,59 @@ export const MinimalSidebarRowItem = React.memo(function MinimalSidebarRowItem({
         </button>
       ) : null}
 
+      {timeLabel ? <span className="orca-ms-row-time">{timeLabel}</span> : null}
       {hasAction ? (
-        <span className="orca-ms-row-trail">
-          {timeLabel ? <span className="orca-ms-row-time">{timeLabel}</span> : null}
-          <span className="orca-ms-row-actions">
-            {canMarkRead ? (
-              <button
-                type="button"
-                className="orca-ms-row-action is-mark-read"
-                data-minimal-mark-read=""
-                aria-label={markReadLabel}
-                title={markReadLabel}
-                onClick={(event) => {
-                  event.stopPropagation()
-                  onMarkRead?.(row)
-                }}
-              >
-                <Check aria-hidden="true" className="size-3.5" />
-              </button>
-            ) : null}
-            {canSettle ? (
-              <button
-                type="button"
-                className="orca-ms-row-action is-settle"
-                data-minimal-settle=""
-                aria-label={settleLabel}
-                title={settleTitle}
-                onClick={(event) => {
-                  event.stopPropagation()
-                  onSettle?.(row)
-                }}
-              >
-                <Archive aria-hidden="true" className="size-3.5" />
-              </button>
-            ) : null}
-            {canRestore ? (
-              <button
-                type="button"
-                className="orca-ms-row-action is-restore"
-                data-minimal-restore=""
-                aria-label={restoreLabel}
-                title={restoreTitle}
-                onClick={(event) => {
-                  event.stopPropagation()
-                  onRestore?.(row)
-                }}
-              >
-                <RotateCcw aria-hidden="true" className="size-3" />
-              </button>
-            ) : null}
-          </span>
+        <span className="orca-ms-row-actions">
+          {canMarkRead ? (
+            <button
+              type="button"
+              {...minimalSidebarDragBoundary}
+              className="orca-ms-row-action is-mark-read"
+              data-minimal-mark-read=""
+              aria-label={markReadLabel}
+              title={markReadLabel}
+              onClick={(event) => {
+                event.stopPropagation()
+                onMarkRead?.(row)
+              }}
+            >
+              <Check aria-hidden="true" className="size-3.5" />
+            </button>
+          ) : null}
+          {canSettle ? (
+            <button
+              type="button"
+              {...minimalSidebarDragBoundary}
+              className="orca-ms-row-action is-settle"
+              data-minimal-settle=""
+              aria-label={settleLabel}
+              title={settleTitle}
+              onClick={(event) => {
+                event.stopPropagation()
+                onSettle?.(row)
+              }}
+            >
+              <Archive aria-hidden="true" className="size-3.5" />
+            </button>
+          ) : null}
+          {canRestore ? (
+            <button
+              type="button"
+              {...minimalSidebarDragBoundary}
+              className="orca-ms-row-action is-restore"
+              data-minimal-restore=""
+              aria-label={restoreLabel}
+              title={restoreTitle}
+              onClick={(event) => {
+                event.stopPropagation()
+                onRestore?.(row)
+              }}
+            >
+              <RotateCcw aria-hidden="true" className="size-3" />
+            </button>
+          ) : null}
         </span>
-      ) : timeLabel ? (
-        <span className="orca-ms-row-time orca-ms-row-time-pad">{timeLabel}</span>
       ) : null}
-      {dragHandle}
     </div>
   )
 })

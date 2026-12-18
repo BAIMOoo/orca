@@ -19,6 +19,10 @@ import {
   MinimalSidebarDragItem,
   MinimalSidebarSortGroup
 } from './MinimalSidebarDrag'
+import {
+  minimalSidebarDragBoundary,
+  type MinimalSidebarDragActivator
+} from './minimal-sidebar-drag-activator'
 import { buildBotOverviewPeekRow } from './MinimalSidebarHoverPeek'
 import { MinimalSidebarPixelAvatar } from './MinimalSidebarPixelAvatar'
 import {
@@ -135,22 +139,25 @@ export const MinimalSidebarBotGroupList = React.memo(function MinimalSidebarBotG
     }
     const hasConversations = Boolean(homeRow) || topicRows.length > 0
 
-    const renderGroup = (handle?: React.ReactNode): React.JSX.Element => (
+    const renderGroup = (dragActivator?: MinimalSidebarDragActivator): React.JSX.Element => (
       <>
         <MinimalSidebarBotContextMenu group={group} handlers={botMenuHandlers}>
           <div
             className={cn(
               'orca-ms-row is-group',
+              dragActivator && 'touch-manipulation',
               isInactiveList && 'is-inactive-bot',
               counts.urgent > 0 && 'is-urgent',
               bot.active && 'is-selected',
               (isPaused || isInactiveList) && 'is-muted'
             )}
+            {...dragActivator?.row}
             onMouseEnter={(event) => triggerHover(event.currentTarget)}
             onMouseLeave={onHoverEnd}
           >
             <button
               type="button"
+              {...minimalSidebarDragBoundary}
               className="orca-ms-chev-btn"
               aria-expanded={isOpen}
               aria-label={foldLabel}
@@ -167,6 +174,7 @@ export const MinimalSidebarBotGroupList = React.memo(function MinimalSidebarBotG
 
             <button
               type="button"
+              {...dragActivator?.button}
               className="orca-ms-bot-main"
               aria-current={bot.active ? 'page' : undefined}
               onClick={(event) => onSelectBot(group, isOpen, event.detail)}
@@ -210,17 +218,18 @@ export const MinimalSidebarBotGroupList = React.memo(function MinimalSidebarBotG
 
               {isInactiveList ? (
                 inactiveMeta ? (
-                  <span className="orca-ms-row-time">{inactiveMeta}</span>
+                  <span className="orca-ms-row-time is-inactive-meta">{inactiveMeta}</span>
                 ) : null
               ) : counts.urgent > 0 ? (
-                <span className={cn('orca-ms-quiet-cnt', quietCountToneClass(countTone))}>
-                  {counts.urgent}
+                <span className="orca-ms-bot-tail">
+                  <span className={cn('orca-ms-quiet-cnt', quietCountToneClass(countTone))}>
+                    {counts.urgent}
+                  </span>
                 </span>
               ) : timeLabel ? (
                 <span className="orca-ms-row-time">{timeLabel}</span>
               ) : null}
             </button>
-            {handle}
           </div>
         </MinimalSidebarBotContextMenu>
 

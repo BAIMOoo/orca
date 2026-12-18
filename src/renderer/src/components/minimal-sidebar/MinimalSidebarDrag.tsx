@@ -2,7 +2,8 @@ import {
   DndContext,
   DragOverlay,
   KeyboardSensor,
-  PointerSensor,
+  MouseSensor,
+  TouchSensor,
   pointerWithin,
   useDroppable,
   useSensor,
@@ -16,13 +17,13 @@ import { SortableContext, useSortable } from '@dnd-kit/sortable'
 import { GripVertical } from 'lucide-react'
 import { createContext, useContext, useMemo, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
-import { Button } from '@/components/ui/button'
 import { useTranslate } from '@/i18n/use-translate'
 import { cn } from '@/lib/class-names'
 import {
   MinimalSidebarSplitPane,
   type MinimalSidebarSplitPaneProps
 } from './MinimalSidebarSplitPane'
+import type { MinimalSidebarDragActivator } from './minimal-sidebar-drag-activator'
 import type {
   MinimalSidebarOrderGroup,
   MinimalSidebarReorderRequest
@@ -111,8 +112,13 @@ export function MinimalSidebarDrag({
     return undefined
   }
   const sensors = useSensors(
-    useSensor(PointerSensor, { activationConstraint: { distance: 6 } }),
-    useSensor(KeyboardSensor, { coordinateGetter: keyboardCoordinates, scrollBehavior: 'auto' })
+    useSensor(MouseSensor, { activationConstraint: { distance: 6 } }),
+    useSensor(TouchSensor, { activationConstraint: { delay: 220, tolerance: 6 } }),
+    useSensor(KeyboardSensor, {
+      coordinateGetter: keyboardCoordinates,
+      scrollBehavior: 'auto',
+      keyboardCodes: { start: ['Space'], end: ['Space', 'Enter', 'Tab'], cancel: ['Escape'] }
+    })
   )
 
   const collisionDetection: CollisionDetection = (args) => {
@@ -168,7 +174,7 @@ export function MinimalSidebarDrag({
           screenReaderInstructions: {
             draggable: t(
               'minimalSidebar.dragInstructions',
-              'Press Space to pick up, use Up and Down to move, then press Space to drop or Escape to cancel.'
+              'Press Enter to activate the row. Press Space to pick up, use Up and Down to move, then press Space to drop or Escape to cancel.'
             )
           },
           announcements: {
@@ -246,9 +252,8 @@ export function MinimalSidebarDragItem({
   label: string
   row?: MinimalSidebarRow
   settled?: boolean
-  children: (handle: ReactNode) => ReactNode
+  children: (activator?: MinimalSidebarDragActivator) => ReactNode
 }): React.JSX.Element {
-  const t = useTranslate()
   const scope = useContext(SortScope)
   const order = settled ? null : scope
   const enabled = useContext(DragEnabled) && Boolean(settled || order)
@@ -282,21 +287,25 @@ export function MinimalSidebarDragItem({
       data-insert={insertion}
     >
       {children(
-        enabled ? (
-          <Button
-            ref={setActivatorNodeRef}
-            variant="ghost-muted-inset"
-            size="icon-xs"
-            type="button"
-            className="shrink-0 cursor-grab touch-none active:cursor-grabbing"
-            data-ms-drag-handle=""
-            {...attributes}
-            {...listeners}
-            aria-label={t('minimalSidebar.dragHandle', 'Drag {{name}}', { name: label })}
-          >
-            <GripVertical aria-hidden="true" className="size-3.5" />
-          </Button>
-        ) : null
+        enabled
+          ? {
+              row: {
+                onPointerDown: (event) => {
+                  if (event.pointerType === 'touch') {
+                    // The sortable row's long press belongs to TouchSensor, not ContextMenu.
+                    event.preventDefault()
+                  }
+                },
+                onMouseDown: (event) => listeners?.onMouseDown?.(event),
+                onTouchStart: (event) => listeners?.onTouchStart?.(event)
+              },
+              button: {
+                ...attributes,
+                ref: setActivatorNodeRef,
+                onKeyDown: (event) => listeners?.onKeyDown?.(event)
+              }
+            }
+          : undefined
       )}
     </div>
   )
@@ -339,34 +348,6 @@ export function useMinimalSidebarDropZone(zone: 'active' | 'settled') {
         : settleDropHint(item.row, t)
       : null
   return { setNodeRef, hint }
-}
-
-export function MinimalSidebarActiveDropZone({
-  onMouseLeave,
-  onScroll,
-  children
-}: {
-  onMouseLeave: () => void
-  onScroll: () => void
-  children: ReactNode
-}): React.JSX.Element {
-  const { setNodeRef, hint } = useMinimalSidebarDropZone('active')
-  return (
-    <div
-      ref={setNodeRef}
-      className="orca-ms-scroll scrollbar-sleek"
-      data-drop-tone={hint?.tone}
-      onMouseLeave={onMouseLeave}
-      onScroll={onScroll}
-    >
-      {hint ? (
-        <div className="orca-ms-active-drop-hint">
-          <span className={cn('orca-ms-drop-hint', hint.tone)}>{hint.label}</span>
-        </div>
-      ) : null}
-      {children}
-    </div>
-  )
 }
 
 export function MinimalSidebarActiveSplitDropZone({

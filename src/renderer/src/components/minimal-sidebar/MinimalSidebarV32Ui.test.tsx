@@ -693,8 +693,8 @@ describe('MinimalSidebar v3.2 UI integration', () => {
     // Topic row sits directly inside its drag item wrapper as a direct sibling of Home Chat (no nested indent container).
     expect(topicEl.parentElement?.classList.contains('orca-ms-drag-item')).toBe(true)
     expect(topicEl.parentElement?.parentElement).toBe(childrenContainer)
-    expect(screen.queryByRole('button', { name: 'Drag Home Chat' })).toBeNull()
-    expect(screen.getByRole('button', { name: 'Drag Topic One' })).toBeTruthy()
+    expect(childrenContainer.firstElementChild?.querySelector('[aria-roledescription]')).toBeNull()
+    expect(topicEl.querySelector('[aria-roledescription="sortable"]')).toBeTruthy()
     // Follow-up F4: expanded fallback group body owns .scrollbar-sleek independently of its sticky header.
     const fallbackBody = container.querySelector<HTMLElement>('.orca-ms-fallback-body')
     expect(fallbackBody?.classList.contains('scrollbar-sleek')).toBe(true)

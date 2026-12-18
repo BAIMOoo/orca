@@ -729,10 +729,10 @@ describe('MinimalSidebar v3.3 CSS tokens, contrast, and i18n parity', () => {
 
     // 3. Dual row-actions non-overlapping flex layout rules (desktop hover, focus-within, narrow container, touch).
     expect(css).toMatch(
-      /\.orca-ms-row-actions\s*\{[\s\S]*display:\s*inline-flex;[\s\S]*gap:\s*2px;/
+      /\.orca-ms-row-actions\s*\{[^}]*position:\s*absolute;[^}]*display:\s*inline-flex;[^}]*gap:\s*2px;/
     )
     expect(css).toMatch(
-      /\.orca-ms-row-actions\s*>\s*\.orca-ms-row-action\s*\{[\s\S]*position:\s*static;/
+      /\.orca-ms-row-actions::before\s*\{[^}]*linear-gradient\(to right, transparent, var\(--ms-row-surface\)\)/
     )
     expect(css).toContain('.orca-ms-row-actions:focus-within')
     expect(css).toMatch(/@media\s*\(hover:\s*none\)\s*\{[\s\S]*\.orca-ms-row-actions/)

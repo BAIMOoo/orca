@@ -16,6 +16,7 @@ import {
   MinimalSidebarDragItem,
   MinimalSidebarSortGroup
 } from './MinimalSidebarDrag'
+import { minimalSidebarDragBoundary } from './minimal-sidebar-drag-activator'
 import { HighlightedText, statusDotClassName } from './MinimalSidebarRow'
 import { isMinimalSidebarHomeChat } from './minimal-sidebar-row-classification'
 import type { MinimalSidebarProject, MinimalSidebarRow } from './minimal-sidebar-types'
@@ -117,7 +118,7 @@ export const MinimalSidebarProjectsView = React.memo(function MinimalSidebarProj
               itemKey={project.projectKey}
               label={project.name}
             >
-              {(handle) => (
+              {(dragActivator) => (
                 <div className="orca-ms-proj-group" data-project-key={project.projectKey}>
                   <MinimalSidebarProjectContextMenu
                     project={project}
@@ -126,12 +127,15 @@ export const MinimalSidebarProjectsView = React.memo(function MinimalSidebarProj
                     <div
                       className={cn(
                         'orca-ms-proj-row',
+                        dragActivator && 'touch-manipulation',
                         project.counts.urgent > 0 && 'is-urgent',
                         !hasSessions && 'is-empty-project'
                       )}
+                      {...dragActivator?.row}
                     >
                       <button
                         type="button"
+                        {...dragActivator?.button}
                         className="orca-ms-proj-main"
                         aria-expanded={!isCollapsed}
                         onClick={() => onToggleProject(project.projectKey)}
@@ -163,20 +167,22 @@ export const MinimalSidebarProjectsView = React.memo(function MinimalSidebarProj
                         ) : null}
                       </button>
 
-                      <button
-                        type="button"
-                        className="orca-ms-proj-plus"
-                        aria-label={newSessionLabel}
-                        title={newSessionLabel}
-                        data-project-new-session={project.projectKey}
-                        onClick={(event) => {
-                          event.stopPropagation()
-                          onNewProjectSession(project)
-                        }}
-                      >
-                        <Plus aria-hidden="true" className="size-3.5" />
-                      </button>
-                      {handle}
+                      <span className="orca-ms-row-actions">
+                        <button
+                          type="button"
+                          {...minimalSidebarDragBoundary}
+                          className="orca-ms-proj-plus"
+                          aria-label={newSessionLabel}
+                          title={newSessionLabel}
+                          data-project-new-session={project.projectKey}
+                          onClick={(event) => {
+                            event.stopPropagation()
+                            onNewProjectSession(project)
+                          }}
+                        >
+                          <Plus aria-hidden="true" className="size-3.5" />
+                        </button>
+                      </span>
                     </div>
                   </MinimalSidebarProjectContextMenu>
 

@@ -52,7 +52,7 @@ export function MinimalSidebarConversation({
   trailingTag?: string
 }): React.JSX.Element {
   const home = isMinimalSidebarHomeChat(row)
-  const renderRow = (handle?: RowProps['dragHandle']): React.JSX.Element => {
+  const renderRow = (dragActivator?: RowProps['dragActivator']): React.JSX.Element => {
     const item = (
       <div
         className="orca-ms-ctx-target"
@@ -63,7 +63,7 @@ export function MinimalSidebarConversation({
           {...rowProps}
           row={row}
           action={home ? undefined : settled ? 'restore' : 'settle'}
-          dragHandle={handle}
+          dragActivator={dragActivator}
           trailingTag={trailingTag}
         />
       </div>

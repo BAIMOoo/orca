@@ -295,8 +295,12 @@ afterEach(() => {
   resetMinimalSidebarPrefsForTest()
 })
 
+function rowTitleFor(label: string): HTMLElement {
+  return screen.getByText(label, { selector: '.orca-ms-row-title, .orca-ms-proj-name' })
+}
+
 function itemFor(label: string): Element {
-  const item = screen.getByRole('button', { name: `Drag ${label}` }).closest('.orca-ms-drag-item')
+  const item = rowTitleFor(label).closest('.orca-ms-drag-item')
   if (!item) {
     throw new Error(`Missing drag item for ${label}`)
   }
@@ -304,7 +308,7 @@ function itemFor(label: string): Element {
 }
 
 function pointerDrag(label: string, target: Element): { drop: () => void } {
-  const handle = screen.getByRole('button', { name: `Drag ${label}` })
+  const row = rowTitleFor(label).closest('button')!
   const source = itemFor(label)
   const sourceRect = vi
     .spyOn(source, 'getBoundingClientRect')
@@ -313,14 +317,14 @@ function pointerDrag(label: string, target: Element): { drop: () => void } {
     .spyOn(target, 'getBoundingClientRect')
     .mockReturnValue(new DOMRect(0, 60, 200, 24))
   const hit = vi.spyOn(document, 'elementFromPoint').mockReturnValue(target)
-  fireEvent.pointerDown(handle, { button: 0, isPrimary: true, clientX: 10, clientY: 10 })
-  fireEvent.pointerMove(document, { clientX: 10, clientY: 13 })
+  fireEvent.mouseDown(row, { button: 0, clientX: 10, clientY: 10 })
+  fireEvent.mouseMove(document, { clientX: 10, clientY: 13 })
   expect(source.hasAttribute('data-dragging')).toBe(false)
-  fireEvent.pointerMove(document, { clientX: 10, clientY: 20 })
-  fireEvent.pointerMove(document, { clientX: 10, clientY: 70 })
+  fireEvent.mouseMove(document, { clientX: 10, clientY: 20 })
+  fireEvent.mouseMove(document, { clientX: 10, clientY: 70 })
   return {
     drop: () => {
-      fireEvent.pointerUp(document, { clientX: 10, clientY: 70 })
+      fireEvent.mouseUp(document, { clientX: 10, clientY: 70 })
       sourceRect.mockRestore()
       targetRect.mockRestore()
       hit.mockRestore()
@@ -333,6 +337,17 @@ it('preserves manual order across allowed, blocked and cross-project pointer dro
   const drawer = screen.getByRole('region', { name: 'Settled' })
   const order = () => readMinimalSidebarPrefs().manualOrder?.sessionsByProject.Alpha
   expect(order()).toEqual(['First', 'Running'])
+
+  for (const child of [
+    itemFor('First').querySelector('[data-minimal-settle]')!,
+    itemFor('Alpha').querySelector('[data-project-new-session]')!
+  ]) {
+    fireEvent.pointerDown(child, { button: 0, clientX: 10, clientY: 10 })
+    fireEvent.mouseDown(child, { button: 0, clientX: 10, clientY: 10 })
+    fireEvent.mouseMove(document, { clientX: 10, clientY: 70 })
+    expect(container.querySelector('[data-dragging]')).toBeNull()
+    fireEvent.mouseUp(document)
+  }
 
   pointerDrag('First', itemFor('Waiting')).drop()
   expect(order()).toEqual(['First', 'Running'])
@@ -367,7 +382,7 @@ it('preserves manual order across allowed, blocked and cross-project pointer dro
   expect(order()).toEqual(['Running', 'First'])
 
   rerender(<Views query="  First  " />)
-  expect(screen.queryAllByRole('button', { name: /^Drag / })).toHaveLength(0)
+  expect(container.querySelector('[aria-roledescription="sortable"]')).toBeNull()
 })
 
 it('keeps the two view orders independent and Home fixed while sharing settled rows', async () => {
@@ -383,7 +398,12 @@ it('keeps the two view orders independent and Home fixed while sharing settled r
   expect(
     within(generic).getByText('Reviewer · Home Chat').closest('button')?.textContent
   ).toContain('Done · unread')
-  expect(within(generic).queryByRole('button', { name: /Drag .*Home Chat/ })).toBeNull()
+  expect(
+    within(generic)
+      .getByText('Reviewer · Home Chat')
+      .closest('button')
+      ?.hasAttribute('aria-roledescription')
+  ).toBe(false)
   expect(
     within(generic)
       .getByText('Reviewer · Viewed topic')
@@ -433,7 +453,9 @@ it('keeps the two view orders independent and Home fixed while sharing settled r
       .querySelector('[data-bot-conversations]')
       ?.firstElementChild?.hasAttribute('data-bot-home-row')
   ).toBe(true)
-  expect(screen.queryByRole('button', { name: 'Drag Home Chat' })).toBeNull()
+  expect(
+    screen.getByText('Home Chat').closest('button')?.hasAttribute('aria-roledescription')
+  ).toBe(false)
   expect(settled().getByText('Reviewer · Old topic')).toBeTruthy()
   expect(settled().queryByText('Reviewer', { exact: true })).toBeNull()
   pointerDrag('Reviewer', itemFor('Helper')).drop()
@@ -441,7 +463,7 @@ it('keeps the two view orders independent and Home fixed while sharing settled r
   expect(manualOrder()?.bots).toEqual(['local\u0000helper', 'local\u0000bot-1'])
   expect(manualOrder()?.personalSessionsInBots).toEqual(['Running', 'Waiting', 'First'])
 
-  const keyboardHandle = screen.getByRole('button', { name: 'Drag Viewed topic' })
+  const keyboardHandle = screen.getByText('Viewed topic').closest('button')!
   vi.spyOn(itemFor('Viewed topic'), 'getBoundingClientRect').mockReturnValue(
     new DOMRect(0, 60, 200, 24)
   )
