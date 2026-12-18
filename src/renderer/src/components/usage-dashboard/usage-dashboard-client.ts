@@ -1,13 +1,16 @@
 import { USAGE_ANALYTICS_RUNTIME_CAPABILITY } from '../../../../shared/remote-runtime/protocol/host-runtime-capabilities'
 import { isWebClientLocation } from '@/app-shell/platform/web-client-location'
-import { callRuntimeRpc } from '@/runtime/rpc/calls/runtime-rpc-call'
 import { runtimeEnvironmentSupportsCapabilities } from '@/runtime/rpc/compatibility/runtime-capability-proof'
 import {
-  USAGE_DASHBOARD_RPC_METHOD,
   USAGE_DASHBOARD_RUNTIME_CAPABILITY,
   type UsageDashboardQueryRequest,
   type UsageDashboardQueryResponse
 } from './usage-dashboard-contract'
+import {
+  callRemoteUsageDashboardRpc,
+  createRemoteLegacyProviderApiFactory,
+  type RemoteUsageRpcOptions
+} from './usage-dashboard-remote-rpc'
 import { computePartialDailyCostMeta, hasMatchingProviderActivity } from './usage-dashboard-buckets'
 import {
   FULL_DEGRADED_FLAGS,
@@ -61,6 +64,8 @@ export type RemoteUsageCapabilities = {
   readonly supportsLegacyAnalytics: boolean
 }
 
+export type { RemoteUsageRpcOptions }
+
 export type UsageDashboardClientDeps = {
   queryLocalDashboard: (
     req: UsageDashboardQueryRequest
@@ -69,11 +74,13 @@ export type UsageDashboardClientDeps = {
   checkRemoteCapabilities: (environmentId: string) => Promise<RemoteUsageCapabilities>
   queryRemoteDashboard: (
     environmentId: string,
-    req: UsageDashboardQueryRequest
+    req: UsageDashboardQueryRequest,
+    options?: RemoteUsageRpcOptions
   ) => Promise<UsageDashboardQueryResponse>
   queryRemoteLegacy: (
     environmentId: string,
-    req: UsageDashboardQueryRequest
+    req: UsageDashboardQueryRequest,
+    options?: RemoteUsageRpcOptions
   ) => Promise<LegacyUsageSnapshots>
 }
 
@@ -106,20 +113,14 @@ export const defaultUsageDashboardClientDeps: UsageDashboardClientDeps = {
     )
     return { supportsDashboard, supportsLegacyAnalytics }
   },
-  queryRemoteDashboard: (environmentId, request) =>
-    callRuntimeRpc<UsageDashboardQueryResponse>(
-      { kind: 'environment', environmentId },
-      USAGE_DASHBOARD_RPC_METHOD,
-      request,
-      {
-        timeoutMs: REMOTE_DASHBOARD_QUERY_TIMEOUT_MS
-      }
-    ),
-  queryRemoteLegacy: (environmentId, request) =>
+  queryRemoteDashboard: (environmentId, request, options) =>
+    callRemoteUsageDashboardRpc(environmentId, request, REMOTE_DASHBOARD_QUERY_TIMEOUT_MS, options),
+  queryRemoteLegacy: (environmentId, request, options) =>
     fetchLegacyHostSnapshots(
       { kind: 'environment', environmentId },
       request,
-      REMOTE_DASHBOARD_QUERY_TIMEOUT_MS
+      REMOTE_DASHBOARD_QUERY_TIMEOUT_MS,
+      createRemoteLegacyProviderApiFactory(environmentId, options)
     )
 }
 

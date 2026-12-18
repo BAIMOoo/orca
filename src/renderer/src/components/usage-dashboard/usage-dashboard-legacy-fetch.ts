@@ -2,6 +2,7 @@ import type { ClaudeUsageSnapshot } from '../../../../shared/agent-usage/analyti
 import type { CodexUsageSnapshot } from '../../../../shared/agent-usage/analytics/codex-usage-types'
 import type { MuseUsageSnapshot } from '../../../../shared/agent-usage/analytics/muse-usage-types'
 import type { OpenCodeUsageSnapshot } from '../../../../shared/agent-usage/analytics/opencode-usage-types'
+import type { PreloadApi } from '../../../../preload/api-types'
 import { usageApiForHost } from '@/store/slices/usage/usage-host'
 import type {
   UsageDashboardQueryRequest,
@@ -147,10 +148,13 @@ async function fetchSingleLegacyProvider<T>(
   return { snapshot, refreshError }
 }
 
+type LegacyUsageHostKey = 'claudeUsage' | 'codexUsage' | 'openCodeUsage' | 'museUsage'
+
 export async function fetchLegacyHostSnapshots(
   target: { kind: 'local' } | { kind: 'environment'; environmentId: string },
   request: UsageDashboardQueryRequest,
-  timeoutMs: number
+  timeoutMs: number,
+  getRemoteApi?: <Key extends LegacyUsageHostKey>(key: Key) => PreloadApi[Key]
 ): Promise<LegacyUsageSnapshots> {
   if (request.range === '24h') {
     return {}
@@ -161,16 +165,18 @@ export async function fetchLegacyHostSnapshots(
   }
   const legacyArgs = { scope: request.scope, range: request.range, limit: 1 }
   const force = Boolean(request.forceRefresh)
+  const resolveApi = <Key extends LegacyUsageHostKey>(key: Key): PreloadApi[Key] =>
+    target.kind === 'environment' && getRemoteApi ? getRemoteApi(key) : usageApiForHost(target, key)
   const fetchOne = <T>(pid: LegacyUsageProviderId, getApi: () => LegacyProviderApi<T>) =>
     requested.has(pid)
       ? fetchSingleLegacyProvider(getApi(), legacyArgs, force, timeoutMs)
       : Promise.resolve(null)
 
   const [claudeRes, codexRes, opencodeRes, museRes] = await Promise.allSettled([
-    fetchOne('claude', () => usageApiForHost(target, 'claudeUsage')),
-    fetchOne('codex', () => usageApiForHost(target, 'codexUsage')),
-    fetchOne('opencode', () => usageApiForHost(target, 'openCodeUsage')),
-    fetchOne('muse', () => usageApiForHost(target, 'museUsage'))
+    fetchOne('claude', () => resolveApi('claudeUsage')),
+    fetchOne('codex', () => resolveApi('codexUsage')),
+    fetchOne('opencode', () => resolveApi('openCodeUsage')),
+    fetchOne('muse', () => resolveApi('museUsage'))
   ])
 
   const snapshots: LegacyUsageSnapshots = {}

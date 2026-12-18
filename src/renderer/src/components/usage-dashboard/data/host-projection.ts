@@ -3,11 +3,27 @@ import type {
   UsageDashboardEnvironmentDescriptor,
   UsageDashboardNotice
 } from '../usage-dashboard-environments'
-import { evaluateLegacyHostOutcome } from '../usage-dashboard-legacy-fetch'
+import {
+  evaluateLegacyHostOutcome,
+  requestedLegacyProviders
+} from '../usage-dashboard-legacy-fetch'
 import type { UsageDashboardQueryResponse } from '../usage-dashboard-contract'
-import { hostHasLegacyCoverage, hostHasV1Coverage, hostHasV2Coverage } from './host-coverage'
+import {
+  filterBoundaryCompatibleBlocks,
+  hasCalendarWindowRolledOver,
+  isV2BlockWindowRolledOver
+} from './block-boundaries'
+import {
+  expectedProvidersForFilter,
+  findCachedV1Response,
+  hostHasLegacyCoverage,
+  hostHasV1Coverage,
+  hostHasV2AnyCoverage,
+  matchesStaticNotice
+} from './host-coverage'
 import { projectSlicesToQueryResponse } from './slice-projection'
 import {
+  blockKey,
   scopeRangeKey,
   type UsageDashboardHostEntry,
   type UsageDashboardSelectionParams
@@ -21,6 +37,8 @@ export type HostProjection = {
   readonly verifiedAtMs: number
   readonly observedAtMs: number
   readonly partial: boolean
+  readonly stale: boolean
+  readonly staleWindow: boolean
   readonly notices: UsageDashboardNotice[]
   readonly failed: boolean
 }
@@ -33,6 +51,8 @@ const EMPTY_PROJECTION: HostProjection = {
   verifiedAtMs: 0,
   observedAtMs: 0,
   partial: false,
+  stale: false,
+  staleWindow: false,
   notices: [],
   failed: false
 }
@@ -45,43 +65,73 @@ export function projectHostForSelection(
 ): HostProjection {
   const { range, scope, providerFilter } = selection
 
-  if (entry.v2 && hostHasV2Coverage(entry, scope, providerFilter)) {
-    const blocks = [...entry.v2.blocks.values()].filter(
+  if (entry.v2 && hostHasV2AnyCoverage(entry, scope, providerFilter)) {
+    const rawBlocks = [...entry.v2.blocks.values()].filter(
       (b) => b.scope === scope && (providerFilter === 'all' || b.provider === providerFilter)
     )
-    if (blocks.length > 0) {
-      const response = projectReportBlocksToQueryResponse(blocks, {
+    const { compatible, excludedCount } = filterBoundaryCompatibleBlocks(rawBlocks, range)
+    if (compatible.length > 0) {
+      const response = projectReportBlocksToQueryResponse(compatible, {
         range,
         scope,
         providerFilter,
         nowMs: entry.v2.publication.asOfMs,
         asOfMs: entry.v2.publication.asOfMs
       })
+      const expected = expectedProvidersForFilter(providerFilter)
+      const presentProviders = new Set(compatible.map((b) => b.provider))
+      const missingProvider = expected.some((provider) => !presentProviders.has(provider))
+      let oldestObserved = Number.POSITIVE_INFINITY
+      let incompleteBlock = false
+      for (const block of compatible) {
+        const m = entry.v2.manifest.get(blockKey(block.scope, block.provider))
+        if (m && m.observedAtMs > 0) {
+          oldestObserved = Math.min(oldestObserved, m.observedAtMs)
+        }
+        if (
+          block.coverage !== 'complete' ||
+          (m !== undefined &&
+            (m.coverage !== 'complete' || m.status === 'partial' || m.status === 'building'))
+        ) {
+          incompleteBlock = true
+        }
+      }
+      const staleWindow = compatible.some((b) => isV2BlockWindowRolledOver(b, range, nowMs))
+      const partial =
+        missingProvider ||
+        incompleteBlock ||
+        excludedCount > 0 ||
+        entry.v2.state === 'partial' ||
+        entry.v2.state === 'building' ||
+        entry.freshness === 'partial' ||
+        entry.freshness === 'building'
       return {
         ...EMPTY_PROJECTION,
         response,
         source: 'modern',
         settled: true,
         verifiedAtMs: entry.v2.verifiedAtMs,
-        observedAtMs: entry.v2.observedAtMs,
-        partial: blocks.some((b) => b.coverage !== 'complete')
+        observedAtMs: Number.isFinite(oldestObserved) ? oldestObserved : entry.v2.observedAtMs,
+        partial,
+        stale: staleWindow || entry.v2.fromReplica,
+        staleWindow
       }
     }
   }
 
   if (hostHasV1Coverage(entry, scope, range, providerFilter)) {
-    const cached = entry.v1Responses.get(scopeRangeKey(scope, range))
-    if (
-      cached &&
-      (cached.providerCoverage === 'all' || cached.providerCoverage === providerFilter)
-    ) {
+    const cached = findCachedV1Response(entry, scope, range, providerFilter)
+    if (cached) {
+      const staleWindow = hasCalendarWindowRolledOver(cached.asOfMs, nowMs, range)
       return {
         ...EMPTY_PROJECTION,
         response: cached.response,
         source: 'modern',
         settled: true,
         verifiedAtMs: cached.verifiedAtMs,
-        observedAtMs: cached.observedAtMs
+        observedAtMs: cached.observedAtMs,
+        stale: staleWindow,
+        staleWindow
       }
     }
     const slices = [...entry.slices.values()].filter((s) => s.kind === 'v1')
@@ -93,13 +143,20 @@ export function projectHostForSelection(
       fallbackNowMs: nowMs
     })
     if (projected) {
+      const expectedCount = expectedProvidersForFilter(providerFilter).length
       return {
         ...EMPTY_PROJECTION,
-        response: projected,
+        response: projected.response,
         source: 'modern',
         settled: true,
-        verifiedAtMs: slices[0]?.verifiedAtMs ?? 0,
-        observedAtMs: slices[0]?.observedAtMs ?? 0
+        verifiedAtMs: projected.oldestVerifiedAtMs,
+        observedAtMs: projected.oldestObservedAtMs,
+        partial:
+          projected.matchedCount < expectedCount ||
+          projected.excludedByBoundaryCount > 0 ||
+          projected.hasIncompleteSlice,
+        stale: true,
+        staleWindow: projected.staleWindow
       }
     }
   }
@@ -119,8 +176,10 @@ export function projectHostForSelection(
         notices: [{ kind: 'legacy-antigravity-unavailable', hostId: env.id, hostLabel: env.label }]
       }
     }
+    const needed = requestedLegacyProviders({ range, scope, provider: providerFilter })
     const group = entry.legacySnapshots.get(scopeRangeKey(scope, range))
     if (group) {
+      const missingRequested = needed.some((pid) => !group.requestedProviders.has(pid))
       const outcome = evaluateLegacyHostOutcome(env, group.snapshots, {
         range,
         scope,
@@ -133,14 +192,24 @@ export function projectHostForSelection(
           n.kind === 'legacy-partial-failed' ||
           n.kind === 'legacy-refresh-failed'
       )
+      const hasLegacyGap = outcome.notices.some(
+        (n) =>
+          n.kind === 'legacy-partial-failed' ||
+          n.kind === 'legacy-disabled' ||
+          n.kind === 'legacy-not-scanned' ||
+          n.kind === 'legacy-refresh-failed'
+      )
+      const staleWindow = hasCalendarWindowRolledOver(group.asOfMs, nowMs, range)
       return {
         response: outcome.response,
         source: outcome.response ? 'legacy' : null,
-        settled: true,
+        settled: !missingRequested,
         combinedCacheReadWrite: outcome.combinedCacheReadWrite,
         verifiedAtMs: group.verifiedAtMs,
         observedAtMs: group.observedAtMs,
-        partial: false,
+        partial: missingRequested || hasLegacyGap,
+        stale: staleWindow,
+        staleWindow,
         notices: [...outcome.notices],
         failed
       }
@@ -156,22 +225,28 @@ export function projectHostForSelection(
     if (projected) {
       return {
         ...EMPTY_PROJECTION,
-        response: projected,
+        response: projected.response,
         source: 'legacy',
         settled: true,
-        combinedCacheReadWrite: slices.some((s) => s.combinedCacheReadWrite),
-        verifiedAtMs: slices[0]?.verifiedAtMs ?? 0,
-        observedAtMs: slices[0]?.observedAtMs ?? 0,
+        combinedCacheReadWrite: projected.combinedCacheReadWrite,
+        verifiedAtMs: projected.oldestVerifiedAtMs,
+        observedAtMs: projected.oldestObservedAtMs,
+        partial:
+          projected.matchedCount < needed.length ||
+          projected.excludedByBoundaryCount > 0 ||
+          projected.hasIncompleteSlice,
+        stale: true,
+        staleWindow: projected.staleWindow,
         notices: [{ kind: 'legacy-degraded', hostId: env.id, hostLabel: env.label }]
       }
     }
   }
 
-  if (entry.staticNoticeKind) {
+  if (matchesStaticNotice(entry, range)) {
     return {
       ...EMPTY_PROJECTION,
       settled: true,
-      notices: [{ kind: entry.staticNoticeKind, hostId: env.id, hostLabel: env.label }]
+      notices: [{ kind: entry.staticNotice!.kind, hostId: env.id, hostLabel: env.label }]
     }
   }
   return EMPTY_PROJECTION

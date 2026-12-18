@@ -1,8 +1,17 @@
 import type { UsageDashboardEnvironmentDescriptor } from '../usage-dashboard-environments'
+import type { UsageDashboardControllerTimers } from './controller-timers'
 import { resolveHostReplicaBinding } from './host-binding'
-import { clearHostCachedPayloads, estimateHostEntryBytes } from './memory-budget'
+import {
+  clearHostCachedPayloads,
+  enforceMemoryBudget,
+  estimateHostEntryBytes
+} from './memory-budget'
 import type { UsageDashboardReplicaBridge } from './replica-bridge'
-import type { HostCatalogContext, UsageDashboardHostEntry } from './types'
+import type {
+  HostCatalogContext,
+  UsageDashboardHostEntry,
+  UsageDashboardSelectionParams
+} from './types'
 
 export function getOrCreateHostEntry(
   hosts: Map<string, UsageDashboardHostEntry>,
@@ -16,18 +25,26 @@ export function getOrCreateHostEntry(
       kind: env.kind,
       binding: null,
       bindingKey: null,
+      sessionEpoch: null,
+      admissionKey: null,
       protocol: null,
+      protocolGen: 1,
+      liveDataInstalled: false,
+      fetchSeq: 0,
+      lastLiveFetchSeq: 0,
+      v2InstallSeq: 0,
+      lastAppliedV2FetchSeq: 0,
       v2: null,
       v1Responses: new Map(),
       slices: new Map(),
       legacySnapshots: new Map(),
       replicaHydrated: false,
       hydrating: false,
-      inFlightKeys: new Set(),
+      inFlightTasks: new Map(),
       activeVerifyId: null,
       freshness: 'idle',
       lastError: null,
-      staticNoticeKind: null,
+      staticNotice: null,
       requestGen: 1,
       dataVersion: 0,
       lastAccessedAtMs: nowMs,
@@ -41,19 +58,18 @@ export function getOrCreateHostEntry(
 export function fenceAndEvictHostEntry(
   entry: UsageDashboardHostEntry,
   previousBinding: UsageDashboardHostEntry['binding'],
-  hostTimers: Map<string, ReturnType<typeof setTimeout>>,
+  timers: UsageDashboardControllerTimers,
   replicaBridge: UsageDashboardReplicaBridge
 ): void {
-  const timer = hostTimers.get(entry.hostId)
-  if (timer) {
-    clearTimeout(timer)
-    hostTimers.delete(entry.hostId)
-  }
+  timers.clearHost(entry.hostId)
   entry.requestGen += 1
+  entry.protocolGen += 1
+  entry.protocol = null
+  entry.liveDataInstalled = false
   entry.activeVerifyId = null
-  entry.inFlightKeys.clear()
+  entry.inFlightTasks.clear()
   entry.lastError = null
-  entry.staticNoticeKind = null
+  entry.staticNotice = null
   entry.freshness = 'idle'
   entry.binding = null
   entry.bindingKey = null
@@ -68,14 +84,15 @@ export function fenceAndEvictHostEntry(
 }
 
 /**
- * Reconciles host bindings per host. Reordering, renaming, or unrelated host connection flaps
- * never invalidate other hosts; unpair/revocation/binding changes immediately fence and evict.
+ * Reconciles host bindings & authoritative identity epochs per host. Reordering, renaming, or
+ * unrelated host flaps never invalidate other hosts; unpair/revocation/auth/epoch changes
+ * immediately fence in-flight work, clear memory, and evict persisted replicas when bound.
  */
 export function reconcileHostCatalog(
   hosts: Map<string, UsageDashboardHostEntry>,
   context: HostCatalogContext,
   nowMs: number,
-  hostTimers: Map<string, ReturnType<typeof setTimeout>>,
+  timers: UsageDashboardControllerTimers,
   replicaBridge: UsageDashboardReplicaBridge
 ): boolean {
   const presentIds = new Set<string>()
@@ -90,33 +107,50 @@ export function reconcileHostCatalog(
     const resolved = resolveHostReplicaBinding(env, context)
     const prevBinding = entry.binding
     const prevBindingKey = entry.bindingKey
+    const prevSessionEpoch = entry.sessionEpoch
 
     entry.pairingRevision = resolved.pairingRevision
     entry.runtimeId = resolved.runtimeId
+    entry.admissionKey = resolved.admissionKey
 
     if (resolved.revoked) {
-      if (prevBinding || entry.v2 || entry.v1Responses.size > 0 || entry.slices.size > 0) {
-        fenceAndEvictHostEntry(entry, prevBinding, hostTimers, replicaBridge)
+      const hasAnyState =
+        prevBinding !== null ||
+        entry.v2 !== null ||
+        entry.v1Responses.size > 0 ||
+        entry.slices.size > 0 ||
+        entry.legacySnapshots.size > 0 ||
+        entry.inFlightTasks.size > 0 ||
+        entry.activeVerifyId !== null
+      if (hasAnyState || prevSessionEpoch !== resolved.sessionEpoch) {
+        fenceAndEvictHostEntry(entry, prevBinding, timers, replicaBridge)
+        entry.sessionEpoch = resolved.sessionEpoch
         mutated = true
       }
       continue
     }
 
-    if (prevBindingKey !== resolved.bindingKey) {
-      const hadPreviousPersisted = prevBinding !== null
-      if (hadPreviousPersisted || (prevBindingKey !== null && resolved.bindingKey === null)) {
-        fenceAndEvictHostEntry(entry, prevBinding, hostTimers, replicaBridge)
-        mutated = true
-      }
+    if (prevSessionEpoch === null) {
+      entry.sessionEpoch = resolved.sessionEpoch
       entry.binding = resolved.binding
       entry.bindingKey = resolved.bindingKey
       entry.replicaHydrated = false
+      continue
+    }
+
+    if (prevSessionEpoch !== resolved.sessionEpoch || prevBindingKey !== resolved.bindingKey) {
+      fenceAndEvictHostEntry(entry, prevBinding, timers, replicaBridge)
+      entry.sessionEpoch = resolved.sessionEpoch
+      entry.binding = resolved.binding
+      entry.bindingKey = resolved.bindingKey
+      entry.replicaHydrated = false
+      mutated = true
     }
   }
 
   for (const [hostId, entry] of hosts.entries()) {
     if (!presentIds.has(hostId)) {
-      fenceAndEvictHostEntry(entry, entry.binding, hostTimers, replicaBridge)
+      fenceAndEvictHostEntry(entry, entry.binding, timers, replicaBridge)
       hosts.delete(hostId)
       mutated = true
     }
@@ -131,11 +165,12 @@ export function stripAllScopeFromHostEntry(entry: UsageDashboardHostEntry): void
       if (block.scope === 'all') {
         entry.v2.blocks.delete(k)
         entry.v2.manifest.delete(k)
+        entry.v2.blockTouchedAtMs.delete(k)
       }
     }
   }
-  for (const k of entry.v1Responses.keys()) {
-    if (k.startsWith('all:')) {
+  for (const [k, cached] of entry.v1Responses.entries()) {
+    if (cached.scope === 'all') {
       entry.v1Responses.delete(k)
     }
   }
@@ -151,4 +186,54 @@ export function stripAllScopeFromHostEntry(entry: UsageDashboardHostEntry): void
   }
   entry.estimatedBytes = estimateHostEntryBytes(entry)
   entry.dataVersion += 1
+}
+
+export function clearPendingVerificationsOnDetach(
+  hosts: ReadonlyMap<string, UsageDashboardHostEntry>
+): boolean {
+  let mutated = false
+  for (const entry of hosts.values()) {
+    if (entry.activeVerifyId !== null || entry.freshness === 'verifying') {
+      entry.activeVerifyId = null
+      const hasPayload =
+        entry.v2 !== null ||
+        entry.v1Responses.size > 0 ||
+        entry.slices.size > 0 ||
+        entry.legacySnapshots.size > 0
+      entry.freshness = hasPayload ? 'stale' : 'idle'
+      entry.dataVersion += 1
+      mutated = true
+    }
+  }
+  return mutated
+}
+
+export function clearCacheFlagsIfNeeded(
+  cacheState: { memoryCleared: boolean; cleared: boolean; clearFailed: boolean },
+  admission: { revoked: boolean }
+): boolean {
+  if (
+    !cacheState.memoryCleared &&
+    !cacheState.cleared &&
+    !cacheState.clearFailed &&
+    !admission.revoked
+  ) {
+    return false
+  }
+  cacheState.memoryCleared = false
+  cacheState.cleared = false
+  cacheState.clearFailed = false
+  admission.revoked = false
+  return true
+}
+
+export function enforceHostMutationBudget(
+  hosts: Map<string, UsageDashboardHostEntry>,
+  mutatedHostId: string,
+  reachableTargetIds: readonly string[],
+  budgetBytes: number,
+  activeSelection: UsageDashboardSelectionParams | null
+): void {
+  const pinned = new Set<string>([mutatedHostId, ...reachableTargetIds])
+  enforceMemoryBudget(hosts, pinned, budgetBytes, activeSelection)
 }

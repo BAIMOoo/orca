@@ -1,9 +1,14 @@
+import type {
+  UsageDashboardReplicaErrorReason,
+  UsageDashboardReplicaHostBinding
+} from '../../../../../shared/usage-dashboard/replica-types'
 import {
   isUsageDashboardHostReachable,
   resolveEffectiveEnvFilter,
   type UsageDashboardEnvironmentDescriptor
 } from '../usage-dashboard-environments'
 import { getOrCreateHostEntry, stripAllScopeFromHostEntry } from './controller-catalog'
+import type { UsageDashboardControllerTimers } from './controller-timers'
 import { resolveActiveReplicaProfileId } from './host-binding'
 import {
   hostHasCoverageForSelection,
@@ -12,12 +17,14 @@ import {
 } from './host-coverage'
 import { runHostProtocolFetch } from './host-fallback-runner'
 import { clearHostCachedPayloads } from './memory-budget'
-import { type UsageDashboardReplicaBridge, writePersistedAllScopeAdmitted } from './replica-bridge'
+import type { UsageDashboardReplicaBridge } from './replica-bridge'
 import { hydrateHostFromReplica, type ControllerSyncRuntime } from './replica-hydration'
 import type {
   HostCatalogContext,
+  ReplicaActionOutcome,
   UsageDashboardHostEntry,
-  UsageDashboardSelectionParams
+  UsageDashboardSelectionParams,
+  UsageDashboardSyncTrigger
 } from './types'
 
 export function resolveReachableTargets(
@@ -38,11 +45,12 @@ export function resolveReachableTargets(
 export function dispatchEnsureSelection(input: {
   readonly context: HostCatalogContext
   readonly selection: UsageDashboardSelectionParams
+  readonly trigger: UsageDashboardSyncTrigger
   readonly hosts: Map<string, UsageDashboardHostEntry>
   readonly runtime: ControllerSyncRuntime
   readonly allowV2: boolean
 }): void {
-  const { context, selection, hosts, runtime, allowV2 } = input
+  const { context, selection, trigger, hosts, runtime, allowV2 } = input
   const targets = resolveReachableTargets(context, selection.envFilter)
   const nowMs = runtime.now()
   for (const env of targets) {
@@ -54,10 +62,13 @@ export function dispatchEnsureSelection(input: {
     if (isHostFreshForSelection(entry, selection, nowMs) || isHostInErrorBackoff(entry, nowMs)) {
       continue
     }
+    const background =
+      trigger === 'background' ? true : hostHasCoverageForSelection(entry, selection)
     void runHostProtocolFetch(runtime, env, entry, {
       selection,
+      trigger,
       force: false,
-      background: hostHasCoverageForSelection(entry, selection),
+      background,
       allowV2
     })
   }
@@ -78,6 +89,7 @@ export function dispatchVerifySelection(input: {
     entry.lastError = null
     void runHostProtocolFetch(runtime, env, entry, {
       selection,
+      trigger: 'verify',
       force: true,
       background: false,
       allowV2
@@ -103,101 +115,163 @@ export function dispatchRetryHost(input: {
   input.bumpVersion()
   void runHostProtocolFetch(input.runtime, env, entry, {
     selection: input.selection,
+    trigger: 'verify',
     force: true,
     background: false,
     allowV2: input.allowV2
   })
 }
 
-export async function executeAdmitAllScope(input: {
+export async function executeAdmitAllScopeForTargets(input: {
   readonly context: HostCatalogContext
-  readonly hosts: ReadonlyMap<string, UsageDashboardHostEntry>
+  readonly targets: readonly UsageDashboardHostEntry[]
   readonly replicaBridge: UsageDashboardReplicaBridge
-}): Promise<void> {
-  writePersistedAllScopeAdmitted(true)
+  readonly isHostAllAdmitted: (entry: UsageDashboardHostEntry) => boolean
+}): Promise<ReplicaActionOutcome> {
   if (input.context.isWebClient) {
-    return
+    return { ok: true }
   }
-  await input.replicaBridge.setAllScopeAdmitted({ target: 'local', admitted: true })
-  const jobs = [...input.hosts.values()].flatMap((entry) => {
+  const jobs: Promise<{ ok: boolean; reason?: UsageDashboardReplicaErrorReason }>[] = []
+  const localEntry = input.targets.find((entry) => entry.kind === 'local')
+  if (localEntry) {
+    const localGen = localEntry.requestGen
+    const localEpoch = localEntry.sessionEpoch
+    jobs.push(
+      input.replicaBridge.setAllScopeAdmitted(
+        { target: 'local', admitted: true },
+        () =>
+          localEntry.requestGen === localGen &&
+          localEntry.sessionEpoch === localEpoch &&
+          input.isHostAllAdmitted(localEntry)
+      )
+    )
+  }
+  // Enqueue replica admission immediately in parallel with local admission, guarded by (bindingKey, sessionEpoch, requestGen, isHostAllAdmitted).
+  for (const entry of input.targets) {
     if (!entry.binding) {
-      return []
+      continue
     }
     const binding = entry.binding
-    const key = entry.bindingKey
-    return [
+    const bindingKey = entry.bindingKey
+    const sessionEpoch = entry.sessionEpoch
+    const requestGen = entry.requestGen
+    jobs.push(
       input.replicaBridge.setAllScopeAdmitted(
         { target: 'replica', binding, admitted: true },
-        () => entry.bindingKey === key
+        () =>
+          entry.bindingKey === bindingKey &&
+          entry.sessionEpoch === sessionEpoch &&
+          entry.requestGen === requestGen &&
+          input.isHostAllAdmitted(entry)
       )
-    ]
-  })
-  await Promise.all(jobs)
+    )
+  }
+  const results = await Promise.all(jobs)
+  const failed = results.find((res) => !res.ok)
+  return failed ? { ok: false, reason: failed.reason } : { ok: true }
 }
 
 export async function executeRevokeAllScope(input: {
   readonly context: HostCatalogContext
   readonly hosts: ReadonlyMap<string, UsageDashboardHostEntry>
+  readonly extraBindings: ReadonlyMap<string, UsageDashboardReplicaHostBinding>
+  readonly includeLocal: boolean
   readonly replicaBridge: UsageDashboardReplicaBridge
   readonly runBatched: (fn: () => void) => void
-  readonly bumpVersion: () => void
-}): Promise<void> {
-  writePersistedAllScopeAdmitted(false)
-  const replicaJobs: Promise<unknown>[] = []
+  readonly onMemoryRevoked: () => void
+}): Promise<{
+  readonly ok: boolean
+  readonly reason?: UsageDashboardReplicaErrorReason
+  readonly localFailed: boolean
+  readonly failedBindings: Map<string, UsageDashboardReplicaHostBinding>
+}> {
+  const profileId = resolveActiveReplicaProfileId(
+    input.context.activeOrcaProfileId,
+    input.context.orcaProfileAuthStatus
+  )
+  const bindingsByKey = new Map<string, UsageDashboardReplicaHostBinding>(input.extraBindings)
   input.runBatched(() => {
     for (const entry of input.hosts.values()) {
       stripAllScopeFromHostEntry(entry)
-      if (!input.context.isWebClient && entry.binding) {
-        replicaJobs.push(
-          input.replicaBridge.setAllScopeAdmitted({
-            target: 'replica',
-            binding: entry.binding,
-            admitted: false
-          })
+      if (!input.context.isWebClient && entry.binding && entry.binding.profileId === profileId) {
+        bindingsByKey.set(
+          `${entry.binding.profileId}::${entry.binding.hostIdentity}`,
+          entry.binding
         )
       }
     }
-    input.bumpVersion()
+    input.onMemoryRevoked()
   })
-  if (!input.context.isWebClient) {
-    await input.replicaBridge.setAllScopeAdmitted({ target: 'local', admitted: false })
-    await Promise.all(replicaJobs)
+
+  if (input.context.isWebClient) {
+    return { ok: true, localFailed: false, failedBindings: new Map() }
+  }
+
+  const localPromise = input.includeLocal
+    ? input.replicaBridge.setAllScopeAdmitted({ target: 'local', admitted: false })
+    : Promise.resolve({ ok: true as const, value: null })
+  const replicaEntries = [...bindingsByKey.entries()]
+  const replicaPromises = replicaEntries.map(([, binding]) =>
+    input.replicaBridge.setAllScopeAdmitted({ target: 'replica', binding, admitted: false })
+  )
+
+  const [localRes, ...replicaResults] = await Promise.all([localPromise, ...replicaPromises])
+  const failedBindings = new Map<string, UsageDashboardReplicaHostBinding>()
+  let firstFailureReason: UsageDashboardReplicaErrorReason | undefined
+  const localFailed = !localRes.ok
+  if (!localRes.ok) {
+    firstFailureReason = localRes.reason
+  }
+  replicaResults.forEach((res, index) => {
+    if (!res.ok) {
+      const [key, binding] = replicaEntries[index]
+      failedBindings.set(key, binding)
+      firstFailureReason ??= res.reason
+    }
+  })
+
+  return {
+    ok: !localFailed && failedBindings.size === 0,
+    ...(firstFailureReason ? { reason: firstFailureReason } : {}),
+    localFailed,
+    failedBindings
   }
 }
 
 export async function executeClearLocalCache(input: {
   readonly context: HostCatalogContext
   readonly hosts: Map<string, UsageDashboardHostEntry>
-  readonly hostTimers: Map<string, ReturnType<typeof setTimeout>>
+  readonly timers: UsageDashboardControllerTimers
   readonly replicaBridge: UsageDashboardReplicaBridge
   readonly runBatched: (fn: () => void) => void
-  readonly onCleared: () => void
-}): Promise<void> {
+  readonly onMemoryCleared: () => void
+}): Promise<ReplicaActionOutcome> {
   const profileId = resolveActiveReplicaProfileId(
     input.context.activeOrcaProfileId,
     input.context.orcaProfileAuthStatus
   )
   input.runBatched(() => {
-    for (const timer of input.hostTimers.values()) {
-      clearTimeout(timer)
-    }
-    input.hostTimers.clear()
+    input.timers.clearAllHostTimers()
     for (const entry of input.hosts.values()) {
       entry.requestGen += 1
+      entry.protocolGen += 1
       entry.activeVerifyId = null
-      entry.inFlightKeys.clear()
+      entry.inFlightTasks.clear()
       entry.lastError = null
-      entry.staticNoticeKind = null
+      entry.staticNotice = null
+      entry.liveDataInstalled = false
       entry.replicaHydrated = false
       entry.freshness = 'idle'
       clearHostCachedPayloads(entry)
     }
     input.hosts.clear()
-    input.onCleared()
+    input.onMemoryCleared()
   })
-  if (!input.context.isWebClient) {
-    await input.replicaBridge.clearReplicaCache({ profileId })
+  if (input.context.isWebClient) {
+    return { ok: true }
   }
+  const res = await input.replicaBridge.clearReplicaCache({ profileId })
+  return res.ok ? { ok: true } : { ok: false, reason: res.reason }
 }
 
 export async function executePrefetchIdleReplicas(input: {

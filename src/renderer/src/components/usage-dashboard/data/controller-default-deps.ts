@@ -69,8 +69,8 @@ export function createDefaultControllerDeps(): UsageDashboardControllerDeps {
           supportsLegacyAnalytics: cachedLegacy
         }
       }
-      // Background checks must never wake an idle WSL or offline host.
-      if (options?.background) {
+      // Background or non-wake checks must never wake an idle WSL or offline host.
+      if (options?.background || options?.wake === false) {
         const status = await withTimeout(
           ensureRuntimeEnvironmentCompatible(environmentId, {
             timeoutMs: REMOTE_CAPABILITY_TIMEOUT_MS,

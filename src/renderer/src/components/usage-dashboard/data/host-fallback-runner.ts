@@ -8,10 +8,11 @@ import { estimateHostEntryBytes } from './memory-budget'
 import type { ControllerSyncRuntime } from './replica-hydration'
 import { buildPersistableSliceReplicas } from './replica-sanitization'
 import {
-  scopeRangeKey,
   sliceKey,
+  v1ResponseKey,
   type UsageDashboardHostEntry,
-  type UsageDashboardSelectionParams
+  type UsageDashboardSelectionParams,
+  type UsageDashboardSyncTrigger
 } from './types'
 
 export async function runHostProtocolFetch(
@@ -20,20 +21,36 @@ export async function runHostProtocolFetch(
   entry: UsageDashboardHostEntry,
   params: {
     readonly selection: UsageDashboardSelectionParams
+    readonly trigger: UsageDashboardSyncTrigger
     readonly force: boolean
     readonly background: boolean
     readonly allowV2: boolean
   }
 ): Promise<void> {
-  const { selection, force, background, allowV2 } = params
+  const { selection, trigger, force, allowV2 } = params
+  const background =
+    trigger === 'background' ? true : trigger === 'verify' ? false : params.background
+  const wake = !background
   const capturedBinding = entry.binding
   const capturedBindingKey = entry.bindingKey
+  const capturedSessionEpoch = entry.sessionEpoch
   const capturedGen = entry.requestGen
+  const capturedProtocolGen = entry.protocolGen
   const isFenced = (): boolean =>
-    entry.bindingKey !== capturedBindingKey || entry.requestGen !== capturedGen
+    entry.bindingKey !== capturedBindingKey ||
+    entry.sessionEpoch !== capturedSessionEpoch ||
+    entry.requestGen !== capturedGen
   const taskKey = `fetch:${selection.scope}:${selection.range}:${selection.providerFilter}:${force ? 'f' : 'n'}`
-  if (entry.inFlightKeys.has(taskKey)) {
+  if (entry.inFlightTasks.has(taskKey)) {
     return
+  }
+
+  let taskToken: symbol | null = null
+  const acquireTask = (): void => {
+    if (!taskToken) {
+      taskToken = Symbol(taskKey)
+      entry.inFlightTasks.set(taskKey, taskToken)
+    }
   }
 
   try {
@@ -41,6 +58,7 @@ export async function runHostProtocolFetch(
       if (allowV2 && runtime.deps.syncLocalDashboard) {
         const res = await runHostV2Sync(runtime, env, entry, {
           action: force ? 'verify' : entry.v2 ? 'validate' : 'read',
+          trigger,
           selection,
           background
         })
@@ -49,16 +67,14 @@ export async function runHostProtocolFetch(
         }
       }
     } else {
-      const caps = await resolveRemoteCapabilities(runtime.deps, env.id, {
-        background,
-        wake: !background
-      })
+      const caps = await resolveRemoteCapabilities(runtime.deps, env.id, { background, wake })
       if (isFenced()) {
         return
       }
       if (allowV2 && caps.supportsSyncV2) {
         const res = await runHostV2Sync(runtime, env, entry, {
           action: force ? 'verify' : entry.v2 ? 'validate' : 'read',
+          trigger,
           selection,
           background
         })
@@ -67,7 +83,14 @@ export async function runHostProtocolFetch(
         }
       }
       if (!caps.supportsDashboard && !caps.supportsLegacyAnalytics) {
-        entry.staticNoticeKind = 'host-unsupported'
+        const nowMs = runtime.now()
+        entry.liveDataInstalled = true
+        entry.staticNotice = {
+          kind: 'host-unsupported',
+          rangeScope: 'all',
+          atMs: nowMs,
+          capabilityKey: `${entry.runtimeId ?? ''}:${entry.pairingRevision ?? ''}:${env.connectionState ?? ''}`
+        }
         entry.lastError = null
         entry.freshness = 'fresh'
         entry.dataVersion += 1
@@ -75,21 +98,22 @@ export async function runHostProtocolFetch(
         return
       }
       if (!caps.supportsDashboard && caps.supportsLegacyAnalytics) {
-        await executeLegacyFetch(
-          runtime,
-          env,
-          entry,
+        await executeLegacyFetch(runtime, env, entry, {
           selection,
           force,
+          background,
+          wake,
           taskKey,
           capturedBinding,
+          capturedProtocolGen,
           isFenced
-        )
+        })
         return
       }
     }
 
-    entry.inFlightKeys.add(taskKey)
+    const myFetchSeq = (entry.fetchSeq += 1)
+    acquireTask()
     entry.freshness = force ? 'verifying' : entry.v1Responses.size > 0 ? 'validating' : 'loading'
     runtime.onHostMutated(entry)
 
@@ -103,52 +127,90 @@ export async function runHostProtocolFetch(
     const response =
       env.kind === 'local'
         ? await runtime.deps.queryLocalDashboard(request)
-        : await runtime.deps.queryRemoteDashboard(env.id, request)
+        : await runtime.deps.queryRemoteDashboard(env.id, request, {
+            background,
+            wake,
+            expectedPairingRevision: entry.pairingRevision,
+            expectedRuntimeId: entry.runtimeId
+          })
     if (isFenced()) {
       return
     }
+    if (
+      entry.protocol !== null &&
+      entry.protocol !== 'v1' &&
+      entry.protocolGen !== capturedProtocolGen &&
+      myFetchSeq < entry.lastLiveFetchSeq
+    ) {
+      return
+    }
     if (response === null && env.kind === 'local') {
-      entry.inFlightKeys.delete(taskKey)
+      if (taskToken && entry.inFlightTasks.get(taskKey) === taskToken) {
+        entry.inFlightTasks.delete(taskKey)
+        taskToken = null
+      }
       if (selection.range === '24h') {
-        entry.staticNoticeKind = 'local-backend-unavailable'
+        entry.liveDataInstalled = true
+        entry.staticNotice = {
+          kind: 'local-backend-unavailable',
+          rangeScope: '24h',
+          atMs: runtime.now(),
+          capabilityKey: 'local:24h'
+        }
         entry.freshness = 'fresh'
         entry.dataVersion += 1
         runtime.onHostMutated(entry)
         return
       }
-      await executeLegacyFetch(
-        runtime,
-        env,
-        entry,
+      await executeLegacyFetch(runtime, env, entry, {
         selection,
         force,
+        background,
+        wake,
         taskKey,
         capturedBinding,
+        capturedProtocolGen,
         isFenced
-      )
+      })
       return
     }
     if (response) {
+      const v1Key = v1ResponseKey(selection.scope, selection.range, selection.providerFilter)
+      const prevV1 = entry.v1Responses.get(v1Key)
+      if (prevV1 && myFetchSeq < prevV1.fetchSeq) {
+        return
+      }
       const evictFirst = entry.protocol !== null && entry.protocol !== 'v1'
       if (evictFirst) {
+        entry.protocolGen += 1
         entry.v2 = null
         entry.legacySnapshots.clear()
         entry.slices.clear()
       }
       const verifiedAtMs = runtime.now()
       entry.protocol = 'v1'
-      entry.staticNoticeKind = null
+      entry.liveDataInstalled = true
+      entry.lastLiveFetchSeq = Math.max(entry.lastLiveFetchSeq, myFetchSeq)
+      entry.staticNotice = null
       entry.lastError = null
       entry.freshness = 'fresh'
-      entry.v1Responses.set(scopeRangeKey(selection.scope, selection.range), {
+      entry.v1Responses.set(v1Key, {
         response,
+        scope: selection.scope,
+        range: selection.range,
         providerCoverage: selection.providerFilter,
         asOfMs: response.generatedAtMs,
         observedAtMs: response.generatedAtMs,
-        verifiedAtMs
+        verifiedAtMs,
+        fetchSeq: myFetchSeq,
+        lastAccessedAtMs: verifiedAtMs
       })
       const coveredProviders =
         selection.providerFilter === 'all' ? USAGE_DASHBOARD_PROVIDERS : [selection.providerFilter]
+      // Drop overlapping hydrated slices so memory does not double-store v1 payloads (B8).
+      for (const provider of coveredProviders) {
+        entry.slices.delete(sliceKey(selection.scope, selection.range, provider))
+      }
       const persistable = buildPersistableSliceReplicas({
         kind: 'v1',
         response,
@@ -156,13 +218,6 @@ export async function runHostProtocolFetch(
         observedAtMs: response.generatedAtMs,
         verifiedAtMs
       })
-      for (const slice of persistable) {
-        entry.slices.set(sliceKey(slice.scope, slice.range, slice.provider), {
-          ...slice,
-          fromReplica: false,
-          combinedCacheReadWrite: false
-        })
-      }
       entry.estimatedBytes = estimateHostEntryBytes(entry)
       entry.lastAccessedAtMs = verifiedAtMs
       entry.dataVersion += 1
@@ -171,13 +226,16 @@ export async function runHostProtocolFetch(
       if (
         capturedBinding &&
         persistable.length > 0 &&
-        (selection.scope === 'orca' || runtime.isAllScopeAdmitted())
+        (selection.scope === 'orca' || runtime.isHostAllScopeAdmitted(entry))
       ) {
         void runtime.replicaBridge.writeReplicasBatch(
           capturedBinding,
           persistable,
           () => !isFenced(),
-          evictFirst
+          {
+            evictFirst,
+            isAllAdmitted: () => runtime.isHostAllScopeAdmitted(entry)
+          }
         )
       }
     }
@@ -190,7 +248,9 @@ export async function runHostProtocolFetch(
     entry.dataVersion += 1
     runtime.onHostMutated(entry)
   } finally {
-    entry.inFlightKeys.delete(taskKey)
+    if (taskToken && entry.inFlightTasks.get(taskKey) === taskToken) {
+      entry.inFlightTasks.delete(taskKey)
+    }
     runtime.onHostMutated(entry)
   }
 }

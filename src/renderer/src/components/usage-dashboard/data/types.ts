@@ -17,6 +17,7 @@ import type {
   UsageDashboardEvictReplicaHostRequest,
   UsageDashboardReadReplicasRequest,
   UsageDashboardReadReplicasResponse,
+  UsageDashboardReplicaErrorReason,
   UsageDashboardReplicaHostBinding,
   UsageDashboardSetAllScopeAdmittedRequest,
   UsageDashboardSetAllScopeAdmittedResponse,
@@ -31,7 +32,6 @@ import type {
 } from '../usage-dashboard-client'
 import type {
   UsageDashboardProviderId,
-  UsageDashboardQueryRequest,
   UsageDashboardQueryResponse,
   UsageDashboardRange,
   UsageDashboardScope
@@ -55,6 +55,10 @@ export type UsageDashboardHostFreshness =
   | 'stale'
   | 'partial'
   | 'error'
+
+export type UsageDashboardSyncTrigger = 'foreground' | 'background' | 'verify'
+
+export type HostTimerSlot = 'verify' | 'building' | 'backfill'
 
 export type RemoteUsageCapabilitiesV2 = {
   readonly supportsSyncV2: boolean
@@ -105,6 +109,8 @@ export type UsageDashboardV2HostData = {
   publication: Omit<UsageDashboardPublication, 'manifest'>
   manifest: Map<string, UsageDashboardManifestEntry>
   blocks: Map<string, UsageDashboardReportBlock>
+  blockTouchedAtMs: Map<string, number>
+  state: UsageDashboardSyncReply['state']
   verifiedAtMs: number
   observedAtMs: number
   fromReplica: boolean
@@ -123,6 +129,7 @@ export type UsageDashboardSliceEntry = {
   readonly verifiedAtMs: number
   readonly fromReplica: boolean
   readonly combinedCacheReadWrite: boolean
+  lastAccessedAtMs: number
 }
 
 export type CachedLegacySnapshotGroup = {
@@ -131,14 +138,27 @@ export type CachedLegacySnapshotGroup = {
   readonly asOfMs: number
   readonly observedAtMs: number
   readonly verifiedAtMs: number
+  readonly fetchSeq: number
+  lastAccessedAtMs: number
 }
 
 export type CachedV1ResponseEntry = {
   readonly response: UsageDashboardQueryResponse
+  readonly scope: UsageDashboardScope
+  readonly range: UsageDashboardRange
   readonly providerCoverage: 'all' | UsageDashboardProviderId
   readonly asOfMs: number
   readonly observedAtMs: number
   readonly verifiedAtMs: number
+  readonly fetchSeq: number
+  lastAccessedAtMs: number
+}
+
+export type CachedStaticNotice = {
+  readonly kind: 'host-unsupported' | 'local-backend-unavailable'
+  readonly rangeScope: 'all' | UsageDashboardRange
+  readonly atMs: number
+  readonly capabilityKey: string
 }
 
 export type UsageDashboardHostEntry = {
@@ -146,16 +166,24 @@ export type UsageDashboardHostEntry = {
   readonly kind: 'local' | 'remote'
   binding: UsageDashboardReplicaHostBinding | null
   bindingKey: string | null
+  sessionEpoch: string | null
+  admissionKey: string | null
   pairingRevision?: number
   runtimeId?: string
   protocol: UsageDashboardProtocolKind | null
+  protocolGen: number
+  liveDataInstalled: boolean
+  fetchSeq: number
+  lastLiveFetchSeq: number
+  v2InstallSeq: number
+  lastAppliedV2FetchSeq: number
   v2: UsageDashboardV2HostData | null
   v1Responses: Map<string, CachedV1ResponseEntry>
   slices: Map<string, UsageDashboardSliceEntry>
   legacySnapshots: Map<string, CachedLegacySnapshotGroup>
   replicaHydrated: boolean
   hydrating: boolean
-  inFlightKeys: Set<string>
+  inFlightTasks: Map<string, symbol>
   activeVerifyId: string | null
   freshness: UsageDashboardHostFreshness
   lastError: {
@@ -163,7 +191,7 @@ export type UsageDashboardHostEntry = {
     readonly atMs: number
     readonly notices?: readonly UsageDashboardNotice[]
   } | null
-  staticNoticeKind: UsageDashboardNotice['kind'] | null
+  staticNotice: CachedStaticNotice | null
   requestGen: number
   dataVersion: number
   lastAccessedAtMs: number
@@ -186,6 +214,11 @@ export type UsageDashboardSelectionParams = {
   readonly scope: UsageDashboardScope
 }
 
+export type ReplicaActionOutcome = {
+  readonly ok: boolean
+  readonly reason?: UsageDashboardReplicaErrorReason
+}
+
 export type UsageDashboardViewSnapshot = {
   readonly data: UsageDashboardQueryResponse | null
   readonly hasData: boolean
@@ -199,12 +232,19 @@ export type UsageDashboardViewSnapshot = {
   readonly coveredHostCount: number
   readonly totalTargetHostCount: number
   readonly oldestVerifiedAtMs: number | null
+  readonly oldestObservedAtMs: number | null
   readonly latestObservedAtMs: number | null
   readonly isPartialCoverage: boolean
+  readonly isStale: boolean
+  readonly isStaleWindow: boolean
   readonly allScopeAdmitted: boolean
   readonly cacheCleared: boolean
+  readonly cacheClearFailed: boolean
   readonly externalScopeRevoked: boolean
+  readonly externalScopeRevoking: boolean
+  readonly externalScopeRevokeFailed: boolean
   readonly failedHostIds: readonly string[]
+  readonly nowMs: number
 }
 
 export function blockKey(scope: UsageDashboardScope, provider: UsageDashboardProviderId): string {
@@ -223,14 +263,16 @@ export function scopeRangeKey(scope: UsageDashboardScope, range: UsageDashboardR
   return `${scope}:${range}`
 }
 
+export function v1ResponseKey(
+  scope: UsageDashboardScope,
+  range: UsageDashboardRange,
+  providerCoverage: 'all' | UsageDashboardProviderId
+): string {
+  return `${scope}:${range}:${providerCoverage}`
+}
+
 export function isV1OnlyClientDeps(
   deps: UsageDashboardClientDeps | UsageDashboardControllerDeps
 ): boolean {
   return !('syncLocalDashboard' in deps) && !('checkRemoteCapabilitiesV2' in deps)
-}
-
-export type HostFetchTrigger = {
-  readonly request: UsageDashboardQueryRequest
-  readonly force: boolean
-  readonly background: boolean
 }

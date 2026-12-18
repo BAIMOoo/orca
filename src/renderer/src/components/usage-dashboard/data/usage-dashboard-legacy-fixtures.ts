@@ -1,3 +1,4 @@
+import type { ClaudeUsageSnapshot } from '../../../../../shared/agent-usage/analytics/claude-usage-types'
 import type { CodexUsageSnapshot } from '../../../../../shared/agent-usage/analytics/codex-usage-types'
 import type { UsageDashboardQueryResponse } from '../usage-dashboard-contract'
 import { FIXED_TEST_NOW_MS, makeReportBlock } from './usage-dashboard-test-fixtures'
@@ -65,6 +66,40 @@ export function makeLegacyCodexSnapshot(options: {
         hasInferredPricing: false
       }
     ],
+    projectBreakdown: [],
+    recentSessions: []
+  }
+}
+
+export function makeDisabledLegacyClaudeSnapshot(): ClaudeUsageSnapshot {
+  return {
+    scanState: {
+      enabled: false,
+      isScanning: false,
+      lastScanStartedAt: null,
+      lastScanCompletedAt: null,
+      lastScanError: null,
+      hasAnyClaudeData: false
+    },
+    summary: {
+      scope: 'orca',
+      range: '7d',
+      sessions: 0,
+      turns: 0,
+      zeroCacheReadTurns: 0,
+      inputTokens: 0,
+      outputTokens: 0,
+      cacheReadTokens: 0,
+      cacheWriteTokens: 0,
+      cacheReuseRate: null,
+      estimatedCostUsd: 0,
+      hasUnpricedModels: false,
+      topModel: null,
+      topProject: null,
+      hasAnyClaudeData: false
+    },
+    daily: [],
+    modelBreakdown: [],
     projectBreakdown: [],
     recentSessions: []
   }

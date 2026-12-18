@@ -239,7 +239,7 @@ export function createLimitsLeaseModalHarness() {
     now: () => FIXED_TEST_NOW_MS
   }
   const controller = new UsageDashboardDataController(deps, {
-    initialAllScopeAdmitted: false,
+    initialAdmittedHostKeys: [],
     limitsAdapter: {
       read: () => null,
       subscribe: (envId: string) => {

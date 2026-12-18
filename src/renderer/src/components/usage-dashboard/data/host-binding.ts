@@ -2,6 +2,7 @@ import {
   DEFAULT_LOCAL_ORCA_PROFILE_ID,
   type OrcaProfileAuthStatus
 } from '../../../../../shared/orca-profiles/orca-profiles'
+import { isManagedAuthBlocked } from '../../../../../shared/orca-profiles/orca-managed-auth-gate'
 import type { PublicKnownRuntimeEnvironment } from '../../../../../shared/remote-runtime/host-catalog/runtime-environments'
 import {
   isRuntimeHostContactRevoked,
@@ -57,15 +58,47 @@ export function resolveActiveReplicaProfileId(
   return toOpaqueReplicaToken(raw) ?? DEFAULT_LOCAL_ORCA_PROFILE_ID
 }
 
-function resolveTenantAndAuth(authStatus: OrcaProfileAuthStatus | null): {
+/**
+ * Only returns a persistable (tenantKey, authEpoch) when identity continuity and durable auth
+ * storage are proven. Unknown/unloaded, unconfigured, memory-only, credential-errored, or
+ * managed-gated sessions remain strictly memory-only and never read/write/rotate SQLite.
+ */
+function resolveTenantAndAuth(
+  activeOrcaProfileId: string | null,
+  authStatus: OrcaProfileAuthStatus | null
+): {
   readonly tenantKey: string
   readonly authEpoch: string
 } | null {
-  if (authStatus?.state === 'reconnect-required') {
+  if (!authStatus) {
     return null
   }
-  if (authStatus?.state === 'connected' && authStatus.cloud) {
+  if (isManagedAuthBlocked(authStatus)) {
+    return null
+  }
+  if (
+    typeof authStatus.credentialError === 'string' &&
+    authStatus.credentialError.trim().length > 0
+  ) {
+    return null
+  }
+  if (
+    activeOrcaProfileId &&
+    authStatus.activeProfileId &&
+    activeOrcaProfileId !== authStatus.activeProfileId
+  ) {
+    return null
+  }
+  if (authStatus.state === 'reconnect-required' || authStatus.state === 'unconfigured') {
+    return null
+  }
+  if (authStatus.state === 'connected') {
     const cloud = authStatus.cloud
+    const hasDurablePersistence =
+      authStatus.persistence === 'encrypted' || authStatus.persistence === 'dev-plaintext'
+    if (!cloud || !hasDurablePersistence) {
+      return null
+    }
     const tenant = toOpaqueReplicaToken(
       `cloud.${cloud.cloudProfileId}.${cloud.userId}.${cloud.activeOrgId ?? 'personal'}`
     )
@@ -75,12 +108,39 @@ function resolveTenantAndAuth(authStatus: OrcaProfileAuthStatus | null): {
     }
     return { tenantKey: tenant, authEpoch: auth }
   }
-  return { tenantKey: 'local-tenant', authEpoch: 'local-auth-1' }
+  if (
+    authStatus.state === 'local' &&
+    !authStatus.cloud &&
+    authStatus.persistence !== 'memory-only'
+  ) {
+    return { tenantKey: 'local-tenant', authEpoch: 'local-auth-1' }
+  }
+  return null
+}
+
+function buildAuthEpochSignature(
+  activeOrcaProfileId: string | null,
+  authStatus: OrcaProfileAuthStatus | null
+): string {
+  const profile = activeOrcaProfileId ?? authStatus?.activeProfileId ?? 'none'
+  if (!authStatus) {
+    return `p:${profile}|auth:null`
+  }
+  const gate = authStatus.managedGate?.blocked
+    ? `gated:${authStatus.managedGate.reason ?? 'blocked'}`
+    : 'ok'
+  const credErr = authStatus.credentialError?.trim() ? 'cred-err' : 'cred-ok'
+  const cloud = authStatus.cloud
+    ? `cloud:${authStatus.cloud.cloudProfileId}:${authStatus.cloud.userId}:${authStatus.cloud.activeOrgId ?? 'personal'}:${authStatus.cloud.linkedAt}`
+    : 'nocloud'
+  return `p:${profile}|ap:${authStatus.activeProfileId}|st:${authStatus.state}|per:${authStatus.persistence}|${gate}|${credErr}|${cloud}`
 }
 
 export type ResolvedHostBinding = {
   readonly binding: UsageDashboardReplicaHostBinding | null
   readonly bindingKey: string | null
+  readonly sessionEpoch: string
+  readonly admissionKey: string
   readonly revoked: boolean
   readonly continuationPending: boolean
   readonly pairingRevision: number | undefined
@@ -108,13 +168,24 @@ export function resolveHostReplicaBinding(
     context.activeOrcaProfileId,
     context.orcaProfileAuthStatus
   )
-  const tenantAuth = resolveTenantAndAuth(context.orcaProfileAuthStatus)
+  const tenantAuth = resolveTenantAndAuth(
+    context.activeOrcaProfileId,
+    context.orcaProfileAuthStatus
+  )
+  const authSig = buildAuthEpochSignature(
+    context.activeOrcaProfileId,
+    context.orcaProfileAuthStatus
+  )
+  const modeTag = context.isWebClient ? 'web' : 'desk'
 
   if (env.kind === 'local') {
+    const admissionKey = `${profileId}::local-host`
     if (context.isWebClient || !tenantAuth) {
       return {
         binding: null,
         bindingKey: null,
+        sessionEpoch: `local|${modeTag}|${authSig}|mem`,
+        admissionKey,
         revoked: false,
         continuationPending: false,
         pairingRevision: undefined,
@@ -128,9 +199,12 @@ export function resolveHostReplicaBinding(
       pairingEpoch: 'local-1',
       authEpoch: tenantAuth.authEpoch
     }
+    const key = bindingKeyOf(binding)
     return {
       binding,
-      bindingKey: bindingKeyOf(binding),
+      bindingKey: key,
+      sessionEpoch: `local|${modeTag}|${authSig}|${key}`,
+      admissionKey,
       revoked: false,
       continuationPending: false,
       pairingRevision: undefined,
@@ -153,10 +227,19 @@ export function resolveHostReplicaBinding(
   const verifiedStatus = lastVerifiedRuntimeStatus(statusEntry)
   const runtimeId = verifiedStatus?.runtimeId ?? runtimeEnv?.runtimeId ?? undefined
 
+  // Strictly bind persisted replicas to a verified cryptographic host key fingerprint, never displayName or bare environmentId.
+  const fingerprint = toOpaqueReplicaToken(
+    runtimeEnv?.hostKeyFingerprint ? `fp-${runtimeEnv.hostKeyFingerprint}` : null
+  )
+  const admissionKey = `${profileId}::${fingerprint ?? `env-${toOpaqueReplicaToken(env.id) ?? env.id}`}`
+  const remoteEpochBase = `remote|${modeTag}|${authSig}|${env.id}|fp:${fingerprint ?? 'none'}|rev:${continuedRevision ?? 'none'}|rt:${runtimeId ?? 'none'}|dev:${runtimeEnv?.pairedDeviceId ?? 'owner'}|cont:${continuationPending ? '1' : '0'}|revoked:${revoked ? '1' : '0'}`
+
   if (context.isWebClient || revoked || continuationPending || !tenantAuth || !runtimeEnv) {
     return {
       binding: null,
       bindingKey: null,
+      sessionEpoch: `${remoteEpochBase}|mem`,
+      admissionKey,
       revoked,
       continuationPending,
       pairingRevision: continuedRevision,
@@ -164,10 +247,6 @@ export function resolveHostReplicaBinding(
     }
   }
 
-  // Strictly bind persisted replicas to a verified cryptographic host key fingerprint, never displayName or bare environmentId.
-  const fingerprint = toOpaqueReplicaToken(
-    runtimeEnv.hostKeyFingerprint ? `fp-${runtimeEnv.hostKeyFingerprint}` : null
-  )
   const pairingEpoch = toOpaqueReplicaToken(
     continuedRevision !== undefined ? `rev-${continuedRevision}` : null
   )
@@ -178,6 +257,8 @@ export function resolveHostReplicaBinding(
     return {
       binding: null,
       bindingKey: null,
+      sessionEpoch: `${remoteEpochBase}|mem`,
+      admissionKey,
       revoked: false,
       continuationPending: false,
       pairingRevision: continuedRevision,
@@ -192,9 +273,12 @@ export function resolveHostReplicaBinding(
     pairingEpoch,
     authEpoch
   }
+  const key = bindingKeyOf(binding)
   return {
     binding,
-    bindingKey: bindingKeyOf(binding),
+    bindingKey: key,
+    sessionEpoch: `${remoteEpochBase}|${key}`,
+    admissionKey,
     revoked: false,
     continuationPending: false,
     pairingRevision: continuedRevision,

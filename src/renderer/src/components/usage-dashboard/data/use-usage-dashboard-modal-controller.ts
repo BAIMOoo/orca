@@ -153,6 +153,13 @@ export function useUsageDashboardModalController(options: {
   }, [open, activeController, catalogContext])
 
   useEffect(() => {
+    if (!open) {
+      return
+    }
+    activeController.setUsagePollingActive(isUsageMode)
+  }, [open, isUsageMode, activeController])
+
+  useEffect(() => {
     if (open && isUsageMode) {
       activeController.ensureSelection(catalogContext, selection)
     }

@@ -13,10 +13,10 @@ import type {
   UsageDashboardWriteReplicaRequest,
   UsageDashboardWriteReplicaResponse
 } from '../../../../../shared/usage-dashboard/replica-types'
+import { bindingKeyOf } from './host-binding'
 import type { UsageDashboardControllerDeps } from './types'
 
 export const USAGE_DASHBOARD_SYNC_V2_DISABLED_KEY = 'orca.usageDashboard.syncV2.disabled'
-export const USAGE_DASHBOARD_ALL_ADMITTED_KEY = 'orca.usageDashboard.allScopeAdmitted.v1'
 
 export function isSyncV2KillSwitchEnabled(): boolean {
   try {
@@ -27,33 +27,6 @@ export function isSyncV2KillSwitchEnabled(): boolean {
     )
   } catch {
     return false
-  }
-}
-
-export function readPersistedAllScopeAdmitted(): boolean {
-  try {
-    return (
-      typeof window !== 'undefined' &&
-      Boolean(window.localStorage) &&
-      window.localStorage.getItem(USAGE_DASHBOARD_ALL_ADMITTED_KEY) === '1'
-    )
-  } catch {
-    return false
-  }
-}
-
-export function writePersistedAllScopeAdmitted(admitted: boolean): void {
-  try {
-    if (typeof window === 'undefined' || !window.localStorage) {
-      return
-    }
-    if (admitted) {
-      window.localStorage.setItem(USAGE_DASHBOARD_ALL_ADMITTED_KEY, '1')
-    } else {
-      window.localStorage.removeItem(USAGE_DASHBOARD_ALL_ADMITTED_KEY)
-    }
-  } catch {
-    // Ignore storage quota or sandbox restrictions.
   }
 }
 
@@ -71,7 +44,6 @@ async function safeReplicaCall<T>(
     }
     return result
   } catch {
-    // Closes Wave 2B F3: normalize IPC rejections and { ok: false, reason } uniformly.
     return { ok: false, reason: fallbackReason }
   }
 }
@@ -80,12 +52,17 @@ function getDesktopApi() {
   return typeof window !== 'undefined' ? window.api?.usageDashboard : undefined
 }
 
+function replicaScopeOf(replica: UsageDashboardReplica): 'orca' | 'all' {
+  return replica.kind === 'v2' ? replica.block.scope : replica.scope
+}
+
 /**
- * Serializes desktop replica IPC per (profileId, hostIdentity) and fences stale writes/reads
- * so out-of-order IPCs never rotate a newer binding or recreate an evicted host (Wave 2B F1–F3).
+ * Serializes desktop replica IPC per (profileId, hostIdentity), re-admits per-binding `all`
+ * scope after eviction/recreation inside the same host queue, and fences stale operations.
  */
 export class UsageDashboardReplicaBridge {
   private readonly hostQueues = new Map<string, Promise<unknown>>()
+  private readonly confirmedReplicaAllBindings = new Map<string, string>()
 
   constructor(private readonly deps: UsageDashboardControllerDeps) {}
 
@@ -109,14 +86,12 @@ export class UsageDashboardReplicaBridge {
         }
         return work()
       })
-    this.hostQueues.set(
-      key,
-      run.finally(() => {
-        if (this.hostQueues.get(key) === run) {
-          this.hostQueues.delete(key)
-        }
-      })
-    )
+    const queued = run.finally(() => {
+      if (this.hostQueues.get(key) === queued) {
+        this.hostQueues.delete(key)
+      }
+    })
+    this.hostQueues.set(key, queued)
     return run
   }
 
@@ -150,41 +125,115 @@ export class UsageDashboardReplicaBridge {
     binding: UsageDashboardReplicaHostBinding,
     replicas: readonly UsageDashboardReplica[],
     isCurrent: () => boolean,
-    evictFirst = false
-  ): Promise<void> {
+    options?: {
+      readonly evictFirst?: boolean
+      readonly isAllAdmitted?: () => boolean
+    }
+  ): Promise<UsageDashboardReplicaResult<null>> {
     const writeFn = this.deps.writeReplica ?? getDesktopApi()?.writeReplica
     const evictFn = this.deps.evictReplicaHost ?? getDesktopApi()?.evictReplicaHost
+    const admitFn = this.deps.setAllScopeAdmitted ?? getDesktopApi()?.setAllScopeAdmitted
     if (!writeFn) {
-      return Promise.resolve()
+      return Promise.resolve({ ok: false, reason: 'sqlite-unavailable' })
     }
+    const qKey = this.queueKey(binding.profileId, binding.hostIdentity)
+    const bKey = bindingKeyOf(binding) ?? qKey
+    const evictFirst = options?.evictFirst ?? false
+    const isAllAdmitted = options?.isAllAdmitted ?? (() => false)
+
     return this.enqueueHost(binding.profileId, binding.hostIdentity, isCurrent, async () => {
       if (evictFirst && evictFn) {
-        await safeReplicaCall(() =>
+        this.confirmedReplicaAllBindings.delete(qKey)
+        const evictRes = await safeReplicaCall(() =>
           evictFn({ profileId: binding.profileId, hostIdentity: binding.hostIdentity })
         )
+        if (!evictRes.ok) {
+          return evictRes
+        }
       }
-      for (const replica of replicas) {
+
+      const orcaReplicas = replicas.filter((item) => replicaScopeOf(item) === 'orca')
+      const allReplicas = replicas.filter((item) => replicaScopeOf(item) === 'all')
+
+      for (const replica of orcaReplicas) {
         if (!isCurrent()) {
           return { ok: false, reason: 'binding-changed' }
         }
         const res = await safeReplicaCall(() => writeFn({ binding, replica }))
-        if (!res.ok && (res.reason === 'binding-changed' || res.reason === 'disposed')) {
+        if (!res.ok) {
+          return res
+        }
+      }
+
+      if (allReplicas.length === 0) {
+        return { ok: true, value: null }
+      }
+      if (!isCurrent() || !isAllAdmitted()) {
+        return { ok: false, reason: 'scope-revoked' }
+      }
+
+      const ensureAdmitted = async (): Promise<UsageDashboardSetAllScopeAdmittedResponse> => {
+        const res = await safeReplicaCall(
+          admitFn ? () => admitFn({ target: 'replica', binding, admitted: true }) : undefined
+        )
+        if (res.ok && isCurrent() && isAllAdmitted()) {
+          this.confirmedReplicaAllBindings.set(qKey, bKey)
+        } else {
+          this.confirmedReplicaAllBindings.delete(qKey)
+        }
+        return res
+      }
+
+      if (this.confirmedReplicaAllBindings.get(qKey) !== bKey) {
+        const admitRes = await ensureAdmitted()
+        if (!admitRes.ok) {
+          return admitRes
+        }
+      }
+
+      for (const replica of allReplicas) {
+        if (!isCurrent()) {
+          return { ok: false, reason: 'binding-changed' }
+        }
+        if (!isAllAdmitted()) {
+          return { ok: false, reason: 'scope-revoked' }
+        }
+        let res = await safeReplicaCall(() => writeFn({ binding, replica }))
+        if (!res.ok && res.reason === 'scope-revoked') {
+          this.confirmedReplicaAllBindings.delete(qKey)
+          if (!isCurrent() || !isAllAdmitted()) {
+            return { ok: false, reason: 'scope-revoked' }
+          }
+          const retryAdmit = await ensureAdmitted()
+          if (!retryAdmit.ok || !isCurrent() || !isAllAdmitted()) {
+            return retryAdmit.ok ? { ok: false, reason: 'scope-revoked' } : retryAdmit
+          }
+          res = await safeReplicaCall(() => writeFn({ binding, replica }))
+        }
+        if (!res.ok) {
+          if (res.reason === 'scope-revoked') {
+            this.confirmedReplicaAllBindings.delete(qKey)
+          }
           return res
         }
       }
       return { ok: true, value: null }
-    }).then(() => undefined)
+    })
   }
 
   evictReplicaHost(
     request: UsageDashboardEvictReplicaHostRequest
   ): Promise<UsageDashboardClearReplicaCacheResponse> {
     const fn = this.deps.evictReplicaHost ?? getDesktopApi()?.evictReplicaHost
+    const qKey = this.queueKey(request.profileId, request.hostIdentity)
     return this.enqueueHost(
       request.profileId,
       request.hostIdentity,
       () => true,
-      () => safeReplicaCall(fn ? () => fn(request) : undefined)
+      async () => {
+        this.confirmedReplicaAllBindings.delete(qKey)
+        return safeReplicaCall(fn ? () => fn(request) : undefined)
+      }
     )
   }
 
@@ -192,6 +241,12 @@ export class UsageDashboardReplicaBridge {
     request: UsageDashboardClearReplicaCacheRequest
   ): Promise<UsageDashboardClearReplicaCacheResponse> {
     const fn = this.deps.clearReplicaCache ?? getDesktopApi()?.clearReplicaCache
+    const prefix = `${request.profileId}::`
+    for (const key of this.confirmedReplicaAllBindings.keys()) {
+      if (key.startsWith(prefix)) {
+        this.confirmedReplicaAllBindings.delete(key)
+      }
+    }
     return safeReplicaCall(fn ? () => fn(request) : undefined)
   }
 
@@ -201,13 +256,28 @@ export class UsageDashboardReplicaBridge {
   ): Promise<UsageDashboardSetAllScopeAdmittedResponse> {
     const fn = this.deps.setAllScopeAdmitted ?? getDesktopApi()?.setAllScopeAdmitted
     if (request.target === 'replica') {
+      const qKey = this.queueKey(request.binding.profileId, request.binding.hostIdentity)
+      const bKey = bindingKeyOf(request.binding) ?? qKey
       return this.enqueueHost(
         request.binding.profileId,
         request.binding.hostIdentity,
         isCurrent,
-        () => safeReplicaCall(fn ? () => fn(request) : undefined)
+        async () => {
+          if (!request.admitted) {
+            this.confirmedReplicaAllBindings.delete(qKey)
+          }
+          const res = await safeReplicaCall(fn ? () => fn(request) : undefined)
+          if (res.ok && request.admitted && isCurrent()) {
+            this.confirmedReplicaAllBindings.set(qKey, bKey)
+          } else {
+            this.confirmedReplicaAllBindings.delete(qKey)
+          }
+          return res
+        }
       )
     }
-    return safeReplicaCall(fn ? () => fn(request) : undefined)
+    return this.enqueueHost('__local__', 'local-scope', isCurrent, () =>
+      safeReplicaCall(fn ? () => fn(request) : undefined)
+    )
   }
 }

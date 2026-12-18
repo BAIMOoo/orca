@@ -8,7 +8,19 @@ import type {
   UsageDashboardScope,
   UsageDashboardSeriesBucket
 } from '../usage-dashboard-contract'
+import { isSliceWindowRolledOver, sliceBoundarySignature } from './block-boundaries'
 import type { UsageDashboardSliceEntry } from './types'
+
+export type ProjectedSliceBundle = {
+  readonly response: UsageDashboardQueryResponse
+  readonly matchedCount: number
+  readonly excludedByBoundaryCount: number
+  readonly oldestVerifiedAtMs: number
+  readonly oldestObservedAtMs: number
+  readonly staleWindow: boolean
+  readonly hasIncompleteSlice: boolean
+  readonly combinedCacheReadWrite: boolean
+}
 
 export function projectSlicesToQueryResponse(input: {
   readonly slices: readonly UsageDashboardSliceEntry[]
@@ -16,8 +28,8 @@ export function projectSlicesToQueryResponse(input: {
   readonly scope: UsageDashboardScope
   readonly providerFilter: UsageDashboardProviderId | 'all'
   readonly fallbackNowMs: number
-}): UsageDashboardQueryResponse | null {
-  const matching = USAGE_DASHBOARD_PROVIDERS.flatMap((provider) => {
+}): ProjectedSliceBundle | null {
+  const candidates = USAGE_DASHBOARD_PROVIDERS.flatMap((provider) => {
     if (input.providerFilter !== 'all' && provider !== input.providerFilter) {
       return []
     }
@@ -27,13 +39,40 @@ export function projectSlicesToQueryResponse(input: {
     )
     return entry ? [entry] : []
   })
+  if (candidates.length === 0) {
+    return null
+  }
+
+  // Never merge slices across mismatched calendar boundaries (B4).
+  const newest = [...candidates].sort(
+    (left, right) =>
+      right.window.endMs - left.window.endMs ||
+      right.asOfMs - left.asOfMs ||
+      right.verifiedAtMs - left.verifiedAtMs
+  )[0]
+  const refSignature = sliceBoundarySignature(newest)
+  const matching: UsageDashboardSliceEntry[] = []
+  let excludedByBoundaryCount = 0
+  for (const slice of candidates) {
+    if (sliceBoundarySignature(slice) === refSignature) {
+      matching.push(slice)
+    } else {
+      excludedByBoundaryCount += 1
+    }
+  }
   if (matching.length === 0) {
     return null
   }
+
   const providers: UsageDashboardProviderSummary[] = []
   const models: UsageDashboardModelRow[] = []
   const seriesMap = new Map<string, UsageDashboardSeriesBucket>()
   let generatedAtMs = 0
+  let oldestVerifiedAtMs = Number.POSITIVE_INFINITY
+  let oldestObservedAtMs = Number.POSITIVE_INFINITY
+  let staleWindow = false
+  let hasIncompleteSlice = false
+  let combinedCacheReadWrite = false
   let uncachedInputTokens = 0
   let cacheReadTokens = 0
   let cacheWriteTokens = 0
@@ -45,6 +84,20 @@ export function projectSlicesToQueryResponse(input: {
 
   for (const slice of matching) {
     generatedAtMs = Math.max(generatedAtMs, slice.asOfMs)
+    if (slice.verifiedAtMs > 0) {
+      oldestVerifiedAtMs = Math.min(oldestVerifiedAtMs, slice.verifiedAtMs)
+    }
+    if (slice.observedAtMs > 0) {
+      oldestObservedAtMs = Math.min(oldestObservedAtMs, slice.observedAtMs)
+    }
+    if (isSliceWindowRolledOver(slice, input.fallbackNowMs)) {
+      staleWindow = true
+    }
+    if (slice.coverage !== 'complete') {
+      hasIncompleteSlice = true
+    }
+    combinedCacheReadWrite = combinedCacheReadWrite || slice.combinedCacheReadWrite
+
     const summary = slice.window.providerSummary
     if (summary.sessionCount > 0 || summary.totalProcessedTokens > 0) {
       providers.push(summary)
@@ -96,31 +149,41 @@ export function projectSlicesToQueryResponse(input: {
   )
 
   return {
-    schemaVersion: 1,
-    generatedAtMs: generatedAtMs || input.fallbackNowMs,
-    range: input.range,
-    scope: input.scope,
-    granularity: input.range === '24h' ? 'hour' : 'day',
-    totalSessionCount: providers.reduce((count, item) => count + item.sessionCount, 0),
-    totals: {
-      uncachedInputTokens,
-      cacheReadTokens,
-      cacheWriteTokens,
-      outputTokens,
-      reasoningTokens,
-      totalProcessedTokens: uncachedInputTokens + cacheReadTokens + cacheWriteTokens + outputTokens,
-      costUsd,
-      cacheSavingsUsd,
-      hasUnpricedModels
+    response: {
+      schemaVersion: 1,
+      generatedAtMs: generatedAtMs || input.fallbackNowMs,
+      range: input.range,
+      scope: input.scope,
+      granularity: input.range === '24h' ? 'hour' : 'day',
+      totalSessionCount: providers.reduce((count, item) => count + item.sessionCount, 0),
+      totals: {
+        uncachedInputTokens,
+        cacheReadTokens,
+        cacheWriteTokens,
+        outputTokens,
+        reasoningTokens,
+        totalProcessedTokens:
+          uncachedInputTokens + cacheReadTokens + cacheWriteTokens + outputTokens,
+        costUsd,
+        cacheSavingsUsd,
+        hasUnpricedModels
+      },
+      providers,
+      series,
+      models,
+      diagnostics: {
+        zstFilesScanned: 0,
+        zstFilesSkipped: 0,
+        corruptFilesSkipped: 0,
+        scanDurationMs: 0
+      }
     },
-    providers,
-    series,
-    models,
-    diagnostics: {
-      zstFilesScanned: 0,
-      zstFilesSkipped: 0,
-      corruptFilesSkipped: 0,
-      scanDurationMs: 0
-    }
+    matchedCount: matching.length,
+    excludedByBoundaryCount,
+    oldestVerifiedAtMs: Number.isFinite(oldestVerifiedAtMs) ? oldestVerifiedAtMs : 0,
+    oldestObservedAtMs: Number.isFinite(oldestObservedAtMs) ? oldestObservedAtMs : 0,
+    staleWindow,
+    hasIncompleteSlice,
+    combinedCacheReadWrite
   }
 }

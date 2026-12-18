@@ -1,4 +1,5 @@
 import {
+  alignToLocalHourMs,
   computePartialDailyCostMeta,
   hasMatchingProviderActivity
 } from '../usage-dashboard-buckets'
@@ -13,8 +14,10 @@ import {
 } from '../usage-dashboard-environments'
 import { mergeUsageDashboardResponses } from '../usage-dashboard-merge'
 import type { UsageDashboardQueryResponse } from '../usage-dashboard-contract'
+import { resolveHostReplicaBinding } from './host-binding'
 import { projectHostForSelection } from './host-projection'
 import type {
+  HostCatalogContext,
   UsageDashboardHostEntry,
   UsageDashboardSelectionParams,
   UsageDashboardViewSnapshot
@@ -22,49 +25,69 @@ import type {
 
 export type SelectorInput = {
   readonly hosts: ReadonlyMap<string, UsageDashboardHostEntry>
-  readonly environments: readonly UsageDashboardEnvironmentDescriptor[]
+  readonly context: HostCatalogContext
   readonly selection: UsageDashboardSelectionParams
-  readonly isWebClient: boolean
   readonly allScopeAdmitted: boolean
+  readonly cacheMemoryCleared: boolean
   readonly cacheCleared: boolean
+  readonly cacheClearFailed: boolean
   readonly externalScopeRevoked: boolean
+  readonly externalScopeRevoking: boolean
+  readonly externalScopeRevokeFailed: boolean
   readonly nowMs: number
 }
 
 export function buildSelectorVersionKey(input: SelectorInput): string {
-  const effectiveEnvs = input.isWebClient
-    ? input.environments.filter((env) => env.kind !== 'local')
-    : input.environments
+  const { context } = input
+  const effectiveEnvs = context.isWebClient
+    ? context.environments.filter((env) => env.kind !== 'local')
+    : context.environments
   const effectiveEnvFilter = resolveEffectiveEnvFilter(input.selection.envFilter, effectiveEnvs)
   const parts: string[] = [
     effectiveEnvFilter,
     input.selection.providerFilter,
     input.selection.range,
     input.selection.scope,
-    input.isWebClient ? 'w' : 'd',
+    context.isWebClient ? 'w' : 'd',
+    String(alignToLocalHourMs(input.nowMs)),
     input.allScopeAdmitted ? '1' : '0',
+    input.cacheMemoryCleared ? '1' : '0',
     input.cacheCleared ? '1' : '0',
-    input.externalScopeRevoked ? '1' : '0'
+    input.cacheClearFailed ? '1' : '0',
+    input.externalScopeRevoked ? '1' : '0',
+    input.externalScopeRevoking ? '1' : '0',
+    input.externalScopeRevokeFailed ? '1' : '0'
   ]
   for (const env of effectiveEnvs) {
     if (effectiveEnvFilter !== 'all' && env.id !== effectiveEnvFilter) {
       continue
     }
     const entry = input.hosts.get(env.id)
+    const resolved = resolveHostReplicaBinding(env, context)
     parts.push(
-      `${env.id}:${env.label}:${env.connectionState ?? (env.online ? '1' : '0')}:${entry?.dataVersion ?? -1}:${entry?.freshness ?? 'none'}:${entry?.inFlightKeys.size ?? 0}:${entry?.activeVerifyId ?? ''}:${entry?.lastError?.atMs ?? 0}:${entry?.staticNoticeKind ?? ''}`
+      `${env.id}:${env.label}:${env.connectionState ?? (env.online ? '1' : '0')}:${resolved.sessionEpoch}:${resolved.revoked ? 'r' : 'a'}:${entry?.sessionEpoch ?? ''}:${entry?.dataVersion ?? -1}:${entry?.freshness ?? 'none'}:${entry?.inFlightTasks.size ?? 0}:${entry?.activeVerifyId ?? ''}:${entry?.lastError?.atMs ?? 0}:${entry?.staticNotice?.kind ?? ''}:${entry?.staticNotice?.rangeScope ?? ''}`
     )
   }
   return parts.join('|')
 }
 
 export function selectUsageDashboardView(input: SelectorInput): UsageDashboardViewSnapshot {
-  const { hosts, selection, isWebClient, allScopeAdmitted, cacheCleared, externalScopeRevoked } =
-    input
+  const {
+    hosts,
+    context,
+    selection,
+    allScopeAdmitted,
+    cacheMemoryCleared,
+    cacheCleared,
+    cacheClearFailed,
+    externalScopeRevoked,
+    externalScopeRevoking,
+    externalScopeRevokeFailed
+  } = input
   const { range, scope, providerFilter } = selection
-  const effectiveEnvs = isWebClient
-    ? input.environments.filter((env) => env.kind !== 'local')
-    : input.environments
+  const effectiveEnvs = context.isWebClient
+    ? context.environments.filter((env) => env.kind !== 'local')
+    : context.environments
   const effectiveEnvFilter = resolveEffectiveEnvFilter(selection.envFilter, effectiveEnvs)
 
   const notices: UsageDashboardNotice[] = []
@@ -86,27 +109,14 @@ export function selectUsageDashboardView(input: SelectorInput): UsageDashboardVi
   }
 
   const request = { range, scope, provider: providerFilter }
-  if (targets.length === 0) {
-    return {
-      data: mergeUsageDashboardResponses([], { ...request, nowMs: input.nowMs }),
-      hasData: true,
-      notices,
-      degraded: FULL_DEGRADED_FLAGS,
-      pendingHostLabels: [],
-      isLoading: false,
-      isRefreshing: false,
-      isValidating: false,
-      isBuilding: false,
-      coveredHostCount: 0,
-      totalTargetHostCount: 0,
-      oldestVerifiedAtMs: null,
-      latestObservedAtMs: null,
-      isPartialCoverage: hasConnectingSelected,
-      allScopeAdmitted,
-      cacheCleared,
-      externalScopeRevoked,
-      failedHostIds: []
-    }
+  const actionFlags = {
+    allScopeAdmitted,
+    cacheCleared,
+    cacheClearFailed,
+    externalScopeRevoked,
+    externalScopeRevoking,
+    externalScopeRevokeFailed,
+    nowMs: input.nowMs
   }
 
   const responses: UsageDashboardQueryResponse[] = []
@@ -118,16 +128,28 @@ export function selectUsageDashboardView(input: SelectorInput): UsageDashboardVi
   let coveredHostCount = 0
   let settledWithoutDataCount = 0
   let oldestVerifiedAtMs: number | null = null
+  let oldestObservedAtMs: number | null = null
   let latestObservedAtMs: number | null = null
   let isRefreshing = false
   let isValidating = false
   let isBuilding = false
   let isPartialCoverage = hasConnectingSelected
+  let isStale = false
+  let isStaleWindow = false
 
   for (const env of targets) {
+    const resolved = resolveHostReplicaBinding(env, context)
+    if (resolved.revoked) {
+      continue
+    }
     const entry = hosts.get(env.id)
-    if (!entry) {
-      if (!cacheCleared) {
+    // Pre-render authoritative identity gate (B1): never project cached data from an outdated identity/auth epoch.
+    const identityMatches =
+      entry !== undefined &&
+      entry.sessionEpoch === resolved.sessionEpoch &&
+      entry.bindingKey === resolved.bindingKey
+    if (!entry || !identityMatches) {
+      if (!cacheMemoryCleared) {
         pendingHostLabels.push(env.label)
         isPartialCoverage = true
       }
@@ -150,6 +172,12 @@ export function selectUsageDashboardView(input: SelectorInput): UsageDashboardVi
     if (projected.partial) {
       isPartialCoverage = true
     }
+    if (projected.stale) {
+      isStale = true
+    }
+    if (projected.staleWindow) {
+      isStaleWindow = true
+    }
     if (projected.failed && !failedHostIds.includes(env.id)) {
       failedHostIds.push(env.id)
     }
@@ -160,7 +188,9 @@ export function selectUsageDashboardView(input: SelectorInput): UsageDashboardVi
       } else if (projected.source === 'legacy') {
         legacyResponses.push(projected.response)
       }
-      coveredHostCount += 1
+      if (!projected.partial) {
+        coveredHostCount += 1
+      }
       if (projected.verifiedAtMs > 0) {
         oldestVerifiedAtMs =
           oldestVerifiedAtMs === null
@@ -168,6 +198,10 @@ export function selectUsageDashboardView(input: SelectorInput): UsageDashboardVi
             : Math.min(oldestVerifiedAtMs, projected.verifiedAtMs)
       }
       if (projected.observedAtMs > 0) {
+        oldestObservedAtMs =
+          oldestObservedAtMs === null
+            ? projected.observedAtMs
+            : Math.min(oldestObservedAtMs, projected.observedAtMs)
         latestObservedAtMs =
           latestObservedAtMs === null
             ? projected.observedAtMs
@@ -198,35 +232,40 @@ export function selectUsageDashboardView(input: SelectorInput): UsageDashboardVi
       isPartialCoverage = true
     }
 
-    if (!settled && !cacheCleared) {
+    if (!settled && !cacheMemoryCleared) {
       pendingHostLabels.push(env.label)
       isPartialCoverage = true
-      if (entry.inFlightKeys.size > 0 || entry.hydrating) {
+      if (entry.inFlightTasks.size > 0 || entry.hydrating) {
         isRefreshing = true
       }
     }
   }
 
-  if (coveredHostCount === 0 && settledWithoutDataCount === 0) {
+  if (targets.length === 0 || (responses.length === 0 && settledWithoutDataCount === 0)) {
+    const emptyTargets = targets.length === 0
     return {
-      data: null,
-      hasData: false,
+      data: emptyTargets
+        ? mergeUsageDashboardResponses([], { ...request, nowMs: input.nowMs })
+        : null,
+      hasData: emptyTargets,
       notices,
       degraded: FULL_DEGRADED_FLAGS,
-      pendingHostLabels,
-      isLoading: !cacheCleared,
-      isRefreshing: !cacheCleared && (isRefreshing || pendingHostLabels.length > 0),
-      isValidating,
-      isBuilding,
+      pendingHostLabels: emptyTargets ? [] : pendingHostLabels,
+      isLoading: !emptyTargets && !cacheMemoryCleared,
+      isRefreshing:
+        !emptyTargets && !cacheMemoryCleared && (isRefreshing || pendingHostLabels.length > 0),
+      isValidating: emptyTargets ? false : isValidating,
+      isBuilding: emptyTargets ? false : isBuilding,
       coveredHostCount: 0,
       totalTargetHostCount: targets.length,
-      oldestVerifiedAtMs,
-      latestObservedAtMs,
-      isPartialCoverage: targets.length > 0,
-      allScopeAdmitted,
-      cacheCleared,
-      externalScopeRevoked,
-      failedHostIds
+      oldestVerifiedAtMs: emptyTargets ? null : oldestVerifiedAtMs,
+      oldestObservedAtMs: emptyTargets ? null : oldestObservedAtMs,
+      latestObservedAtMs: emptyTargets ? null : latestObservedAtMs,
+      isPartialCoverage: emptyTargets ? hasConnectingSelected : targets.length > 0,
+      isStale: emptyTargets ? false : isStale,
+      isStaleWindow: emptyTargets ? false : isStaleWindow,
+      ...actionFlags,
+      failedHostIds: emptyTargets ? [] : failedHostIds
     }
   }
 
@@ -260,11 +299,13 @@ export function selectUsageDashboardView(input: SelectorInput): UsageDashboardVi
     coveredHostCount,
     totalTargetHostCount: targets.length,
     oldestVerifiedAtMs,
+    oldestObservedAtMs,
     latestObservedAtMs,
     isPartialCoverage,
-    allScopeAdmitted,
+    isStale,
+    isStaleWindow,
+    ...actionFlags,
     cacheCleared: false,
-    externalScopeRevoked,
     failedHostIds
   }
 }

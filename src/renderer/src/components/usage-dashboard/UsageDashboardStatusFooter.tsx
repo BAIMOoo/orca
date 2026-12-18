@@ -1,32 +1,45 @@
 import React from 'react'
 import { useIntlLocale, useTranslate } from '@/i18n/use-translate'
 import { Button } from '@/components/ui/button'
+import { formatLocalDayKey } from './usage-dashboard-buckets'
 
 export type UsageDashboardStatusFooterProps = {
   readonly coveredHostCount: number
   readonly totalTargetHostCount: number
   readonly oldestVerifiedAtMs: number | null
-  readonly latestObservedAtMs: number | null
+  readonly oldestObservedAtMs: number | null
+  readonly nowMs: number
   readonly isPartialCoverage: boolean
+  readonly isStale: boolean
+  readonly isStaleWindow: boolean
   readonly isValidating: boolean
   readonly isBuilding: boolean
   readonly hasPendingHosts: boolean
   readonly allScopeAdmitted: boolean
   readonly cacheCleared: boolean
+  readonly cacheClearFailed: boolean
   readonly externalScopeRevoked: boolean
+  readonly externalScopeRevoking: boolean
+  readonly externalScopeRevokeFailed: boolean
   readonly clearingCache: boolean
   readonly onClearCache: () => void
   readonly onRevokeAllScope: () => void
 }
 
-function formatFooterClock(ms: number, intlLocale: string): string {
+function formatFooterTimestamp(ms: number, nowMs: number, intlLocale: string): string {
+  const date = new Date(ms)
+  const isCrossDay = formatLocalDayKey(date) !== formatLocalDayKey(new Date(nowMs))
   try {
-    return new Intl.DateTimeFormat(intlLocale, {
-      hour: '2-digit',
-      minute: '2-digit'
-    }).format(new Date(ms))
+    return new Intl.DateTimeFormat(
+      intlLocale,
+      isCrossDay
+        ? { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }
+        : { hour: '2-digit', minute: '2-digit' }
+    ).format(date)
   } catch {
-    return new Date(ms).toISOString().slice(11, 16)
+    return isCrossDay
+      ? date.toISOString().slice(0, 16).replace('T', ' ')
+      : date.toISOString().slice(11, 16)
   }
 }
 
@@ -34,14 +47,20 @@ export const UsageDashboardStatusFooter = React.memo(function UsageDashboardStat
   coveredHostCount,
   totalTargetHostCount,
   oldestVerifiedAtMs,
-  latestObservedAtMs,
+  oldestObservedAtMs,
+  nowMs,
   isPartialCoverage,
+  isStale,
+  isStaleWindow,
   isValidating,
   isBuilding,
   hasPendingHosts,
   allScopeAdmitted,
   cacheCleared,
+  cacheClearFailed,
   externalScopeRevoked,
+  externalScopeRevoking,
+  externalScopeRevokeFailed,
   clearingCache,
   onClearCache,
   onRevokeAllScope
@@ -50,11 +69,14 @@ export const UsageDashboardStatusFooter = React.memo(function UsageDashboardStat
   const intlLocale = useIntlLocale()
 
   const verifiedText =
-    oldestVerifiedAtMs !== null ? formatFooterClock(oldestVerifiedAtMs, intlLocale) : null
-  const observedText =
-    latestObservedAtMs !== null && latestObservedAtMs !== oldestVerifiedAtMs
-      ? formatFooterClock(latestObservedAtMs, intlLocale)
+    oldestVerifiedAtMs !== null
+      ? formatFooterTimestamp(oldestVerifiedAtMs, nowMs, intlLocale)
       : null
+  const observedText =
+    oldestObservedAtMs !== null && oldestObservedAtMs !== oldestVerifiedAtMs
+      ? formatFooterTimestamp(oldestObservedAtMs, nowMs, intlLocale)
+      : null
+  const showRevokeButton = allScopeAdmitted || externalScopeRevokeFailed || externalScopeRevoking
 
   return (
     <footer className="orca-ud-status-footer" data-testid="usage-dashboard-status-footer">
@@ -75,7 +97,7 @@ export const UsageDashboardStatusFooter = React.memo(function UsageDashboardStat
         ) : null}
 
         {observedText ? (
-          <span>
+          <span data-testid="usage-dashboard-observed-time">
             {t('usageDashboard.footerObservedAt', 'Observed {{time}}', { time: observedText })}
           </span>
         ) : null}
@@ -92,7 +114,19 @@ export const UsageDashboardStatusFooter = React.memo(function UsageDashboardStat
           <span className="orca-ud-status-pill">
             {t('usageDashboard.footerStateWaiting', 'Waiting for hosts…')}
           </span>
-        ) : isPartialCoverage ? (
+        ) : null}
+
+        {isStaleWindow ? (
+          <span className="orca-ud-status-pill" data-testid="usage-dashboard-stale-badge">
+            {t('usageDashboard.footerStateStaleWindow', 'Previous window')}
+          </span>
+        ) : isStale ? (
+          <span className="orca-ud-status-pill" data-testid="usage-dashboard-stale-badge">
+            {t('usageDashboard.footerStateStale', 'Stale')}
+          </span>
+        ) : null}
+
+        {isPartialCoverage ? (
           <span className="orca-ud-status-pill" data-testid="usage-dashboard-partial-badge">
             {t('usageDashboard.footerPartialCoverage', 'Partial coverage')}
           </span>
@@ -108,6 +142,16 @@ export const UsageDashboardStatusFooter = React.memo(function UsageDashboardStat
           </span>
         ) : null}
 
+        {cacheClearFailed ? (
+          <span
+            className="orca-ud-status-feedback"
+            data-testid="usage-dashboard-cache-clear-error"
+            role="alert"
+          >
+            {t('usageDashboard.clearCacheFailed', 'Could not clear local cache. Try again.')}
+          </span>
+        ) : null}
+
         {externalScopeRevoked ? (
           <span
             className="orca-ud-status-feedback"
@@ -117,18 +161,34 @@ export const UsageDashboardStatusFooter = React.memo(function UsageDashboardStat
             {t('usageDashboard.externalScopeRevokedFeedback', 'External session tracking stopped')}
           </span>
         ) : null}
+
+        {externalScopeRevokeFailed ? (
+          <span
+            className="orca-ud-status-feedback"
+            data-testid="usage-dashboard-revoke-all-scope-error"
+            role="alert"
+          >
+            {t(
+              'usageDashboard.revokeAllScopeFailed',
+              'Could not stop external session persistence. Try again.'
+            )}
+          </span>
+        ) : null}
       </div>
 
       <div className="orca-ud-status-actions">
-        {allScopeAdmitted ? (
+        {showRevokeButton ? (
           <Button
             type="button"
             variant="ghost-muted"
             size="xs"
+            disabled={externalScopeRevoking}
             data-testid="usage-dashboard-revoke-all-scope-btn"
             onClick={onRevokeAllScope}
           >
-            {t('usageDashboard.revokeAllScopeAction', 'Revoke external sessions')}
+            {externalScopeRevoking
+              ? t('usageDashboard.revokeAllScopeRevoking', 'Stopping…')
+              : t('usageDashboard.revokeAllScopeAction', 'Revoke external sessions')}
           </Button>
         ) : null}
 

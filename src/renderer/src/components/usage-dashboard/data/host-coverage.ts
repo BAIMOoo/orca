@@ -1,3 +1,5 @@
+import { USAGE_DASHBOARD_PROVIDERS } from '../../../../../shared/usage-dashboard/constants'
+import type { UsageDashboardReportBlock } from '../../../../../shared/usage-dashboard/sync-types'
 import { requestedLegacyProviders } from '../usage-dashboard-legacy-fetch'
 import type {
   UsageDashboardProviderId,
@@ -5,7 +7,15 @@ import type {
   UsageDashboardScope
 } from '../usage-dashboard-contract'
 import {
+  blocksHaveSameBoundaries,
+  hasCalendarWindowRolledOver,
+  isV2BlockWindowRolledOver,
+  sliceBoundarySignature
+} from './block-boundaries'
+import {
+  blockKey,
   scopeRangeKey,
+  v1ResponseKey,
   type UsageDashboardHostEntry,
   type UsageDashboardSelectionParams
 } from './types'
@@ -13,9 +23,26 @@ import {
 export const V2_FRESH_TTL_MS = 15_000
 export const V1_FRESH_TTL_MS = 30_000
 export const LEGACY_FRESH_TTL_MS = 60_000
+export const STATIC_NOTICE_TTL_MS = 30_000
 export const ERROR_BACKOFF_TTL_MS = 5_000
 
-export function hostHasV2Coverage(
+export function expectedProvidersForFilter(
+  providerFilter: UsageDashboardProviderId | 'all'
+): readonly UsageDashboardProviderId[] {
+  return providerFilter === 'all' ? USAGE_DASHBOARD_PROVIDERS : [providerFilter]
+}
+
+export function matchesStaticNotice(
+  entry: UsageDashboardHostEntry,
+  range: UsageDashboardRange
+): boolean {
+  return (
+    entry.staticNotice !== null &&
+    (entry.staticNotice.rangeScope === 'all' || entry.staticNotice.rangeScope === range)
+  )
+}
+
+export function hostHasV2AnyCoverage(
   entry: UsageDashboardHostEntry,
   scope: UsageDashboardScope,
   providerFilter: UsageDashboardProviderId | 'all'
@@ -24,7 +51,7 @@ export function hostHasV2Coverage(
     return false
   }
   if (providerFilter !== 'all') {
-    return entry.v2.blocks.has(`${scope}:${providerFilter}`)
+    return entry.v2.blocks.has(blockKey(scope, providerFilter))
   }
   for (const block of entry.v2.blocks.values()) {
     if (block.scope === scope) {
@@ -34,14 +61,106 @@ export function hostHasV2Coverage(
   return false
 }
 
+export function hostHasV2FullCoverage(
+  entry: UsageDashboardHostEntry,
+  scope: UsageDashboardScope,
+  providerFilter: UsageDashboardProviderId | 'all'
+): boolean {
+  if (
+    !entry.v2 ||
+    entry.v2.blocks.size === 0 ||
+    entry.v2.publication.epoch === 'building' ||
+    entry.v2.state === 'building' ||
+    entry.v2.state === 'partial'
+  ) {
+    return false
+  }
+  let referenceBlock: UsageDashboardReportBlock | null = null
+  for (const provider of expectedProvidersForFilter(providerFilter)) {
+    const key = blockKey(scope, provider)
+    const block = entry.v2.blocks.get(key)
+    const manifestEntry = entry.v2.manifest.get(key)
+    const manifestBad =
+      manifestEntry !== undefined &&
+      (manifestEntry.coverage !== 'complete' ||
+        manifestEntry.status === 'building' ||
+        manifestEntry.status === 'partial')
+    if (!block || block.coverage !== 'complete' || manifestBad) {
+      return false
+    }
+    if (!referenceBlock) {
+      referenceBlock = block
+    } else if (!blocksHaveSameBoundaries(block, referenceBlock)) {
+      return false
+    }
+  }
+  return true
+}
+
+export function findCachedV1Response(
+  entry: UsageDashboardHostEntry,
+  scope: UsageDashboardScope,
+  range: UsageDashboardRange,
+  providerFilter: UsageDashboardProviderId | 'all'
+) {
+  const allResp = entry.v1Responses.get(v1ResponseKey(scope, range, 'all'))
+  if (allResp) {
+    return allResp
+  }
+  if (providerFilter !== 'all') {
+    return entry.v1Responses.get(v1ResponseKey(scope, range, providerFilter))
+  }
+  return undefined
+}
+
+function slicesFullyCoverProviders(
+  entry: UsageDashboardHostEntry,
+  kind: 'v1' | 'legacy',
+  scope: UsageDashboardScope,
+  range: UsageDashboardRange,
+  expected: readonly UsageDashboardProviderId[]
+): boolean {
+  let refSig: string | null = null
+  for (const provider of expected) {
+    const slice = entry.slices.get(`${scope}:${range}:${provider}`)
+    if (!slice || slice.kind !== kind || slice.coverage !== 'complete') {
+      return false
+    }
+    const sig = sliceBoundarySignature(slice)
+    if (refSig === null) {
+      refSig = sig
+    } else if (sig !== refSig) {
+      return false
+    }
+  }
+  return expected.length > 0
+}
+
+export function hostHasV1FullCoverage(
+  entry: UsageDashboardHostEntry,
+  scope: UsageDashboardScope,
+  range: UsageDashboardRange,
+  providerFilter: UsageDashboardProviderId | 'all'
+): boolean {
+  if (findCachedV1Response(entry, scope, range, providerFilter)) {
+    return true
+  }
+  return slicesFullyCoverProviders(
+    entry,
+    'v1',
+    scope,
+    range,
+    expectedProvidersForFilter(providerFilter)
+  )
+}
+
 export function hostHasV1Coverage(
   entry: UsageDashboardHostEntry,
   scope: UsageDashboardScope,
   range: UsageDashboardRange,
   providerFilter: UsageDashboardProviderId | 'all'
 ): boolean {
-  const cached = entry.v1Responses.get(scopeRangeKey(scope, range))
-  if (cached && (cached.providerCoverage === 'all' || cached.providerCoverage === providerFilter)) {
+  if (findCachedV1Response(entry, scope, range, providerFilter)) {
     return true
   }
   for (const slice of entry.slices.values()) {
@@ -57,6 +176,23 @@ export function hostHasV1Coverage(
   return false
 }
 
+export function hostHasLegacyFullCoverage(
+  entry: UsageDashboardHostEntry,
+  scope: UsageDashboardScope,
+  range: UsageDashboardRange,
+  providerFilter: UsageDashboardProviderId | 'all'
+): boolean {
+  if (range === '24h' || providerFilter === 'antigravity') {
+    return entry.protocol === 'legacy'
+  }
+  const needed = requestedLegacyProviders({ range, scope, provider: providerFilter })
+  const group = entry.legacySnapshots.get(scopeRangeKey(scope, range))
+  if (group && needed.every((pid) => group.requestedProviders.has(pid))) {
+    return true
+  }
+  return slicesFullyCoverProviders(entry, 'legacy', scope, range, needed)
+}
+
 export function hostHasLegacyCoverage(
   entry: UsageDashboardHostEntry,
   scope: UsageDashboardScope,
@@ -66,12 +202,10 @@ export function hostHasLegacyCoverage(
   if (range === '24h' || providerFilter === 'antigravity') {
     return entry.protocol === 'legacy'
   }
+  const needed = requestedLegacyProviders({ range, scope, provider: providerFilter })
   const group = entry.legacySnapshots.get(scopeRangeKey(scope, range))
-  if (group) {
-    const needed = requestedLegacyProviders({ range, scope, provider: providerFilter })
-    if (needed.every((pid) => group.requestedProviders.has(pid))) {
-      return true
-    }
+  if (group && needed.some((pid) => group.requestedProviders.has(pid))) {
+    return true
   }
   for (const slice of entry.slices.values()) {
     if (
@@ -91,31 +225,29 @@ export function hostHasCoverageForSelection(
   selection: Pick<UsageDashboardSelectionParams, 'scope' | 'range' | 'providerFilter'>
 ): boolean {
   const { scope, range, providerFilter } = selection
-  if (entry.staticNoticeKind) {
+  if (matchesStaticNotice(entry, range)) {
     return true
   }
   return (
-    hostHasV2Coverage(entry, scope, providerFilter) ||
+    hostHasV2AnyCoverage(entry, scope, providerFilter) ||
     hostHasV1Coverage(entry, scope, range, providerFilter) ||
     hostHasLegacyCoverage(entry, scope, range, providerFilter)
   )
 }
 
-function isV2WindowRolledOver(
+function isV2SelectionWindowRolledOver(
   entry: UsageDashboardHostEntry,
   scope: UsageDashboardScope,
   range: UsageDashboardRange,
+  providerFilter: UsageDashboardProviderId | 'all',
   nowMs: number
 ): boolean {
   if (!entry.v2) {
     return true
   }
-  for (const block of entry.v2.blocks.values()) {
-    if (block.scope !== scope) {
-      continue
-    }
-    const win = block.windows[range]
-    if (win && win.endMs <= nowMs) {
+  for (const provider of expectedProvidersForFilter(providerFilter)) {
+    const block = entry.v2.blocks.get(blockKey(scope, provider))
+    if (block && isV2BlockWindowRolledOver(block, range, nowMs)) {
       return true
     }
   }
@@ -128,35 +260,37 @@ export function isHostFreshForSelection(
   nowMs: number
 ): boolean {
   const { scope, range, providerFilter } = selection
-  if (entry.staticNoticeKind) {
-    return true
+  if (matchesStaticNotice(entry, range)) {
+    return nowMs - entry.staticNotice!.atMs < STATIC_NOTICE_TTL_MS
   }
-  if (entry.v2 && hostHasV2Coverage(entry, scope, providerFilter)) {
-    if (entry.v2.fromReplica || entry.freshness === 'building') {
+  if (entry.v2 && hostHasV2FullCoverage(entry, scope, providerFilter)) {
+    if (entry.v2.fromReplica || entry.freshness === 'building' || entry.freshness === 'partial') {
       return false
     }
-    if (isV2WindowRolledOver(entry, scope, range, nowMs)) {
+    if (isV2SelectionWindowRolledOver(entry, scope, range, providerFilter, nowMs)) {
       return false
     }
     return nowMs - entry.v2.verifiedAtMs < V2_FRESH_TTL_MS
   }
-  if (hostHasV1Coverage(entry, scope, range, providerFilter)) {
-    const cached = entry.v1Responses.get(scopeRangeKey(scope, range))
-    if (
-      cached &&
-      (cached.providerCoverage === 'all' || cached.providerCoverage === providerFilter)
-    ) {
+  if (hostHasV1FullCoverage(entry, scope, range, providerFilter)) {
+    const cached = findCachedV1Response(entry, scope, range, providerFilter)
+    if (cached) {
+      if (hasCalendarWindowRolledOver(cached.asOfMs, nowMs, range)) {
+        return false
+      }
       return nowMs - cached.verifiedAtMs < V1_FRESH_TTL_MS
     }
-    // Hydrated replica slices without live v1 response trigger silent background validation.
     return false
   }
-  if (hostHasLegacyCoverage(entry, scope, range, providerFilter)) {
+  if (hostHasLegacyFullCoverage(entry, scope, range, providerFilter)) {
     if (range === '24h' || providerFilter === 'antigravity') {
-      return true
+      return nowMs - entry.lastAccessedAtMs < LEGACY_FRESH_TTL_MS
     }
     const group = entry.legacySnapshots.get(scopeRangeKey(scope, range))
     if (group) {
+      if (hasCalendarWindowRolledOver(group.asOfMs, nowMs, range)) {
+        return false
+      }
       return nowMs - group.verifiedAtMs < LEGACY_FRESH_TTL_MS
     }
     return false
