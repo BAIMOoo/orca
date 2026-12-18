@@ -1,5 +1,7 @@
+import type React from 'react'
 import { useSyncExternalStore } from 'react'
 import { toast } from 'sonner'
+import type { ForkPresenceState } from '@/components/fork-motion'
 import { pictureTint, rememberPictureTint } from '@/components/bots/avatar-picture-tint'
 import {
   beginBotPictureOp,
@@ -51,12 +53,15 @@ import type { PixelAvatarStudioAdapter } from './ui/pixel-avatar-studio-contract
 import { usePixelAvatarStudioLabels } from './use-pixel-avatar-studio-labels'
 
 type Props = {
+  open?: boolean
   onClose: () => void
   bot?: Bot
   picker?: {
     onUpload: (png: string) => void
     resetDraft?: () => void
   }
+  presenceState?: ForkPresenceState
+  onExitAnimationEnd?: (event: React.AnimationEvent<HTMLDivElement>) => void
 }
 
 function uploadVersion(png: string): string {
@@ -89,9 +94,12 @@ async function writeBotPicture(bot: Bot, write: () => Promise<Bot>): Promise<Bot
 }
 
 export default function PixelAvatarStudioHost({
+  open = true,
   bot: initialBot,
   picker,
-  onClose
+  onClose,
+  presenceState,
+  onExitAnimationEnd
 }: Props): React.JSX.Element {
   const t = useTranslate()
   const locale = useIntlLocale()
@@ -227,9 +235,9 @@ export default function PixelAvatarStudioHost({
 
   return (
     <PixelAvatarStudioDialog
-      open
-      onOpenChange={(open) => {
-        if (!open) {
+      open={open}
+      onOpenChange={(nextOpen) => {
+        if (!nextOpen) {
           onClose()
         }
       }}
@@ -237,6 +245,8 @@ export default function PixelAvatarStudioHost({
       botName={bot?.name}
       labels={labels}
       locale={locale}
+      presenceState={presenceState}
+      onExitAnimationEnd={onExitAnimationEnd}
     />
   )
 }

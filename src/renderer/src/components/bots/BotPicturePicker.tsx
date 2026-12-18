@@ -380,29 +380,28 @@ export function BotPicturePicker({
         />
       </div>
       {footer?.(generating)}
-      {studioOpen ? (
-        <LazyPixelAvatarStudioHost
-          bot={bot}
-          onClose={() => setStudioOpen(false)}
-          picker={{
-            onUpload: (png) => {
-              preparePixelChoice()
-              if (!bot) {
-                onChange({ kind: 'custom' })
-              }
-              onUpload(png, showingCustom ? custom.after : mascotIndex)
-              setPixelUndoPng(onUndo ? png : null)
-            },
-            resetDraft:
-              !bot && showingCustom
-                ? () => {
-                    preparePixelChoice()
-                    onChange({ kind: 'mascot', index: mascotIndex })
-                  }
-                : undefined
-          }}
-        />
-      ) : null}
+      <LazyPixelAvatarStudioHost
+        open={studioOpen}
+        bot={bot}
+        onClose={() => setStudioOpen(false)}
+        picker={{
+          onUpload: (png) => {
+            preparePixelChoice()
+            if (!bot) {
+              onChange({ kind: 'custom' })
+            }
+            onUpload(png, showingCustom ? custom.after : mascotIndex)
+            setPixelUndoPng(onUndo ? png : null)
+          },
+          resetDraft:
+            !bot && showingCustom
+              ? () => {
+                  preparePixelChoice()
+                  onChange({ kind: 'mascot', index: mascotIndex })
+                }
+              : undefined
+        }}
+      />
     </TooltipProvider>
   )
 }

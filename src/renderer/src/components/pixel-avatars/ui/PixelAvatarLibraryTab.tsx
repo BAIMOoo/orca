@@ -6,9 +6,7 @@ import {
   FilePlus2,
   FolderOpen,
   Loader2,
-  Pencil,
   ShieldAlert,
-  Trash2,
   Upload,
   X
 } from 'lucide-react'
@@ -26,6 +24,7 @@ import {
   formatImportResultSummary,
   formatLibraryTimestamp
 } from './pixel-avatar-studio-labels'
+import { PixelAvatarLibraryCardActions } from './PixelAvatarLibraryCardActions'
 import { PixelAvatarPreviewCanvas } from './PixelAvatarPreviewCanvas'
 
 async function runImportLibraryJson(
@@ -157,7 +156,7 @@ export function PixelAvatarLibraryTab({
   return (
     <div
       data-slot="pixel-avatar-library-tab"
-      className="flex min-h-0 flex-1 flex-col gap-3 overflow-hidden"
+      className="orca-fm-panel-in flex min-h-0 flex-1 flex-col gap-3 overflow-hidden"
     >
       <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-muted/25 px-3 py-2">
         <div className="flex items-center gap-2">
@@ -192,7 +191,7 @@ export function PixelAvatarLibraryTab({
             onClick={() => importInputRef.current?.click()}
           >
             {isImporting ? (
-              <Loader2 className="size-3.5 animate-spin" />
+              <Loader2 className="size-3.5 animate-spin motion-reduce:animate-none" />
             ) : (
               <Upload className="size-3.5" />
             )}
@@ -214,7 +213,7 @@ export function PixelAvatarLibraryTab({
       {isBotReadOnlyOrOffline ? (
         <div
           role="status"
-          className="flex items-start gap-2 rounded-lg border border-status-warning-border bg-status-warning-background px-3 py-2 text-xs text-status-warning-text"
+          className="orca-fm-fade-up flex items-start gap-2 rounded-lg border border-status-warning-border bg-status-warning-background px-3 py-2 text-xs text-status-warning-text"
         >
           <ShieldAlert className="mt-0.5 size-4 shrink-0" />
           <span>{labels.readOnlyOrOfflineNotice}</span>
@@ -224,7 +223,7 @@ export function PixelAvatarLibraryTab({
       {combinedError ? (
         <div
           role="alert"
-          className="flex items-start gap-2 rounded-lg border border-destructive/45 bg-destructive/10 px-3 py-2 text-xs text-foreground"
+          className="orca-fm-fade-up flex items-start gap-2 rounded-lg border border-destructive/45 bg-destructive/10 px-3 py-2 text-xs text-foreground"
         >
           <AlertCircle className="mt-0.5 size-4 shrink-0 text-destructive" />
           <span>{combinedError}</span>
@@ -234,7 +233,7 @@ export function PixelAvatarLibraryTab({
       {feedbackSuccess ? (
         <div
           role="status"
-          className="flex items-center gap-2 rounded-lg border border-status-success-border bg-status-success-background px-3 py-2 text-xs text-status-success"
+          className="orca-fm-fade-up flex items-center gap-2 rounded-lg border border-status-success-border bg-status-success-background px-3 py-2 text-xs text-status-success"
         >
           <Check className="size-4 shrink-0" />
           <span>{feedbackSuccess}</span>
@@ -281,7 +280,7 @@ export function PixelAvatarLibraryTab({
                 <div
                   key={item.id}
                   data-testid={`library-card-${item.id}`}
-                  className="flex flex-col gap-3 rounded-xl border border-border bg-card p-3"
+                  className="flex flex-col gap-3 rounded-xl border border-border bg-card p-3 transition-colors duration-200 hover:border-muted-foreground/45 focus-within:border-muted-foreground/55 motion-reduce:transition-none"
                 >
                   <div className="flex items-start gap-3">
                     <div className="relative shrink-0">
@@ -350,63 +349,23 @@ export function PixelAvatarLibraryTab({
                     </div>
                   </div>
 
-                  <div className="mt-auto flex flex-wrap items-center gap-1.5 border-t border-border pt-2.5">
-                    <Button
-                      type="button"
-                      variant="default"
-                      size="xs"
-                      disabled={isBotReadOnlyOrOffline || isLocked}
-                      onClick={() => void onApplyCustomItem(item)}
-                    >
-                      {labels.libraryActionApply}
-                    </Button>
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="xs"
-                      disabled={isLocked}
-                      onClick={() => onEditCustomItem(item)}
-                    >
-                      {labels.libraryActionEdit}
-                    </Button>
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="icon-xs"
-                      disabled={isLocked}
-                      aria-label={labels.libraryActionRename}
-                      onClick={() => startRename(item)}
-                    >
-                      <Pencil className="size-3" />
-                    </Button>
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="icon-xs"
-                      disabled={isLocked}
-                      aria-label={labels.libraryActionExportPng}
-                      onClick={() =>
-                        void onExportSinglePng({
-                          name: item.name,
-                          gridSize: item.gridSize,
-                          pixels: item.pixels
-                        })
-                      }
-                    >
-                      <Download className="size-3" />
-                    </Button>
-                    <Button
-                      type="button"
-                      variant="ghost-muted-destructive"
-                      size="icon-xs"
-                      disabled={isLocked}
-                      aria-label={labels.libraryActionDelete}
-                      className="ml-auto"
-                      onClick={() => handleDelete(item.id)}
-                    >
-                      <Trash2 className="size-3" />
-                    </Button>
-                  </div>
+                  <PixelAvatarLibraryCardActions
+                    item={item}
+                    isBotReadOnlyOrOffline={isBotReadOnlyOrOffline}
+                    isLocked={isLocked}
+                    labels={labels}
+                    onApply={() => void onApplyCustomItem(item)}
+                    onEdit={() => onEditCustomItem(item)}
+                    onRename={() => startRename(item)}
+                    onExportPng={() =>
+                      void onExportSinglePng({
+                        name: item.name,
+                        gridSize: item.gridSize,
+                        pixels: item.pixels
+                      })
+                    }
+                    onDelete={() => handleDelete(item.id)}
+                  />
                 </div>
               )
             })}

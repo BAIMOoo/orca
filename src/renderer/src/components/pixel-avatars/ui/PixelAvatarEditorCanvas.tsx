@@ -394,7 +394,7 @@ export function PixelAvatarEditorCanvas({
           <div
             aria-hidden="true"
             data-testid="mirror-symmetry-axis"
-            className="pointer-events-none absolute inset-y-0 left-1/2 z-20 -translate-x-1/2 border-l-2 border-dashed border-callout-note/80"
+            className="orca-fm-overlay pointer-events-none absolute inset-y-0 left-1/2 z-20 -translate-x-1/2 border-l-2 border-dashed border-callout-note/80"
           />
         ) : null}
       </div>

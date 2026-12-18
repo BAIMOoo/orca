@@ -378,4 +378,45 @@ describe('UsageDashboardModal', () => {
     expect(h.unsubCounts).toEqual({ 'env-a': 1, 'env-b': 1, 'env-c': 1 })
     h.controller.dispose()
   })
+
+  it('renders hero metrics via OdometerNumber with tabular-nums and preserves symbols and unit spaces', async () => {
+    const deps = makeModalClientDeps({
+      queryLocalDashboard: vi.fn(async (req) =>
+        makeModalResponse(
+          req,
+          req.range === '7d' ? 12_500_000 : 2_000_000,
+          req.range === '7d' ? 62.5 : 10
+        )
+      )
+    })
+
+    useUsageDashboardStore
+      .getState()
+      .openDashboard({ envFilter: 'local', range: '24h', mode: 'cost' })
+    renderModal({ clientDeps: deps })
+
+    await waitFor(() => expect(screen.getByTestId('usage-hero-total').textContent).toBe('US$10.00'))
+
+    const heroOdometer = screen.getByTestId('usage-hero-odometer')
+    const odometerEl = heroOdometer.querySelector('.orca-fm-odometer')
+    expect(odometerEl?.className).toContain('tabular-nums')
+    expect(heroOdometer.querySelectorAll('.orca-fm-odometer-wheel').length).toBeGreaterThan(0)
+    const visualValue = heroOdometer.querySelector('.orca-fm-odometer-value')
+    expect(visualValue?.firstChild?.textContent).toBe('US$')
+
+    const sessionsEl = screen.getByTestId('usage-hero-sessions')
+    const sessionsVisual = sessionsEl.querySelector('.orca-fm-odometer-value')
+    expect(sessionsEl.querySelector('.orca-fm-odometer')?.className).toContain('tabular-nums')
+    expect(sessionsVisual?.lastChild?.textContent).toBe(' sessions')
+
+    fireEvent.click(screen.getByRole('radio', { name: '7d' }))
+    await waitFor(() => expect(screen.getByTestId('usage-hero-total').textContent).toBe('US$62.50'))
+
+    fireEvent.click(screen.getByRole('radio', { name: 'Tokens' }))
+    await waitFor(() => expect(screen.getByTestId('usage-hero-total').textContent).toBe('12.5M'))
+    const updatedHeroOdometer = screen.getByTestId('usage-hero-odometer')
+    expect(
+      updatedHeroOdometer.querySelector('.orca-fm-odometer-value')?.lastChild?.textContent
+    ).toBe('M')
+  })
 })

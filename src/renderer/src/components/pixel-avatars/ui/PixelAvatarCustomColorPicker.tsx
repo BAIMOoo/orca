@@ -1,9 +1,11 @@
 import { useEffect, useId, useRef, useState } from 'react'
-import { AlertCircle, ChevronDown, ChevronUp } from 'lucide-react'
+import { AlertCircle, ChevronDown } from 'lucide-react'
 import { HexColorPicker } from 'react-colorful'
+import { ForkCollapse } from '@/components/fork-motion'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
+import { cn } from '@/lib/class-names'
 import type { PixelAvatarStudioLabels } from './pixel-avatar-studio-contract'
 import { normalizePixelHex } from './pixel-matrix-operations'
 
@@ -121,15 +123,19 @@ export function PixelAvatarCustomColorPicker({
           />
           <span className="text-xs">{labels.editorCustomColorButton}</span>
           <span className="font-mono text-xs uppercase">{currentColor}</span>
-          {expanded ? <ChevronUp className="size-3.5" /> : <ChevronDown className="size-3.5" />}
+          <ChevronDown
+            className={cn(
+              'size-3.5 transition-transform duration-200 motion-reduce:transition-none',
+              expanded && 'rotate-180'
+            )}
+          />
         </Button>
       </div>
 
-      {expanded ? (
+      <ForkCollapse open={expanded} id={panelId}>
         <div
-          id={panelId}
           data-slot="pixel-custom-color-panel"
-          data-testid="editor-custom-color-panel"
+          data-testid={expanded ? 'editor-custom-color-panel' : undefined}
           onKeyDown={(event) => {
             if (event.key === 'Escape') {
               event.preventDefault()
@@ -173,14 +179,14 @@ export function PixelAvatarCustomColorPicker({
           {hasInvalidDraft ? (
             <div
               role="alert"
-              className="flex items-start gap-1.5 rounded-md border border-destructive/45 bg-destructive/10 px-2 py-1.5 text-2xs text-foreground"
+              className="orca-fm-fade-up flex items-start gap-1.5 rounded-md border border-destructive/45 bg-destructive/10 px-2 py-1.5 text-2xs text-foreground"
             >
               <AlertCircle className="mt-0.5 size-3.5 shrink-0 text-destructive" />
               <span>{labels.editorCustomColorInvalidHex}</span>
             </div>
           ) : null}
         </div>
-      ) : null}
+      </ForkCollapse>
     </div>
   )
 }

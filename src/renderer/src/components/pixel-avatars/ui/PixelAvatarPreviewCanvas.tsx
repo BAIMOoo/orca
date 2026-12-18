@@ -92,7 +92,7 @@ export function PixelAvatarPreviewCanvas({
       data-preview-shape={shape}
       data-grid-size={gridSize}
       className={cn(
-        'inline-flex shrink-0 items-center justify-center overflow-hidden border border-border/80',
+        'inline-flex shrink-0 items-center justify-center overflow-hidden border border-border/80 transition-[border-radius,background-color] duration-200 motion-reduce:transition-none',
         shape === 'circle' ? 'rounded-full' : size <= 24 ? 'rounded-md' : 'rounded-lg',
         backdrop === 'light'
           ? 'bg-brand-mark'
@@ -205,7 +205,7 @@ export function PixelAvatarMultiSizePreview({
       <div
         data-preview-surface={surface}
         className={cn(
-          'flex flex-wrap items-end justify-between gap-2 rounded-lg border border-border px-3 py-3 transition-colors',
+          'flex flex-wrap items-end justify-between gap-2 rounded-lg border border-border px-3 py-3 transition-colors duration-200 motion-reduce:transition-none',
           surface === 'light'
             ? 'bg-brand-mark text-brand-mark-foreground'
             : 'bg-brand-mark-foreground/92 text-brand-mark'

@@ -230,7 +230,7 @@ export function PixelAvatarEditorToolbar({
                   }
                 }}
                 className={cn(
-                  'aspect-square w-full cursor-pointer rounded-md border border-border/80 transition-transform outline-none hover:scale-105 focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50',
+                  'aspect-square w-full cursor-pointer rounded-md border border-border/80 transition-transform outline-none hover:scale-105 active:scale-95 focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50 motion-reduce:transition-none motion-reduce:hover:scale-100 motion-reduce:active:scale-100',
                   isSelected && 'ring-2 ring-foreground ring-offset-1 ring-offset-background'
                 )}
                 style={{ backgroundColor: swatch.hex }}

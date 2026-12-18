@@ -1,7 +1,8 @@
 // @vitest-environment happy-dom
 import { createHash } from 'node:crypto'
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { FORK_DURATION_EXIT_MS } from '@/components/fork-motion'
 import { BotAvatar } from '@/components/bots/BotAvatar'
 import { BotPicturePicker } from '@/components/bots/BotPicturePicker'
 import { MinimalSidebarPixelAvatar } from '@/components/minimal-sidebar/MinimalSidebarPixelAvatar'
@@ -204,4 +205,82 @@ it('rejects-oversized-json-before-reading', async () => {
     readPixelAvatarLibraryFile(file, { tooLarge: 'Too large', invalid: 'Invalid' })
   ).resolves.toEqual({ ok: false, error: 'validation_failed', message: 'Too large' })
   expect(text).not.toHaveBeenCalled()
+})
+
+it('preserves studio dialog exit presence on close and shortcuts synchronously under reduced motion', async () => {
+  let reducedMotion = false
+  const nativeMatchMedia = window.matchMedia.bind(window)
+  vi.spyOn(window, 'matchMedia').mockImplementation((query) => {
+    const result = nativeMatchMedia(query)
+    if (query === '(prefers-reduced-motion: reduce)') {
+      Object.defineProperty(result, 'matches', { get: () => reducedMotion })
+    }
+    return result
+  })
+
+  const view = render(
+    <Popover defaultOpen>
+      <PopoverTrigger>Picture</PopoverTrigger>
+      <PopoverContent>
+        <BotPicturePicker
+          bot={bot}
+          value={{ kind: 'mascot', index: 4 }}
+          custom={null}
+          onChange={noOp}
+          onUpload={noOp}
+        />
+      </PopoverContent>
+    </Popover>
+  )
+
+  expect(screen.queryByTestId('pixel-avatar-studio-presence')).toBeNull()
+  const trigger = screen.getByRole('button', { name: 'Pixel avatar' })
+  trigger.focus()
+  fireEvent.click(trigger)
+  await screen.findByRole('dialog', { name: 'Pixel Avatar Studio' })
+
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  try {
+    fireEvent.click(screen.getByTestId('studio-footer-close-button'))
+    expect(screen.getByTestId('pixel-avatar-studio-presence').getAttribute('data-fm-state')).toBe(
+      'exiting'
+    )
+
+    act(() => {
+      vi.advanceTimersByTime(FORK_DURATION_EXIT_MS - 1)
+    })
+    expect(screen.getByTestId('pixel-avatar-studio-presence')).toBeTruthy()
+
+    act(() => {
+      vi.advanceTimersByTime(1)
+    })
+    expect(screen.queryByTestId('pixel-avatar-studio-presence')).toBeNull()
+    expect(document.activeElement).toBe(trigger)
+  } finally {
+    vi.useRealTimers()
+  }
+  view.unmount()
+
+  reducedMotion = true
+  render(
+    <Popover defaultOpen>
+      <PopoverTrigger>Picture</PopoverTrigger>
+      <PopoverContent>
+        <BotPicturePicker
+          bot={bot}
+          value={{ kind: 'mascot', index: 4 }}
+          custom={null}
+          onChange={noOp}
+          onUpload={noOp}
+        />
+      </PopoverContent>
+    </Popover>
+  )
+  const reducedTrigger = screen.getByRole('button', { name: 'Pixel avatar' })
+  reducedTrigger.focus()
+  fireEvent.click(reducedTrigger)
+  await screen.findByRole('dialog', { name: 'Pixel Avatar Studio' })
+  fireEvent.click(screen.getByTestId('studio-footer-close-button'))
+  expect(screen.queryByTestId('pixel-avatar-studio-presence')).toBeNull()
+  expect(document.activeElement).toBe(reducedTrigger)
 })

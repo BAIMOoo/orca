@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { FORK_DURATION_EXIT_MS } from '@/components/fork-motion'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { MinimalSidebarFooter } from '@/components/minimal-sidebar/MinimalSidebarFooter'
 import type { UsageDashboardClientDeps } from './usage-dashboard-client'
@@ -261,5 +262,81 @@ describe('UsageDashboardModalHost', () => {
     await waitFor(() => {
       expect(document.activeElement).toBe(usageButton)
     })
+  })
+
+  it('keeps dialog host mounted through exit transition and shortcuts under reduced motion', () => {
+    let reducedMotion = false
+    const nativeMatchMedia = window.matchMedia.bind(window)
+    vi.spyOn(window, 'matchMedia').mockImplementation((query) => {
+      const result = nativeMatchMedia(query)
+      if (query === '(prefers-reduced-motion: reduce)') {
+        Object.defineProperty(result, 'matches', { get: () => reducedMotion })
+      }
+      return result
+    })
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+
+    try {
+      const view = render(
+        <TooltipProvider>
+          <div>
+            <button type="button" data-testid="usage-opener">
+              Open usage
+            </button>
+            <UsageDashboardModalHost />
+          </div>
+        </TooltipProvider>
+      )
+
+      const opener = screen.getByTestId('usage-opener')
+      expect(screen.queryByTestId('usage-dashboard-modal-host')).toBeNull()
+
+      opener.focus()
+      act(() => useUsageDashboardStore.getState().openDashboard())
+      expect(screen.getByTestId('usage-dashboard-modal-host')).toBeTruthy()
+
+      opener.blur()
+      act(() => useUsageDashboardStore.getState().closeDashboard())
+      expect(screen.getByTestId('usage-dashboard-modal-host').getAttribute('data-fm-state')).toBe(
+        'exiting'
+      )
+      expect(document.activeElement).toBe(opener)
+
+      act(() => {
+        vi.advanceTimersByTime(FORK_DURATION_EXIT_MS - 1)
+      })
+      expect(screen.getByTestId('usage-dashboard-modal-host')).toBeTruthy()
+
+      act(() => {
+        vi.advanceTimersByTime(1)
+      })
+      expect(screen.queryByTestId('usage-dashboard-modal-host')).toBeNull()
+      view.unmount()
+
+      // Reduced motion unmounts synchronously at 0ms and still restores focus.
+      reducedMotion = true
+      render(
+        <TooltipProvider>
+          <div>
+            <button type="button" data-testid="usage-opener-reduced">
+              Open usage reduced
+            </button>
+            <UsageDashboardModalHost />
+          </div>
+        </TooltipProvider>
+      )
+      const reducedOpener = screen.getByTestId('usage-opener-reduced')
+      reducedOpener.focus()
+      act(() => useUsageDashboardStore.getState().openDashboard())
+      expect(screen.getByTestId('usage-dashboard-modal-host')).toBeTruthy()
+
+      reducedOpener.blur()
+      act(() => useUsageDashboardStore.getState().closeDashboard())
+      expect(screen.queryByTestId('usage-dashboard-modal-host')).toBeNull()
+      expect(document.activeElement).toBe(reducedOpener)
+    } finally {
+      vi.useRealTimers()
+      vi.restoreAllMocks()
+    }
   })
 })

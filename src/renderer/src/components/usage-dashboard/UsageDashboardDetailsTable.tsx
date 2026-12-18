@@ -107,7 +107,10 @@ export const UsageDashboardDetailsTable = React.memo(function UsageDashboardDeta
       </div>
 
       {detailTab === 'time' && (dailyCostPartial || dailyCostUnavailable) ? (
-        <div className="orca-ud-details-note" data-testid="usage-details-coverage-note">
+        <div
+          className="orca-ud-details-note orca-fm-fade-up"
+          data-testid="usage-details-coverage-note"
+        >
           {dailyCostPartial
             ? t(
                 'usageDashboard.detailsDailyCostPartialNote',
@@ -133,7 +136,7 @@ export const UsageDashboardDetailsTable = React.memo(function UsageDashboardDeta
               <th className="orca-ud-num">{t('usageDashboard.colTokens', 'Tokens')}</th>
             </tr>
           </thead>
-          <tbody>
+          <tbody key={detailTab} className="orca-fm-fade-up">
             {detailTab === 'model' ? (
               sortedModels.length === 0 ? (
                 <tr>

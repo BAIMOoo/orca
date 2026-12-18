@@ -10,6 +10,9 @@ import {
 } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { useForkPresence } from '@/components/fork-motion'
+import '@/components/fork-motion/fork-motion.css'
+import '../pixel-avatars.css'
 import {
   Dialog,
   DialogContent,
@@ -26,10 +29,12 @@ import type {
   PixelAvatarStudioTab
 } from './pixel-avatar-studio-contract'
 import { formatPendingDiscardActionSummary } from './pixel-avatar-draft-guard'
+import { PixelAvatarDiscardConfirmBar } from './PixelAvatarDiscardConfirmBar'
 import { PixelAvatarEditorTab } from './PixelAvatarEditorTab'
 import { PixelAvatarGalleryTab } from './PixelAvatarGalleryTab'
 import { PixelAvatarLibraryTab } from './PixelAvatarLibraryTab'
 import { usePixelAvatarStudioController } from './use-pixel-avatar-studio-controller'
+import { useStudioReturnFocus } from './use-studio-return-focus'
 
 function isStudioTab(value: string): value is PixelAvatarStudioTab {
   return value === 'gallery' || value === 'editor' || value === 'library'
@@ -37,6 +42,7 @@ function isStudioTab(value: string): value is PixelAvatarStudioTab {
 
 function PixelAvatarStudioDialogSession(props: PixelAvatarStudioDialogProps): React.JSX.Element {
   const { adapter, botName } = props
+  const restoreReturnFocus = useStudioReturnFocus()
   const discardTitleId = useId()
   const discardBodyId = useId()
   const workspaceRef = useRef<HTMLDivElement | null>(null)
@@ -83,10 +89,23 @@ function PixelAvatarStudioDialogSession(props: PixelAvatarStudioDialogProps): Re
   }, [consumeDiscardReturnFocus, isDiscardConfirmOpen])
 
   return (
-    <Dialog open onOpenChange={controller.handleDialogOpenChange}>
+    <Dialog open={props.open} onOpenChange={controller.handleDialogOpenChange}>
       <DialogContent
         showCloseButton
         busy={isBusy}
+        inert={!props.open || undefined}
+        data-pa-modal="true"
+        data-fm-state={props.presenceState}
+        onAnimationEnd={(event) => {
+          if (!props.open && event.target === event.currentTarget) {
+            props.onExitAnimationEnd?.(event)
+          }
+        }}
+        onCloseAutoFocus={(event) => {
+          if (restoreReturnFocus()) {
+            event.preventDefault()
+          }
+        }}
         onPointerDownOutside={(event) => {
           if (pendingDiscardAction) {
             event.preventDefault()
@@ -118,59 +137,17 @@ function PixelAvatarStudioDialogSession(props: PixelAvatarStudioDialogProps): Re
             <DialogDescription>{labels.studioSummary}</DialogDescription>
           </DialogHeader>
 
-          {pendingDiscardAction ? (
-            <div
-              role="alertdialog"
-              aria-labelledby={discardTitleId}
-              aria-describedby={discardBodyId}
-              data-testid="pixel-unsaved-draft-confirm"
-              className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-destructive/45 bg-destructive/10 px-3 py-2.5 text-xs text-foreground"
-            >
-              <div className="flex min-w-0 flex-1 items-start gap-2">
-                <AlertCircle className="mt-0.5 size-4 shrink-0 text-destructive" />
-                <div className="min-w-0 space-y-0.5">
-                  <p id={discardTitleId} className="font-semibold text-foreground">
-                    {controller.editorWriteError
-                      ? labels.failedDraftDiscardHeading
-                      : labels.unsavedDraftHeading}
-                  </p>
-                  <div id={discardBodyId} className="space-y-0.5 text-2xs text-foreground">
-                    <p>
-                      {controller.editorWriteError
-                        ? labels.failedDraftDiscardBody
-                        : labels.unsavedDraftBody}
-                    </p>
-                    {pendingActionSummary ? (
-                      <p data-testid="pixel-discard-action-target" className="font-medium">
-                        {pendingActionSummary}
-                      </p>
-                    ) : null}
-                  </div>
-                </div>
-              </div>
-              <div className="flex flex-wrap items-center gap-2">
-                <Button
-                  ref={cancelDiscardButtonRef}
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  data-testid="pixel-discard-cancel"
-                  onClick={controller.handleCancelDiscard}
-                >
-                  {labels.actionKeepDraft}
-                </Button>
-                <Button
-                  type="button"
-                  variant="destructive"
-                  size="sm"
-                  data-testid="pixel-discard-confirm"
-                  onClick={controller.handleConfirmDiscard}
-                >
-                  {labels.actionDiscardDraft}
-                </Button>
-              </div>
-            </div>
-          ) : null}
+          <PixelAvatarDiscardConfirmBar
+            open={isDiscardConfirmOpen}
+            hasWriteError={controller.editorWriteError !== null}
+            pendingActionSummary={pendingActionSummary}
+            titleId={discardTitleId}
+            bodyId={discardBodyId}
+            cancelButtonRef={cancelDiscardButtonRef}
+            labels={labels}
+            onCancel={controller.handleCancelDiscard}
+            onConfirm={controller.handleConfirmDiscard}
+          />
 
           <Tabs
             ref={workspaceRef}
@@ -341,7 +318,7 @@ function PixelAvatarStudioDialogSession(props: PixelAvatarStudioDialogProps): Re
                   onClick={() => void controller.handleResetToDefault()}
                 >
                   {isResetting ? (
-                    <Loader2 className="size-3.5 animate-spin" />
+                    <Loader2 className="size-3.5 animate-spin motion-reduce:animate-none" />
                   ) : (
                     <RotateCcw className="size-3.5" />
                   )}
@@ -351,7 +328,7 @@ function PixelAvatarStudioDialogSession(props: PixelAvatarStudioDialogProps): Re
                 {controller.resetError ? (
                   <span
                     role="alert"
-                    className="inline-flex items-center gap-1.5 rounded-md border border-destructive/45 bg-destructive/10 px-2 py-1 text-xs text-foreground"
+                    className="orca-fm-fade-up inline-flex items-center gap-1.5 rounded-md border border-destructive/45 bg-destructive/10 px-2 py-1 text-xs text-foreground"
                   >
                     <AlertCircle className="size-3.5 shrink-0 text-destructive" />
                     {controller.resetError}
@@ -361,7 +338,7 @@ function PixelAvatarStudioDialogSession(props: PixelAvatarStudioDialogProps): Re
                 {controller.resetStatus && !controller.resetError ? (
                   <span
                     role="status"
-                    className="inline-flex items-center gap-1.5 text-xs text-status-success"
+                    className="orca-fm-fade-up inline-flex items-center gap-1.5 text-xs text-status-success"
                   >
                     <Check className="size-3.5 shrink-0" />
                     {controller.resetStatus}
@@ -388,8 +365,18 @@ function PixelAvatarStudioDialogSession(props: PixelAvatarStudioDialogProps): Re
 }
 
 export function PixelAvatarStudioDialog(props: PixelAvatarStudioDialogProps): React.JSX.Element {
-  if (!props.open) {
+  const { present, state, onAnimationEnd } = useForkPresence(props.open)
+  if (!present) {
     return <Dialog open={false} onOpenChange={props.onOpenChange} />
   }
-  return <PixelAvatarStudioDialogSession {...props} />
+  return (
+    <PixelAvatarStudioDialogSession
+      {...props}
+      presenceState={props.presenceState ?? state}
+      onExitAnimationEnd={(event) => {
+        onAnimationEnd(event)
+        props.onExitAnimationEnd?.(event)
+      }}
+    />
+  )
 }

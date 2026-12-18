@@ -1,6 +1,8 @@
 import React from 'react'
 import { Loader2 } from 'lucide-react'
 import { useTranslate } from '@/i18n/use-translate'
+import type { ForkPresenceState } from '@/components/fork-motion'
+import '@/components/fork-motion/fork-motion.css'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog'
 import type { UsageDashboardClientDeps } from './usage-dashboard-client'
 import { restoreUsageDashboardReturnFocus } from './usage-dashboard-store'
@@ -23,12 +25,18 @@ export type UsageDashboardModalProps = {
   readonly controller?: UsageDashboardDataController
   /** Optional web-client override for isolated unit tests. */
   readonly isWebClientOverride?: boolean
+  /** Optional host presence phase for coordinated modal exit animation. */
+  readonly presenceState?: ForkPresenceState
+  /** Optional callback fired when modal exit animation settles. */
+  readonly onExitAnimationEnd?: (event: React.AnimationEvent<HTMLDivElement>) => void
 }
 
 export default function UsageDashboardModal({
   clientDeps,
   controller: controllerOverride,
-  isWebClientOverride
+  isWebClientOverride,
+  presenceState,
+  onExitAnimationEnd
 }: UsageDashboardModalProps = {}): React.JSX.Element {
   const t = useTranslate()
   const state = useUsageDashboardModalController({
@@ -50,8 +58,22 @@ export default function UsageDashboardModal({
       <DialogContent
         surface="opaque-panel"
         showCloseButton={false}
+        inert={!state.open || undefined}
+        data-ud-modal="true"
+        data-fm-state={presenceState}
+        onAnimationEnd={(event) => {
+          if (!state.open && event.target === event.currentTarget) {
+            onExitAnimationEnd?.(event)
+          }
+        }}
         onCloseAutoFocus={(event) => {
           if (restoreUsageDashboardReturnFocus()) {
+            event.preventDefault()
+          } else if (
+            document.activeElement &&
+            document.activeElement !== document.body &&
+            document.activeElement !== document.documentElement
+          ) {
             event.preventDefault()
           }
         }}
@@ -95,18 +117,21 @@ export default function UsageDashboardModal({
             ) : null}
 
             {state.mode === 'limits' ? (
-              <UsageDashboardLimitsView
-                environments={state.environments}
-                envFilter={state.effectiveEnvFilter}
-                providerFilter={state.providerFilter}
-                refreshRequest={state.refreshRequest}
-                onConsumeRefreshRequest={state.consumeRefreshRequest}
-                onLoadingChange={state.setLimitsLoading}
-                limitsLease={state.activeController.limitsLease}
-              />
+              <div key="limits" className="orca-fm-fade-up orca-ud-view-stack">
+                <UsageDashboardLimitsView
+                  environments={state.environments}
+                  envFilter={state.effectiveEnvFilter}
+                  providerFilter={state.providerFilter}
+                  refreshRequest={state.refreshRequest}
+                  onConsumeRefreshRequest={state.consumeRefreshRequest}
+                  onLoadingChange={state.setLimitsLoading}
+                  limitsLease={state.activeController.limitsLease}
+                />
+              </div>
             ) : state.view.isLoading ? (
               <div
-                className="orca-ud-loading-state"
+                key="loading"
+                className="orca-fm-fade-up orca-ud-loading-state"
                 role="status"
                 data-testid="usage-dashboard-loading"
               >
@@ -116,7 +141,8 @@ export default function UsageDashboardModal({
             ) : state.view.data === null ? (
               state.view.cacheClearing || state.clearingCache ? (
                 <div
-                  className="orca-ud-loading-state"
+                  key="cache-clearing"
+                  className="orca-fm-fade-up orca-ud-loading-state"
                   role="status"
                   data-testid="usage-dashboard-cache-clearing-empty"
                 >
@@ -127,7 +153,8 @@ export default function UsageDashboardModal({
                 </div>
               ) : state.view.cacheClearFailed ? (
                 <div
-                  className="orca-ud-empty-state"
+                  key="cache-clear-failed"
+                  className="orca-fm-fade-up orca-ud-empty-state"
                   role="alert"
                   data-testid="usage-dashboard-cache-clear-failed-empty"
                 >
@@ -138,7 +165,8 @@ export default function UsageDashboardModal({
                 </div>
               ) : state.view.cacheCleared ? (
                 <div
-                  className="orca-ud-empty-state"
+                  key="cache-cleared"
+                  className="orca-fm-fade-up orca-ud-empty-state"
                   role="status"
                   data-testid="usage-dashboard-cache-cleared-empty"
                 >
@@ -148,12 +176,12 @@ export default function UsageDashboardModal({
                   )}
                 </div>
               ) : (
-                <div className="orca-ud-empty-state" role="status">
+                <div key="empty" className="orca-fm-fade-up orca-ud-empty-state" role="status">
                   {t('usageDashboard.detailsEmpty', 'No usage records in this view')}
                 </div>
               )
             ) : (
-              <>
+              <div key="usage" className="orca-fm-fade-up orca-ud-view-stack">
                 <UsageDashboardHeroSection
                   data={state.view.data}
                   mode={state.mode}
@@ -175,7 +203,7 @@ export default function UsageDashboardModal({
                   legacyOnlyDailyCostBucketKeys={state.view.degraded.legacyOnlyDailyCostBucketKeys}
                   onDetailTabChange={state.setDetailTab}
                 />
-              </>
+              </div>
             )}
 
             {state.isUsageMode ? (

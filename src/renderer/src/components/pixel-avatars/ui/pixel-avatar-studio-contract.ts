@@ -1,3 +1,6 @@
+import type React from 'react'
+import type { ForkPresenceState } from '@/components/fork-motion'
+
 export type PixelGridSize = 12 | 16
 
 export type PixelMatrix = readonly (readonly (string | null)[])[]
@@ -239,4 +242,6 @@ export type PixelAvatarStudioDialogProps = {
   readonly locale?: string
   readonly labels?: Partial<PixelAvatarStudioLabels>
   readonly t?: PixelAvatarStudioTextResolver
+  readonly presenceState?: ForkPresenceState
+  readonly onExitAnimationEnd?: (event: React.AnimationEvent<HTMLDivElement>) => void
 }

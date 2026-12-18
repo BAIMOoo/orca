@@ -202,7 +202,7 @@ export function PixelAvatarImageImportPanel({
   return (
     <div
       data-slot="pixel-avatar-image-import-panel"
-      className="flex flex-col gap-4 rounded-xl border border-border bg-card p-4"
+      className="orca-fm-panel-in flex flex-col gap-4 rounded-xl border border-border bg-card p-4"
     >
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="space-y-1">
@@ -227,7 +227,7 @@ export function PixelAvatarImageImportPanel({
             onClick={() => fileInputRef.current?.click()}
           >
             {isLoading ? (
-              <Loader2 className="size-3.5 animate-spin" />
+              <Loader2 className="size-3.5 animate-spin motion-reduce:animate-none" />
             ) : (
               <Upload className="size-3.5" />
             )}
@@ -239,7 +239,7 @@ export function PixelAvatarImageImportPanel({
       {errorText ? (
         <div
           role="alert"
-          className="flex items-start gap-2 rounded-lg border border-destructive/45 bg-destructive/10 px-3 py-2 text-xs text-foreground"
+          className="orca-fm-fade-up flex items-start gap-2 rounded-lg border border-destructive/45 bg-destructive/10 px-3 py-2 text-xs text-foreground"
         >
           <AlertCircle className="mt-0.5 size-4 shrink-0 text-destructive" />
           <span>{errorText}</span>
@@ -247,7 +247,7 @@ export function PixelAvatarImageImportPanel({
       ) : null}
 
       {decoded && pixelPreview && !isLoading ? (
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-[minmax(0,1fr)_220px]">
+        <div className="orca-fm-panel-in grid grid-cols-1 gap-4 md:grid-cols-[minmax(0,1fr)_220px]">
           <div className="flex flex-col gap-3.5">
             <div className="flex flex-wrap items-center gap-4">
               <div className="relative overflow-hidden rounded-lg border border-border bg-muted/40">
@@ -336,7 +336,7 @@ export function PixelAvatarImageImportPanel({
                     aria-pressed={quantizeMode === mode}
                     onClick={() => setQuantizeMode(mode)}
                     className={cn(
-                      'cursor-pointer rounded px-2.5 py-1 text-xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50',
+                      'cursor-pointer rounded px-2.5 py-1 text-xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50 motion-reduce:transition-none',
                       quantizeMode === mode
                         ? 'bg-background text-foreground shadow-xs'
                         : 'text-muted-foreground hover:text-foreground'
@@ -368,10 +368,10 @@ export function PixelAvatarImageImportPanel({
           data-testid="pixel-image-import-empty-button"
           disabled={controlsLocked}
           onClick={() => fileInputRef.current?.click()}
-          className="flex cursor-pointer flex-col items-center justify-center gap-2 rounded-lg border border-dashed border-border bg-muted/20 px-4 py-10 text-center transition-colors hover:bg-accent/50 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-60"
+          className="flex cursor-pointer flex-col items-center justify-center gap-2 rounded-lg border border-dashed border-border bg-muted/20 px-4 py-10 text-center transition-colors hover:bg-accent/50 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-60 motion-reduce:transition-none"
         >
           {isLoading ? (
-            <Loader2 className="size-7 animate-spin text-muted-foreground" />
+            <Loader2 className="size-7 animate-spin text-muted-foreground motion-reduce:animate-none" />
           ) : (
             <ImageUp className="size-7 text-muted-foreground" />
           )}

@@ -1,5 +1,6 @@
 import React, { Suspense, useEffect, useRef } from 'react'
 import { lazyWithRetry as lazy } from '@/app-shell/startup/lazy-with-retry'
+import { useForkPresence } from '@/components/fork-motion'
 import { getShortcutPlatform } from '@/lib/keyboard/shortcut-platform'
 import { isImeOwnedKeyboardEvent } from '@/lib/text-input/ime/ime-composition-keyboard-event'
 import {
@@ -67,6 +68,7 @@ export function getUsageDashboardShortcutLabel(
 /** Root-hosted lazy modal with lightweight Ctrl/Cmd+Shift+U shortcut listener and close focus restore. */
 export function UsageDashboardModalHost(): React.JSX.Element | null {
   const open = useUsageDashboardStore((s) => s.open)
+  const { present, state: presenceState, onAnimationEnd } = useForkPresence(open)
   const wasOpenRef = useRef(false)
 
   useEffect(() => {
@@ -100,7 +102,7 @@ export function UsageDashboardModalHost(): React.JSX.Element | null {
     }
   }, [])
 
-  // Restore opener focus after conditional unmount (Radix Dialog unmounts before onCloseAutoFocus runs).
+  // Restore opener focus on close even when lazy modal has not resolved yet or exits immediately.
   useEffect(() => {
     const wasOpen = wasOpenRef.current
     wasOpenRef.current = open
@@ -124,13 +126,19 @@ export function UsageDashboardModalHost(): React.JSX.Element | null {
     })
   }, [open])
 
-  if (!open) {
+  if (!present) {
     return null
   }
 
   return (
-    <Suspense fallback={null}>
-      <UsageDashboardModal />
-    </Suspense>
+    <div
+      className="contents"
+      data-testid="usage-dashboard-modal-host"
+      data-fm-state={presenceState}
+    >
+      <Suspense fallback={null}>
+        <UsageDashboardModal presenceState={presenceState} onExitAnimationEnd={onAnimationEnd} />
+      </Suspense>
+    </div>
   )
 }

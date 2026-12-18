@@ -8,6 +8,7 @@ import type {
   CustomFrontendPublicState
 } from '../../../../../preload/api/app-api'
 import { isWebClientLocation } from '@/app-shell/platform/web-client-location'
+import { ForkCollapse } from '@/components/fork-motion'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Label } from '@/components/ui/label'
@@ -24,67 +25,61 @@ type DisplayErrorCode = CustomFrontendErrorCode | 'unknown'
 const ACTION_BTN_CLASS =
   'h-auto min-h-8 min-w-0 max-w-full shrink text-left whitespace-normal break-words [overflow-wrap:anywhere]'
 
-function getModeBadge(
-  mode: CustomFrontendMode,
-  t: Translate
-): { variant: 'compactMuted' | 'success' | 'warning'; label: string } {
-  switch (mode) {
-    case 'custom':
-      return {
-        variant: 'success',
-        label: t('settings.appearance.customFrontend.status.custom', 'Custom')
-      }
-    case 'unavailable':
-      return {
-        variant: 'warning',
-        label: t('settings.appearance.customFrontend.status.unavailable', 'Unavailable')
-      }
-    case 'disabled-by-policy':
-      return {
-        variant: 'compactMuted',
-        label: t('settings.appearance.customFrontend.status.disabledByPolicy', 'Disabled by policy')
-      }
-    case 'disabled-by-safe-mode':
-      return {
-        variant: 'warning',
-        label: t('settings.appearance.customFrontend.status.disabledBySafeMode', 'Safe mode')
-      }
-    case 'bundled':
-      return {
-        variant: 'compactMuted',
-        label: t('settings.appearance.customFrontend.status.bundled', 'Built-in')
-      }
+type ModeBadge = { variant: 'compactMuted' | 'success' | 'warning'; label: string }
+
+function getModeBadge(mode: CustomFrontendMode, t: Translate): ModeBadge {
+  const badges: Record<CustomFrontendMode, ModeBadge> = {
+    custom: {
+      variant: 'success',
+      label: t('settings.appearance.customFrontend.status.custom', 'Custom')
+    },
+    unavailable: {
+      variant: 'warning',
+      label: t('settings.appearance.customFrontend.status.unavailable', 'Unavailable')
+    },
+    'disabled-by-policy': {
+      variant: 'compactMuted',
+      label: t('settings.appearance.customFrontend.status.disabledByPolicy', 'Disabled by policy')
+    },
+    'disabled-by-safe-mode': {
+      variant: 'warning',
+      label: t('settings.appearance.customFrontend.status.disabledBySafeMode', 'Safe mode')
+    },
+    bundled: {
+      variant: 'compactMuted',
+      label: t('settings.appearance.customFrontend.status.bundled', 'Built-in')
+    }
   }
+  return badges[mode]
 }
 
-function NoticeBanner({
-  tone,
-  children
-}: {
-  tone: 'warning' | 'muted' | 'error'
-  children: React.ReactNode
-}) {
-  if (tone === 'muted') {
-    return (
-      <div className="min-w-0 max-w-full rounded-md border border-border bg-muted/40 px-3 py-2 text-xs text-muted-foreground break-words [overflow-wrap:anywhere]">
-        {children}
-      </div>
-    )
-  }
+type NoticeProps = { open: boolean; tone: 'warning' | 'muted' | 'error'; children: React.ReactNode }
+
+function NoticeBanner({ open, tone, children }: NoticeProps) {
   const isError = tone === 'error'
   const Icon = isError ? AlertCircle : AlertTriangle
   return (
-    <div
-      role={isError ? 'alert' : undefined}
-      className={
-        isError
-          ? 'flex min-w-0 max-w-full items-start gap-2 rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-[color-mix(in_srgb,var(--destructive)_75%,var(--foreground))]'
-          : 'flex min-w-0 max-w-full items-start gap-2 rounded-md border border-status-warning-border bg-status-warning-background px-3 py-2 text-xs text-status-warning-text'
-      }
-    >
-      <Icon aria-hidden="true" className="mt-0.5 size-3.5 shrink-0" />
-      <p className="min-w-0 flex-1 select-text break-words [overflow-wrap:anywhere]">{children}</p>
-    </div>
+    <ForkCollapse open={open}>
+      {tone === 'muted' ? (
+        <div className="orca-fm-fade-up min-w-0 max-w-full rounded-md border border-border bg-muted/40 px-3 py-2 text-xs text-muted-foreground break-words [overflow-wrap:anywhere]">
+          {children}
+        </div>
+      ) : (
+        <div
+          role={isError && open ? 'alert' : undefined}
+          className={
+            isError
+              ? 'orca-fm-fade-up flex min-w-0 max-w-full items-start gap-2 rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-[color-mix(in_srgb,var(--destructive)_75%,var(--foreground))]'
+              : 'orca-fm-fade-up flex min-w-0 max-w-full items-start gap-2 rounded-md border border-status-warning-border bg-status-warning-background px-3 py-2 text-xs text-status-warning-text'
+          }
+        >
+          <Icon aria-hidden="true" className="mt-0.5 size-3.5 shrink-0" />
+          <p className="min-w-0 flex-1 select-text break-words [overflow-wrap:anywhere]">
+            {children}
+          </p>
+        </div>
+      )}
+    </ForkCollapse>
   )
 }
 
@@ -277,20 +272,25 @@ export function CustomFrontendSetting({ forceVisible = false }: { forceVisible?:
   const visibleErrorCode = actionErrorCode ?? (isRedundantModeError ? null : stateErrorCode)
 
   const reloadButton = canReload ? (
-    <Button
+    <span
       key="reload"
-      type="button"
-      size="sm"
-      variant={state.updateAvailable ? 'default' : 'outline'}
-      className={ACTION_BTN_CLASS}
-      disabled={pendingAction !== null}
-      onClick={() => void runAction('reload', appApi?.reloadCustomFrontend)}
+      data-emphasized={state.updateAvailable ? 'true' : 'false'}
+      className="inline-flex min-w-0 max-w-full rounded-md transition-shadow duration-200 data-[emphasized=true]:shadow-xs motion-reduce:transition-none"
     >
-      <ActionIcon pending={pendingAction === 'reload'} Icon={RefreshCw} />
-      {pendingAction === 'reload'
-        ? t('settings.appearance.customFrontend.actions.reloading', 'Reloading…')
-        : t('settings.appearance.customFrontend.actions.reload', 'Safe reload now')}
-    </Button>
+      <Button
+        type="button"
+        size="sm"
+        variant={state.updateAvailable ? 'default' : 'outline'}
+        className={ACTION_BTN_CLASS}
+        disabled={pendingAction !== null}
+        onClick={() => void runAction('reload', appApi?.reloadCustomFrontend)}
+      >
+        <ActionIcon pending={pendingAction === 'reload'} Icon={RefreshCw} />
+        {pendingAction === 'reload'
+          ? t('settings.appearance.customFrontend.actions.reloading', 'Reloading…')
+          : t('settings.appearance.customFrontend.actions.reload', 'Safe reload now')}
+      </Button>
+    </span>
   ) : null
 
   const updateText =
@@ -324,13 +324,15 @@ export function CustomFrontendSetting({ forceVisible = false }: { forceVisible?:
       <div className="space-y-1">
         <div className="flex flex-wrap items-center gap-2">
           <Label className="select-text">{title}</Label>
-          <Badge variant={badge.variant}>{badge.label}</Badge>
+          <span key={state.mode} className="orca-fm-fade-up inline-flex">
+            <Badge variant={badge.variant}>{badge.label}</Badge>
+          </span>
         </div>
         <p className="select-text text-xs text-muted-foreground">{description}</p>
       </div>
 
-      {state.directory ? (
-        <div className="space-y-1 rounded-md border border-border bg-muted/40 px-3 py-2">
+      <ForkCollapse open={Boolean(state.directory)}>
+        <div className="orca-fm-fade-up space-y-1 rounded-md border border-border bg-muted/40 px-3 py-2">
           <p className="text-2xs font-medium text-muted-foreground">
             {t('settings.appearance.customFrontend.directoryLabel', 'Approved build directory')}
           </p>
@@ -338,41 +340,35 @@ export function CustomFrontendSetting({ forceVisible = false }: { forceVisible?:
             {state.directory}
           </code>
         </div>
-      ) : null}
+      </ForkCollapse>
 
-      {updateText ? <NoticeBanner tone="warning">{updateText}</NoticeBanner> : null}
-      {missingText ? <NoticeBanner tone="warning">{missingText}</NoticeBanner> : null}
-
-      {policyLocked ? (
-        <NoticeBanner tone="muted">
-          {t(
-            'settings.appearance.customFrontend.banners.disabledByPolicy',
-            'Custom frontend is disabled by managed device policy.'
-          )}
-        </NoticeBanner>
-      ) : null}
-
-      {safeModeLocked ? (
-        <NoticeBanner tone="warning">
-          {t(
-            'settings.appearance.customFrontend.banners.disabledBySafeMode',
-            'Custom frontend is disabled for this session because Orca launched in safe mode (--disable-custom-frontend or ORCA_DISABLE_CUSTOM_FRONTEND=1).'
-          )}
-        </NoticeBanner>
-      ) : null}
-
-      {state.mode === 'unavailable' && visibleErrorCode === null ? (
-        <NoticeBanner tone="warning">
-          {t(
-            'settings.appearance.customFrontend.banners.unavailable',
-            'Custom frontend could not be activated. Choose a valid local build folder or restore the built-in interface.'
-          )}
-        </NoticeBanner>
-      ) : null}
-
-      {visibleErrorCode ? (
-        <NoticeBanner tone="error">{getErrorMessage(visibleErrorCode, t)}</NoticeBanner>
-      ) : null}
+      <NoticeBanner open={Boolean(updateText)} tone="warning">
+        {updateText}
+      </NoticeBanner>
+      <NoticeBanner open={Boolean(missingText)} tone="warning">
+        {missingText}
+      </NoticeBanner>
+      <NoticeBanner open={policyLocked} tone="muted">
+        {t(
+          'settings.appearance.customFrontend.banners.disabledByPolicy',
+          'Custom frontend is disabled by managed device policy.'
+        )}
+      </NoticeBanner>
+      <NoticeBanner open={safeModeLocked} tone="warning">
+        {t(
+          'settings.appearance.customFrontend.banners.disabledBySafeMode',
+          'Custom frontend is disabled for this session because Orca launched in safe mode (--disable-custom-frontend or ORCA_DISABLE_CUSTOM_FRONTEND=1).'
+        )}
+      </NoticeBanner>
+      <NoticeBanner open={state.mode === 'unavailable' && visibleErrorCode === null} tone="warning">
+        {t(
+          'settings.appearance.customFrontend.banners.unavailable',
+          'Custom frontend could not be activated. Choose a valid local build folder or restore the built-in interface.'
+        )}
+      </NoticeBanner>
+      <NoticeBanner open={visibleErrorCode !== null} tone="error">
+        {visibleErrorCode ? getErrorMessage(visibleErrorCode, t) : null}
+      </NoticeBanner>
 
       <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
         <Button

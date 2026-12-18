@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 import type {
   CustomPixelAvatarItem,
@@ -320,11 +320,31 @@ it('supports library inline rename, delete, JSON import feedback, and reset-to-d
   fireEvent.change(fileInput, { target: { files: [jsonFile] } })
   await waitFor(() => expect(screen.getByText(/Imported 2 items, skipped 1 items/)).toBeTruthy())
 
-  // Delete item
-  fireEvent.click(
-    screen.getByRole('button', { name: EN_PIXEL_AVATAR_STUDIO_LABELS.libraryActionDelete })
-  )
-  expect(adapter.onDeleteCustomAvatar).toHaveBeenCalledWith('custom-7')
+  // Delete item requires hold confirmation (accidental click or early release must not delete)
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  try {
+    const deleteBtn = screen.getByRole('button', {
+      name: EN_PIXEL_AVATAR_STUDIO_LABELS.libraryActionDelete
+    })
+    fireEvent.click(deleteBtn)
+    expect(adapter.onDeleteCustomAvatar).not.toHaveBeenCalled()
+
+    const pointer = { button: 0, pointerId: 1, isPrimary: true }
+    fireEvent.pointerDown(deleteBtn, pointer)
+    act(() => {
+      vi.advanceTimersByTime(400)
+    })
+    fireEvent.pointerUp(deleteBtn, pointer)
+    expect(adapter.onDeleteCustomAvatar).not.toHaveBeenCalled()
+
+    fireEvent.pointerDown(deleteBtn, pointer)
+    act(() => {
+      vi.advanceTimersByTime(800)
+    })
+    expect(adapter.onDeleteCustomAvatar).toHaveBeenCalledWith('custom-7')
+  } finally {
+    vi.useRealTimers()
+  }
 
   // Reset to default error shows inline alert
   fireEvent.click(screen.getByTestId('studio-reset-default-button'))

@@ -131,7 +131,7 @@ export const UsageDashboardHeader = React.memo(function UsageDashboardHeader({
                 aria-label={t('usageDashboard.filterEnvironmentAria', 'Filter by environment')}
               >
                 <span className="orca-ud-dd-label">{activeEnvLabel}</span>
-                <ChevronDown className="size-3.5 shrink-0 text-muted-foreground" />
+                <ChevronDown className="orca-ud-dd-chev size-3.5 shrink-0 text-muted-foreground" />
               </button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="start">
@@ -175,7 +175,7 @@ export const UsageDashboardHeader = React.memo(function UsageDashboardHeader({
                 aria-label={t('usageDashboard.filterProviderAria', 'Filter by provider')}
               >
                 <span className="orca-ud-dd-label">{activeProviderLabel}</span>
-                <ChevronDown className="size-3.5 shrink-0 text-muted-foreground" />
+                <ChevronDown className="orca-ud-dd-chev size-3.5 shrink-0 text-muted-foreground" />
               </button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="start">

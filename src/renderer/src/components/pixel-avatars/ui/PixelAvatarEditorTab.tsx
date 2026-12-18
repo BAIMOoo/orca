@@ -196,7 +196,7 @@ export function PixelAvatarEditorTab({
   return (
     <div
       data-slot="pixel-avatar-editor-tab"
-      className="flex min-h-0 flex-1 flex-col gap-3 overflow-hidden"
+      className="orca-fm-panel-in flex min-h-0 flex-1 flex-col gap-3 overflow-hidden"
     >
       <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-muted/25 px-3 py-2">
         <div className="inline-flex flex-wrap rounded-md border border-border bg-muted/60 p-0.5">
@@ -211,7 +211,7 @@ export function PixelAvatarEditorTab({
                 aria-pressed={active}
                 onClick={() => handleSwitchGrid(sizeOption)}
                 className={cn(
-                  'cursor-pointer rounded px-2.5 py-1 text-xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50',
+                  'cursor-pointer rounded px-2.5 py-1 text-xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50 motion-reduce:transition-none',
                   active
                     ? 'bg-background text-foreground shadow-xs'
                     : 'text-muted-foreground hover:text-foreground'
@@ -290,7 +290,7 @@ export function PixelAvatarEditorTab({
               onCancel={() => setShowImageImport(false)}
             />
           ) : (
-            <>
+            <div className="orca-fm-panel-in flex flex-col gap-3">
               <div className="flex justify-center rounded-xl border border-border bg-muted/20 p-4">
                 <PixelAvatarEditorCanvas
                   gridSize={state.gridSize}
@@ -326,7 +326,7 @@ export function PixelAvatarEditorTab({
                 onFillPastelBg={() => dispatch({ type: 'fill_pastel_bg' })}
                 onRegisterColorPickerDismiss={onRegisterColorPickerDismiss}
               />
-            </>
+            </div>
           )}
         </div>
 

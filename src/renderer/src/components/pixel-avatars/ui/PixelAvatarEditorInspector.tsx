@@ -101,7 +101,7 @@ export function PixelAvatarEditorInspector({
         <div
           role="alert"
           data-testid="pixel-write-failure-banner"
-          className="flex flex-col gap-2 rounded-lg border border-destructive/45 bg-destructive/10 p-3 text-xs text-foreground"
+          className="orca-fm-fade-up flex flex-col gap-2 rounded-lg border border-destructive/45 bg-destructive/10 p-3 text-xs text-foreground"
         >
           <div className="flex items-start gap-2 font-semibold">
             <AlertCircle className="mt-0.5 size-4 shrink-0 text-destructive" />
@@ -138,7 +138,7 @@ export function PixelAvatarEditorInspector({
       {applyError ? (
         <div
           role="alert"
-          className="flex items-start gap-2 rounded-lg border border-destructive/45 bg-destructive/10 px-2.5 py-2 text-2xs text-foreground"
+          className="orca-fm-fade-up flex items-start gap-2 rounded-lg border border-destructive/45 bg-destructive/10 px-2.5 py-2 text-2xs text-foreground"
         >
           <AlertCircle className="mt-0.5 size-3.5 shrink-0 text-destructive" />
           <span>{applyError}</span>
@@ -148,7 +148,7 @@ export function PixelAvatarEditorInspector({
       {statusMessage && !writeError && !applyError ? (
         <div
           role="status"
-          className="flex items-center gap-2 rounded-lg border border-status-success-border bg-status-success-background px-2.5 py-2 text-2xs text-status-success"
+          className="orca-fm-fade-up flex items-center gap-2 rounded-lg border border-status-success-border bg-status-success-background px-2.5 py-2 text-2xs text-status-success"
         >
           <Check className="size-3.5 shrink-0" />
           <span>{statusMessage}</span>
@@ -158,7 +158,7 @@ export function PixelAvatarEditorInspector({
       {isBotReadOnlyOrOffline ? (
         <div
           role="status"
-          className="flex items-start gap-2 rounded-lg border border-status-warning-border bg-status-warning-background px-2.5 py-2 text-2xs text-status-warning-text"
+          className="orca-fm-fade-up flex items-start gap-2 rounded-lg border border-status-warning-border bg-status-warning-background px-2.5 py-2 text-2xs text-status-warning-text"
         >
           <ShieldAlert className="mt-0.5 size-3.5 shrink-0" />
           <span>{labels.readOnlyOrOfflineNotice}</span>
@@ -177,7 +177,11 @@ export function PixelAvatarEditorInspector({
               onClick={() => void onApplyCustom()}
               className="w-full"
             >
-              {isBusy ? <Loader2 className="size-4 animate-spin" /> : <Check className="size-4" />}
+              {isBusy ? (
+                <Loader2 className="size-4 animate-spin motion-reduce:animate-none" />
+              ) : (
+                <Check className="size-4" />
+              )}
               {customPrimaryLabel}
             </Button>
             <div data-testid="editor-custom-save-actions" className="flex flex-wrap gap-2">
@@ -216,7 +220,11 @@ export function PixelAvatarEditorInspector({
               onClick={() => void onSaveAndApply()}
               className="w-full"
             >
-              {isBusy ? <Loader2 className="size-4 animate-spin" /> : <Check className="size-4" />}
+              {isBusy ? (
+                <Loader2 className="size-4 animate-spin motion-reduce:animate-none" />
+              ) : (
+                <Check className="size-4" />
+              )}
               {isBusy ? labels.actionApplying : labels.actionSaveAndApply}
             </Button>
             <Button

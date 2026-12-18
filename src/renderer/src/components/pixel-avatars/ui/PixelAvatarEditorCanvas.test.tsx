@@ -565,3 +565,27 @@ it('does not overwrite a newly clicked swatch when focusing/blurring Hex after s
   fireEvent.pointerUp(window)
   expect(screen.getByTestId('pixel-cell-1-0').getAttribute('data-color')).toBe('#12ab34')
 })
+
+it('keeps 144 and 256 pixel grid cells free of background-color transitions for 0ms painting', () => {
+  render(<EditorHarness />)
+
+  const assertZeroTransitionCells = (expectedCount: number): void => {
+    const cells = screen.getAllByRole('gridcell')
+    expect(cells).toHaveLength(expectedCount)
+    for (const cell of cells) {
+      expect(cell.className).not.toMatch(/transition|duration|animate/)
+      expect(cell.style.transition).toBe('')
+    }
+  }
+
+  assertZeroTransitionCells(144)
+  fireEvent.pointerDown(screen.getByTestId('pixel-cell-3-4'), { button: 0, buttons: 1 })
+  expect(screen.getByTestId('pixel-cell-3-4').getAttribute('data-color')).toBe('#2b3040')
+  fireEvent.pointerUp(window)
+
+  fireEvent.click(screen.getByTestId('editor-grid-16'))
+  assertZeroTransitionCells(256)
+  fireEvent.pointerDown(screen.getByTestId('pixel-cell-15-15'), { button: 0, buttons: 1 })
+  expect(screen.getByTestId('pixel-cell-15-15').getAttribute('data-color')).toBe('#2b3040')
+  fireEvent.pointerUp(window)
+})

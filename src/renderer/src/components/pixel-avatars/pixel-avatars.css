@@ -1,0 +1,30 @@
+[data-slot='dialog-content'][data-pa-modal] {
+  animation: orca-fm-modal-enter var(--fm-duration-enter, 480ms)
+    var(--fm-ease-out, cubic-bezier(0.22, 1, 0.36, 1)) both;
+}
+
+[data-slot='dialog-overlay']:has(+ [data-slot='dialog-content'][data-pa-modal]) {
+  animation: orca-fm-fade-in var(--fm-duration-enter, 480ms)
+    var(--fm-ease-out, cubic-bezier(0.22, 1, 0.36, 1)) both;
+}
+
+[data-slot='dialog-content'][data-pa-modal][data-fm-state='open'] {
+  animation: none;
+}
+
+[data-slot='dialog-content'][data-pa-modal]:is([data-fm-state='exiting'], [data-state='closed']),
+[data-slot='dialog-overlay'][data-state='closed']:has(
+    + [data-slot='dialog-content'][data-pa-modal]
+  ) {
+  animation: orca-fm-fade-out var(--fm-duration-exit, 280ms)
+    var(--fm-ease-out, cubic-bezier(0.22, 1, 0.36, 1)) both;
+  pointer-events: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-slot='dialog-content'][data-pa-modal],
+  [data-slot='dialog-overlay']:has(+ [data-slot='dialog-content'][data-pa-modal]) {
+    animation: none !important;
+    transition: none !important;
+  }
+}

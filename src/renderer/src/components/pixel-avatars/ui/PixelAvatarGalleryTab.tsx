@@ -98,7 +98,7 @@ export function PixelAvatarGalleryTab({
   return (
     <div
       data-slot="pixel-avatar-gallery-tab"
-      className="flex min-h-0 flex-1 flex-col gap-3.5 overflow-hidden"
+      className="orca-fm-panel-in flex min-h-0 flex-1 flex-col gap-3.5 overflow-hidden"
     >
       <div
         role="group"
@@ -121,7 +121,7 @@ export function PixelAvatarGalleryTab({
                 }
               }}
               className={cn(
-                'inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-full border px-3 text-xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50',
+                'inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-full border px-3 text-xs font-medium transition-[color,background-color,border-color,transform] duration-200 outline-none active:scale-[0.98] focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50 motion-reduce:transition-none motion-reduce:active:scale-100',
                 isActive
                   ? 'border-foreground bg-foreground text-background'
                   : 'border-border bg-card text-muted-foreground hover:bg-accent hover:text-foreground'
@@ -161,7 +161,7 @@ export function PixelAvatarGalleryTab({
                       }
                     }}
                     className={cn(
-                      'group relative flex cursor-pointer flex-col items-center gap-2 rounded-xl border p-2.5 text-center transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-60',
+                      'group relative flex cursor-pointer flex-col items-center gap-2 rounded-xl border p-2.5 text-center transition-[color,background-color,border-color,box-shadow,transform] duration-200 outline-none hover:-translate-y-0.5 active:translate-y-0 focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-60 motion-reduce:transition-none motion-reduce:hover:translate-y-0',
                       isSelected
                         ? 'border-foreground/60 bg-accent/60 shadow-xs'
                         : 'border-border bg-card hover:border-muted-foreground/40 hover:bg-accent/35'
@@ -196,7 +196,7 @@ export function PixelAvatarGalleryTab({
         <aside className="flex min-h-0 flex-col gap-3 overflow-y-auto scrollbar-sleek rounded-xl border border-border bg-muted/20 p-3.5">
           {selectedEntry ? (
             <>
-              <div className="flex items-center gap-3">
+              <div key={selectedEntry.id} className="orca-fm-fade-up flex items-center gap-3">
                 <PixelAvatarPreviewCanvas sprite={selectedEntry} size={48} />
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center gap-1.5">
@@ -224,7 +224,7 @@ export function PixelAvatarGalleryTab({
               {isBotReadOnlyOrOffline ? (
                 <div
                   role="status"
-                  className="flex items-start gap-2 rounded-lg border border-status-warning-border bg-status-warning-background px-2.5 py-2 text-2xs text-status-warning-text"
+                  className="orca-fm-fade-up flex items-start gap-2 rounded-lg border border-status-warning-border bg-status-warning-background px-2.5 py-2 text-2xs text-status-warning-text"
                 >
                   <ShieldAlert className="mt-0.5 size-3.5 shrink-0" />
                   <span>{labels.readOnlyOrOfflineNotice}</span>
@@ -234,7 +234,7 @@ export function PixelAvatarGalleryTab({
               {errorMessage ? (
                 <div
                   role="alert"
-                  className="flex items-start gap-2 rounded-lg border border-destructive/45 bg-destructive/10 px-2.5 py-2 text-2xs text-foreground"
+                  className="orca-fm-fade-up flex items-start gap-2 rounded-lg border border-destructive/45 bg-destructive/10 px-2.5 py-2 text-2xs text-foreground"
                 >
                   <AlertCircle className="mt-0.5 size-3.5 shrink-0 text-destructive" />
                   <span>{errorMessage}</span>
@@ -251,7 +251,7 @@ export function PixelAvatarGalleryTab({
                   className="w-full"
                 >
                   {isBusy ? (
-                    <Loader2 className="size-4 animate-spin" />
+                    <Loader2 className="size-4 animate-spin motion-reduce:animate-none" />
                   ) : (
                     <Check className="size-4" />
                   )}
