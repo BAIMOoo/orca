@@ -1,4 +1,6 @@
 // @vitest-environment happy-dom
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { act, cleanup, fireEvent, render, renderHook, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useState } from 'react'
@@ -243,13 +245,14 @@ describe('hold confirmation', () => {
   })
 })
 
-function Capsule() {
+const noopScrollToTop = () => {}
+function Capsule({ onScrollToTop = noopScrollToTop }: { onScrollToTop?: () => void }) {
   const [query, setQuery] = useState('')
   return (
     <FloatingActionCapsule
       query={query}
       onQueryChange={setQuery}
-      onScrollToTop={() => {}}
+      onScrollToTop={onScrollToTop}
       searchLabel="Search"
       scrollToTopLabel="Top"
     />
@@ -296,6 +299,64 @@ it('floating_capsule_expand_and_collapse', () => {
     vi.advanceTimersByTime(400)
   })
   expect(root.style.width).toBe('')
+})
+
+it.each([true, false])(
+  'floating_capsule_scroll_to_top_while_expanded_empty (focus=%s)',
+  (focus) => {
+    const onScrollToTop = vi.fn()
+    render(<Capsule onScrollToTop={onScrollToTop} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Search' }))
+    const input = screen.getByRole('textbox')
+    const top = screen.getByRole('button', { name: 'Top' })
+    if (focus) {
+      act(() => top.focus())
+    } else if (fireEvent.pointerDown(top, { button: 0, pointerType: 'mouse' })) {
+      fireEvent.blur(input, { relatedTarget: null })
+    }
+    expect(input.isConnected).toBe(true)
+    fireEvent.pointerUp(top, { button: 0, pointerType: 'mouse' })
+    fireEvent.click(top)
+    expect(onScrollToTop).toHaveBeenCalledTimes(1)
+  }
+)
+
+it('floating_capsule_blur_outside_collapses_empty', () => {
+  render(
+    <>
+      <Capsule />
+      <button type="button">Outside</button>
+    </>
+  )
+  fireEvent.click(screen.getByRole('button', { name: 'Search' }))
+  expect(screen.getByRole('textbox')).toBe(document.activeElement)
+  act(() => screen.getByRole('button', { name: 'Outside' }).focus())
+  expect(screen.queryByRole('textbox')).toBeNull()
+})
+
+const motionCss = readFileSync(resolve(__dirname, '../fork-motion.css'), 'utf8')
+
+it('theme_disabled_keeps_animation', () => {
+  const rule = motionCss.match(/\.theme-transition-disabled[^{}]*\{([^{}]*)\}/)?.[1]
+  expect(rule?.trim()).toBe('transition: none !important;')
+  expect(
+    motionCss.match(/@media \(prefers-reduced-motion: reduce\)\s*\{[^{}]*\{([^{}]*)\}/)?.[1]
+  ).toContain('animation: none !important;')
+})
+
+it('odometer_preserves_spaces_animated', () => {
+  const view = render(<OdometerNumber value={1234.56} locale="en-US" prefix="$" suffix=" USD" />)
+  expect(screen.getByText('$1,234.56 USD')).toBeTruthy()
+  const visual = view.container.querySelector('.orca-fm-odometer-value')!
+  expect(visual.firstChild?.textContent).toBe('$')
+  expect(visual.lastChild?.textContent).toBe(' USD')
+  const formatOptions = { style: 'unit', unit: 'second' } as const
+  view.rerender(<OdometerNumber value={12} locale="en-US" formatOptions={formatOptions} />)
+  expect(screen.getByText('12 sec')).toBeTruthy()
+  expect([...visual.children].some((child) => child.textContent === ' ')).toBe(true)
+  expect(motionCss.match(/\.orca-fm-odometer-value\s*\{([^{}]*)\}/)?.[1]).toContain(
+    'white-space: pre;'
+  )
 })
 
 it('preserves odometer integer places as the fraction changes', () => {

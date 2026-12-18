@@ -10,7 +10,7 @@
 .orca-fm-fade-up,
 .orca-fm-panel-in,
 .orca-fm-popover {
-  animation: orca-fm-enter var(--fm-duration-enter) var(--fm-ease-out) both;
+  animation: orca-fm-enter var(--fm-duration-enter) var(--fm-ease-out) backwards;
 }
 
 .orca-fm-modal {
@@ -102,6 +102,7 @@
 .orca-fm-collapse-inner {
   min-height: 0;
   overflow: clip;
+  overflow-clip-margin: 6px;
 }
 
 @starting-style {
@@ -152,6 +153,7 @@
 .orca-fm-odometer-value {
   display: inline-flex;
   align-items: baseline;
+  white-space: pre;
 }
 
 .orca-fm-odometer-slot {
@@ -301,6 +303,5 @@
 .theme-transition-disabled .orca-fm-capsule-inner > input,
 .theme-transition-disabled .orca-fm-border-trail::after,
 .theme-transition-disabled [data-fm-holding='true'] > .orca-fm-hold-progress {
-  animation: none !important;
   transition: none !important;
 }
