@@ -2,11 +2,71 @@ import type { RefObject } from 'react'
 import { GitFork } from 'lucide-react'
 import { cn } from '@/lib/class-names'
 import type { ChatMarginTreeModel, ChatMarginTreeNode } from './chat-margins-contracts'
-import type { ChatMarginGeometry } from './chat-margins-geometry'
+import { CHAT_MARGIN_TRANSCRIPT_GAP_PX, type ChatMarginGeometry } from './chat-margins-geometry'
 import type { ChatMarginsCopy } from './chat-margins-i18n'
+import { isChatMarginTreeNodeNavigable } from './chat-margins-navigation'
 import { summarizeTreeActiveStatus } from './chat-margins-tree-panel-geometry'
 import { buildTreeAdjacency } from './chat-margins-tree-viewport'
 import { SessionTreeStatusIndicator, treeStatusColorVar } from './SessionTreeStatusIndicator'
+
+/** Computes horizontal width budget for the degraded pill so it never intrudes into transcript or header controls. */
+export function resolveTreeAnchorPillBudget(
+  geometry: Pick<
+    ChatMarginGeometry,
+    | 'canDockLeft'
+    | 'leftZoneWidth'
+    | 'leftMarginPx'
+    | 'leftPillPlacement'
+    | 'leftPillCompact'
+    | 'leftPillWidthPx'
+    | 'leftPillLeftPx'
+  >
+): { maxWidthPx: number; showNodeCount: boolean; showActiveText: boolean } {
+  if (geometry.leftPillCompact || geometry.leftPillPlacement !== 'margin') {
+    return {
+      maxWidthPx: geometry.leftPillWidthPx,
+      showNodeCount: false,
+      showActiveText: false
+    }
+  }
+  const safeMarginSpace =
+    geometry.canDockLeft && geometry.leftZoneWidth > 0
+      ? geometry.leftZoneWidth - geometry.leftPillLeftPx
+      : geometry.leftMarginPx - geometry.leftPillLeftPx - CHAT_MARGIN_TRANSCRIPT_GAP_PX
+  const maxWidthPx = Math.max(24, Math.min(176, Math.floor(safeMarginSpace)))
+  return {
+    maxWidthPx,
+    showNodeCount: maxWidthPx >= 116,
+    showActiveText: maxWidthPx >= 168
+  }
+}
+
+/** Resolves Scheme B mini-anchor entries, skipping non-navigable grouping nodes (e.g. item groups) to bind the nearest navigable parent session. */
+export function buildCurrentLineageAnchor(tree: ChatMarginTreeModel): {
+  currentNode: ChatMarginTreeNode | null
+  parentNode: ChatMarginTreeNode | null
+  directChildCount: number
+} {
+  const { byId, childrenById, parentById, rootId } = buildTreeAdjacency(tree.nodes, tree.rootId)
+  const currentNode =
+    byId.get(tree.currentNodeId) ?? (rootId ? byId.get(rootId) : undefined) ?? tree.nodes[0] ?? null
+  let parentNode: ChatMarginTreeNode | null = null
+  if (currentNode) {
+    const visited = new Set<string>([currentNode.id])
+    let cursor = parentById.get(currentNode.id) ?? null
+    while (cursor && !visited.has(cursor)) {
+      visited.add(cursor)
+      const candidate = byId.get(cursor)
+      if (candidate && isChatMarginTreeNodeNavigable(candidate)) {
+        parentNode = candidate
+        break
+      }
+      cursor = parentById.get(cursor) ?? null
+    }
+  }
+  const directChildCount = currentNode ? (childrenById.get(currentNode.id)?.length ?? 0) : 0
+  return { currentNode, parentNode, directChildCount }
+}
 
 export function SessionTreeAnchor({
   tree,
@@ -34,8 +94,16 @@ export function SessionTreeAnchor({
   if (!useMiniAnchor) {
     const isHeaderPill = geometry.leftPillPlacement === 'header'
     const isQuiet = totalNodes <= 1
+    const pillBudget = resolveTreeAnchorPillBudget(geometry)
     const pillLabel =
-      totalNodes > 1 ? `${copy.treeBadgeLabel} · ${totalNodes}` : copy.treeBadgeLabel
+      totalNodes > 1 && pillBudget.showNodeCount
+        ? `${copy.treeBadgeLabel} · ${totalNodes}`
+        : copy.treeBadgeLabel
+    const pillTitle = geometry.leftPillCompact
+      ? copy.treeRegionLabel
+      : activeSummary
+        ? `${copy.treeOpenCanvasTitle} (${copy.treeActiveCount(activeSummary.status, activeSummary.count)})`
+        : copy.treeOpenCanvasTitle
 
     return (
       <div
@@ -49,6 +117,7 @@ export function SessionTreeAnchor({
           data-session-tree-trigger="true"
           data-pill-placement={geometry.leftPillPlacement}
           data-pill-compact={geometry.leftPillCompact ? 'true' : 'false'}
+          data-pill-max-width={pillBudget.maxWidthPx}
           data-tree-single={isQuiet ? 'true' : 'false'}
           data-native-chat-typing-redirect-ignore="true"
           className={cn(
@@ -57,10 +126,14 @@ export function SessionTreeAnchor({
             geometry.leftPillCompact && 'is-compact',
             isQuiet && 'is-quiet'
           )}
-          style={{ left: geometry.leftPillLeftPx, top: geometry.leftPillTopPx }}
+          style={{
+            left: geometry.leftPillLeftPx,
+            top: geometry.leftPillTopPx,
+            maxWidth: pillBudget.maxWidthPx
+          }}
           aria-label={copy.treeRegionLabel}
           aria-expanded={panelOpen}
-          title={geometry.leftPillCompact ? copy.treeRegionLabel : copy.treeOpenCanvasTitle}
+          title={pillTitle}
           onClick={onOpenPanel}
         >
           {geometry.leftPillCompact ? (
@@ -77,8 +150,8 @@ export function SessionTreeAnchor({
                   aria-hidden="true"
                 />
               )}
-              <span>{pillLabel}</span>
-              {activeSummary && !isHeaderPill ? (
+              <span className="orca-cm-pill-label">{pillLabel}</span>
+              {activeSummary && pillBudget.showActiveText ? (
                 <span
                   className="orca-cm-pill-meta"
                   style={{ color: treeStatusColorVar(activeSummary.status) }}
@@ -93,16 +166,11 @@ export function SessionTreeAnchor({
     )
   }
 
-  const { byId, childrenById, parentById, rootId } = buildTreeAdjacency(tree.nodes, tree.rootId)
-  const currentNode =
-    byId.get(tree.currentNodeId) ?? (rootId ? byId.get(rootId) : undefined) ?? tree.nodes[0]
-  const parentId = currentNode ? (parentById.get(currentNode.id) ?? null) : null
-  const parentNode = parentId ? (byId.get(parentId) ?? null) : null
-  const directChildren = currentNode ? (childrenById.get(currentNode.id) ?? []) : []
+  const { currentNode, parentNode, directChildCount } = buildCurrentLineageAnchor(tree)
   const maxAnchorWidth = Math.min(176, Math.max(140, geometry.leftZoneWidth - 12))
   const summaryLabel =
-    directChildren.length > 0
-      ? copy.treeDirectAndTotal(directChildren.length, totalNodes)
+    directChildCount > 0
+      ? copy.treeDirectAndTotal(directChildCount, totalNodes)
       : copy.treeRelatedTotal(totalNodes)
 
   return (

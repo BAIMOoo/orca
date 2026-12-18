@@ -136,6 +136,7 @@ function ChatMarginsLayer({
       <SessionTreePanel
         rootRef={surface.rootRef}
         sessionKey={memoSessionKey}
+        isVisible={pane.isVisible}
         tree={tree}
         geometry={geometry}
         panelOpen={prefs.treePanelOpen}

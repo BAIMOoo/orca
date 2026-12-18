@@ -240,7 +240,7 @@ describe('chat-margins-geometry', () => {
     ]
     for (const token of darkTreeTokens) {
       const fg = readHex(darkBlock, token)
-      for (const bg of ['#25262d', '#262830']) {
+      for (const bg of ['#25262d', '#262830', '#2c2d36']) {
         expect(contrast(fg, bg), `dark ${token} (${fg}) on ${bg}`).toBeGreaterThanOrEqual(4.5)
       }
     }
@@ -255,8 +255,42 @@ describe('chat-margins-geometry', () => {
     ]
     for (const token of lightTreeTokens) {
       const fg = readHex(lightBlock, token)
-      for (const bg of ['#ffffff', '#f3f8f8']) {
+      for (const bg of ['#ffffff', '#f3f8f8', '#f7f5ef']) {
         expect(contrast(fg, bg), `light ${token} (${fg}) on ${bg}`).toBeGreaterThanOrEqual(4.5)
+      }
+    }
+
+    // B9: open-panel left mini-anchor keeps full text opacity (no 0.56 dilution) and >= 4.5:1 contrast.
+    expect(css).toMatch(/\.orca-cm-mini-anchor\.is-open\s*\{[^}]*opacity:\s*1;/)
+    expect(css).not.toMatch(/\.orca-cm-mini-anchor\.is-open\s*\{[^}]*opacity:\s*0\./)
+    for (const token of ['--k-ink', '--k-ink-2', '--k-accent']) {
+      expect(
+        contrast(readHex(darkBlock, token), '#0c0c0c'),
+        `dark open-anchor ${token}`
+      ).toBeGreaterThanOrEqual(4.5)
+      expect(
+        contrast(readHex(lightBlock, token), '#ffffff'),
+        `light open-anchor ${token}`
+      ).toBeGreaterThanOrEqual(4.5)
+    }
+
+    // B1: all tree frosted-glass rules declare -webkit-backdrop-filter before standard backdrop-filter so LightningCSS preserves standard blur.
+    for (const selector of [
+      '\\.orca-cm-mini-anchor:hover,[\\s\\S]*?\\.orca-cm-mini-anchor:focus-within',
+      '\\.orca-cm-edge-pill',
+      '\\.orca-cm-tree-float',
+      '\\.orca-cm-tree-tip',
+      '\\.orca-cm-tree-bar-group'
+    ]) {
+      const block = css.match(new RegExp(`^${selector}\\s*\\{([^}]*)\\}`, 'm'))?.[1] ?? ''
+      const webkitIdx = block.indexOf('-webkit-backdrop-filter:')
+      const standardMatch = /(?:^|[;\s])backdrop-filter:/.exec(block)
+      expect(standardMatch, `standard backdrop-filter present for ${selector}`).not.toBeNull()
+      if (webkitIdx !== -1 && standardMatch) {
+        expect(
+          webkitIdx,
+          `-webkit-backdrop-filter precedes backdrop-filter in ${selector}`
+        ).toBeLessThan(standardMatch.index)
       }
     }
 

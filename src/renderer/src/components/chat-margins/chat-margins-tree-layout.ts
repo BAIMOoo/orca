@@ -4,6 +4,8 @@ import { buildTreeAdjacency, collectActiveTreePath } from './chat-margins-tree-v
 export {
   TREE_CAMERA_MAX_SCALE,
   TREE_CAMERA_MIN_SCALE,
+  TREE_FIT_MAX_SCALE,
+  TREE_FIT_MIN_SCALE,
   TREE_FOCUS_CURRENT_MIN_SCALE,
   TREE_SMART_INITIAL_FIT_THRESHOLD,
   TREE_SMART_INITIAL_FOCUS_SCALE,
@@ -13,6 +15,8 @@ export {
   computeFitTreeCamera,
   computeFocusNodeCamera,
   computePanToRevealNode,
+  parseCssTransformCamera,
+  readLiveTreeWorldCamera,
   zoomTreeCameraAtPoint,
   type SessionTreeCamera
 } from './chat-margins-tree-viewport'
@@ -256,7 +260,7 @@ export function computeSessionTreeLayout(input: {
 
 /** Collects non-ancestor parent IDs to fold side branches while keeping the current lineage path intact. */
 export function computeSideBranchCollapseIds(
-  layout: Pick<SessionTreeLayoutResult, 'collapsibleIds' | 'parentById' | 'rootId'>,
+  layout: Pick<SessionTreeLayoutResult, 'collapsibleIds' | 'parentById'>,
   currentNodeId: string
 ): Set<string> {
   const ancestors = collectActiveTreePath(currentNodeId, layout.parentById)
@@ -266,12 +270,52 @@ export function computeSideBranchCollapseIds(
       toFold.add(id)
     }
   }
-  if (toFold.size === 0) {
-    for (const id of layout.collapsibleIds) {
-      if (id !== currentNodeId && id !== layout.rootId) {
-        toFold.add(id)
-      }
+  return toFold
+}
+
+/** Returns a new collapsed set with all strict ancestors of `targetNodeId` expanded, or null if none were collapsed. */
+export function expandAncestorsInCollapsedSet(
+  collapsedIds: ReadonlySet<string>,
+  parentById: ReadonlyMap<string, string | null>,
+  targetNodeId: string
+): Set<string> | null {
+  const ancestors = collectActiveTreePath(targetNodeId, parentById)
+  let changed = false
+  for (const id of ancestors) {
+    if (id !== targetNodeId && collapsedIds.has(id)) {
+      changed = true
+      break
     }
   }
-  return toFold
+  if (!changed) {
+    return null
+  }
+  const next = new Set(collapsedIds)
+  for (const id of ancestors) {
+    if (id !== targetNodeId) {
+      next.delete(id)
+    }
+  }
+  return next
+}
+
+export function createFallbackPositionedTreeNode(
+  node: ChatMarginTreeNode,
+  currentNodeId: string
+): PositionedTreeNode {
+  return {
+    node,
+    parentId: node.parentId,
+    x: 0,
+    y: 0,
+    width: TREE_CARD_WIDTH_PX,
+    height: TREE_CARD_HEIGHT_PX,
+    depth: 0,
+    hasChildren: false,
+    hasVisibleChildren: false,
+    isCollapsed: false,
+    hiddenDescendantCount: 0,
+    isActive: node.id === currentNodeId,
+    isOnActivePath: true
+  }
 }

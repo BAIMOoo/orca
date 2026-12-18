@@ -5,12 +5,14 @@ import {
   computeFitTreeCamera,
   computeFocusNodeCamera,
   computePanToRevealNode,
+  readLiveTreeWorldCamera,
   zoomTreeCameraAtPoint,
   type PositionedTreeNode,
   type SessionTreeCamera,
   type SessionTreeLayoutResult
 } from './chat-margins-tree-layout'
-import { SessionTreeToolbar, SessionTreeTooltip } from './SessionTreeCanvasChrome'
+import { TREE_TOOLTIP_BOTTOM_CLEARANCE_PX } from './chat-margins-tree-panel-geometry'
+import { SessionTreeEdges, SessionTreeToolbar, SessionTreeTooltip } from './SessionTreeCanvasChrome'
 import { SessionTreeNodeCard } from './SessionTreeNodeCard'
 
 export type SessionTreeFitRequest = {
@@ -39,7 +41,8 @@ export function SessionTreeCanvas({
   copy,
   onSelectNode,
   onToggleBranch,
-  onToggleFoldSiblings
+  onToggleFoldSiblings,
+  onRevealCurrentNode
 }: {
   layout: SessionTreeLayoutResult
   truncated: boolean
@@ -52,18 +55,23 @@ export function SessionTreeCanvas({
   onSelectNode: (item: PositionedTreeNode) => void
   onToggleBranch: (nodeId: string) => void
   onToggleFoldSiblings: () => void
+  onRevealCurrentNode: () => boolean
 }): React.JSX.Element {
   const viewportRef = useRef<HTMLDivElement | null>(null)
+  const worldRef = useRef<HTMLDivElement | null>(null)
+  const toolbarRef = useRef<HTMLDivElement | null>(null)
   const panDragRef = useRef<{
     pointerId: number
     startX: number
     startY: number
     originX: number
     originY: number
+    scale: number
   } | null>(null)
   const pulseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
 
   const [measuredSize, setMeasuredSize] = useState<{ width: number; height: number } | null>(null)
+  const [toolbarClearancePx, setToolbarClearancePx] = useState(TREE_TOOLTIP_BOTTOM_CLEARANCE_PX)
   const [isPanning, setIsPanning] = useState(false)
   const [inspected, setInspected] = useState<InspectedNode | null>(null)
   const [pulseNodeId, setPulseNodeId] = useState<string | null>(null)
@@ -91,9 +99,11 @@ export function SessionTreeCanvas({
 
   const cameraRef = useRef<SessionTreeCamera>(activeCamera)
   const cameraKeyRef = useRef<string>(cameraResetKey)
+  const smoothCameraRef = useRef<boolean>(smoothCamera && !isPanning)
   useLayoutEffect(() => {
     cameraRef.current = activeCamera
     cameraKeyRef.current = cameraResetKey
+    smoothCameraRef.current = smoothCamera && !isPanning
   })
 
   useEffect(() => {
@@ -110,10 +120,19 @@ export function SessionTreeCanvas({
           prev?.width === nextW && prev.height === nextH ? prev : { width: nextW, height: nextH }
         )
       }
+      const toolbarRect = toolbarRef.current?.getBoundingClientRect()
+      const nextClearance =
+        toolbarRect && toolbarRect.height > 0
+          ? Math.max(TREE_TOOLTIP_BOTTOM_CLEARANCE_PX, Math.ceil(toolbarRect.height) + 18)
+          : TREE_TOOLTIP_BOTTOM_CLEARANCE_PX
+      setToolbarClearancePx((prev) => (prev === nextClearance ? prev : nextClearance))
     }
     updateSize()
     const observer = new ResizeObserver(updateSize)
     observer.observe(viewportEl)
+    if (toolbarRef.current) {
+      observer.observe(toolbarRef.current)
+    }
     return () => observer.disconnect()
   }, [])
 
@@ -134,9 +153,18 @@ export function SessionTreeCanvas({
       const cursorX = clientX - rect.left
       const cursorY = clientY - rect.top
       const factor = event.deltaY < 0 ? WHEEL_ZOOM_STEP : 1 / WHEEL_ZOOM_STEP
-      const nextCamera = zoomTreeCameraAtPoint(cameraRef.current, cursorX, cursorY, factor)
-      if (nextCamera === cameraRef.current) {
+      const { camera: baseCamera, wasSmooth } = readLiveTreeWorldCamera(
+        worldRef.current,
+        smoothCameraRef,
+        cameraRef,
+        true
+      )
+      const nextCamera = zoomTreeCameraAtPoint(baseCamera, cursorX, cursorY, factor)
+      if (nextCamera === baseCamera && !wasSmooth) {
         return
+      }
+      if (worldRef.current) {
+        worldRef.current.style.transform = `translate(${nextCamera.x}px, ${nextCamera.y}px) scale(${nextCamera.scale})`
       }
       cameraRef.current = nextCamera
       setUserCamera({ key: cameraKeyRef.current, camera: nextCamera, smooth: false })
@@ -172,13 +200,29 @@ export function SessionTreeCanvas({
   }
 
   const zoomAtCenter = (factor: number): void => {
-    const nextCamera = zoomTreeCameraAtPoint(activeCamera, viewWidth / 2, viewHeight / 2, factor)
+    const { camera: baseCamera } = readLiveTreeWorldCamera(
+      worldRef.current,
+      smoothCameraRef,
+      cameraRef,
+      false
+    )
+    const nextCamera = zoomTreeCameraAtPoint(baseCamera, viewWidth / 2, viewHeight / 2, factor)
     setUserCamera({ key: cameraResetKey, camera: nextCamera, smooth: true })
   }
 
   const handleFocusCurrent = (): void => {
+    if (onRevealCurrentNode()) {
+      triggerPulse(layout.currentNodeId)
+      return
+    }
+    const { camera: baseCamera } = readLiveTreeWorldCamera(
+      worldRef.current,
+      smoothCameraRef,
+      cameraRef,
+      false
+    )
     const nextCamera = computeFocusNodeCamera(layout, layout.currentNodeId, viewWidth, viewHeight, {
-      currentScale: activeCamera.scale
+      currentScale: baseCamera.scale
     })
     setUserCamera({ key: cameraResetKey, camera: nextCamera, smooth: true })
     triggerPulse(layout.currentNodeId)
@@ -189,8 +233,6 @@ export function SessionTreeCanvas({
     setUserCamera({ key: cameraResetKey, camera: nextCamera, smooth: true })
   }
 
-  const dimEdges = layout.edges.filter((edge) => !edge.isHighlighted)
-  const hiEdges = layout.edges.filter((edge) => edge.isHighlighted)
   const svgWidth = Math.max(200, Math.ceil(layout.bounds.maxX + 48))
   const svgHeight = Math.max(200, Math.ceil(layout.bounds.maxY + 48))
 
@@ -218,12 +260,22 @@ export function SessionTreeCanvas({
         }
         event.preventDefault()
         setInspected(null)
+        const { camera: startCamera, wasSmooth } = readLiveTreeWorldCamera(
+          worldRef.current,
+          smoothCameraRef,
+          cameraRef,
+          true
+        )
         panDragRef.current = {
           pointerId: event.pointerId,
           startX: event.clientX,
           startY: event.clientY,
-          originX: activeCamera.x,
-          originY: activeCamera.y
+          originX: startCamera.x,
+          originY: startCamera.y,
+          scale: startCamera.scale
+        }
+        if (wasSmooth) {
+          setUserCamera({ key: cameraResetKey, camera: startCamera, smooth: false })
         }
         setIsPanning(true)
         event.currentTarget.setPointerCapture?.(event.pointerId)
@@ -233,13 +285,15 @@ export function SessionTreeCanvas({
         if (!drag || drag.pointerId !== event.pointerId) {
           return
         }
+        const nextCam: SessionTreeCamera = {
+          x: drag.originX + (event.clientX - drag.startX),
+          y: drag.originY + (event.clientY - drag.startY),
+          scale: drag.scale
+        }
+        cameraRef.current = nextCam
         setUserCamera({
           key: cameraResetKey,
-          camera: {
-            ...activeCamera,
-            x: drag.originX + (event.clientX - drag.startX),
-            y: drag.originY + (event.clientY - drag.startY)
-          },
+          camera: nextCam,
           smooth: false
         })
       }}
@@ -254,6 +308,7 @@ export function SessionTreeCanvas({
       ) : null}
 
       <div
+        ref={worldRef}
         className={cn('orca-cm-tree-world', smoothCamera && !isPanning && 'is-smooth')}
         data-tree-world="true"
         data-tree-direction={layout.direction}
@@ -264,36 +319,7 @@ export function SessionTreeCanvas({
           transform: `translate(${activeCamera.x}px, ${activeCamera.y}px) scale(${activeCamera.scale})`
         }}
       >
-        <svg
-          className="orca-cm-tree-edges"
-          width={svgWidth}
-          height={svgHeight}
-          data-session-tree-edges="true"
-          aria-hidden="true"
-        >
-          {dimEdges.map((edge) => (
-            <path
-              key={edge.id}
-              data-tree-edge="dim"
-              d={edge.pathD}
-              fill="none"
-              stroke="var(--k-pencil)"
-              strokeWidth={1.25}
-              strokeLinecap="round"
-            />
-          ))}
-          {hiEdges.map((edge) => (
-            <path
-              key={edge.id}
-              data-tree-edge="active"
-              d={edge.pathD}
-              fill="none"
-              stroke="var(--k-accent)"
-              strokeWidth={1.8}
-              strokeLinecap="round"
-            />
-          ))}
-        </svg>
+        <SessionTreeEdges edges={layout.edges} width={svgWidth} height={svgHeight} />
 
         <div className="orca-cm-tree-nodes">
           {layout.nodes.map((item) => (
@@ -349,11 +375,14 @@ export function SessionTreeCanvas({
           anchorY={inspected.anchorY}
           viewportWidth={viewWidth}
           viewportHeight={viewHeight}
+          bottomClearancePx={toolbarClearancePx}
           copy={copy}
         />
       ) : null}
 
       <SessionTreeToolbar
+        toolbarRef={toolbarRef}
+        viewportWidth={viewWidth}
         scale={activeCamera.scale}
         hasCollapsedBranches={hasCollapsedBranches}
         canFoldSiblings={canFoldSiblings}

@@ -1,7 +1,15 @@
-import { useRef, useState, type PointerEvent, type RefObject } from 'react'
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type PointerEvent,
+  type RefObject
+} from 'react'
 import type { ChatMarginFloatingRect } from './chat-margins-prefs'
 import {
   clampTreePanelRect,
+  isBlockedExternalEscapeTarget,
   resizeTreePanelRect,
   type TreePanelResizeDirection
 } from './chat-margins-tree-panel-geometry'
@@ -12,6 +20,7 @@ type FrameInteraction =
   | {
       kind: 'move'
       pointerId: number
+      startedInWideMode: boolean
       startX: number
       startY: number
       startRect: ChatMarginFloatingRect
@@ -22,6 +31,7 @@ type FrameInteraction =
       kind: 'resize'
       direction: TreePanelResizeDirection
       pointerId: number
+      startedInWideMode: boolean
       startX: number
       startY: number
       startRect: ChatMarginFloatingRect
@@ -30,13 +40,14 @@ type FrameInteraction =
 
 export function useSessionTreeFrameDrag(args: {
   rootRef?: RefObject<HTMLElement | null>
+  isWideMode: boolean
   resolvedRect: ChatMarginFloatingRect
   stageWidth: number
   stageHeight: number
   topInsetPx: number
   maximized: boolean
-  onExitMaximized: () => void
-  onCommitRect: (rect: ChatMarginFloatingRect) => void
+  onExitMaximized: (startedInWideMode: boolean) => void
+  onCommitRect: (rect: ChatMarginFloatingRect, startedInWideMode: boolean) => void
 }): {
   liveFrameRect: ChatMarginFloatingRect | null
   isInteracting: boolean
@@ -52,6 +63,7 @@ export function useSessionTreeFrameDrag(args: {
 } {
   const {
     rootRef,
+    isWideMode,
     resolvedRect,
     stageWidth,
     stageHeight,
@@ -70,13 +82,18 @@ export function useSessionTreeFrameDrag(args: {
   }
 
   const interactionRef = useRef<FrameInteraction | null>(null)
-  const [liveFrameRect, setLiveFrameRect] = useState<ChatMarginFloatingRect | null>(null)
-  const [isInteracting, setIsInteracting] = useState(false)
+  const [liveDrag, setLiveDrag] = useState<{
+    wideMode: boolean
+    rect: ChatMarginFloatingRect | null
+  } | null>(null)
+
+  const activeDrag = liveDrag && liveDrag.wideMode === isWideMode ? liveDrag : null
+  const liveFrameRect = activeDrag?.rect ?? null
+  const isInteracting = activeDrag !== null
 
   const resetInteraction = (): void => {
     interactionRef.current = null
-    setLiveFrameRect(null)
-    setIsInteracting(false)
+    setLiveDrag(null)
   }
 
   const onHeaderPointerDown = (event: PointerEvent<HTMLDivElement>): void => {
@@ -87,6 +104,7 @@ export function useSessionTreeFrameDrag(args: {
     interactionRef.current = {
       kind: 'move',
       pointerId: event.pointerId,
+      startedInWideMode: isWideMode,
       startX: event.clientX,
       startY: event.clientY,
       startRect: resolvedRect,
@@ -101,6 +119,10 @@ export function useSessionTreeFrameDrag(args: {
     if (!interaction || interaction.kind !== 'move' || interaction.pointerId !== event.pointerId) {
       return
     }
+    if (interaction.startedInWideMode !== isWideMode) {
+      resetInteraction()
+      return
+    }
     const dx = event.clientX - interaction.startX
     const dy = event.clientY - interaction.startY
     if (!interaction.moved && Math.hypot(dx, dy) < HEADER_DRAG_THRESHOLD_PX) {
@@ -108,7 +130,7 @@ export function useSessionTreeFrameDrag(args: {
     }
     interaction.moved = true
     if (maximized) {
-      onExitMaximized()
+      onExitMaximized(interaction.startedInWideMode)
     }
     const stage = readStageBounds()
     const clamped = clampTreePanelRect(
@@ -122,8 +144,7 @@ export function useSessionTreeFrameDrag(args: {
       topInsetPx
     )
     interaction.lastRect = clamped
-    setIsInteracting(true)
-    setLiveFrameRect(clamped)
+    setLiveDrag({ wideMode: interaction.startedInWideMode, rect: clamped })
   }
 
   const onResizePointerDown = (
@@ -136,18 +157,19 @@ export function useSessionTreeFrameDrag(args: {
     event.preventDefault()
     event.stopPropagation()
     if (maximized) {
-      onExitMaximized()
+      onExitMaximized(isWideMode)
     }
     interactionRef.current = {
       kind: 'resize',
       direction,
       pointerId: event.pointerId,
+      startedInWideMode: isWideMode,
       startX: event.clientX,
       startY: event.clientY,
       startRect: resolvedRect,
       lastRect: null
     }
-    setIsInteracting(true)
+    setLiveDrag({ wideMode: isWideMode, rect: null })
     event.currentTarget.setPointerCapture?.(event.pointerId)
   }
 
@@ -158,6 +180,10 @@ export function useSessionTreeFrameDrag(args: {
       interaction.kind !== 'resize' ||
       interaction.pointerId !== event.pointerId
     ) {
+      return
+    }
+    if (interaction.startedInWideMode !== isWideMode) {
+      resetInteraction()
       return
     }
     const stage = readStageBounds()
@@ -171,7 +197,7 @@ export function useSessionTreeFrameDrag(args: {
       topInsetPx
     })
     interaction.lastRect = nextRect
-    setLiveFrameRect(nextRect)
+    setLiveDrag({ wideMode: interaction.startedInWideMode, rect: nextRect })
   }
 
   const onFramePointerFinish = (pointerId: number, commit: boolean): void => {
@@ -180,10 +206,9 @@ export function useSessionTreeFrameDrag(args: {
       return
     }
     interactionRef.current = null
-    setIsInteracting(false)
-    setLiveFrameRect(null)
-    if (commit && interaction.lastRect) {
-      onCommitRect(interaction.lastRect)
+    setLiveDrag(null)
+    if (commit && interaction.lastRect && interaction.startedInWideMode === isWideMode) {
+      onCommitRect(interaction.lastRect, interaction.startedInWideMode)
     }
   }
 
@@ -197,4 +222,65 @@ export function useSessionTreeFrameDrag(args: {
     onResizePointerMove,
     onFramePointerFinish
   }
+}
+
+/** Handles Escape (bubble-only, yielding to modals/menus/memo/inputs) and unpinned outside-click dismissal. */
+export function useSessionTreeDismiss(args: {
+  isVisible: boolean
+  effectiveOpen: boolean
+  effectivePinned: boolean
+  panelRef: RefObject<HTMLElement | null>
+  anchorRef: RefObject<HTMLElement | null>
+  closePanel: (restoreFocus: boolean) => void
+}): void {
+  const { isVisible, effectiveOpen, effectivePinned, panelRef, anchorRef, closePanel } = args
+  const latestRef = useRef({ effectivePinned, closePanel })
+  useLayoutEffect(() => {
+    latestRef.current = { effectivePinned, closePanel }
+  })
+
+  useEffect(() => {
+    if (!isVisible || !effectiveOpen) {
+      return
+    }
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) {
+        return
+      }
+      const target = event.target
+      const active = document.activeElement
+      const insidePanel =
+        (target instanceof Node && Boolean(panelRef.current?.contains(target))) ||
+        (active instanceof Node && Boolean(panelRef.current?.contains(active)))
+      if (insidePanel) {
+        event.preventDefault()
+        event.stopPropagation()
+        latestRef.current.closePanel(true)
+        return
+      }
+      if (latestRef.current.effectivePinned) {
+        return
+      }
+      if (isBlockedExternalEscapeTarget(target) || isBlockedExternalEscapeTarget(active)) {
+        return
+      }
+      event.preventDefault()
+      latestRef.current.closePanel(true)
+    }
+    const onPointerDown = (event: globalThis.PointerEvent): void => {
+      if (latestRef.current.effectivePinned || !(event.target instanceof Node)) {
+        return
+      }
+      if (panelRef.current?.contains(event.target) || anchorRef.current?.contains(event.target)) {
+        return
+      }
+      latestRef.current.closePanel(false)
+    }
+    window.addEventListener('keydown', onKeyDown, false)
+    window.addEventListener('pointerdown', onPointerDown, true)
+    return () => {
+      window.removeEventListener('keydown', onKeyDown, false)
+      window.removeEventListener('pointerdown', onPointerDown, true)
+    }
+  }, [anchorRef, effectiveOpen, isVisible, panelRef])
 }

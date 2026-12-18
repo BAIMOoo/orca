@@ -164,73 +164,109 @@ export function computeTreeTooltipPosition(args: {
   viewportHeight: number
   tipWidth?: number
   tipHeight?: number
-}): { left: number; top: number; maxWidth: number } {
-  const vpW = Math.max(160, Math.floor(args.viewportWidth))
-  const vpH = Math.max(140, Math.floor(args.viewportHeight))
-  const maxWidth = Math.min(TREE_TOOLTIP_DEFAULT_WIDTH_PX, Math.max(144, vpW - 16))
-  const tipW = Math.min(args.tipWidth ?? maxWidth, maxWidth)
-  const tipH = Math.min(
-    args.tipHeight ?? TREE_TOOLTIP_DEFAULT_HEIGHT_PX,
-    Math.max(64, vpH - TREE_TOOLTIP_BOTTOM_CLEARANCE_PX - 16)
+  bottomClearancePx?: number
+}): { left: number; top: number; maxWidth: number; maxHeight: number } {
+  const margin = 8
+  const vpW = Math.max(120, Math.floor(args.viewportWidth))
+  const vpH = Math.max(100, Math.floor(args.viewportHeight))
+  const bottomClearance = Math.max(
+    TREE_TOOLTIP_BOTTOM_CLEARANCE_PX,
+    Math.ceil(args.bottomClearancePx ?? TREE_TOOLTIP_BOTTOM_CLEARANCE_PX)
   )
-  const maxLeft = Math.max(8, vpW - tipW - 8)
-  const maxTop = Math.max(8, vpH - tipH - TREE_TOOLTIP_BOTTOM_CLEARANCE_PX)
+  const maxWidth = Math.min(TREE_TOOLTIP_DEFAULT_WIDTH_PX, Math.max(104, vpW - margin * 2))
+  const maxHeight = Math.max(48, vpH - bottomClearance - margin)
+  const tipW = Math.min(
+    args.tipWidth !== undefined && args.tipWidth > 0 ? Math.ceil(args.tipWidth) : maxWidth,
+    maxWidth
+  )
+  const tipH = Math.min(
+    args.tipHeight !== undefined && args.tipHeight > 0
+      ? Math.ceil(args.tipHeight)
+      : TREE_TOOLTIP_DEFAULT_HEIGHT_PX,
+    maxHeight
+  )
+  const maxLeft = Math.max(margin, vpW - tipW - margin)
+  const maxTop = Math.max(margin, vpH - bottomClearance - tipH)
 
   let left = args.anchorX + 14
-  if (left + tipW > vpW - 8) {
+  if (left + tipW > vpW - margin) {
     left = args.anchorX - tipW - 12
   }
   let top = args.anchorY + 14
-  if (top + tipH > vpH - TREE_TOOLTIP_BOTTOM_CLEARANCE_PX) {
+  if (top + tipH > vpH - bottomClearance) {
     top = args.anchorY - tipH - 12
   }
 
+  const clampedTop = Math.round(Math.max(margin, Math.min(maxTop, top)))
   return {
-    left: Math.round(Math.max(8, Math.min(maxLeft, left))),
-    top: Math.round(Math.max(8, Math.min(maxTop, top))),
-    maxWidth
+    left: Math.round(Math.max(margin, Math.min(maxLeft, left))),
+    top: clampedTop,
+    maxWidth,
+    maxHeight: Math.max(48, Math.min(maxHeight, vpH - bottomClearance - clampedTop))
   }
 }
+
+const EXTERNAL_ESCAPE_GUARD_SELECTOR = [
+  '[role="dialog"]',
+  '[role="alertdialog"]',
+  '[role="menu"]',
+  '[role="listbox"]',
+  '[aria-modal="true"]',
+  '[data-native-chat-subagent-sheet]',
+  '[data-subagent-sheet]',
+  '[data-session-memo-panel]',
+  'input',
+  'textarea',
+  'select',
+  '[contenteditable]:not([contenteditable="false"])'
+].join(', ')
+
+export function isBlockedExternalEscapeTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof Element)) {
+    return false
+  }
+  if (target instanceof HTMLElement && target.isContentEditable) {
+    return true
+  }
+  return target.closest(EXTERNAL_ESCAPE_GUARD_SELECTOR) !== null
+}
+
+const ACTIVE_SUMMARY_STATUSES: readonly TreeActiveSummaryStatus[] = [
+  'needs',
+  'failed',
+  'working',
+  'done'
+]
 
 export function summarizeTreeActiveStatus(
   nodes: readonly Pick<ChatMarginTreeNode, 'status'>[]
 ): { status: TreeActiveSummaryStatus; count: number } | null {
-  let needs = 0
-  let failed = 0
-  let working = 0
-  let done = 0
+  const counts: Record<TreeActiveSummaryStatus, number> = {
+    needs: 0,
+    failed: 0,
+    working: 0,
+    done: 0
+  }
   for (const node of nodes) {
-    switch (node.status) {
-      case 'needs':
-        needs += 1
-        break
-      case 'failed':
-        failed += 1
-        break
-      case 'working':
-        working += 1
-        break
-      case 'done':
-        done += 1
-        break
-      case 'settled':
-      case 'idle':
-        break
+    if (
+      node.status === 'needs' ||
+      node.status === 'failed' ||
+      node.status === 'working' ||
+      node.status === 'done'
+    ) {
+      counts[node.status] += 1
     }
   }
-  if (needs > 0) {
-    return { status: 'needs', count: needs }
+  let best: TreeActiveSummaryStatus | null = null
+  for (const status of ACTIVE_SUMMARY_STATUSES) {
+    if (
+      counts[status] > 0 &&
+      (best === null || TREE_STATUS_PRIORITY[status] < TREE_STATUS_PRIORITY[best])
+    ) {
+      best = status
+    }
   }
-  if (failed > 0) {
-    return { status: 'failed', count: failed }
-  }
-  if (working > 0) {
-    return { status: 'working', count: working }
-  }
-  if (done > 0) {
-    return { status: 'done', count: done }
-  }
-  return null
+  return best ? { status: best, count: counts[best] } : null
 }
 
 export function formatTreeNodeCreatedAt(createdAt: number | null | undefined): string | null {

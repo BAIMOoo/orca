@@ -26,7 +26,7 @@
   --k-tree-working: #6eb5ff;
   --k-tree-done: #69cf9a;
   --k-tree-settled: #b79ced;
-  --k-tree-idle: #94928a;
+  --k-tree-idle: #a2a098;
   --k-shadow: 0 20px 48px rgba(0, 0, 0, 0.45);
   position: absolute;
   inset: 0;
@@ -60,7 +60,7 @@
   --k-tree-needs: #9a6506;
   --k-tree-failed: #b52b38;
   --k-tree-working: #256eb8;
-  --k-tree-done: #248052;
+  --k-tree-done: #1f7549;
   --k-tree-settled: #7c52bd;
   --k-tree-idle: #666a73;
   --k-shadow: 0 18px 40px rgba(15, 23, 42, 0.12);
@@ -135,18 +135,27 @@
   flex-shrink: 0;
 }
 
+.orca-cm-pill-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .orca-cm-pill-meta {
   font-size: 11px;
   font-weight: 500;
   padding-left: 5px;
   border-left: 1px solid var(--k-line-strong);
   white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .orca-cm-mini-anchor {
   position: absolute;
   z-index: 12;
   pointer-events: auto;
+  box-sizing: border-box;
   display: flex;
   flex-direction: column;
   gap: 2px;
@@ -163,18 +172,28 @@
 .orca-cm-mini-anchor:hover,
 .orca-cm-mini-anchor:focus-within {
   background: var(--k-elevated);
-  backdrop-filter: blur(12px);
   -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
   box-shadow: 0 4px 16px rgba(0, 0, 0, 0.14);
 }
 
 .orca-cm-mini-anchor.is-open {
-  opacity: 0.56;
+  opacity: 1;
 }
 
-.orca-cm-mini-anchor.is-open:hover,
-.orca-cm-mini-anchor.is-open:focus-within {
-  opacity: 1;
+.orca-cm-mini-anchor.is-open .orca-cm-mini-row.is-current {
+  background: color-mix(in srgb, var(--k-accent-soft) 62%, transparent);
+}
+
+.orca-cm-mini-anchor.is-open .orca-cm-mini-row.is-open-btn {
+  background: transparent;
+  border-color: var(--k-line);
+}
+
+.orca-cm-mini-anchor.is-open:hover .orca-cm-mini-row.is-open-btn,
+.orca-cm-mini-anchor.is-open:focus-within .orca-cm-mini-row.is-open-btn {
+  background: var(--k-tree-card);
+  border-color: var(--k-line-strong);
 }
 
 .orca-cm-mini-row {
@@ -266,14 +285,18 @@
   z-index: 14;
   pointer-events: auto;
   appearance: none;
+  box-sizing: border-box;
+  max-width: 100%;
+  overflow: hidden;
+  white-space: nowrap;
   display: inline-flex;
   align-items: center;
   gap: 6px;
   padding: 4px 10px;
   border-radius: 999px;
   background: var(--k-elevated);
-  backdrop-filter: blur(12px);
   -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
   border: 1px solid var(--k-line-strong);
   color: var(--k-ink-2);
   font-size: 12px;
@@ -289,8 +312,9 @@
   z-index: 21;
   box-sizing: border-box;
   height: 24px;
-  padding: 0 9px;
-  gap: 5px;
+  padding: 0 7px;
+  gap: 4px;
+  font-size: 11.5px;
   line-height: 1;
   white-space: nowrap;
 }
@@ -332,8 +356,8 @@
   flex-direction: column;
   border-radius: 12px;
   background: var(--k-lifted);
-  backdrop-filter: blur(16px);
   -webkit-backdrop-filter: blur(16px);
+  backdrop-filter: blur(16px);
   border: 1px solid var(--k-line-strong);
   box-shadow: var(--k-shadow);
   overflow: hidden;
@@ -669,11 +693,13 @@
 .orca-cm-tree-tip {
   position: absolute;
   z-index: 30;
+  box-sizing: border-box;
+  overflow-y: auto;
   padding: 8px 10px;
   border-radius: 8px;
   background: var(--k-elevated);
-  backdrop-filter: blur(12px);
   -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
   border: 1px solid var(--k-line-strong);
   box-shadow: var(--k-shadow);
   pointer-events: none;
@@ -725,10 +751,18 @@
   bottom: 9px;
   z-index: 7;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 6px;
   pointer-events: none;
+}
+
+.orca-cm-tree-bar.is-compact {
+  left: 6px;
+  right: 18px;
+  bottom: 8px;
+  gap: 4px;
 }
 
 .orca-cm-tree-bar-group {
@@ -740,9 +774,23 @@
   border-radius: 8px;
   background: var(--k-elevated);
   border: 1px solid var(--k-line-strong);
-  backdrop-filter: blur(10px);
   -webkit-backdrop-filter: blur(10px);
+  backdrop-filter: blur(10px);
   box-shadow: 0 2px 10px rgba(0, 0, 0, 0.14);
+}
+
+.orca-cm-tree-bar.is-compact .orca-cm-tree-bar-group {
+  padding: 2px;
+  gap: 1px;
+}
+
+.orca-cm-tree-bar.is-compact .orca-cm-tree-bar-btn.is-icon {
+  padding: 3px 4px;
+}
+
+.orca-cm-tree-bar.is-compact .orca-cm-tree-zoom-readout {
+  min-width: 30px;
+  font-size: 10.5px;
 }
 
 .orca-cm-tree-bar-btn {

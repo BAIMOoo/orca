@@ -9,6 +9,8 @@ export type SessionTreeCamera = {
 
 export const TREE_CAMERA_MIN_SCALE = 0.25
 export const TREE_CAMERA_MAX_SCALE = 2
+export const TREE_FIT_MIN_SCALE = 0.06
+export const TREE_FIT_MAX_SCALE = 1.05
 export const TREE_SMART_INITIAL_FIT_THRESHOLD = 0.72
 export const TREE_SMART_INITIAL_FOCUS_SCALE = 0.92
 export const TREE_FOCUS_CURRENT_MIN_SCALE = 0.92
@@ -18,6 +20,74 @@ export function clampTreeCameraScale(scale: number): number {
     return 1
   }
   return Math.max(TREE_CAMERA_MIN_SCALE, Math.min(TREE_CAMERA_MAX_SCALE, scale))
+}
+
+/** Parses live CSS transform matrix (`DOMMatrix`, `matrix(...)`, `matrix3d(...)`) into camera `{ x, y, scale }`. */
+export function parseCssTransformCamera(transform: string): SessionTreeCamera | null {
+  const trimmed = transform.trim()
+  if (!trimmed || trimmed === 'none') {
+    return null
+  }
+  if (typeof DOMMatrixReadOnly !== 'undefined') {
+    try {
+      const matrix = new DOMMatrixReadOnly(trimmed)
+      if (
+        Number.isFinite(matrix.a) &&
+        matrix.a > 0 &&
+        Number.isFinite(matrix.e) &&
+        Number.isFinite(matrix.f)
+      ) {
+        return { x: matrix.e, y: matrix.f, scale: matrix.a }
+      }
+    } catch {
+      // Fall through to matrix string parsing.
+    }
+  }
+  const m2d = /^matrix\(\s*([^)]+)\s*\)$/.exec(trimmed)
+  if (m2d?.[1]) {
+    const parts = m2d[1].split(',').map((part) => Number.parseFloat(part.trim()))
+    if (
+      parts.length === 6 &&
+      parts.every((value) => Number.isFinite(value)) &&
+      (parts[0] ?? 0) > 0
+    ) {
+      return { x: parts[4]!, y: parts[5]!, scale: parts[0]! }
+    }
+  }
+  const m3d = /^matrix3d\(\s*([^)]+)\s*\)$/.exec(trimmed)
+  if (m3d?.[1]) {
+    const parts = m3d[1].split(',').map((part) => Number.parseFloat(part.trim()))
+    if (
+      parts.length === 16 &&
+      parts.every((value) => Number.isFinite(value)) &&
+      (parts[0] ?? 0) > 0
+    ) {
+      return { x: parts[12]!, y: parts[13]!, scale: parts[0]! }
+    }
+  }
+  return null
+}
+
+/** Reads the live rendered camera transform from the world element, cancelling CSS smooth transitions when requested. */
+export function readLiveTreeWorldCamera(
+  worldEl: HTMLElement | null,
+  smoothRef: { current: boolean },
+  cameraRef: { current: SessionTreeCamera },
+  cancelSmooth: boolean
+): { camera: SessionTreeCamera; wasSmooth: boolean } {
+  const wasSmooth = smoothRef.current || Boolean(worldEl?.classList.contains('is-smooth'))
+  if (!worldEl || !wasSmooth) {
+    return { camera: cameraRef.current, wasSmooth: false }
+  }
+  const liveCamera =
+    parseCssTransformCamera(window.getComputedStyle(worldEl).transform) ?? cameraRef.current
+  if (cancelSmooth) {
+    smoothRef.current = false
+    worldEl.classList.remove('is-smooth')
+    worldEl.style.transform = `translate(${liveCamera.x}px, ${liveCamera.y}px) scale(${liveCamera.scale})`
+    cameraRef.current = liveCamera
+  }
+  return { camera: liveCamera, wasSmooth: true }
 }
 
 export function buildTreeAdjacency(
@@ -109,7 +179,17 @@ export function zoomTreeCameraAtPoint(
   ) {
     return camera
   }
-  const nextScale = clampTreeCameraScale(camera.scale * factor)
+  const rawNext = camera.scale * factor
+  let nextScale: number
+  if (camera.scale < TREE_CAMERA_MIN_SCALE) {
+    // From explicit Fit View (< 0.25), zooming out stays put (never jumps upward); zooming in smoothly approaches [0.25, 2.0].
+    if (factor < 1) {
+      return camera
+    }
+    nextScale = Math.min(TREE_CAMERA_MAX_SCALE, rawNext)
+  } else {
+    nextScale = clampTreeCameraScale(rawNext)
+  }
   if (nextScale === camera.scale) {
     return camera
   }
@@ -159,8 +239,8 @@ export function computeFitTreeCamera(
   if (layout.nodes.length === 0 || viewWidth <= 0 || viewHeight <= 0) {
     return { x: 0, y: 0, scale: 1 }
   }
-  const padX = 28
-  const padTop = 24
+  const padX = Math.min(28, Math.max(8, Math.floor(viewWidth * 0.05)))
+  const padTop = Math.min(24, Math.max(12, Math.floor(viewHeight * 0.06)))
   const padBottom = 56
   const usableW = Math.max(80, viewWidth - padX * 2)
   const usableH = Math.max(80, viewHeight - padTop - padBottom)
@@ -175,7 +255,7 @@ export function computeFitTreeCamera(
     })
   }
 
-  const scale = clampTreeCameraScale(rawFitScale)
+  const scale = Math.max(TREE_FIT_MIN_SCALE, Math.min(TREE_FIT_MAX_SCALE, rawFitScale))
   return {
     x: (viewWidth - bw * scale) / 2 - minX * scale,
     y: padTop + (usableH - bh * scale) / 2 - minY * scale,

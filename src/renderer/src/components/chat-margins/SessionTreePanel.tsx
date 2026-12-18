@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type RefObject } from 'react'
+import { useMemo, useRef, useState, type RefObject } from 'react'
 import { cn } from '@/lib/class-names'
 import type {
   ChatMarginTreeLayoutDir,
@@ -7,13 +7,16 @@ import type {
 } from './chat-margins-contracts'
 import type { ChatMarginGeometry } from './chat-margins-geometry'
 import type { ChatMarginsCopy } from './chat-margins-i18n'
-import type { ChatMarginNodeOpenOutcome } from './chat-margins-navigation'
+import {
+  isChatMarginTreeNodeNavigable,
+  type ChatMarginNodeOpenOutcome
+} from './chat-margins-navigation'
 import type { ChatMarginFloatingRect } from './chat-margins-prefs'
 import {
-  TREE_CARD_HEIGHT_PX,
-  TREE_CARD_WIDTH_PX,
   computeSessionTreeLayout,
   computeSideBranchCollapseIds,
+  createFallbackPositionedTreeNode,
+  expandAncestorsInCollapsedSet,
   type PositionedTreeNode
 } from './chat-margins-tree-layout'
 import {
@@ -25,7 +28,7 @@ import {
 import { SessionTreeAnchor } from './SessionTreeAnchor'
 import { SessionTreeCanvas, type SessionTreeFitRequest } from './SessionTreeCanvas'
 import { SessionTreeHeader, SessionTreeResizeHandles } from './SessionTreeHeader'
-import { useSessionTreeFrameDrag } from './use-session-tree-frame-drag'
+import { useSessionTreeDismiss, useSessionTreeFrameDrag } from './use-session-tree-frame-drag'
 
 const HEADER_HEIGHT_PX = 38
 
@@ -33,6 +36,7 @@ type NarrowOverlayState = {
   sessionKey: string
   open: boolean
   pinned: boolean
+  maximized: boolean
   layoutDir: ChatMarginTreeLayoutDir | null
   rect: ChatMarginFloatingRect | null
 }
@@ -40,6 +44,7 @@ type NarrowOverlayState = {
 export function SessionTreePanel({
   rootRef,
   sessionKey = '',
+  isVisible = true,
   tree,
   geometry,
   panelOpen,
@@ -56,6 +61,7 @@ export function SessionTreePanel({
 }: {
   rootRef?: RefObject<HTMLElement | null>
   sessionKey?: string
+  isVisible?: boolean
   tree: ChatMarginTreeModel
   geometry: ChatMarginGeometry
   panelOpen: boolean
@@ -70,7 +76,7 @@ export function SessionTreePanel({
   onResetPanelRect: () => void
   onSelectNode: (
     node: PositionedTreeNode,
-    toggleBranch: (nodeId: string) => void
+    toggleBranch?: (nodeId: string) => void
   ) => ChatMarginNodeOpenOutcome | void
 }): React.JSX.Element {
   const anchorRef = useRef<HTMLDivElement | null>(null)
@@ -79,7 +85,7 @@ export function SessionTreePanel({
 
   const [collapsedIds, setCollapsedIds] = useState<ReadonlySet<string>>(() => new Set())
   const [narrowOverlay, setNarrowOverlay] = useState<NarrowOverlayState | null>(null)
-  const [maximized, setMaximized] = useState(false)
+  const [wideMaximized, setWideMaximized] = useState(false)
   const [fitRequest, setFitRequest] = useState<SessionTreeFitRequest>({
     mode: 'smart',
     smooth: false,
@@ -94,6 +100,7 @@ export function SessionTreePanel({
 
   const effectiveOpen = isWideMode ? panelOpen : (activeNarrow?.open ?? false)
   const effectivePinned = isWideMode ? pinned : (activeNarrow?.pinned ?? true)
+  const effectiveMaximized = isWideMode ? wideMaximized : (activeNarrow?.maximized ?? false)
   const effectiveLayoutDir = isWideMode ? layoutDir : (activeNarrow?.layoutDir ?? layoutDir)
   const persistedRect = isWideMode ? panelRect : (activeNarrow?.rect ?? null)
 
@@ -102,7 +109,7 @@ export function SessionTreePanel({
       const base =
         prev && prev.sessionKey === sessionKey
           ? prev
-          : { sessionKey, open: true, pinned: true, layoutDir: null, rect: null }
+          : { sessionKey, open: true, pinned: true, maximized: false, layoutDir: null, rect: null }
       return { ...base, ...patch }
     })
   }
@@ -111,7 +118,7 @@ export function SessionTreePanel({
   const stageHeight = geometry.containerHeight
 
   const baseRect = useMemo(() => {
-    if (maximized) {
+    if (effectiveMaximized) {
       return getMaximizedTreePanelRect({
         containerWidth: stageWidth,
         containerHeight: stageHeight,
@@ -125,18 +132,25 @@ export function SessionTreePanel({
       { containerWidth: stageWidth, containerHeight: stageHeight, topInsetPx: geometry.topInsetPx },
       isWideMode
     )
-  }, [geometry.topInsetPx, isWideMode, maximized, persistedRect, stageHeight, stageWidth])
+  }, [effectiveMaximized, geometry.topInsetPx, isWideMode, persistedRect, stageHeight, stageWidth])
 
   const frameDrag = useSessionTreeFrameDrag({
     rootRef,
+    isWideMode,
     resolvedRect: baseRect,
     stageWidth,
     stageHeight,
     topInsetPx: geometry.topInsetPx,
-    maximized,
-    onExitMaximized: () => setMaximized(false),
-    onCommitRect: (rect) => {
-      if (isWideMode) {
+    maximized: effectiveMaximized,
+    onExitMaximized: (startedInWideMode) => {
+      if (startedInWideMode) {
+        setWideMaximized(false)
+      } else {
+        updateNarrowOverlay({ maximized: false })
+      }
+    },
+    onCommitRect: (rect, startedInWideMode) => {
+      if (startedInWideMode) {
         onCommitPanelRect(rect)
       } else {
         updateNarrowOverlay({ rect })
@@ -170,12 +184,12 @@ export function SessionTreePanel({
   }
 
   const closePanel = (restoreFocus: boolean): void => {
-    setMaximized(false)
     frameDrag.resetInteraction()
     if (isWideMode) {
+      setWideMaximized(false)
       onChangePanelOpen(false)
     } else {
-      updateNarrowOverlay({ open: false })
+      updateNarrowOverlay({ open: false, maximized: false })
     }
     if (restoreFocus && triggerRef.current?.isConnected) {
       triggerRef.current.focus()
@@ -186,12 +200,12 @@ export function SessionTreePanel({
     if (effectiveOpen) {
       return
     }
-    setMaximized(false)
     requestFit('smart', false)
     if (isWideMode) {
+      setWideMaximized(false)
       onChangePanelOpen(true)
     } else {
-      updateNarrowOverlay({ open: true })
+      updateNarrowOverlay({ open: true, maximized: false })
     }
   }
 
@@ -210,6 +224,20 @@ export function SessionTreePanel({
     })
   }
 
+  const expandCurrentAncestors = (): boolean => {
+    const nextCollapsed = expandAncestorsInCollapsedSet(
+      collapsedIds,
+      layout.parentById,
+      tree.currentNodeId
+    )
+    if (!nextCollapsed) {
+      return false
+    }
+    setCollapsedIds(nextCollapsed)
+    requestFit('focus', true)
+    return true
+  }
+
   const handleToggleFoldSiblings = (): void => {
     if (collapsedIds.size > 0) {
       setCollapsedIds(new Set())
@@ -220,66 +248,31 @@ export function SessionTreePanel({
   }
 
   const handleJumpRawNode = (node: ChatMarginTreeNode): void => {
-    const positioned = layout.nodes.find((entry) => entry.node.id === node.id)
-    if (positioned) {
-      onSelectNode(positioned, toggleBranch)
+    if (!isChatMarginTreeNodeNavigable(node)) {
       return
     }
-    onSelectNode(
-      {
-        node,
-        parentId: node.parentId,
-        x: 0,
-        y: 0,
-        width: TREE_CARD_WIDTH_PX,
-        height: TREE_CARD_HEIGHT_PX,
-        depth: 0,
-        hasChildren: false,
-        hasVisibleChildren: false,
-        isCollapsed: false,
-        hiddenDescendantCount: 0,
-        isActive: node.id === tree.currentNodeId,
-        isOnActivePath: true
-      },
-      toggleBranch
-    )
+    const positioned =
+      layout.nodes.find((entry) => entry.node.id === node.id) ??
+      createFallbackPositionedTreeNode(node, tree.currentNodeId)
+    onSelectNode(positioned, undefined)
   }
 
-  useEffect(() => {
-    if (!effectiveOpen) {
-      return
-    }
-    const onKeyDown = (event: KeyboardEvent): void => {
-      if (event.key === 'Escape') {
-        event.preventDefault()
-        event.stopPropagation()
-        closePanel(true)
-      }
-    }
-    const onPointerDown = (event: globalThis.PointerEvent): void => {
-      if (effectivePinned || !(event.target instanceof Node)) {
-        return
-      }
-      if (panelRef.current?.contains(event.target) || anchorRef.current?.contains(event.target)) {
-        return
-      }
-      closePanel(false)
-    }
-    window.addEventListener('keydown', onKeyDown, true)
-    window.addEventListener('pointerdown', onPointerDown, true)
-    return () => {
-      window.removeEventListener('keydown', onKeyDown, true)
-      window.removeEventListener('pointerdown', onPointerDown, true)
-    }
+  useSessionTreeDismiss({
+    isVisible,
+    effectiveOpen,
+    effectivePinned,
+    panelRef,
+    anchorRef,
+    closePanel
   })
 
   const handleResetFrame = (): void => {
-    setMaximized(false)
     frameDrag.resetInteraction()
     if (isWideMode) {
+      setWideMaximized(false)
       onResetPanelRect()
     } else {
-      updateNarrowOverlay({ rect: null })
+      updateNarrowOverlay({ rect: null, maximized: false })
     }
     requestFit('smart', true)
   }
@@ -323,7 +316,7 @@ export function SessionTreePanel({
           className={cn(
             'orca-cm-tree-float',
             frameDrag.isInteracting && 'is-interacting',
-            maximized && 'is-maximized'
+            effectiveMaximized && 'is-maximized'
           )}
           style={{
             left: resolvedRect.left,
@@ -335,19 +328,35 @@ export function SessionTreePanel({
           data-session-tree-panel="floating"
           data-tree-mode={isWideMode ? 'wide' : 'narrow'}
           data-tree-pinned={effectivePinned ? 'true' : 'false'}
-          data-tree-maximized={maximized ? 'true' : 'false'}
+          data-tree-maximized={effectiveMaximized ? 'true' : 'false'}
           data-native-chat-typing-redirect-ignore="true"
+          onKeyDown={(event) => {
+            if (
+              isVisible &&
+              event.key === 'Escape' &&
+              !event.defaultPrevented &&
+              !event.nativeEvent.isComposing
+            ) {
+              event.preventDefault()
+              event.stopPropagation()
+              closePanel(true)
+            }
+          }}
         >
           <SessionTreeHeader
             nodes={tree.nodes}
             layoutDir={effectiveLayoutDir}
             pinned={effectivePinned}
-            maximized={maximized}
+            maximized={effectiveMaximized}
             copy={copy}
             onToggleDir={handleToggleDir}
             onTogglePinned={handleTogglePinned}
             onToggleMaximized={() => {
-              setMaximized((prev) => !prev)
+              if (isWideMode) {
+                setWideMaximized((prev) => !prev)
+              } else {
+                updateNarrowOverlay({ maximized: !effectiveMaximized })
+              }
               requestFit('fit', true)
             }}
             onClose={() => closePanel(true)}
@@ -371,6 +380,7 @@ export function SessionTreePanel({
             onSelectNode={(item) => onSelectNode(item, toggleBranch)}
             onToggleBranch={toggleBranch}
             onToggleFoldSiblings={handleToggleFoldSiblings}
+            onRevealCurrentNode={expandCurrentAncestors}
           />
 
           <SessionTreeResizeHandles

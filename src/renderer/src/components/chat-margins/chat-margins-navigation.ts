@@ -30,17 +30,6 @@ export type ChatMarginNodeOpenOutcome =
   | 'opened-pane'
   | 'toggled-branch'
 
-export function isNavigableTreeOpenOutcome(outcome: ChatMarginNodeOpenOutcome | void): boolean {
-  return (
-    outcome === 'subagent' ||
-    outcome === 'activated-tab' ||
-    outcome === 'opened-session' ||
-    outcome === 'opened-dispatch' ||
-    outcome === 'opened-automation-run' ||
-    outcome === 'opened-pane'
-  )
-}
-
 export function isChatMarginTreeNodeNavigable(node: ChatMarginTreeNode): boolean {
   if (node.isCurrent) {
     return false
@@ -222,6 +211,9 @@ export function openChatMarginTreeNode(args: {
     return 'opened-pane'
   }
 
-  onToggleBranch?.(node.id)
-  return 'toggled-branch'
+  if (onToggleBranch) {
+    onToggleBranch(node.id)
+    return 'toggled-branch'
+  }
+  return 'noop'
 }

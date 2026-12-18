@@ -1,12 +1,16 @@
-import { Crosshair, Maximize, Minus, Plus } from 'lucide-react'
+import { useLayoutEffect, useRef, useState, type RefObject } from 'react'
+import { ChevronsDownUp, ChevronsUpDown, Crosshair, Maximize, Minus, Plus } from 'lucide-react'
+import { cn } from '@/lib/class-names'
 import type { ChatMarginsCopy } from './chat-margins-i18n'
 import { formatTreeNodeHoverMeta } from './chat-margins-lineage'
-import type { PositionedTreeNode } from './chat-margins-tree-layout'
+import type { PositionedTreeEdge, PositionedTreeNode } from './chat-margins-tree-layout'
 import {
   computeTreeTooltipPosition,
   formatTreeNodeCreatedAt
 } from './chat-margins-tree-panel-geometry'
 import { SessionTreeStatusIndicator, treeStatusColorVar } from './SessionTreeStatusIndicator'
+
+const TREE_TOOLBAR_COMPACT_WIDTH_PX = 360
 
 export function SessionTreeTooltip({
   item,
@@ -14,6 +18,7 @@ export function SessionTreeTooltip({
   anchorY,
   viewportWidth,
   viewportHeight,
+  bottomClearancePx,
   copy
 }: {
   item: PositionedTreeNode
@@ -21,24 +26,57 @@ export function SessionTreeTooltip({
   anchorY: number
   viewportWidth: number
   viewportHeight: number
+  bottomClearancePx?: number
   copy: ChatMarginsCopy
 }): React.JSX.Element {
+  const tipRef = useRef<HTMLDivElement | null>(null)
+  const measureKey = `${item.node.id}:${item.node.label}:${item.node.meta}:${viewportWidth}:${viewportHeight}:${bottomClearancePx ?? ''}`
+  const [measured, setMeasured] = useState<{
+    key: string
+    width: number
+    height: number
+  } | null>(null)
+
+  useLayoutEffect(() => {
+    const el = tipRef.current
+    if (!el) {
+      return
+    }
+    const rect = el.getBoundingClientRect()
+    const naturalHeight = Math.max(rect.height, el.scrollHeight)
+    if (rect.width > 0 && naturalHeight > 0) {
+      const nextW = Math.ceil(rect.width)
+      const nextH = Math.ceil(naturalHeight)
+      setMeasured((prev) =>
+        prev?.key === measureKey && prev.width === nextW && prev.height === nextH
+          ? prev
+          : { key: measureKey, width: nextW, height: nextH }
+      )
+    }
+  }, [measureKey])
+
+  const activeMeasured = measured?.key === measureKey ? measured : null
   const pos = computeTreeTooltipPosition({
     anchorX,
     anchorY,
     viewportWidth,
-    viewportHeight
+    viewportHeight,
+    tipWidth: activeMeasured?.width,
+    tipHeight: activeMeasured?.height,
+    bottomClearancePx
   })
   const createdTime = formatTreeNodeCreatedAt(item.node.createdAt)
 
   return (
     <div
+      ref={tipRef}
       className="orca-cm-tree-tip"
       data-session-tree-tooltip="true"
       style={{
         left: pos.left,
         top: pos.top,
-        maxWidth: pos.maxWidth
+        maxWidth: pos.maxWidth,
+        maxHeight: pos.maxHeight
       }}
     >
       <div className="orca-cm-tree-tip-title">{item.node.label}</div>
@@ -67,6 +105,8 @@ export function SessionTreeTooltip({
 }
 
 export function SessionTreeToolbar({
+  toolbarRef,
+  viewportWidth,
   scale,
   hasCollapsedBranches,
   canFoldSiblings,
@@ -77,6 +117,8 @@ export function SessionTreeToolbar({
   onZoomOut,
   onZoomIn
 }: {
+  toolbarRef?: RefObject<HTMLDivElement | null>
+  viewportWidth: number
   scale: number
   hasCollapsedBranches: boolean
   canFoldSiblings: boolean
@@ -87,35 +129,57 @@ export function SessionTreeToolbar({
   onZoomOut: () => void
   onZoomIn: () => void
 }): React.JSX.Element {
+  const compact = viewportWidth < TREE_TOOLBAR_COMPACT_WIDTH_PX
+  const foldLabel = hasCollapsedBranches ? copy.treeExpandAll : copy.treeFoldSiblings
+
   return (
-    <div className="orca-cm-tree-bar" data-session-tree-toolbar="true">
+    <div
+      ref={toolbarRef}
+      className={cn('orca-cm-tree-bar', compact && 'is-compact')}
+      data-session-tree-toolbar="true"
+      data-toolbar-compact={compact ? 'true' : 'false'}
+    >
       <div className="orca-cm-tree-bar-group">
         <button
           type="button"
-          className="orca-cm-tree-bar-btn"
+          className={cn('orca-cm-tree-bar-btn', compact && 'is-icon')}
           data-tree-focus-btn="true"
+          aria-label={copy.treeFocusCurrent}
+          title={copy.treeFocusCurrent}
           onClick={onFocusCurrent}
         >
           <Crosshair size={11} strokeWidth={1.9} aria-hidden="true" />
-          <span>{copy.treeFocusCurrent}</span>
+          {compact ? null : <span>{copy.treeFocusCurrent}</span>}
         </button>
         <button
           type="button"
-          className="orca-cm-tree-bar-btn"
+          className={cn('orca-cm-tree-bar-btn', compact && 'is-icon')}
           data-tree-fit-btn="true"
+          aria-label={copy.treeFitView}
+          title={copy.treeFitView}
           onClick={onFitView}
         >
           <Maximize size={11} strokeWidth={1.9} aria-hidden="true" />
-          <span>{copy.treeFitView}</span>
+          {compact ? null : <span>{copy.treeFitView}</span>}
         </button>
         {hasCollapsedBranches || canFoldSiblings ? (
           <button
             type="button"
-            className="orca-cm-tree-bar-btn"
+            className={cn('orca-cm-tree-bar-btn', compact && 'is-icon')}
             data-tree-fold-siblings-btn="true"
+            aria-label={foldLabel}
+            title={foldLabel}
             onClick={onToggleFoldSiblings}
           >
-            {hasCollapsedBranches ? copy.treeExpandAll : copy.treeFoldSiblings}
+            {compact ? (
+              hasCollapsedBranches ? (
+                <ChevronsUpDown size={11} strokeWidth={1.9} aria-hidden="true" />
+              ) : (
+                <ChevronsDownUp size={11} strokeWidth={1.9} aria-hidden="true" />
+              )
+            ) : (
+              foldLabel
+            )}
           </button>
         ) : null}
       </div>
@@ -146,5 +210,50 @@ export function SessionTreeToolbar({
         </button>
       </div>
     </div>
+  )
+}
+
+export function SessionTreeEdges({
+  edges,
+  width,
+  height
+}: {
+  edges: readonly PositionedTreeEdge[]
+  width: number
+  height: number
+}): React.JSX.Element {
+  const dimEdges = edges.filter((edge) => !edge.isHighlighted)
+  const hiEdges = edges.filter((edge) => edge.isHighlighted)
+  return (
+    <svg
+      className="orca-cm-tree-edges"
+      width={width}
+      height={height}
+      data-session-tree-edges="true"
+      aria-hidden="true"
+    >
+      {dimEdges.map((edge) => (
+        <path
+          key={edge.id}
+          data-tree-edge="dim"
+          d={edge.pathD}
+          fill="none"
+          stroke="var(--k-pencil)"
+          strokeWidth={1.25}
+          strokeLinecap="round"
+        />
+      ))}
+      {hiEdges.map((edge) => (
+        <path
+          key={edge.id}
+          data-tree-edge="active"
+          d={edge.pathD}
+          fill="none"
+          stroke="var(--k-accent)"
+          strokeWidth={1.8}
+          strokeLinecap="round"
+        />
+      ))}
+    </svg>
   )
 }
