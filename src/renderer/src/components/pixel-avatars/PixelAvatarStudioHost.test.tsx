@@ -7,6 +7,12 @@ import { FORK_DURATION_EXIT_MS } from '@/components/fork-motion'
 import { BotAvatar } from '@/components/bots/BotAvatar'
 import { BotPicturePicker } from '@/components/bots/BotPicturePicker'
 import { MinimalSidebarPixelAvatar } from '@/components/minimal-sidebar/MinimalSidebarPixelAvatar'
+import {
+  ContextMenu,
+  ContextMenuContent,
+  ContextMenuItem,
+  ContextMenuTrigger
+} from '@/components/ui/context-menu'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { uploadBotAvatar, updateBot } from '@/lib/bot-catalog'
 import type * as BotCatalog from '@/lib/bot-catalog'
@@ -287,17 +293,7 @@ it('preserves studio dialog exit presence on close and shortcuts synchronously u
   expect(document.activeElement).toBe(reducedTrigger)
 })
 
-it('sidebar_exit_snapshot_frozen_and_new_bot_epoch_isolated', async () => {
-  const botA = makeTestBot({ id: 'bot-a', name: 'Alpha Bot', avatar: 'upload:aaaa1111bbbb2222' })
-  const botB = makeTestBot({ id: 'bot-b', name: 'Beta Bot', avatar: null })
-  recordBotPixelAvatarSource(botA.hostId, botA.id, {
-    kind: 'preset',
-    sourceId: 'anya',
-    gridSize: 12,
-    avatarVersion: botA.avatar!,
-    updatedAt: 1
-  })
-
+function mockDialogPresenceAnimations(): void {
   const nativeGetComputedStyle = window.getComputedStyle.bind(window)
   vi.spyOn(window, 'getComputedStyle').mockImplementation((el, pseudo) => {
     const styles = nativeGetComputedStyle(el, pseudo)
@@ -317,6 +313,19 @@ it('sidebar_exit_snapshot_frozen_and_new_bot_epoch_isolated', async () => {
       }
     })
   })
+}
+
+it('sidebar_exit_snapshot_frozen_and_new_bot_epoch_isolated', async () => {
+  const botA = makeTestBot({ id: 'bot-a', name: 'Alpha Bot', avatar: 'upload:aaaa1111bbbb2222' })
+  const botB = makeTestBot({ id: 'bot-b', name: 'Beta Bot', avatar: null })
+  recordBotPixelAvatarSource(botA.hostId, botA.id, {
+    kind: 'preset',
+    sourceId: 'anya',
+    gridSize: 12,
+    avatarVersion: botA.avatar!,
+    updatedAt: 1
+  })
+  mockDialogPresenceAnimations()
 
   function SidebarHarness(): React.JSX.Element {
     const [activeBot, setActiveBot] = useState<typeof botA | null>(null)
@@ -605,6 +614,177 @@ it('rapid_switch_bot_b_during_aria_hidden_exit_returns_focus_to_b_while_a_enable
     expect(screen.queryByTestId('pixel-avatar-studio-presence')).toBeNull()
     expect(botAButton).toHaveProperty('disabled', false)
     expect(document.activeElement).toBe(botBButton)
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it('delayed_bot_b_menu_survives_bot_a_exit_settle_and_returns_focus_to_b', async () => {
+  const botA = makeTestBot({ id: 'delayed-bot-a', name: 'Alpha Bot', avatar: null })
+  const botB = makeTestBot({ id: 'delayed-bot-b', name: 'Beta Bot', avatar: null })
+  const onBotBFocusOutside = vi.fn()
+  mockDialogPresenceAnimations()
+
+  function DelayedMenuHarness(): React.JSX.Element {
+    const [activeBot, setActiveBot] = useState<typeof botA | null>(null)
+    return (
+      <div data-minimal-sidebar="">
+        {[botA, botB].map((entry) => (
+          <ContextMenu key={entry.id}>
+            <ContextMenuTrigger asChild>
+              <div data-testid={`delayed-row-${entry.id}`}>
+                <button
+                  type="button"
+                  className="orca-ms-bot-main"
+                  data-testid={`delayed-btn-${entry.id}`}
+                >
+                  <span data-pixel-avatar={entry.id} />
+                  {entry.name}
+                </button>
+              </div>
+            </ContextMenuTrigger>
+            <ContextMenuContent
+              data-testid={`delayed-menu-${entry.id}`}
+              onFocusOutside={entry.id === botB.id ? onBotBFocusOutside : undefined}
+            >
+              <ContextMenuItem
+                data-testid={`delayed-item-${entry.id}`}
+                onSelect={() => setActiveBot(entry)}
+              >
+                Change pixel avatar…
+              </ContextMenuItem>
+            </ContextMenuContent>
+          </ContextMenu>
+        ))}
+        <LazyPixelAvatarStudioHost bot={activeBot} onClose={() => setActiveBot(null)} />
+      </div>
+    )
+  }
+
+  render(<DelayedMenuHarness />)
+
+  const botAButton = screen.getByTestId(`delayed-btn-${botA.id}`)
+  const botBButton = screen.getByTestId(`delayed-btn-${botB.id}`)
+
+  botAButton.focus()
+  fireEvent.contextMenu(screen.getByTestId(`delayed-row-${botA.id}`), {
+    button: 2,
+    clientX: 10,
+    clientY: 10
+  })
+  const itemA = await screen.findByTestId(`delayed-item-${botA.id}`)
+  fireEvent.click(itemA)
+  await screen.findByRole('dialog', { name: 'Pixel Avatar Studio' })
+
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  try {
+    // Close A; real Radix hideOthers keeps app tree aria-hidden during the 280ms exit.
+    fireEvent.click(screen.getByTestId('studio-footer-close-button'))
+    expect(botBButton.closest('[aria-hidden="true"]')).not.toBeNull()
+
+    // At 100ms, right-click Bot B to open real non-modal Radix ContextMenu and focus B's menuitem.
+    act(() => {
+      vi.advanceTimersByTime(100)
+    })
+    fireEvent.contextMenu(screen.getByTestId(`delayed-row-${botB.id}`), {
+      button: 2,
+      clientX: 10,
+      clientY: 10
+    })
+    const menuB = screen.getByTestId(`delayed-menu-${botB.id}`)
+    const itemB = screen.getByTestId(`delayed-item-${botB.id}`)
+    itemB.focus()
+    expect(menuB.getAttribute('data-state')).toBe('open')
+    expect(document.activeElement).toBe(itemB)
+
+    // Let A finish its 280ms exit before selecting B: B's open menu must not be dismissed or lose focus.
+    act(() => {
+      vi.advanceTimersByTime(FORK_DURATION_EXIT_MS)
+    })
+    await act(async () => {})
+    expect(screen.queryByTestId('pixel-avatar-studio-presence')).toBeNull()
+    expect(botBButton.closest('[aria-hidden="true"]')).toBeNull()
+    expect(onBotBFocusOutside).not.toHaveBeenCalled()
+    expect(screen.getByTestId(`delayed-menu-${botB.id}`).getAttribute('data-state')).toBe('open')
+    expect(document.activeElement).toBe(itemB)
+
+    // Now select B's menu item after A's exit settled, then close B -> focus returns to B while A stays enabled.
+    fireEvent.click(itemB)
+    expect(document.querySelector('[data-pa-modal="true"]')?.textContent).toContain('Beta Bot')
+    fireEvent.click(screen.getByTestId('studio-footer-close-button'))
+    act(() => {
+      vi.advanceTimersByTime(FORK_DURATION_EXIT_MS)
+    })
+    expect(screen.queryByTestId('pixel-avatar-studio-presence')).toBeNull()
+    expect(botAButton).toHaveProperty('disabled', false)
+    expect(document.activeElement).toBe(botBButton)
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it('closed_menu_or_body_focus_still_restores_bot_a_after_exit', async () => {
+  const botA = makeTestBot({ id: 'restore-bot-a', name: 'Alpha Bot', avatar: null })
+
+  function RestoreHarness(): React.JSX.Element {
+    const [activeBot, setActiveBot] = useState<typeof botA | null>(null)
+    const [showClosingMenu, setShowClosingMenu] = useState(false)
+    return (
+      <div data-minimal-sidebar="">
+        <div data-slot="context-menu-trigger" data-testid="restore-row-a">
+          <button type="button" className="orca-ms-bot-main" data-testid="restore-btn-a">
+            {botA.name}
+          </button>
+        </div>
+        <button type="button" data-testid="restore-open-a" onClick={() => setActiveBot(botA)}>
+          Open A
+        </button>
+        <button
+          type="button"
+          data-testid="restore-show-closing-menu"
+          onClick={() => setShowClosingMenu(true)}
+        >
+          Show closing menu
+        </button>
+        {showClosingMenu ? (
+          <div role="menu" data-slot="context-menu-content" data-state="closed">
+            <button type="button" role="menuitem" data-testid="restore-closing-menu-item">
+              Closing item
+            </button>
+          </div>
+        ) : null}
+        <LazyPixelAvatarStudioHost bot={activeBot} onClose={() => setActiveBot(null)} />
+      </div>
+    )
+  }
+
+  render(<RestoreHarness />)
+  const botAButton = screen.getByTestId('restore-btn-a')
+
+  // Body focus during exit restores focus to Bot A.
+  fireEvent.contextMenu(screen.getByTestId('restore-row-a'))
+  fireEvent.click(screen.getByTestId('restore-open-a'))
+  await screen.findByRole('dialog', { name: 'Pixel Avatar Studio' })
+
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  try {
+    fireEvent.click(screen.getByTestId('studio-footer-close-button'))
+    botAButton.blur()
+    act(() => {
+      vi.advanceTimersByTime(FORK_DURATION_EXIT_MS)
+    })
+    expect(document.activeElement).toBe(botAButton)
+
+    // Focus stranded on a data-state="closed" menuitem still restores focus to Bot A.
+    fireEvent.contextMenu(screen.getByTestId('restore-row-a'))
+    fireEvent.click(screen.getByTestId('restore-open-a'))
+    fireEvent.click(screen.getByTestId('studio-footer-close-button'))
+    fireEvent.click(screen.getByTestId('restore-show-closing-menu'))
+    screen.getByTestId('restore-closing-menu-item').focus()
+    act(() => {
+      vi.advanceTimersByTime(FORK_DURATION_EXIT_MS)
+    })
+    expect(document.activeElement).toBe(botAButton)
   } finally {
     vi.useRealTimers()
   }

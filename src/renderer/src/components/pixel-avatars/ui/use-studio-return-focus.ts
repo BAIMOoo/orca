@@ -1,7 +1,9 @@
 import { useEffect, useId, useLayoutEffect, useRef } from 'react'
 
-const TRANSIENT_MENU_SELECTOR =
-  '[role="menu"], [role="menubar"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], [data-slot="context-menu-content"], [data-slot="context-menu-sub-content"], [data-slot="dropdown-menu-content"], [data-slot="dropdown-menu-sub-content"]'
+const POPUP_MENU_SELECTOR =
+  '[role="menu"], [data-slot="context-menu-content"], [data-slot="context-menu-sub-content"], [data-slot="dropdown-menu-content"], [data-slot="dropdown-menu-sub-content"]'
+
+const TRANSIENT_MENU_SELECTOR = `${POPUP_MENU_SELECTOR}, [role="menubar"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"]`
 
 const OPEN_MENU_TRIGGER_SELECTOR =
   '[data-slot="context-menu-trigger"][data-state="open"], [data-slot="dropdown-menu-trigger"][data-state="open"], [aria-haspopup="menu"][aria-expanded="true"]'
@@ -42,12 +44,33 @@ const isCapturableTarget = (target: HTMLElement | null): target is HTMLElement =
 const isFocusableNow = (target: HTMLElement | null): target is HTMLElement =>
   isCapturableTarget(target) && target.closest('[inert], [hidden], [aria-hidden="true"]') === null
 
+const isOpenMenuSurface = (surface: Element | null): boolean =>
+  surface !== null &&
+  surface.isConnected &&
+  surface.getAttribute('data-state') !== 'closed' &&
+  surface.closest('[data-state="closed"], [inert], [hidden]') === null
+
+// Keep focus in an open menu (e.g. non-modal ContextMenu opened mid-exit) instead of dismissing it.
+function hasActiveOpenMenuInteraction(active: Element | null): boolean {
+  if (
+    active?.isConnected &&
+    isOpenMenuSurface(active.closest(`${POPUP_MENU_SELECTOR}, [role="menubar"]`))
+  ) {
+    return true
+  }
+  if (lastContextMenuTarget?.claimedBy === null) {
+    return Array.from(document.querySelectorAll(POPUP_MENU_SELECTOR)).some(isOpenMenuSurface)
+  }
+  return false
+}
+
 const isFocusLost = (active: Element | null): boolean =>
-  active === null ||
-  active === document.body ||
-  active === document.documentElement ||
-  !active.isConnected ||
-  isTransientOrModal(active)
+  !hasActiveOpenMenuInteraction(active) &&
+  (active === null ||
+    active === document.body ||
+    active === document.documentElement ||
+    !active.isConnected ||
+    isTransientOrModal(active))
 
 const hasActiveReplacementStudio = (): boolean =>
   typeof document !== 'undefined' && document.querySelector('[data-pa-modal]:not([inert])') !== null
