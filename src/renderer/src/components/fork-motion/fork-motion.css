@@ -85,6 +85,7 @@
 
 .orca-fm-collapse {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   grid-template-rows: 1fr;
   transition: grid-template-rows var(--fm-collapse-duration, var(--fm-duration-enter))
     var(--fm-ease-out);
@@ -100,6 +101,7 @@
 }
 
 .orca-fm-collapse-inner {
+  min-width: 0;
   min-height: 0;
   overflow: clip;
 }

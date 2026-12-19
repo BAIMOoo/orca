@@ -2446,6 +2446,7 @@
 
 .orca-ms-collapse-static {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   grid-template-rows: 1fr;
   transition: grid-template-rows var(--fm-duration-enter, 480ms)
     var(--fm-ease-out, cubic-bezier(0.22, 1, 0.36, 1));
@@ -2457,6 +2458,7 @@
 }
 
 .orca-ms-collapse-static-inner {
+  min-width: 0;
   min-height: 0;
   overflow: clip;
   overflow-clip-margin: 6px;

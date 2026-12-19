@@ -342,6 +342,13 @@ it('collapse_clip_margin_scoped_to_open_only', () => {
   expect(rule).not.toContain('overflow-clip-margin')
 })
 
+it('collapse_grid_constrains_inline_column_and_min_width_zero', () => {
+  expect(motionCss.match(/\.orca-fm-collapse\s*\{([^{}]*)\}/)?.[1]).toContain(
+    'grid-template-columns: minmax(0, 1fr);'
+  )
+  expect(motionCss.match(/\.orca-fm-collapse-inner\s*\{([^{}]*)\}/)?.[1]).toContain('min-width: 0;')
+})
+
 it('collapse_open_state_preserves_clip_margin', () => {
   const rule = motionCss.match(
     /\.orca-fm-collapse\[data-fm-state='open'\]\s*>\s*\.orca-fm-collapse-inner\s*\{([^{}]*)\}/

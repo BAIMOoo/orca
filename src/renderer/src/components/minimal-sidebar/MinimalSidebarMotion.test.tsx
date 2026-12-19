@@ -1,4 +1,6 @@
 // @vitest-environment happy-dom
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { useState } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -28,6 +30,8 @@ import type {
   MinimalSidebarRow,
   MinimalSidebarView
 } from './minimal-sidebar-types'
+
+const msCss = readFileSync(resolve(__dirname, 'minimal-sidebar.css'), 'utf8')
 
 let reducedMotion = false
 
@@ -636,6 +640,15 @@ describe('MinimalSidebar Wave 2A R2 motion state machines and async arrival life
       expect(r.inert).toBe(false)
     }
     stageView.unmount()
+  })
+
+  it('minimal_sidebar_static_collapse_constrains_inline_column_and_min_width_zero', () => {
+    expect(msCss.match(/(?:^|\n)\.orca-ms-collapse-static\s*\{([^{}]*)\}/)?.[1]).toContain(
+      'grid-template-columns: minmax(0, 1fr);'
+    )
+    expect(msCss.match(/(?:^|\n)\.orca-ms-collapse-static-inner\s*\{([^{}]*)\}/)?.[1]).toContain(
+      'min-width: 0;'
+    )
   })
 
   it('item104_alignment_drag_b3_b4_b7_preserved', () => {
