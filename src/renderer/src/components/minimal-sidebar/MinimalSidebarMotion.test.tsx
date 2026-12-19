@@ -79,12 +79,15 @@ function createFakeWalnutAnimation(
   currentTime: number
 ): FakeWalnutAnimation {
   let resolve!: (value: FakeWalnutAnimation) => void
+  const finished = new Promise<FakeWalnutAnimation>((res) => {
+    resolve = res
+  })
   const anim: FakeWalnutAnimation = {
     animationName,
     playbackRate: 1,
     currentTime,
     playState: 'running',
-    finished: null as unknown as Promise<FakeWalnutAnimation>,
+    finished,
     play() {
       anim.playState = 'running'
     },
@@ -93,9 +96,6 @@ function createFakeWalnutAnimation(
       resolve(anim)
     }
   }
-  anim.finished = new Promise<FakeWalnutAnimation>((res) => {
-    resolve = res
-  })
   return anim
 }
 

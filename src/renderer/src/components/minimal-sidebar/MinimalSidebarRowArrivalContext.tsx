@@ -155,8 +155,10 @@ export function useMinimalSidebarRowArrivals() {
       }
       const settlementKey = minimalSidebarRowSettlementKey(row)
       const keys = row.id === settlementKey ? [row.id] : [row.id, settlementKey]
+      const supersededTokens = new Set<number>()
       for (const [existingToken, existingEntry] of entriesByTokenRef.current) {
         if (existingEntry.keys.some((key) => keys.includes(key))) {
+          supersededTokens.add(existingToken)
           const timer = timersByTokenRef.current.get(existingToken)
           if (timer !== undefined) {
             window.clearTimeout(timer)
@@ -171,6 +173,11 @@ export function useMinimalSidebarRowArrivals() {
       entriesByTokenRef.current.set(token, entry)
       setEntries((prev) => {
         const next = new Map(prev)
+        for (const [key, existingEntry] of next) {
+          if (supersededTokens.has(existingEntry.token)) {
+            next.delete(key)
+          }
+        }
         for (const key of keys) {
           next.set(key, entry)
         }
