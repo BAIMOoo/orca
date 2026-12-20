@@ -233,15 +233,17 @@ describe('MinimalSidebarWalnutDeck Plan C, proportional full-width, and pure-GPU
     expect(resolveTileLabelAnim(phase10, '10', 0, true)).toBeUndefined()
 
     // WAAPI collector includes label CSSAnimations alongside tile draw/sink animations.
-    const fakeDeck = {
-      getAnimations: () => [
+    const fakeDeck = document.createElement('div')
+    Object.defineProperty(fakeDeck, 'getAnimations', {
+      configurable: true,
+      value: () => [
         { animationName: 'orca-ms-walnut-draw-left' },
         { animationName: 'orca-ms-walnut-sink-mid' },
         { animationName: 'orca-ms-walnut-lbl-draw-from-left' },
         { animationName: 'orca-ms-walnut-lbl-sink-to-right' },
         { animationName: 'unrelated-fade' }
       ]
-    } as unknown as HTMLDivElement
+    })
     expect(
       getWalnutAnimations(fakeDeck).map((a) => ('animationName' in a ? a.animationName : ''))
     ).toEqual([
