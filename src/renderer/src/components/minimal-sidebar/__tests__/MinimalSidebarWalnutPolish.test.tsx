@@ -291,4 +291,146 @@ describe('MinimalSidebarWalnutDeck Plan C, proportional full-width, and pure-GPU
     expect(deck.querySelector('[data-walnut-lbl-anim]')).toBeNull()
     expect(vi.getTimerCount()).toBe(0)
   })
+
+  it('marks data-walnut-draw-front="1" exclusively on the 4 B8 history paths and keeps non-B8 paths on back draw', () => {
+    vi.useFakeTimers()
+
+    const runScenario = (
+      initial: MinimalSidebarView,
+      setupClicks: readonly (0 | 1 | 2)[],
+      targetClick: 0 | 1 | 2
+    ) => {
+      const { container, unmount } = render(<WalnutDeckStatefulHarness initial={initial} />)
+      const deck = container.querySelector<HTMLElement>('.orca-ms-walnut-deck')!
+      const tabs = screen.getAllByRole('tab')
+      for (const slot of setupClicks) {
+        fireEvent.click(tabs[slot]!)
+        act(() => {
+          vi.advanceTimersByTime(1200)
+        })
+      }
+      const beforeState = deck.getAttribute('data-walnut-state')
+      fireEvent.click(tabs[targetClick]!)
+      const activeState = deck.getAttribute('data-walnut-state')
+      const frontFlags = [0, 1, 2].map((s) =>
+        deck
+          .querySelector(`.orca-ms-walnut-tile.is-slot-${s}`)
+          ?.getAttribute('data-walnut-draw-front')
+      )
+      act(() => {
+        vi.advanceTimersByTime(1200)
+      })
+      const settledFlags = [0, 1, 2].map((s) =>
+        deck
+          .querySelector(`.orca-ms-walnut-tile.is-slot-${s}`)
+          ?.getAttribute('data-walnut-draw-front')
+      )
+      unmount()
+      return { beforeState, activeState, frontFlags, settledFlags }
+    }
+
+    // All 4 B8 paths (+ init-0 / init-2 equivalents): prior z=6 drawing tile gets data-walnut-draw-front="1".
+    expect(runScenario('status', [], 1)).toEqual({
+      beforeState: 'init-0',
+      activeState: '01',
+      frontFlags: [null, '1', null],
+      settledFlags: [null, null, null]
+    })
+    expect(runScenario('bots', [0], 1)).toEqual({
+      beforeState: 'steady-10',
+      activeState: '01',
+      frontFlags: [null, '1', null],
+      settledFlags: [null, null, null]
+    })
+    expect(runScenario('bots', [2], 1)).toEqual({
+      beforeState: 'steady-12',
+      activeState: '21',
+      frontFlags: [null, '1', null],
+      settledFlags: [null, null, null]
+    })
+    expect(runScenario('working', [0], 2)).toEqual({
+      beforeState: 'steady-20',
+      activeState: '02',
+      frontFlags: [null, null, '1'],
+      settledFlags: [null, null, null]
+    })
+    expect(runScenario('working', [], 0)).toEqual({
+      beforeState: 'init-2',
+      activeState: '20',
+      frontFlags: ['1', null, null],
+      settledFlags: [null, null, null]
+    })
+    expect(runScenario('status', [2], 0)).toEqual({
+      beforeState: 'steady-02',
+      activeState: '20',
+      frontFlags: ['1', null, null],
+      settledFlags: [null, null, null]
+    })
+
+    // Non-B8 paths: prior z=5 back draw tile (and 10/12 non-overlapping draws) must NOT get data-walnut-draw-front.
+    for (const [initial, setup, target, expectedBefore, expectedActive] of [
+      ['working', [0], 1, 'steady-20', '01'],
+      ['bots', [0], 2, 'steady-10', '02'],
+      ['bots', [2], 0, 'steady-12', '20'],
+      ['status', [2], 1, 'steady-02', '21'],
+      ['bots', [], 0, 'init-1', '10'],
+      ['bots', [], 2, 'init-1', '12']
+    ] as const) {
+      expect(runScenario(initial, setup, target)).toEqual({
+        beforeState: expectedBefore,
+        activeState: expectedActive,
+        frontFlags: [null, null, null],
+        settledFlags: [null, null, null]
+      })
+    }
+  })
+
+  it('keeps sink 23.5%..100% at z=7 and layers pure-GPU z-draw-front (z=6 -> z=12) cleanly for WAAPI reverse sync', () => {
+    const keyframes = new Map(extractKeyframesBlocks(walnutCss).map((k) => [k.name, k.body]))
+
+    const zFrontBody = keyframes.get('orca-ms-walnut-z-draw-front')
+    expect(zFrontBody).toBeDefined()
+    expect(zFrontBody).toMatch(/0%,\s*49\.7%\s*\{\s*z-index:\s*6;\s*\}/)
+    expect(zFrontBody).toMatch(/51%,\s*100%\s*\{\s*z-index:\s*12;\s*\}/)
+    expect(zFrontBody).not.toMatch(/\bvar\s*\(|\b(?:box-shadow|filter|width|height|top|left)\b/i)
+
+    for (const sinkName of [
+      'orca-ms-walnut-sink-left',
+      'orca-ms-walnut-sink-mid',
+      'orca-ms-walnut-sink-right'
+    ]) {
+      const body = keyframes.get(sinkName)
+      expect(body, `${sinkName} missing`).toBeDefined()
+      expect(body).toMatch(/22\.5%\s*\{[^}]*z-index:\s*10;/)
+      expect(body).toMatch(/23\.5%\s*\{[^}]*z-index:\s*7;/)
+      expect(body).toMatch(/46%,\s*100%\s*\{[^}]*z-index:\s*7;/)
+      expect(body).not.toMatch(/z-index:\s*6;/)
+    }
+
+    // Verify selector wiring covers all 4 B8 state/slot combinations with 1020ms linear both.
+    expect(walnutCss).toMatch(
+      /\[data-walnut-state='20'\]\s+\.orca-ms-walnut-tile\.is-slot-0\[data-walnut-draw-front='1'\]\s*\{[^}]*orca-ms-walnut-draw-left 1020ms linear both,\s*orca-ms-walnut-z-draw-front 1020ms linear both;/
+    )
+    expect(walnutCss).toMatch(
+      /\[data-walnut-state='01'\]\s+\.orca-ms-walnut-tile\.is-slot-1\[data-walnut-draw-front='1'\],\s*\.orca-ms-walnut-deck\[data-walnut-state='21'\]\s+\.orca-ms-walnut-tile\.is-slot-1\[data-walnut-draw-front='1'\]\s*\{[^}]*orca-ms-walnut-draw-mid 1020ms linear both,\s*orca-ms-walnut-z-draw-front 1020ms linear both;/
+    )
+    expect(walnutCss).toMatch(
+      /\[data-walnut-state='02'\]\s+\.orca-ms-walnut-tile\.is-slot-2\[data-walnut-draw-front='1'\]\s*\{[^}]*orca-ms-walnut-draw-right 1020ms linear both,\s*orca-ms-walnut-z-draw-front 1020ms linear both;/
+    )
+
+    // Verify WAAPI collector captures orca-ms-walnut-z-draw-front alongside draw/sink/lbl tracks.
+    const fakeDeck = document.createElement('div')
+    Object.defineProperty(fakeDeck, 'getAnimations', {
+      configurable: true,
+      value: () => [
+        { animationName: 'orca-ms-walnut-draw-mid' },
+        { animationName: 'orca-ms-walnut-z-draw-front' },
+        { animationName: 'orca-ms-walnut-sink-left' },
+        { animationName: 'orca-ms-walnut-lbl-draw-from-right' }
+      ]
+    })
+    expect(
+      getWalnutAnimations(fakeDeck).map((a) => ('animationName' in a ? a.animationName : ''))
+    ).toContain('orca-ms-walnut-z-draw-front')
+  })
 })

@@ -394,20 +394,20 @@
     transform: translate3d(4.3%, -70.5%, 1.5px) rotateX(2.4deg) rotateZ(1.8deg);
   }
   23.5% {
-    z-index: 6;
+    z-index: 7;
     transform: translate3d(4.3%, -70.5%, 1.5px) rotateX(2.4deg) rotateZ(1.8deg);
   }
   31.3% {
-    z-index: 6;
+    z-index: 7;
     transform: translate3d(3.1%, -50.3%, -1.3px) rotateX(3.5deg) rotateZ(1.1deg);
   }
   38.6% {
-    z-index: 6;
+    z-index: 7;
     transform: translate3d(1%, -19.4%, -5.7px) rotateX(5.1deg) rotateZ(-0.1deg);
   }
   46%,
   100% {
-    z-index: 6;
+    z-index: 7;
     transform: translate3d(0%, -3%, -8px) rotateX(6deg) rotateZ(-0.8deg);
   }
 }
@@ -430,20 +430,20 @@
     transform: translate3d(4.3%, -70.5%, 1.5px) rotateX(2.4deg) rotateZ(1.8deg);
   }
   23.5% {
-    z-index: 6;
+    z-index: 7;
     transform: translate3d(4.3%, -70.5%, 1.5px) rotateX(2.4deg) rotateZ(1.8deg);
   }
   31.3% {
-    z-index: 6;
+    z-index: 7;
     transform: translate3d(3.1%, -50.3%, -1.3px) rotateX(3.5deg) rotateZ(1.4deg);
   }
   38.6% {
-    z-index: 6;
+    z-index: 7;
     transform: translate3d(1%, -19.4%, -5.7px) rotateX(5.1deg) rotateZ(0.7deg);
   }
   46%,
   100% {
-    z-index: 6;
+    z-index: 7;
     transform: translate3d(0%, -3%, -8px) rotateX(6deg) rotateZ(0.4deg);
   }
 }
@@ -466,20 +466,20 @@
     transform: translate3d(4.3%, -70.5%, 1.5px) rotateX(2.4deg) rotateZ(1.8deg);
   }
   23.5% {
-    z-index: 6;
+    z-index: 7;
     transform: translate3d(4.3%, -70.5%, 1.5px) rotateX(2.4deg) rotateZ(1.8deg);
   }
   31.3% {
-    z-index: 6;
+    z-index: 7;
     transform: translate3d(3.1%, -50.3%, -1.3px) rotateX(3.5deg) rotateZ(1.5deg);
   }
   38.6% {
-    z-index: 6;
+    z-index: 7;
     transform: translate3d(1%, -19.4%, -5.7px) rotateX(5.1deg) rotateZ(1deg);
   }
   46%,
   100% {
-    z-index: 6;
+    z-index: 7;
     transform: translate3d(0%, -3%, -8px) rotateX(6deg) rotateZ(0.8deg);
   }
 }
@@ -625,6 +625,17 @@
   100% {
     z-index: 12;
     transform: translate3d(0%, -6.25%, 10px) rotateX(0deg) rotateZ(0deg);
+  }
+}
+
+@keyframes orca-ms-walnut-z-draw-front {
+  0%,
+  49.7% {
+    z-index: 6;
+  }
+  51%,
+  100% {
+    z-index: 12;
   }
 }
 
@@ -1203,6 +1214,28 @@
 .orca-ms-walnut-deck[data-walnut-state='21'] .orca-ms-walnut-tile.is-slot-0 {
   z-index: 5;
   transform: translate3d(0%, -3%, -8px) rotateX(6deg) rotateZ(-0.8deg);
+}
+
+/* Keep prior-z6 draw tile above passive z=5 until 51% clear-air swap */
+.orca-ms-walnut-deck[data-walnut-state='20']
+  .orca-ms-walnut-tile.is-slot-0[data-walnut-draw-front='1'] {
+  animation:
+    orca-ms-walnut-draw-left 1020ms linear both,
+    orca-ms-walnut-z-draw-front 1020ms linear both;
+}
+.orca-ms-walnut-deck[data-walnut-state='01']
+  .orca-ms-walnut-tile.is-slot-1[data-walnut-draw-front='1'],
+.orca-ms-walnut-deck[data-walnut-state='21']
+  .orca-ms-walnut-tile.is-slot-1[data-walnut-draw-front='1'] {
+  animation:
+    orca-ms-walnut-draw-mid 1020ms linear both,
+    orca-ms-walnut-z-draw-front 1020ms linear both;
+}
+.orca-ms-walnut-deck[data-walnut-state='02']
+  .orca-ms-walnut-tile.is-slot-2[data-walnut-draw-front='1'] {
+  animation:
+    orca-ms-walnut-draw-right 1020ms linear both,
+    orca-ms-walnut-z-draw-front 1020ms linear both;
 }
 
 /* Downward momentum relay: synced visibility/interactivity, zero ancestor transform, bounded 42ms row stagger */

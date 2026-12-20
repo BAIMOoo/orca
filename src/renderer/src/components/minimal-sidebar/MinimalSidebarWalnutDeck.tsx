@@ -350,20 +350,22 @@ export const MinimalSidebarWalnutDeck = React.memo(function MinimalSidebarWalnut
     >
       <div className="orca-ms-walnut-well" aria-hidden="true" />
       {tabs.map((tab) => {
-        const isVisualActive = visualActive === tab.id
-        const expose = resolveTileExpose(deckState, tab.slot)
         const lblAnim = resolveTileLabelAnim(phase, deckState, tab.slot, reduced)
+        const drawFront =
+          lblAnim === 'full-to-active' ||
+          (tab.slot === 1 && (lblAnim === 'right-to-active' || lblAnim === 'left-to-active'))
         return (
           <div
             key={tab.id}
             aria-hidden="true"
             data-walnut-slot={tab.slot}
-            data-walnut-expose={expose}
+            data-walnut-expose={resolveTileExpose(deckState, tab.slot)}
             data-walnut-lbl-anim={lblAnim}
+            data-walnut-draw-front={drawFront ? '1' : undefined}
             className={cn(
               'orca-ms-walnut-tile',
               slotClassName(tab.slot),
-              isVisualActive && 'is-active'
+              visualActive === tab.id && 'is-active'
             )}
             onAnimationEnd={(event) => handleTileAnimationEnd(event, tab.id)}
           >
