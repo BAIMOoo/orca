@@ -1,21 +1,17 @@
 .orca-ms-walnut-deck {
   --walnut-u: clamp(0.9px, calc(100cqw / 214), 1.38px);
+  --walnut-tile-w: calc(88 * var(--walnut-u));
   --walnut-tile-h: calc(32 * var(--walnut-u));
-  --walnut-tile-w: clamp(79.2px, calc(100cqw * 88 / 214), 128px);
-  --walnut-overlap: clamp(
-    18px,
-    calc((3 * var(--walnut-tile-w) - (100cqw - 8 * var(--walnut-u))) / 2),
-    calc(29 * var(--walnut-u))
-  );
-  --walnut-pitch: calc(var(--walnut-tile-w) - var(--walnut-overlap));
-  --walnut-group-w: calc(var(--walnut-tile-w) + 2 * var(--walnut-pitch));
-  --walnut-pad: calc((100cqw - var(--walnut-group-w)) / 2);
+  --walnut-overlap: calc(29 * var(--walnut-u));
+  --walnut-pitch: calc(59 * var(--walnut-u));
+  --walnut-origin-x: calc((100cqw - 206 * var(--walnut-u)) / 2);
+  --walnut-outer-bleed: clamp(0px, var(--walnut-origin-x), 5px);
   --walnut-well-top: 3px;
   --walnut-tile-top: calc(var(--walnut-well-top) + 7 * var(--walnut-u));
   --walnut-lip-top: calc(var(--walnut-tile-top) + 16 * var(--walnut-u));
   --walnut-bevel: calc(3 * var(--walnut-u));
   --walnut-radius: calc(7 * var(--walnut-u));
-  --walnut-font-size: clamp(10.8px, calc(10.6 * var(--walnut-u)), 14.2px);
+  --walnut-font-size: calc(11 * var(--walnut-u));
 
   position: relative;
   width: 100%;
@@ -74,15 +70,15 @@
 }
 
 .orca-ms-walnut-tile.is-slot-0 {
-  left: var(--walnut-pad);
+  left: var(--walnut-origin-x);
 }
 
 .orca-ms-walnut-tile.is-slot-1 {
-  left: calc(var(--walnut-pad) + var(--walnut-pitch));
+  left: calc(var(--walnut-origin-x) + var(--walnut-pitch));
 }
 
 .orca-ms-walnut-tile.is-slot-2 {
-  left: calc(var(--walnut-pad) + 2 * var(--walnut-pitch));
+  left: calc(var(--walnut-origin-x) + 2 * var(--walnut-pitch));
 }
 
 .orca-ms-walnut-air-shadow {
@@ -167,7 +163,7 @@
   border-radius: inherit;
   z-index: 2;
   pointer-events: none;
-  background: rgba(12, 7, 4, 0.18);
+  background: rgba(12, 7, 4, 0.24);
   opacity: 1;
   will-change: opacity;
 }
@@ -188,15 +184,12 @@
 }
 
 .orca-ms-walnut-lbl {
-  --walnut-lbl-x: 0px;
-  --walnut-lbl-y: calc(-7 * var(--walnut-u));
-  --walnut-lbl-scale: 0.86;
-  --walnut-lbl-opacity: 0.62;
-  position: relative;
+  position: absolute;
+  inset: 0;
   z-index: 4;
   padding: 0;
-  max-width: calc(var(--walnut-tile-w) - 4px);
-  display: inline-flex;
+  margin: 0;
+  display: flex;
   align-items: center;
   justify-content: center;
   gap: 0;
@@ -204,51 +197,43 @@
   font-weight: 600;
   letter-spacing: 0.01em;
   line-height: 1;
-  color: #f8efe4;
-  text-shadow: 0 1px 1px rgba(0, 0, 0, 0.68);
-  opacity: var(--walnut-lbl-opacity);
-  transform: translate3d(var(--walnut-lbl-x), var(--walnut-lbl-y), 0) scale(var(--walnut-lbl-scale));
-  transition:
-    transform 400ms cubic-bezier(0.4, 0, 0.2, 1),
-    opacity 360ms ease;
+  color: #fff8f0;
+  text-shadow: 0 1px 1px rgba(0, 0, 0, 0.72);
+  opacity: 0.86;
+  transform: translate3d(0%, -22%, 0) scale(0.9);
   will-change: transform, opacity;
   user-select: none;
+  pointer-events: none;
 }
 
-/* Pure-GPU window centering and gentle scale hierarchy (zero layout-property jumps on click) */
+.orca-ms-walnut-lbl .orca-ms-view-label {
+  max-width: calc(100% - 4px);
+}
+
+/* Pure-GPU steady label poses in tile-relative % (synced with tile CSSAnimation keyframes) */
 .orca-ms-walnut-tile[data-walnut-expose='full']:not(.is-active) .orca-ms-walnut-lbl {
-  --walnut-lbl-x: 0px;
-  --walnut-lbl-y: calc(-7 * var(--walnut-u));
-  --walnut-lbl-scale: 0.9;
-  --walnut-lbl-opacity: 0.66;
+  transform: translate3d(0%, -22%, 0) scale(0.9);
+  opacity: 0.86;
 }
 
 .orca-ms-walnut-tile[data-walnut-expose='left']:not(.is-active) .orca-ms-walnut-lbl {
-  --walnut-lbl-x: calc(var(--walnut-overlap) * -0.5);
-  --walnut-lbl-y: calc(-7 * var(--walnut-u));
-  --walnut-lbl-scale: 0.86;
-  --walnut-lbl-opacity: 0.62;
+  transform: translate3d(-16.5%, -22%, 0) scale(0.9);
+  opacity: 0.86;
 }
 
 .orca-ms-walnut-tile[data-walnut-expose='right']:not(.is-active) .orca-ms-walnut-lbl {
-  --walnut-lbl-x: calc(var(--walnut-overlap) * 0.5);
-  --walnut-lbl-y: calc(-7 * var(--walnut-u));
-  --walnut-lbl-scale: 0.86;
-  --walnut-lbl-opacity: 0.62;
+  transform: translate3d(16.5%, -22%, 0) scale(0.9);
+  opacity: 0.86;
 }
 
 .orca-ms-walnut-tile[data-walnut-expose='mid']:not(.is-active) .orca-ms-walnut-lbl {
-  --walnut-lbl-x: 0px;
-  --walnut-lbl-y: calc(-7 * var(--walnut-u));
-  --walnut-lbl-scale: 0.82;
-  --walnut-lbl-opacity: 0.62;
+  transform: translate3d(0%, -22%, 0) scale(0.88);
+  opacity: 0.86;
 }
 
 .orca-ms-walnut-tile.is-active .orca-ms-walnut-lbl {
-  --walnut-lbl-x: 0px;
-  --walnut-lbl-y: 0px;
-  --walnut-lbl-scale: 1;
-  --walnut-lbl-opacity: 1;
+  transform: translate3d(0%, 0%, 0) scale(1);
+  opacity: 1;
 }
 
 /* ======== Fixed z=20 Interaction Layer (Permanent Slot Hit Regions) ======== */
@@ -284,40 +269,40 @@
 .orca-ms-walnut-deck[data-walnut-state='init-0'] .orca-ms-walnut-hit.is-slot-0,
 .orca-ms-walnut-deck[data-walnut-state='10'] .orca-ms-walnut-hit.is-slot-0,
 .orca-ms-walnut-deck[data-walnut-state='steady-10'] .orca-ms-walnut-hit.is-slot-0 {
-  left: var(--walnut-pad);
-  width: var(--walnut-tile-w);
+  left: calc(var(--walnut-origin-x) - var(--walnut-outer-bleed));
+  width: calc(var(--walnut-tile-w) + var(--walnut-outer-bleed));
   top: calc(var(--walnut-well-top) + 4 * var(--walnut-u));
   height: calc(38 * var(--walnut-u));
 }
 .orca-ms-walnut-deck[data-walnut-state='init-0'] .orca-ms-walnut-hit.is-slot-1,
 .orca-ms-walnut-deck[data-walnut-state='10'] .orca-ms-walnut-hit.is-slot-1,
 .orca-ms-walnut-deck[data-walnut-state='steady-10'] .orca-ms-walnut-hit.is-slot-1 {
-  left: calc(var(--walnut-pad) + var(--walnut-tile-w));
+  left: calc(var(--walnut-origin-x) + var(--walnut-tile-w));
   width: var(--walnut-pitch);
 }
 .orca-ms-walnut-deck[data-walnut-state='init-0'] .orca-ms-walnut-hit.is-slot-2,
 .orca-ms-walnut-deck[data-walnut-state='10'] .orca-ms-walnut-hit.is-slot-2,
 .orca-ms-walnut-deck[data-walnut-state='steady-10'] .orca-ms-walnut-hit.is-slot-2 {
-  left: calc(var(--walnut-pad) + var(--walnut-tile-w) + var(--walnut-pitch));
+  left: calc(var(--walnut-origin-x) + var(--walnut-tile-w) + var(--walnut-pitch));
   width: var(--walnut-pitch);
 }
 
 /* Stacking order B: 20, steady-20 (0 on top, 2 mid, 1 back mid window) */
 .orca-ms-walnut-deck[data-walnut-state='20'] .orca-ms-walnut-hit.is-slot-0,
 .orca-ms-walnut-deck[data-walnut-state='steady-20'] .orca-ms-walnut-hit.is-slot-0 {
-  left: var(--walnut-pad);
-  width: var(--walnut-tile-w);
+  left: calc(var(--walnut-origin-x) - var(--walnut-outer-bleed));
+  width: calc(var(--walnut-tile-w) + var(--walnut-outer-bleed));
   top: calc(var(--walnut-well-top) + 4 * var(--walnut-u));
   height: calc(38 * var(--walnut-u));
 }
 .orca-ms-walnut-deck[data-walnut-state='20'] .orca-ms-walnut-hit.is-slot-1,
 .orca-ms-walnut-deck[data-walnut-state='steady-20'] .orca-ms-walnut-hit.is-slot-1 {
-  left: calc(var(--walnut-pad) + var(--walnut-tile-w));
+  left: calc(var(--walnut-origin-x) + var(--walnut-tile-w));
   width: calc(var(--walnut-pitch) - var(--walnut-overlap));
 }
 .orca-ms-walnut-deck[data-walnut-state='20'] .orca-ms-walnut-hit.is-slot-2,
 .orca-ms-walnut-deck[data-walnut-state='steady-20'] .orca-ms-walnut-hit.is-slot-2 {
-  left: calc(var(--walnut-pad) + 2 * var(--walnut-pitch));
+  left: calc(var(--walnut-origin-x) + 2 * var(--walnut-pitch));
   width: var(--walnut-tile-w);
 }
 
@@ -327,7 +312,7 @@
 .orca-ms-walnut-deck[data-walnut-state='steady-01'] .orca-ms-walnut-hit.is-slot-0,
 .orca-ms-walnut-deck[data-walnut-state='21'] .orca-ms-walnut-hit.is-slot-0,
 .orca-ms-walnut-deck[data-walnut-state='steady-21'] .orca-ms-walnut-hit.is-slot-0 {
-  left: var(--walnut-pad);
+  left: var(--walnut-origin-x);
   width: var(--walnut-pitch);
 }
 .orca-ms-walnut-deck[data-walnut-state='init-1'] .orca-ms-walnut-hit.is-slot-1,
@@ -335,7 +320,7 @@
 .orca-ms-walnut-deck[data-walnut-state='steady-01'] .orca-ms-walnut-hit.is-slot-1,
 .orca-ms-walnut-deck[data-walnut-state='21'] .orca-ms-walnut-hit.is-slot-1,
 .orca-ms-walnut-deck[data-walnut-state='steady-21'] .orca-ms-walnut-hit.is-slot-1 {
-  left: calc(var(--walnut-pad) + var(--walnut-pitch));
+  left: calc(var(--walnut-origin-x) + var(--walnut-pitch));
   width: var(--walnut-tile-w);
   top: calc(var(--walnut-well-top) + 4 * var(--walnut-u));
   height: calc(38 * var(--walnut-u));
@@ -345,7 +330,7 @@
 .orca-ms-walnut-deck[data-walnut-state='steady-01'] .orca-ms-walnut-hit.is-slot-2,
 .orca-ms-walnut-deck[data-walnut-state='21'] .orca-ms-walnut-hit.is-slot-2,
 .orca-ms-walnut-deck[data-walnut-state='steady-21'] .orca-ms-walnut-hit.is-slot-2 {
-  left: calc(var(--walnut-pad) + var(--walnut-pitch) + var(--walnut-tile-w));
+  left: calc(var(--walnut-origin-x) + var(--walnut-pitch) + var(--walnut-tile-w));
   width: var(--walnut-pitch);
 }
 
@@ -353,20 +338,20 @@
 .orca-ms-walnut-deck[data-walnut-state='init-2'] .orca-ms-walnut-hit.is-slot-0,
 .orca-ms-walnut-deck[data-walnut-state='02'] .orca-ms-walnut-hit.is-slot-0,
 .orca-ms-walnut-deck[data-walnut-state='steady-02'] .orca-ms-walnut-hit.is-slot-0 {
-  left: var(--walnut-pad);
+  left: var(--walnut-origin-x);
   width: var(--walnut-tile-w);
 }
 .orca-ms-walnut-deck[data-walnut-state='init-2'] .orca-ms-walnut-hit.is-slot-1,
 .orca-ms-walnut-deck[data-walnut-state='02'] .orca-ms-walnut-hit.is-slot-1,
 .orca-ms-walnut-deck[data-walnut-state='steady-02'] .orca-ms-walnut-hit.is-slot-1 {
-  left: calc(var(--walnut-pad) + var(--walnut-tile-w));
+  left: calc(var(--walnut-origin-x) + var(--walnut-tile-w));
   width: calc(var(--walnut-pitch) - var(--walnut-overlap));
 }
 .orca-ms-walnut-deck[data-walnut-state='init-2'] .orca-ms-walnut-hit.is-slot-2,
 .orca-ms-walnut-deck[data-walnut-state='02'] .orca-ms-walnut-hit.is-slot-2,
 .orca-ms-walnut-deck[data-walnut-state='steady-02'] .orca-ms-walnut-hit.is-slot-2 {
-  left: calc(var(--walnut-pad) + 2 * var(--walnut-pitch));
-  width: var(--walnut-tile-w);
+  left: calc(var(--walnut-origin-x) + 2 * var(--walnut-pitch));
+  width: calc(var(--walnut-tile-w) + var(--walnut-outer-bleed));
   top: calc(var(--walnut-well-top) + 4 * var(--walnut-u));
   height: calc(38 * var(--walnut-u));
 }
@@ -374,18 +359,18 @@
 /* Stacking order E: 12, steady-12 (2 on top, 1 mid, 0 back) */
 .orca-ms-walnut-deck[data-walnut-state='12'] .orca-ms-walnut-hit.is-slot-0,
 .orca-ms-walnut-deck[data-walnut-state='steady-12'] .orca-ms-walnut-hit.is-slot-0 {
-  left: var(--walnut-pad);
+  left: var(--walnut-origin-x);
   width: var(--walnut-pitch);
 }
 .orca-ms-walnut-deck[data-walnut-state='12'] .orca-ms-walnut-hit.is-slot-1,
 .orca-ms-walnut-deck[data-walnut-state='steady-12'] .orca-ms-walnut-hit.is-slot-1 {
-  left: calc(var(--walnut-pad) + var(--walnut-pitch));
+  left: calc(var(--walnut-origin-x) + var(--walnut-pitch));
   width: var(--walnut-pitch);
 }
 .orca-ms-walnut-deck[data-walnut-state='12'] .orca-ms-walnut-hit.is-slot-2,
 .orca-ms-walnut-deck[data-walnut-state='steady-12'] .orca-ms-walnut-hit.is-slot-2 {
-  left: calc(var(--walnut-pad) + 2 * var(--walnut-pitch));
-  width: var(--walnut-tile-w);
+  left: calc(var(--walnut-origin-x) + 2 * var(--walnut-pitch));
+  width: calc(var(--walnut-tile-w) + var(--walnut-outer-bleed));
   top: calc(var(--walnut-well-top) + 4 * var(--walnut-u));
   height: calc(38 * var(--walnut-u));
 }
@@ -700,6 +685,190 @@
   }
 }
 
+@keyframes orca-ms-walnut-lbl-draw-from-left {
+  0%,
+  14% {
+    transform: translate3d(-16.5%, -22%, 0) scale(0.9);
+    opacity: 0.86;
+  }
+  24% {
+    transform: translate3d(-14.5%, -20%, 0) scale(0.91);
+    opacity: 0.88;
+  }
+  48% {
+    transform: translate3d(-3%, -4%, 0) scale(0.98);
+    opacity: 0.98;
+  }
+  88%,
+  100% {
+    transform: translate3d(0%, 0%, 0) scale(1);
+    opacity: 1;
+  }
+}
+
+@keyframes orca-ms-walnut-lbl-draw-from-right {
+  0%,
+  14% {
+    transform: translate3d(16.5%, -22%, 0) scale(0.9);
+    opacity: 0.86;
+  }
+  24% {
+    transform: translate3d(14.5%, -20%, 0) scale(0.91);
+    opacity: 0.88;
+  }
+  48% {
+    transform: translate3d(3%, -4%, 0) scale(0.98);
+    opacity: 0.98;
+  }
+  88%,
+  100% {
+    transform: translate3d(0%, 0%, 0) scale(1);
+    opacity: 1;
+  }
+}
+
+@keyframes orca-ms-walnut-lbl-draw-from-mid {
+  0%,
+  14% {
+    transform: translate3d(0%, -22%, 0) scale(0.88);
+    opacity: 0.86;
+  }
+  24% {
+    transform: translate3d(0%, -20%, 0) scale(0.9);
+    opacity: 0.88;
+  }
+  48% {
+    transform: translate3d(0%, -4%, 0) scale(0.98);
+    opacity: 0.98;
+  }
+  88%,
+  100% {
+    transform: translate3d(0%, 0%, 0) scale(1);
+    opacity: 1;
+  }
+}
+
+@keyframes orca-ms-walnut-lbl-draw-from-full {
+  0%,
+  14% {
+    transform: translate3d(0%, -22%, 0) scale(0.9);
+    opacity: 0.86;
+  }
+  24% {
+    transform: translate3d(0%, -20%, 0) scale(0.91);
+    opacity: 0.88;
+  }
+  48% {
+    transform: translate3d(0%, -4%, 0) scale(0.98);
+    opacity: 0.98;
+  }
+  88%,
+  100% {
+    transform: translate3d(0%, 0%, 0) scale(1);
+    opacity: 1;
+  }
+}
+
+@keyframes orca-ms-walnut-lbl-sink-to-left {
+  0% {
+    transform: translate3d(0%, 0%, 0) scale(1);
+    opacity: 1;
+  }
+  23% {
+    transform: translate3d(-7.5%, -11%, 0) scale(0.95);
+    opacity: 0.93;
+  }
+  47%,
+  100% {
+    transform: translate3d(-16.5%, -22%, 0) scale(0.9);
+    opacity: 0.86;
+  }
+}
+
+@keyframes orca-ms-walnut-lbl-sink-to-right {
+  0% {
+    transform: translate3d(0%, 0%, 0) scale(1);
+    opacity: 1;
+  }
+  23% {
+    transform: translate3d(7.5%, -11%, 0) scale(0.95);
+    opacity: 0.93;
+  }
+  47%,
+  100% {
+    transform: translate3d(16.5%, -22%, 0) scale(0.9);
+    opacity: 0.86;
+  }
+}
+
+@keyframes orca-ms-walnut-lbl-sink-to-full {
+  0% {
+    transform: translate3d(0%, 0%, 0) scale(1);
+    opacity: 1;
+  }
+  23% {
+    transform: translate3d(0%, -11%, 0) scale(0.95);
+    opacity: 0.93;
+  }
+  47%,
+  100% {
+    transform: translate3d(0%, -22%, 0) scale(0.9);
+    opacity: 0.86;
+  }
+}
+
+@keyframes orca-ms-walnut-lbl-shift-full-to-right {
+  0%,
+  48% {
+    transform: translate3d(0%, -22%, 0) scale(0.9);
+    opacity: 0.86;
+  }
+  88%,
+  100% {
+    transform: translate3d(16.5%, -22%, 0) scale(0.9);
+    opacity: 0.86;
+  }
+}
+
+@keyframes orca-ms-walnut-lbl-shift-full-to-left {
+  0%,
+  48% {
+    transform: translate3d(0%, -22%, 0) scale(0.9);
+    opacity: 0.86;
+  }
+  88%,
+  100% {
+    transform: translate3d(-16.5%, -22%, 0) scale(0.9);
+    opacity: 0.86;
+  }
+}
+
+@keyframes orca-ms-walnut-lbl-shift-right-to-mid {
+  0%,
+  18% {
+    transform: translate3d(16.5%, -22%, 0) scale(0.9);
+    opacity: 0.86;
+  }
+  75%,
+  100% {
+    transform: translate3d(0%, -22%, 0) scale(0.88);
+    opacity: 0.86;
+  }
+}
+
+@keyframes orca-ms-walnut-lbl-shift-left-to-mid {
+  0%,
+  18% {
+    transform: translate3d(-16.5%, -22%, 0) scale(0.9);
+    opacity: 0.86;
+  }
+  75%,
+  100% {
+    transform: translate3d(0%, -22%, 0) scale(0.88);
+    opacity: 0.86;
+  }
+}
+
 @keyframes orca-ms-walnut-list-fall {
   0% {
     opacity: 0;
@@ -833,6 +1002,41 @@
 }
 
 /* ======== 6 Directed Animated Transitions (01, 02, 10, 12, 20, 21) ======== */
+/* Synchronized 1020ms label CSSAnimations (captured by WAAPI reverse/accelerate arbiter) */
+.orca-ms-walnut-tile[data-walnut-lbl-anim='left-to-active'] .orca-ms-walnut-lbl {
+  animation: orca-ms-walnut-lbl-draw-from-left 1020ms linear both;
+}
+.orca-ms-walnut-tile[data-walnut-lbl-anim='right-to-active'] .orca-ms-walnut-lbl {
+  animation: orca-ms-walnut-lbl-draw-from-right 1020ms linear both;
+}
+.orca-ms-walnut-tile[data-walnut-lbl-anim='mid-to-active'] .orca-ms-walnut-lbl {
+  animation: orca-ms-walnut-lbl-draw-from-mid 1020ms linear both;
+}
+.orca-ms-walnut-tile[data-walnut-lbl-anim='full-to-active'] .orca-ms-walnut-lbl {
+  animation: orca-ms-walnut-lbl-draw-from-full 1020ms linear both;
+}
+.orca-ms-walnut-tile[data-walnut-lbl-anim='active-to-left'] .orca-ms-walnut-lbl {
+  animation: orca-ms-walnut-lbl-sink-to-left 1020ms linear both;
+}
+.orca-ms-walnut-tile[data-walnut-lbl-anim='active-to-right'] .orca-ms-walnut-lbl {
+  animation: orca-ms-walnut-lbl-sink-to-right 1020ms linear both;
+}
+.orca-ms-walnut-tile[data-walnut-lbl-anim='active-to-full'] .orca-ms-walnut-lbl {
+  animation: orca-ms-walnut-lbl-sink-to-full 1020ms linear both;
+}
+.orca-ms-walnut-tile[data-walnut-lbl-anim='full-to-right'] .orca-ms-walnut-lbl {
+  animation: orca-ms-walnut-lbl-shift-full-to-right 1020ms linear both;
+}
+.orca-ms-walnut-tile[data-walnut-lbl-anim='full-to-left'] .orca-ms-walnut-lbl {
+  animation: orca-ms-walnut-lbl-shift-full-to-left 1020ms linear both;
+}
+.orca-ms-walnut-tile[data-walnut-lbl-anim='right-to-mid'] .orca-ms-walnut-lbl {
+  animation: orca-ms-walnut-lbl-shift-right-to-mid 1020ms linear both;
+}
+.orca-ms-walnut-tile[data-walnut-lbl-anim='left-to-mid'] .orca-ms-walnut-lbl {
+  animation: orca-ms-walnut-lbl-shift-left-to-mid 1020ms linear both;
+}
+
 /* 0 -> 1 */
 .orca-ms-walnut-deck[data-walnut-state='01'] .orca-ms-walnut-tile.is-slot-0 {
   animation: orca-ms-walnut-sink-left 1020ms linear both;
@@ -845,9 +1049,6 @@
 .orca-ms-walnut-deck[data-walnut-state='01'] .orca-ms-walnut-tile.is-slot-0 .orca-ms-walnut-dim {
   animation: orca-ms-walnut-dim-back 1020ms ease both;
 }
-.orca-ms-walnut-deck[data-walnut-state='01'] .orca-ms-walnut-tile.is-slot-0 .orca-ms-walnut-lbl {
-  transition-delay: 60ms;
-}
 .orca-ms-walnut-deck[data-walnut-state='01'] .orca-ms-walnut-tile.is-slot-1 {
   animation: orca-ms-walnut-draw-mid 1020ms linear both;
 }
@@ -858,9 +1059,6 @@
 }
 .orca-ms-walnut-deck[data-walnut-state='01'] .orca-ms-walnut-tile.is-slot-1 .orca-ms-walnut-dim {
   animation: orca-ms-walnut-dim-clear 1020ms ease both;
-}
-.orca-ms-walnut-deck[data-walnut-state='01'] .orca-ms-walnut-tile.is-slot-1 .orca-ms-walnut-lbl {
-  transition-delay: 200ms;
 }
 .orca-ms-walnut-deck[data-walnut-state='01'] .orca-ms-walnut-tile.is-slot-2 {
   z-index: 5;
@@ -879,9 +1077,6 @@
 .orca-ms-walnut-deck[data-walnut-state='02'] .orca-ms-walnut-tile.is-slot-0 .orca-ms-walnut-dim {
   animation: orca-ms-walnut-dim-back 1020ms ease both;
 }
-.orca-ms-walnut-deck[data-walnut-state='02'] .orca-ms-walnut-tile.is-slot-0 .orca-ms-walnut-lbl {
-  transition-delay: 60ms;
-}
 .orca-ms-walnut-deck[data-walnut-state='02'] .orca-ms-walnut-tile.is-slot-1 {
   z-index: 5;
   transform: translate3d(0%, -3%, -8px) rotateX(6deg) rotateZ(0.4deg);
@@ -897,9 +1092,6 @@
 .orca-ms-walnut-deck[data-walnut-state='02'] .orca-ms-walnut-tile.is-slot-2 .orca-ms-walnut-dim {
   animation: orca-ms-walnut-dim-clear 1020ms ease both;
 }
-.orca-ms-walnut-deck[data-walnut-state='02'] .orca-ms-walnut-tile.is-slot-2 .orca-ms-walnut-lbl {
-  transition-delay: 200ms;
-}
 
 /* 1 -> 0 */
 .orca-ms-walnut-deck[data-walnut-state='10'] .orca-ms-walnut-tile.is-slot-1 {
@@ -913,9 +1105,6 @@
 .orca-ms-walnut-deck[data-walnut-state='10'] .orca-ms-walnut-tile.is-slot-1 .orca-ms-walnut-dim {
   animation: orca-ms-walnut-dim-back 1020ms ease both;
 }
-.orca-ms-walnut-deck[data-walnut-state='10'] .orca-ms-walnut-tile.is-slot-1 .orca-ms-walnut-lbl {
-  transition-delay: 60ms;
-}
 .orca-ms-walnut-deck[data-walnut-state='10'] .orca-ms-walnut-tile.is-slot-0 {
   animation: orca-ms-walnut-draw-left 1020ms linear both;
 }
@@ -926,9 +1115,6 @@
 }
 .orca-ms-walnut-deck[data-walnut-state='10'] .orca-ms-walnut-tile.is-slot-0 .orca-ms-walnut-dim {
   animation: orca-ms-walnut-dim-clear 1020ms ease both;
-}
-.orca-ms-walnut-deck[data-walnut-state='10'] .orca-ms-walnut-tile.is-slot-0 .orca-ms-walnut-lbl {
-  transition-delay: 200ms;
 }
 .orca-ms-walnut-deck[data-walnut-state='10'] .orca-ms-walnut-tile.is-slot-2 {
   z-index: 5;
@@ -947,9 +1133,6 @@
 .orca-ms-walnut-deck[data-walnut-state='12'] .orca-ms-walnut-tile.is-slot-1 .orca-ms-walnut-dim {
   animation: orca-ms-walnut-dim-back 1020ms ease both;
 }
-.orca-ms-walnut-deck[data-walnut-state='12'] .orca-ms-walnut-tile.is-slot-1 .orca-ms-walnut-lbl {
-  transition-delay: 60ms;
-}
 .orca-ms-walnut-deck[data-walnut-state='12'] .orca-ms-walnut-tile.is-slot-2 {
   animation: orca-ms-walnut-draw-right 1020ms linear both;
 }
@@ -960,9 +1143,6 @@
 }
 .orca-ms-walnut-deck[data-walnut-state='12'] .orca-ms-walnut-tile.is-slot-2 .orca-ms-walnut-dim {
   animation: orca-ms-walnut-dim-clear 1020ms ease both;
-}
-.orca-ms-walnut-deck[data-walnut-state='12'] .orca-ms-walnut-tile.is-slot-2 .orca-ms-walnut-lbl {
-  transition-delay: 200ms;
 }
 .orca-ms-walnut-deck[data-walnut-state='12'] .orca-ms-walnut-tile.is-slot-0 {
   z-index: 5;
@@ -981,9 +1161,6 @@
 .orca-ms-walnut-deck[data-walnut-state='20'] .orca-ms-walnut-tile.is-slot-2 .orca-ms-walnut-dim {
   animation: orca-ms-walnut-dim-back 1020ms ease both;
 }
-.orca-ms-walnut-deck[data-walnut-state='20'] .orca-ms-walnut-tile.is-slot-2 .orca-ms-walnut-lbl {
-  transition-delay: 60ms;
-}
 .orca-ms-walnut-deck[data-walnut-state='20'] .orca-ms-walnut-tile.is-slot-0 {
   animation: orca-ms-walnut-draw-left 1020ms linear both;
 }
@@ -994,9 +1171,6 @@
 }
 .orca-ms-walnut-deck[data-walnut-state='20'] .orca-ms-walnut-tile.is-slot-0 .orca-ms-walnut-dim {
   animation: orca-ms-walnut-dim-clear 1020ms ease both;
-}
-.orca-ms-walnut-deck[data-walnut-state='20'] .orca-ms-walnut-tile.is-slot-0 .orca-ms-walnut-lbl {
-  transition-delay: 200ms;
 }
 .orca-ms-walnut-deck[data-walnut-state='20'] .orca-ms-walnut-tile.is-slot-1 {
   z-index: 5;
@@ -1015,9 +1189,6 @@
 .orca-ms-walnut-deck[data-walnut-state='21'] .orca-ms-walnut-tile.is-slot-2 .orca-ms-walnut-dim {
   animation: orca-ms-walnut-dim-back 1020ms ease both;
 }
-.orca-ms-walnut-deck[data-walnut-state='21'] .orca-ms-walnut-tile.is-slot-2 .orca-ms-walnut-lbl {
-  transition-delay: 60ms;
-}
 .orca-ms-walnut-deck[data-walnut-state='21'] .orca-ms-walnut-tile.is-slot-1 {
   animation: orca-ms-walnut-draw-mid 1020ms linear both;
 }
@@ -1028,9 +1199,6 @@
 }
 .orca-ms-walnut-deck[data-walnut-state='21'] .orca-ms-walnut-tile.is-slot-1 .orca-ms-walnut-dim {
   animation: orca-ms-walnut-dim-clear 1020ms ease both;
-}
-.orca-ms-walnut-deck[data-walnut-state='21'] .orca-ms-walnut-tile.is-slot-1 .orca-ms-walnut-lbl {
-  transition-delay: 200ms;
 }
 .orca-ms-walnut-deck[data-walnut-state='21'] .orca-ms-walnut-tile.is-slot-0 {
   z-index: 5;
@@ -1091,19 +1259,132 @@
   pointer-events: auto;
 }
 
+.theme-transition-disabled .orca-ms-walnut-tile,
+.theme-transition-disabled .orca-ms-walnut-air-shadow,
+.theme-transition-disabled .orca-ms-walnut-dim,
+.theme-transition-disabled .orca-ms-walnut-face,
 .theme-transition-disabled .orca-ms-walnut-lbl,
 .orca-ms-walnut-deck[data-walnut-motion='reduced'] .orca-ms-walnut-tile,
 .orca-ms-walnut-deck[data-walnut-motion='reduced'] .orca-ms-walnut-air-shadow,
 .orca-ms-walnut-deck[data-walnut-motion='reduced'] .orca-ms-walnut-dim,
+.orca-ms-walnut-deck[data-walnut-motion='reduced'] .orca-ms-walnut-face,
 .orca-ms-walnut-deck[data-walnut-motion='reduced'] .orca-ms-walnut-lbl {
   animation: none !important;
   transition: none !important;
+}
+
+.theme-transition-disabled
+  .orca-ms-walnut-deck[data-walnut-state='10']
+  .orca-ms-walnut-tile.is-slot-0,
+.theme-transition-disabled
+  .orca-ms-walnut-deck[data-walnut-state='20']
+  .orca-ms-walnut-tile.is-slot-0,
+.theme-transition-disabled
+  .orca-ms-walnut-deck[data-walnut-state='01']
+  .orca-ms-walnut-tile.is-slot-1,
+.theme-transition-disabled
+  .orca-ms-walnut-deck[data-walnut-state='21']
+  .orca-ms-walnut-tile.is-slot-1,
+.theme-transition-disabled
+  .orca-ms-walnut-deck[data-walnut-state='02']
+  .orca-ms-walnut-tile.is-slot-2,
+.theme-transition-disabled
+  .orca-ms-walnut-deck[data-walnut-state='12']
+  .orca-ms-walnut-tile.is-slot-2 {
+  z-index: 12;
+  transform: translate3d(0%, -6.25%, 10px) rotateX(0deg) rotateZ(0deg);
+}
+
+.theme-transition-disabled
+  .orca-ms-walnut-deck[data-walnut-state='10']
+  .orca-ms-walnut-tile.is-slot-0
+  .orca-ms-walnut-air-shadow,
+.theme-transition-disabled
+  .orca-ms-walnut-deck[data-walnut-state='20']
+  .orca-ms-walnut-tile.is-slot-0
+  .orca-ms-walnut-air-shadow,
+.theme-transition-disabled
+  .orca-ms-walnut-deck[data-walnut-state='01']
+  .orca-ms-walnut-tile.is-slot-1
+  .orca-ms-walnut-air-shadow,
+.theme-transition-disabled
+  .orca-ms-walnut-deck[data-walnut-state='21']
+  .orca-ms-walnut-tile.is-slot-1
+  .orca-ms-walnut-air-shadow,
+.theme-transition-disabled
+  .orca-ms-walnut-deck[data-walnut-state='02']
+  .orca-ms-walnut-tile.is-slot-2
+  .orca-ms-walnut-air-shadow,
+.theme-transition-disabled
+  .orca-ms-walnut-deck[data-walnut-state='12']
+  .orca-ms-walnut-tile.is-slot-2
+  .orca-ms-walnut-air-shadow {
+  opacity: 0.44;
+  transform: translate3d(0%, 9%, 0) scale(1);
+}
+
+.theme-transition-disabled
+  .orca-ms-walnut-deck[data-walnut-state='10']
+  .orca-ms-walnut-tile.is-slot-0
+  .orca-ms-walnut-dim,
+.theme-transition-disabled
+  .orca-ms-walnut-deck[data-walnut-state='20']
+  .orca-ms-walnut-tile.is-slot-0
+  .orca-ms-walnut-dim,
+.theme-transition-disabled
+  .orca-ms-walnut-deck[data-walnut-state='01']
+  .orca-ms-walnut-tile.is-slot-1
+  .orca-ms-walnut-dim,
+.theme-transition-disabled
+  .orca-ms-walnut-deck[data-walnut-state='21']
+  .orca-ms-walnut-tile.is-slot-1
+  .orca-ms-walnut-dim,
+.theme-transition-disabled
+  .orca-ms-walnut-deck[data-walnut-state='02']
+  .orca-ms-walnut-tile.is-slot-2
+  .orca-ms-walnut-dim,
+.theme-transition-disabled
+  .orca-ms-walnut-deck[data-walnut-state='12']
+  .orca-ms-walnut-tile.is-slot-2
+  .orca-ms-walnut-dim {
+  opacity: 0;
+}
+
+.theme-transition-disabled
+  .orca-ms-walnut-deck[data-walnut-state='01']
+  .orca-ms-walnut-tile.is-slot-0,
+.theme-transition-disabled
+  .orca-ms-walnut-deck[data-walnut-state='02']
+  .orca-ms-walnut-tile.is-slot-0 {
+  z-index: 6;
+  transform: translate3d(0%, -3%, -8px) rotateX(6deg) rotateZ(-0.8deg);
+}
+
+.theme-transition-disabled
+  .orca-ms-walnut-deck[data-walnut-state='10']
+  .orca-ms-walnut-tile.is-slot-1,
+.theme-transition-disabled
+  .orca-ms-walnut-deck[data-walnut-state='12']
+  .orca-ms-walnut-tile.is-slot-1 {
+  z-index: 6;
+  transform: translate3d(0%, -3%, -8px) rotateX(6deg) rotateZ(0.4deg);
+}
+
+.theme-transition-disabled
+  .orca-ms-walnut-deck[data-walnut-state='20']
+  .orca-ms-walnut-tile.is-slot-2,
+.theme-transition-disabled
+  .orca-ms-walnut-deck[data-walnut-state='21']
+  .orca-ms-walnut-tile.is-slot-2 {
+  z-index: 6;
+  transform: translate3d(0%, -3%, -8px) rotateX(6deg) rotateZ(0.8deg);
 }
 
 @media (prefers-reduced-motion: reduce) {
   .orca-ms-walnut-deck .orca-ms-walnut-tile,
   .orca-ms-walnut-deck .orca-ms-walnut-air-shadow,
   .orca-ms-walnut-deck .orca-ms-walnut-dim,
+  .orca-ms-walnut-deck .orca-ms-walnut-face,
   .orca-ms-walnut-deck .orca-ms-walnut-lbl {
     animation: none !important;
     transition: none !important;

@@ -1,4 +1,10 @@
-import React, { useLayoutEffect, useRef, useState, type CSSProperties } from 'react'
+import React, {
+  useLayoutEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type CSSProperties
+} from 'react'
 import { woodWalnut3x } from '@/components/fork-motion'
 import {
   readPrefersReducedMotion,
@@ -19,12 +25,15 @@ import {
   getWalnutAnimations,
   isAnimationReversingOrPreCutoff,
   readAnimationElapsedMs,
+  readThemeTransitionDisabled,
   resolveTileExpose,
+  resolveTileLabelAnim,
   resolveWalnutState,
   resolveWalnutTabKeySlot,
   resumeWalnutForwardAnimations,
   slotClassName,
   startWalnutDrainAnimations,
+  subscribeThemeTransitionDisabled,
   urgentToneClass,
   workingStatusTone,
   type SlotIndex,
@@ -67,7 +76,12 @@ export const MinimalSidebarWalnutDeck = React.memo(function MinimalSidebarWalnut
 }: MinimalSidebarWalnutDeckProps): React.JSX.Element {
   const t = useTranslate()
   const prefersReduced = usePrefersReducedMotion()
-  const reduced = prefersReduced || readPrefersReducedMotion()
+  const themeTransitionDisabled = useSyncExternalStore(
+    subscribeThemeTransitionDisabled,
+    readThemeTransitionDisabled,
+    () => false
+  )
+  const reduced = prefersReduced || readPrefersReducedMotion() || themeTransitionDisabled
   const deckRef = useRef<HTMLDivElement | null>(null)
   const arbiterRef = useRef<WalnutArbiter>(createWalnutArbiter())
   const tabRefs = useRef<
@@ -101,11 +115,11 @@ export const MinimalSidebarWalnutDeck = React.memo(function MinimalSidebarWalnut
           if (current.kind !== 'cooldown' || current.epoch !== phase.epoch) {
             return current
           }
-          if (current.active === view) {
+          if (current.active === view || readThemeTransitionDisabled()) {
             return {
               kind: 'steady',
-              active: current.active,
-              previous: current.previous,
+              active: view,
+              previous: current.active === view ? current.previous : current.active,
               epoch: current.epoch
             }
           }
@@ -338,12 +352,14 @@ export const MinimalSidebarWalnutDeck = React.memo(function MinimalSidebarWalnut
       {tabs.map((tab) => {
         const isVisualActive = visualActive === tab.id
         const expose = resolveTileExpose(deckState, tab.slot)
+        const lblAnim = resolveTileLabelAnim(phase, deckState, tab.slot, reduced)
         return (
           <div
             key={tab.id}
             aria-hidden="true"
             data-walnut-slot={tab.slot}
             data-walnut-expose={expose}
+            data-walnut-lbl-anim={lblAnim}
             className={cn(
               'orca-ms-walnut-tile',
               slotClassName(tab.slot),

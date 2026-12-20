@@ -22,13 +22,7 @@ export type WalnutArbiter = {
 
 export type WalnutPhase =
   | {
-      readonly kind: 'steady'
-      readonly active: MinimalSidebarView
-      readonly previous: MinimalSidebarView | null
-      readonly epoch: number
-    }
-  | {
-      readonly kind: 'cooldown'
+      readonly kind: 'steady' | 'cooldown'
       readonly active: MinimalSidebarView
       readonly previous: MinimalSidebarView | null
       readonly epoch: number
@@ -42,12 +36,7 @@ export type WalnutPhase =
     }
 
 export function createWalnutArbiter(): WalnutArbiter {
-  return {
-    epoch: 0,
-    draining: 'none',
-    settledEpoch: -1,
-    startedAt: 0
-  }
+  return { epoch: 0, draining: 'none', settledEpoch: -1, startedAt: 0 }
 }
 
 export function deriveWalnutPhase(
@@ -156,26 +145,80 @@ export function resolveWalnutState(phase: WalnutPhase, reduced: boolean): string
   return `steady-${from}${to}`
 }
 
+const CENTER_STATES = new Set(['init-1', '01', 'steady-01', '21', 'steady-21'])
+
 export function resolveTileExpose(deckState: string, slot: SlotIndex): TileExposeMode {
   if (deckState === 'init-0' || deckState === '10' || deckState === 'steady-10') {
     return slot === 0 ? 'full' : 'right'
   }
-  if (deckState === '20' || deckState === 'steady-20') {
+  if (
+    deckState === '20' ||
+    deckState === 'steady-20' ||
+    deckState === 'init-2' ||
+    deckState === '02' ||
+    deckState === 'steady-02'
+  ) {
     return slot === 1 ? 'mid' : 'full'
   }
-  if (
-    deckState === 'init-1' ||
-    deckState === '01' ||
-    deckState === 'steady-01' ||
-    deckState === '21' ||
-    deckState === 'steady-21'
-  ) {
+  if (CENTER_STATES.has(deckState)) {
     return slot === 0 ? 'left' : slot === 1 ? 'full' : 'right'
   }
-  if (deckState === 'init-2' || deckState === '02' || deckState === 'steady-02') {
-    return slot === 1 ? 'mid' : 'full'
-  }
   return slot === 2 ? 'full' : 'left'
+}
+
+export function resolveTileLabelAnim(
+  phase: WalnutPhase,
+  deckState: string,
+  slot: SlotIndex,
+  reduced: boolean
+): string | undefined {
+  if (reduced || phase.kind !== 'animating') {
+    return undefined
+  }
+  const prevState = resolveWalnutState(
+    { kind: 'steady', active: phase.from, previous: phase.priorPrevious, epoch: phase.epoch },
+    false
+  )
+  const fromPose =
+    slot === viewSlotIndex(phase.from) ? 'active' : resolveTileExpose(prevState, slot)
+  const toPose = slot === viewSlotIndex(phase.to) ? 'active' : resolveTileExpose(deckState, slot)
+  return fromPose === toPose ? undefined : `${fromPose}-to-${toPose}`
+}
+
+const themeTransitionListeners = new Set<() => void>()
+let themeTransitionObserver: MutationObserver | null = null
+
+export function readThemeTransitionDisabled(): boolean {
+  return (
+    typeof document !== 'undefined' &&
+    document.documentElement.classList.contains('theme-transition-disabled')
+  )
+}
+
+export function subscribeThemeTransitionDisabled(listener: () => void): () => void {
+  themeTransitionListeners.add(listener)
+  if (
+    !themeTransitionObserver &&
+    typeof document !== 'undefined' &&
+    typeof MutationObserver !== 'undefined'
+  ) {
+    themeTransitionObserver = new MutationObserver(() => {
+      for (const callback of themeTransitionListeners) {
+        callback()
+      }
+    })
+    themeTransitionObserver.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ['class']
+    })
+  }
+  return () => {
+    themeTransitionListeners.delete(listener)
+    if (themeTransitionListeners.size === 0 && themeTransitionObserver) {
+      themeTransitionObserver.disconnect()
+      themeTransitionObserver = null
+    }
+  }
 }
 
 export function getWalnutAnimations(deck: HTMLDivElement | null): Animation[] {
@@ -262,17 +305,13 @@ export function startWalnutDrainAnimations(
 }
 
 export function resolveWalnutTabKeySlot(key: string, slot: SlotIndex): SlotIndex | null {
-  if (key === 'ArrowRight') {
-    return NEXT_SLOT[slot]
-  }
-  if (key === 'ArrowLeft') {
-    return PREV_SLOT[slot]
-  }
-  if (key === 'Home') {
-    return 0
-  }
-  if (key === 'End') {
-    return 2
-  }
-  return null
+  return key === 'ArrowRight'
+    ? NEXT_SLOT[slot]
+    : key === 'ArrowLeft'
+      ? PREV_SLOT[slot]
+      : key === 'Home'
+        ? 0
+        : key === 'End'
+          ? 2
+          : null
 }
