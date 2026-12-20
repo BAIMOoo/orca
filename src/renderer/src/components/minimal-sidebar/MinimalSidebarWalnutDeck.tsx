@@ -338,14 +338,12 @@ export const MinimalSidebarWalnutDeck = React.memo(function MinimalSidebarWalnut
       {tabs.map((tab) => {
         const isVisualActive = visualActive === tab.id
         const expose = resolveTileExpose(deckState, tab.slot)
-        const badgeText = tab.count !== null ? formatTabBadgeCount(tab.count, tab.badgeCap) : null
         return (
           <div
             key={tab.id}
             aria-hidden="true"
             data-walnut-slot={tab.slot}
             data-walnut-expose={expose}
-            data-walnut-has-count={badgeText !== null ? 'true' : undefined}
             className={cn(
               'orca-ms-walnut-tile',
               slotClassName(tab.slot),
@@ -360,17 +358,6 @@ export const MinimalSidebarWalnutDeck = React.memo(function MinimalSidebarWalnut
               <span className="orca-ms-walnut-sheen" />
               <span className="orca-ms-walnut-lbl">
                 <span className="orca-ms-view-label">{tab.label}</span>
-                {badgeText !== null ? (
-                  <span
-                    className={cn(
-                      'orca-ms-walnut-cnt',
-                      urgentToneClass(tab.tone),
-                      tab.count === 0 && 'is-zero'
-                    )}
-                  >
-                    {badgeText}
-                  </span>
-                ) : null}
               </span>
             </span>
           </div>

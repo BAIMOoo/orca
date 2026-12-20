@@ -126,17 +126,30 @@
   --mo-red-glow: color-mix(in srgb, var(--mo-red) 30%, transparent);
 }
 
+/* Keep horizontal clipping on the sidebar shell while allowing the walnut deck's draw arc to clear the titlebar cleanly. */
+[data-sidebar-content-shell] {
+  overflow-x: clip;
+  overflow-y: visible;
+}
+
 .orca-ms-top {
-  padding: 4px 9px 7px;
+  position: relative;
+  z-index: 15;
+  padding: 5px 9px 7px;
   display: flex;
   flex-direction: column;
   gap: 7px;
   border-bottom: 1px solid var(--ms-border);
   flex: 0 0 auto;
+  overflow: visible;
 }
 
 .orca-ms-view-bar {
   position: relative;
+  z-index: 1;
+  width: 100%;
+  min-width: 0;
+  container-type: inline-size;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -148,18 +161,6 @@
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-}
-
-@container (max-width: 279.99px) {
-  .orca-ms-view-bar {
-    margin-inline: -3px;
-  }
-}
-
-@container (max-width: 251.99px) {
-  .orca-ms-view-bar {
-    margin-inline: -6px;
-  }
 }
 
 .orca-ms-device-row {
