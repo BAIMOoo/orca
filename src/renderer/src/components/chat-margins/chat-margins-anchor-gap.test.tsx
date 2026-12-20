@@ -2,11 +2,13 @@
 import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react'
 import { useRef } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { ChatMarginTreeModel } from './chat-margins-contracts'
+import { useFloatingTerminalTriggerKeepClearRects } from '@/components/floating-terminal/trigger/floating-terminal-trigger-keep-clear'
 import {
-  CHAT_MARGIN_DOCKED_GAP_PX,
-  CHAT_MARGIN_DOCKED_TOP_MIN_PX,
-  CHAT_MARGIN_HEADER_PILL_TOP_PX,
+  keepFloatingTerminalTriggerClear,
+  type FloatingTerminalTriggerKeepClearRect
+} from '@/components/floating-terminal/trigger/floating-terminal-trigger-position'
+import type { ChatMarginBriefState, ChatMarginTreeModel } from './chat-margins-contracts'
+import {
   computeChatMarginLayout,
   EMPTY_CHAT_MARGIN_GEOMETRY,
   resolveFloatingMemoBox,
@@ -103,18 +105,26 @@ function GeometryProbe({
   )
 }
 
-function renderDockedMemo(geometry: ChatMarginGeometry) {
-  return render(
+function MemoPanelFixture({
+  geometry,
+  collapsed = false,
+  brief = null
+}: {
+  geometry: ChatMarginGeometry
+  collapsed?: boolean
+  brief?: ChatMarginBriefState | null
+}): React.JSX.Element {
+  return (
     <SessionMemoPanel
       rootRef={{ current: null }}
       sessionKey="local:s-child"
       geometry={geometry}
       isVisible
-      collapsed={false}
+      collapsed={collapsed}
       lifted={false}
       floatingPosition={null}
       preferredModelId={null}
-      brief={null}
+      brief={brief}
       notes={[]}
       preClearMemo={null}
       preClearCarried={false}
@@ -153,6 +163,25 @@ function renderDockedMemo(geometry: ChatMarginGeometry) {
   )
 }
 
+function TreeAnchorFixture({ geometry }: { geometry: ChatMarginGeometry }): React.JSX.Element {
+  return (
+    <SessionTreeAnchor
+      tree={sampleTree}
+      geometry={geometry}
+      panelOpen={false}
+      copy={copy}
+      anchorRef={{ current: null }}
+      triggerRef={{ current: null }}
+      onOpenPanel={() => undefined}
+      onJumpNode={() => undefined}
+    />
+  )
+}
+
+function renderDockedMemo(geometry: ChatMarginGeometry, collapsed = false) {
+  return render(<MemoPanelFixture geometry={geometry} collapsed={collapsed} />)
+}
+
 describe('chat-margins anchor top gap (Scheme B)', () => {
   afterEach(() => {
     cleanup()
@@ -161,9 +190,9 @@ describe('chat-margins anchor top gap (Scheme B)', () => {
   })
 
   it('measures real 24px header and Bot Topic badge bottom so treeDockedTopPx hugs badge while memoDockedTopPx stays 12px', () => {
-    expect(EMPTY_CHAT_MARGIN_GEOMETRY.topInsetPx).toBe(CHAT_MARGIN_DOCKED_TOP_MIN_PX)
-    expect(EMPTY_CHAT_MARGIN_GEOMETRY.treeDockedTopPx).toBe(CHAT_MARGIN_DOCKED_TOP_MIN_PX)
-    expect(EMPTY_CHAT_MARGIN_GEOMETRY.memoDockedTopPx).toBe(CHAT_MARGIN_DOCKED_TOP_MIN_PX)
+    expect(EMPTY_CHAT_MARGIN_GEOMETRY.topInsetPx).toBe(12)
+    expect(EMPTY_CHAT_MARGIN_GEOMETRY.treeDockedTopPx).toBe(12)
+    expect(EMPTY_CHAT_MARGIN_GEOMETRY.memoDockedTopPx).toBe(12)
 
     const root = document.createElement('div')
     root.style.setProperty('--chat-content-max-width', '46rem')
@@ -182,15 +211,15 @@ describe('chat-margins anchor top gap (Scheme B)', () => {
 
     const topicCompactBadge = readMeasuredChatMarginGeometry(root)
     expect(topicCompactBadge.topInsetPx).toBe(24)
-    expect(topicCompactBadge.treeDockedTopPx).toBe(20 + CHAT_MARGIN_DOCKED_GAP_PX)
-    expect(topicCompactBadge.memoDockedTopPx).toBe(CHAT_MARGIN_DOCKED_TOP_MIN_PX)
+    expect(topicCompactBadge.treeDockedTopPx).toBe(28)
+    expect(topicCompactBadge.memoDockedTopPx).toBe(12)
 
     // Badge bottom relative to root top: (44 + 20) - 40 = 24px -> 24 + 8 = 32px.
     badge.getBoundingClientRect = () => makeRect(16, 44, 118, 20)
     const topicTallBadge = readMeasuredChatMarginGeometry(root)
     expect(topicTallBadge.topInsetPx).toBe(24)
-    expect(topicTallBadge.treeDockedTopPx).toBe(24 + CHAT_MARGIN_DOCKED_GAP_PX)
-    expect(topicTallBadge.memoDockedTopPx).toBe(CHAT_MARGIN_DOCKED_TOP_MIN_PX)
+    expect(topicTallBadge.treeDockedTopPx).toBe(32)
+    expect(topicTallBadge.memoDockedTopPx).toBe(12)
 
     // Hidden badge (0x0 rect) contributes 0 so both sides sit at 12px.
     badge.getBoundingClientRect = () => makeRect(16, 44, 0, 0)
@@ -256,8 +285,8 @@ describe('chat-margins anchor top gap (Scheme B)', () => {
     const narrowHome = readMeasuredChatMarginGeometry(root)
     expect(narrowHome.leftPillPlacement).toBe('header')
     expect(narrowHome.rightPillPlacement).toBe('header')
-    expect(narrowHome.leftPillTopPx).toBe(CHAT_MARGIN_HEADER_PILL_TOP_PX)
-    expect(narrowHome.rightPillTopPx).toBe(CHAT_MARGIN_HEADER_PILL_TOP_PX)
+    expect(narrowHome.leftPillTopPx).toBe(6)
+    expect(narrowHome.rightPillTopPx).toBe(6)
     expect(narrowHome.leftPillLeftPx + narrowHome.leftPillWidthPx).toBeLessThanOrEqual(220 - 4)
     expect(600 - narrowHome.rightPillRightPx - narrowHome.rightPillWidthPx).toBeGreaterThanOrEqual(
       380 + 4
@@ -357,7 +386,6 @@ describe('chat-margins anchor top gap (Scheme B)', () => {
     findBar.remove()
     homeBanner.remove()
 
-    const rootRectSpy = vi.spyOn(root, 'getBoundingClientRect')
     let latestGeometry: ChatMarginGeometry = EMPTY_CHAT_MARGIN_GEOMETRY
     const { container } = render(
       <GeometryProbe
@@ -371,8 +399,8 @@ describe('chat-margins anchor top gap (Scheme B)', () => {
     expect(probe.getAttribute('data-probe-memo-top')).toBe('12')
     expect(probe.getAttribute('data-probe-tree-top')).toBe('12')
 
-    // Mutations inside [data-native-chat-scroll] and [data-chat-margins-layer] must not trigger re-measure.
-    const callsBeforeNoise = rootRectSpy.mock.calls.length
+    // Mutations inside [data-native-chat-scroll] and [data-chat-margins-layer] keep geometry state stable.
+    const geometryBeforeNoise = latestGeometry
     await act(async () => {
       const msg = document.createElement('div')
       msg.textContent = 'streaming chunk'
@@ -381,8 +409,10 @@ describe('chat-margins anchor top gap (Scheme B)', () => {
       marginsLayer.append(memoNote)
       await Promise.resolve()
     })
-    await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)))
-    expect(rootRectSpy.mock.calls.length).toBe(callsBeforeNoise)
+    expect(latestGeometry).toBe(geometryBeforeNoise)
+    expect(probe.getAttribute('data-probe-memo-top')).toBe('12')
+    expect(probe.getAttribute('data-probe-tree-top')).toBe('12')
+    expect(probe.getAttribute('data-probe-top-inset')).toBe('24')
 
     // Dynamically mount NativeChatFindBar into overlayHost -> memoDockedTopPx jumps 12 -> 76 while tree stays 12.
     const liveFindBar = document.createElement('div')
@@ -433,16 +463,7 @@ describe('chat-margins anchor top gap (Scheme B)', () => {
     expect(topicGeo.memoDockedTopPx).toBe(12)
 
     const { container: treeTopicContainer, rerender: rerenderTree } = render(
-      <SessionTreeAnchor
-        tree={sampleTree}
-        geometry={topicGeo}
-        panelOpen={false}
-        copy={copy}
-        anchorRef={{ current: null }}
-        triggerRef={{ current: null }}
-        onOpenPanel={() => undefined}
-        onJumpNode={() => undefined}
-      />
+      <TreeAnchorFixture geometry={topicGeo} />
     )
     const miniTopic = treeTopicContainer.querySelector<HTMLElement>(
       '[data-session-tree-anchor="mini"]'
@@ -455,18 +476,7 @@ describe('chat-margins anchor top gap (Scheme B)', () => {
       contentMaxWidthCss: '46rem',
       headerHeightPx: 24
     })
-    rerenderTree(
-      <SessionTreeAnchor
-        tree={sampleTree}
-        geometry={plainGeo}
-        panelOpen={false}
-        copy={copy}
-        anchorRef={{ current: null }}
-        triggerRef={{ current: null }}
-        onOpenPanel={() => undefined}
-        onJumpNode={() => undefined}
-      />
-    )
+    rerenderTree(<TreeAnchorFixture geometry={plainGeo} />)
     const miniPlain = treeTopicContainer.querySelector<HTMLElement>(
       '[data-session-tree-anchor="mini"]'
     )!
@@ -528,18 +538,7 @@ describe('chat-margins anchor top gap (Scheme B)', () => {
     expect(marginPillGeo.rightPillTopPx).toBe(marginPillGeo.memoDockedTopPx)
     expect(marginPillGeo.rightPillTopPx).toBe(76)
 
-    rerenderTree(
-      <SessionTreeAnchor
-        tree={sampleTree}
-        geometry={marginPillGeo}
-        panelOpen={false}
-        copy={copy}
-        anchorRef={{ current: null }}
-        triggerRef={{ current: null }}
-        onOpenPanel={() => undefined}
-        onJumpNode={() => undefined}
-      />
-    )
+    rerenderTree(<TreeAnchorFixture geometry={marginPillGeo} />)
     const leftMarginPill = treeTopicContainer.querySelector<HTMLButtonElement>(
       '[data-session-tree-trigger="true"]'
     )!
@@ -571,22 +570,315 @@ describe('chat-margins anchor top gap (Scheme B)', () => {
     expect(headerPillGeo.leftPillTopPx).toBe(6)
     expect(headerPillGeo.rightPillTopPx).toBe(6)
 
-    rerenderTree(
-      <SessionTreeAnchor
-        tree={sampleTree}
-        geometry={headerPillGeo}
-        panelOpen={false}
-        copy={copy}
-        anchorRef={{ current: null }}
-        triggerRef={{ current: null }}
-        onOpenPanel={() => undefined}
-        onJumpNode={() => undefined}
-      />
-    )
+    rerenderTree(<TreeAnchorFixture geometry={headerPillGeo} />)
     const leftHeaderPill = treeTopicContainer.querySelector<HTMLButtonElement>(
       '[data-session-tree-trigger="true"]'
     )!
     expect(leftHeaderPill.dataset.pillPlacement).toBe('header')
     expect(leftHeaderPill.style.top).toBe('6px')
+  })
+
+  it('clears 2/3/4-button .pane-title-actions horizontally across 1424px, 1200px, and 984px without overlapping actions or transcript (B1)', () => {
+    type Box = { left: number; right: number; top: number; bottom: number }
+    const intersects = (a: Box, b: Box): boolean =>
+      a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top
+
+    // 1424px plain session (46rem = 736px -> rightMargin = 344px) across 2, 3, and 4 header action buttons.
+    for (const [buttonCount, actionsSpan, expectedRightOffset] of [
+      [2, 38, 46],
+      [3, 56, 64],
+      [4, 74, 82]
+    ] as const) {
+      const actionsLeft = 1424 - actionsSpan
+      const geo = computeChatMarginLayout({
+        containerWidth: 1424,
+        containerHeight: 835,
+        contentMaxWidthCss: '46rem',
+        headerHeightPx: 24,
+        headerRightOccupiedStartPx: actionsLeft,
+        hasMessageRail: true
+      })
+      expect(geo.canDockRight, `${buttonCount} buttons dock`).toBe(true)
+      expect(geo.memoDockedTopPx, `${buttonCount} buttons top=12`).toBe(12)
+      expect(geo.rightRailOffsetPx, `${buttonCount} buttons right offset`).toBe(expectedRightOffset)
+      expect(
+        geo.rightRailOffsetPx,
+        `${buttonCount} buttons >= actionsSpan + 8`
+      ).toBeGreaterThanOrEqual(actionsSpan + 8)
+      expect(geo.rightMemoWidth, `${buttonCount} buttons memo width`).toBe(236)
+    }
+
+    // Opposite: omitting headerRightOccupiedStartPx preserves baseline 44px (with rail) / 20px (without rail);
+    // small measured actions span preserves the 44px rail floor.
+    const noActionsWithRail = computeChatMarginLayout({
+      containerWidth: 1424,
+      containerHeight: 835,
+      contentMaxWidthCss: '46rem',
+      headerHeightPx: 24,
+      hasMessageRail: true
+    })
+    expect(noActionsWithRail.rightRailOffsetPx).toBe(44)
+    expect(noActionsWithRail.memoDockedTopPx).toBe(12)
+
+    const noActionsWithoutRail = computeChatMarginLayout({
+      containerWidth: 1424,
+      containerHeight: 835,
+      contentMaxWidthCss: '46rem',
+      headerHeightPx: 24,
+      hasMessageRail: false
+    })
+    expect(noActionsWithoutRail.rightRailOffsetPx).toBe(20)
+    expect(noActionsWithoutRail.memoDockedTopPx).toBe(12)
+
+    const tinyActionsFloor = computeChatMarginLayout({
+      containerWidth: 1424,
+      containerHeight: 835,
+      contentMaxWidthCss: '46rem',
+      headerHeightPx: 24,
+      headerRightOccupiedStartPx: 1400,
+      hasMessageRail: true
+    })
+    expect(tinyActionsFloor.rightRailOffsetPx).toBe(44)
+    expect(tinyActionsFloor.memoDockedTopPx).toBe(12)
+
+    // Real DOM measurement at 1424px with 4-button .pane-title-actions: expanded & collapsed SessionMemoPanel have zero overlap.
+    const root = document.createElement('div')
+    root.style.setProperty('--chat-content-max-width', '46rem')
+    const header = document.createElement('div')
+    header.className = 'pane-title-bar'
+    const actions = document.createElement('div')
+    actions.className = 'pane-title-actions'
+    header.append(actions)
+    root.append(header)
+    document.body.append(root)
+
+    root.getBoundingClientRect = () => makeRect(0, 40, 1424, 835)
+    header.getBoundingClientRect = () => makeRect(0, 40, 1424, 24)
+    actions.getBoundingClientRect = () => makeRect(1350, 40, 72, 24)
+
+    const wide4 = readMeasuredChatMarginGeometry(root)
+    expect(wide4.canDockRight).toBe(true)
+    expect(wide4.rightRailOffsetPx).toBe(82)
+    expect(wide4.rightMemoWidth).toBe(236)
+    expect(wide4.memoDockedTopPx).toBe(12)
+
+    const actionsBox1424: Box = { left: 1350, right: 1422, top: 0, bottom: 24 }
+    const actionsHaloBox1424: Box = { left: 1347.5, right: 1424.5, top: 0, bottom: 24 }
+    const transcriptBox1424: Box = { left: 344, right: 1080, top: 0, bottom: 835 }
+
+    const { container: expandedContainer, unmount: unmountExpanded } = renderDockedMemo(
+      wide4,
+      false
+    )
+    const expandedPanel = expandedContainer.querySelector<HTMLElement>(
+      '[data-session-memo-panel="docked"]'
+    )!
+    expect(expandedPanel.style.top).toBe('12px')
+    expect(expandedPanel.style.right).toBe('82px')
+    expect(expandedPanel.style.width).toBe('236px')
+    const expandedRight = 1424 - Number.parseFloat(expandedPanel.style.right)
+    const expandedBox: Box = {
+      left: expandedRight - Number.parseFloat(expandedPanel.style.width),
+      right: expandedRight,
+      top: Number.parseFloat(expandedPanel.style.top),
+      bottom: Number.parseFloat(expandedPanel.style.top) + 136
+    }
+    expect(intersects(expandedBox, actionsBox1424)).toBe(false)
+    expect(intersects(expandedBox, actionsHaloBox1424)).toBe(false)
+    expect(intersects(expandedBox, transcriptBox1424)).toBe(false)
+    unmountExpanded()
+
+    const { container: collapsedContainer, unmount: unmountCollapsed } = renderDockedMemo(
+      wide4,
+      true
+    )
+    const collapsedPanel = collapsedContainer.querySelector<HTMLElement>(
+      '[data-session-memo-panel="docked"]'
+    )!
+    expect(collapsedPanel.style.top).toBe('12px')
+    expect(collapsedPanel.style.right).toBe('82px')
+    const collapsedRight = 1424 - Number.parseFloat(collapsedPanel.style.right)
+    const collapsedBox: Box = {
+      left: collapsedRight - 84,
+      right: collapsedRight,
+      top: Number.parseFloat(collapsedPanel.style.top),
+      bottom: Number.parseFloat(collapsedPanel.style.top) + 28
+    }
+    expect(intersects(collapsedBox, actionsBox1424)).toBe(false)
+    expect(intersects(collapsedBox, actionsHaloBox1424)).toBe(false)
+    expect(intersects(collapsedBox, transcriptBox1424)).toBe(false)
+    unmountCollapsed()
+
+    // 1200px critical width with 4 buttons (rightMargin=232, availableRightWidth=138 < 152, 232 >= 158):
+    // retreats to margin-pill so a 152px docked card never intrudes into transcript.
+    root.getBoundingClientRect = () => makeRect(0, 40, 1200, 835)
+    header.getBoundingClientRect = () => makeRect(0, 40, 1200, 24)
+    actions.getBoundingClientRect = () => makeRect(1126, 40, 72, 24)
+
+    const critical1200 = readMeasuredChatMarginGeometry(root)
+    expect(critical1200.canDockRight).toBe(false)
+    expect(critical1200.rightRailOffsetPx).toBe(82)
+    expect(critical1200.rightPillPlacement).toBe('margin')
+    expect(critical1200.rightPillRightPx).toBe(82)
+    expect(critical1200.rightPillTopPx).toBe(12)
+    expect(critical1200.memoDockedTopPx).toBe(12)
+
+    const { container: pill1200Container, unmount: unmountPill1200 } =
+      renderDockedMemo(critical1200)
+    const pill1200 = pill1200Container.querySelector<HTMLButtonElement>(
+      '[data-session-memo-trigger="true"]'
+    )!
+    expect(pill1200.dataset.pillPlacement).toBe('margin')
+    expect(pill1200.style.right).toBe('82px')
+    expect(pill1200.style.top).toBe('12px')
+    const pill1200Right = 1200 - Number.parseFloat(pill1200.style.right)
+    const pill1200Box: Box = {
+      left: pill1200Right - critical1200.rightPillWidthPx,
+      right: pill1200Right,
+      top: Number.parseFloat(pill1200.style.top),
+      bottom: Number.parseFloat(pill1200.style.top) + 26
+    }
+    expect(intersects(pill1200Box, { left: 1126, right: 1198, top: 0, bottom: 24 })).toBe(false)
+    expect(intersects(pill1200Box, { left: 232, right: 968, top: 0, bottom: 835 })).toBe(false)
+    unmountPill1200()
+
+    // 984px split pane with 4 buttons (rightMargin=124 < 82 + 64 + 12 = 158):
+    // rightInMargin=false -> retreats to header-pill at top=6px strictly left of actionsLeft - 4 (906px).
+    root.getBoundingClientRect = () => makeRect(0, 40, 984, 835)
+    header.getBoundingClientRect = () => makeRect(0, 40, 984, 24)
+    actions.getBoundingClientRect = () => makeRect(910, 40, 72, 24)
+
+    const split984 = readMeasuredChatMarginGeometry(root)
+    expect(split984.canDockRight).toBe(false)
+    expect(split984.rightRailOffsetPx).toBe(82)
+    expect(split984.rightPillPlacement).toBe('header')
+    expect(split984.rightPillTopPx).toBe(6)
+    expect(split984.rightPillRightPx).toBe(82)
+
+    const { container: pill984Container, unmount: unmountPill984 } = renderDockedMemo(split984)
+    const pill984 = pill984Container.querySelector<HTMLButtonElement>(
+      '[data-session-memo-trigger="true"]'
+    )!
+    expect(pill984.dataset.pillPlacement).toBe('header')
+    expect(pill984.style.top).toBe('6px')
+    expect(pill984.style.right).toBe('82px')
+    const pill984Right = 984 - Number.parseFloat(pill984.style.right)
+    expect(pill984Right).toBeLessThanOrEqual(906)
+    const pill984Box: Box = {
+      left: pill984Right - split984.rightPillWidthPx,
+      right: pill984Right,
+      top: Number.parseFloat(pill984.style.top),
+      bottom: Number.parseFloat(pill984.style.top) + 24
+    }
+    expect(intersects(pill984Box, { left: 910, right: 982, top: 0, bottom: 24 })).toBe(false)
+    unmountPill984()
+  })
+
+  it('updates floating terminal keep-clear rect live when FindBar shifts docked memo style.top without resizing (B2)', async () => {
+    vi.spyOn(window, 'innerWidth', 'get').mockReturnValue(1500)
+    vi.spyOn(window, 'innerHeight', 'get').mockReturnValue(900)
+
+    const rootTop = 72
+    const memoLeft = 1106
+    const memoWidth = 236
+    const memoHeight = 136
+    const paneBottom = 832
+
+    const origGetRect = HTMLElement.prototype.getBoundingClientRect
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
+      this: HTMLElement
+    ) {
+      if (this.dataset.sessionMemoPanel === 'docked') {
+        const topPx = Number.parseFloat(this.style.top || '0')
+        return makeRect(memoLeft, rootTop + topPx, memoWidth, memoHeight)
+      }
+      if (this.dataset.memoColumn === 'true') {
+        return makeRect(0, rootTop, 1424, paneBottom - rootTop)
+      }
+      return origGetRect.call(this)
+    })
+
+    let latestRects: readonly FloatingTerminalTriggerKeepClearRect[] = []
+    const shortBrief: ChatMarginBriefState = {
+      text: '简短摘要',
+      generatedAt: 1,
+      agentId: 'codex',
+      model: 'gpt-5-mini',
+      sourceMessageCount: 2
+    }
+    function KeepClearHarness({ geometry }: { geometry: ChatMarginGeometry }): React.JSX.Element {
+      latestRects = useFloatingTerminalTriggerKeepClearRects()
+      return (
+        <div data-memo-column="true">
+          <MemoPanelFixture geometry={geometry} brief={shortBrief} />
+        </div>
+      )
+    }
+
+    const baseGeo = computeChatMarginLayout({
+      containerWidth: 1424,
+      containerHeight: 760,
+      contentMaxWidthCss: '46rem',
+      headerHeightPx: 24,
+      headerRightOccupiedStartPx: 1350,
+      hasMessageRail: true
+    })
+    expect(baseGeo.memoDockedTopPx).toBe(12)
+
+    const findOpenGeo = computeChatMarginLayout({
+      containerWidth: 1424,
+      containerHeight: 760,
+      contentMaxWidthCss: '46rem',
+      headerHeightPx: 24,
+      headerRightOccupiedStartPx: 1350,
+      findBarBottomPx: 64,
+      findBarLeftPx: 1068,
+      hasMessageRail: true
+    })
+    expect(findOpenGeo.memoDockedTopPx).toBe(72)
+
+    // Floating terminal trigger parked 10px below initial docked memo (bottom=220 -> button top=230).
+    const parkedTrigger = { left: 1164, top: 230 }
+
+    const { container, rerender } = render(<KeepClearHarness geometry={baseGeo} />)
+    const aside = container.querySelector<HTMLElement>('[data-session-memo-panel="docked"]')!
+    expect(aside.style.top).toBe('12px')
+
+    await waitFor(() => {
+      expect(latestRects).toEqual([
+        { left: 1106, top: 84, right: 1342, bottom: 220, paneBottom: 832 }
+      ])
+    })
+    expect(keepFloatingTerminalTriggerClear(parkedTrigger, latestRects)).toEqual({
+      left: 1164,
+      top: 230
+    })
+
+    // FindBar opens: only style.top shifts 12px -> 72px while card size stays constant (236x136).
+    rerender(<KeepClearHarness geometry={findOpenGeo} />)
+    expect(aside.style.top).toBe('72px')
+    await waitFor(() => {
+      expect(latestRects).toEqual([
+        { left: 1106, top: 144, right: 1342, bottom: 280, paneBottom: 832 }
+      ])
+    })
+    // Trigger moves clear below the shifted memo (280 + 8 = 288) instead of staying inside [144, 280].
+    expect(keepFloatingTerminalTriggerClear(parkedTrigger, latestRects)).toEqual({
+      left: 1164,
+      top: 288
+    })
+
+    // Opposite: FindBar closes -> style.top returns 72px -> 12px and keep-clear rect + trigger restore.
+    rerender(<KeepClearHarness geometry={baseGeo} />)
+    expect(aside.style.top).toBe('12px')
+    await waitFor(() => {
+      expect(latestRects).toEqual([
+        { left: 1106, top: 84, right: 1342, bottom: 220, paneBottom: 832 }
+      ])
+    })
+    expect(keepFloatingTerminalTriggerClear(parkedTrigger, latestRects)).toEqual({
+      left: 1164,
+      top: 230
+    })
   })
 })

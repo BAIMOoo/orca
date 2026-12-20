@@ -153,7 +153,9 @@ export function SessionMemoPanel(props: SessionMemoPanelProps): React.JSX.Elemen
     ((preClearMemo?.brief?.text.trim().length ?? 0) > 0 || (preClearMemo?.notes.length ?? 0) > 0)
 
   const keepClear = isVisible && !shouldRetreatToPill && !effectiveCollapsed && !effectiveLifted
-  useKeepFloatingTerminalTriggerClear(memoRef, keepClear && !collapseAnimating)
+  useKeepFloatingTerminalTriggerClear(memoRef, keepClear && !collapseAnimating, {
+    observeStyle: true
+  })
   useLayoutEffect(() => {
     const el = memoRef.current
     if (!el || shouldRetreatToPill) {

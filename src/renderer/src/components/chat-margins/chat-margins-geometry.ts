@@ -158,10 +158,14 @@ export function computeChatMarginLayout(input: ChatMarginGeometryInput): ChatMar
     140,
     Math.floor(containerHeight - memoDockedTopPx - CHAT_MARGIN_BOTTOM_TRIGGER_CLEARANCE_PX)
   )
-  const rightRailOffsetPx =
-    (input.hasMessageRail ?? containerWidth >= 512)
-      ? CHAT_MARGIN_RIGHT_RAIL_CLEARANCE_PX
-      : CHAT_MARGIN_NO_RAIL_OFFSET_PX
+  const hasRail = input.hasMessageRail ?? containerWidth >= 512
+  const baseRight = hasRail ? CHAT_MARGIN_RIGHT_RAIL_CLEARANCE_PX : CHAT_MARGIN_NO_RAIL_OFFSET_PX
+  const rightStart = positivePx(input.headerRightOccupiedStartPx)
+  const actionsReserve =
+    rightStart > 0 && rightStart < containerWidth
+      ? Math.ceil(containerWidth - rightStart) + CHAT_MARGIN_DOCKED_GAP_PX
+      : 0
+  const rightRailOffsetPx = Math.max(baseRight, actionsReserve)
 
   const maxWidthPx = parseChatContentMaxWidthPx(input.contentMaxWidthCss, input.rootFontSizePx)
   let leftMarginPx = 0
@@ -177,19 +181,18 @@ export function computeChatMarginLayout(input: ChatMarginGeometryInput): ChatMar
     }
   }
 
+  const rightAvail = Math.floor(rightMarginPx - rightRailOffsetPx - CHAT_MARGIN_TRANSCRIPT_GAP_PX)
   const canDockLeft = maxWidthPx !== null && leftMarginPx >= CHAT_MARGIN_MIN_SIDE_WIDTH_PX
-  const canDockRight = maxWidthPx !== null && rightMarginPx >= CHAT_MARGIN_MIN_SIDE_WIDTH_PX
+  const canDockRight =
+    maxWidthPx !== null && rightMarginPx >= CHAT_MARGIN_MIN_SIDE_WIDTH_PX && rightAvail >= 152
   const leftZoneWidth = canDockLeft
     ? Math.floor(Math.max(194, Math.min(380, leftMarginPx - CHAT_MARGIN_TRANSCRIPT_GAP_PX)))
     : 0
-  const availableRightWidth = Math.floor(
-    rightMarginPx - rightRailOffsetPx - CHAT_MARGIN_TRANSCRIPT_GAP_PX
-  )
   const rightMemoWidth =
     maxWidthPx === null
       ? 220
       : canDockRight
-        ? Math.min(236, Math.max(152, availableRightWidth))
+        ? Math.min(236, Math.max(152, rightAvail))
         : Math.min(236, Math.max(196, Math.floor(containerWidth - 24)))
 
   const flooredLeftMargin = Math.floor(leftMarginPx)
