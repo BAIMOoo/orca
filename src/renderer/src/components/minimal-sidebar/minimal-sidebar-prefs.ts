@@ -27,6 +27,8 @@ export {
 export {
   MINIMAL_SIDEBAR_ENABLED_KEY,
   MINIMAL_SIDEBAR_PREFS_KEY,
+  MINIMAL_SIDEBAR_PREFS_PERSIST_DEBOUNCE_MS,
+  flushMinimalSidebarPrefsPersist,
   readMinimalSidebarEnabled,
   readMinimalSidebarPrefs,
   resetMinimalSidebarPrefsForTest,

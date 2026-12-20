@@ -4,9 +4,15 @@ import { resolve } from 'node:path'
 import { useState } from 'react'
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { MinimalSidebarViewStage } from '../MinimalSidebarViewStage'
 import { MinimalSidebarWalnutDeck } from '../MinimalSidebarWalnutDeck'
 import type { MinimalSidebarView } from '../minimal-sidebar-types'
-import { getWalnutAnimations, resolveTileLabelAnim } from '../minimal-sidebar-walnut-deck'
+import {
+  WALNUT_Z_DRAW_SWAP_MS,
+  WALNUT_Z_SINK_SWAP_MS,
+  getWalnutAnimations,
+  isWalnutDrawFront
+} from '../minimal-sidebar-walnut-deck'
 
 const walnutCss = readFileSync(resolve(__dirname, '../minimal-sidebar-walnut.css'), 'utf8')
 const sidebarCss = readFileSync(resolve(__dirname, '../minimal-sidebar.css'), 'utf8')
@@ -31,12 +37,18 @@ function extractKeyframesBlocks(css: string): { readonly name: string; readonly 
   return blocks
 }
 
-function WalnutDeckStatefulHarness({ initial = 'bots' }: { initial?: MinimalSidebarView }) {
+function WalnutDeckStatefulHarness({
+  initial = 'bots',
+  sessionUnread = 33
+}: {
+  initial?: MinimalSidebarView
+  sessionUnread?: number
+}) {
   const [view, setView] = useState<MinimalSidebarView>(initial)
   return (
     <MinimalSidebarWalnutDeck
       view={view}
-      sessionDoneUnreadCount={33}
+      sessionDoneUnreadCount={sessionUnread}
       sessionUrgentCount={4}
       botDoneUnreadCount={31}
       botUrgentCount={2}
@@ -54,8 +66,8 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-describe('MinimalSidebarWalnutDeck Plan C, proportional full-width, and pure-GPU contracts', () => {
-  it('renders pure text solid-wood tiles with zero visible count badges while preserving sr-only and aria-label accessibility', () => {
+describe('MinimalSidebarWalnutDeck Scheme 1 faithful arc, pure-GPU split, and viewport-bounded stage', () => {
+  it('renders pure text solid-wood dual-layer tiles with zero visible count badges while preserving sr-only and aria-label accessibility', () => {
     const { container, rerender } = render(
       <MinimalSidebarWalnutDeck
         view="bots"
@@ -69,22 +81,28 @@ describe('MinimalSidebarWalnutDeck Plan C, proportional full-width, and pure-GPU
       />
     )
 
-    // Plan C: 0 visible count pills/numbers on painted wood tiles.
     expect(container.querySelectorAll('.orca-ms-walnut-cnt')).toHaveLength(0)
     expect(container.querySelectorAll('[data-walnut-has-count]')).toHaveLength(0)
+    expect(container.querySelectorAll('[data-walnut-expose]')).toHaveLength(0)
+    expect(container.querySelectorAll('[data-walnut-lbl-anim]')).toHaveLength(0)
 
-    const paintedTiles = Array.from(container.querySelectorAll<HTMLElement>('.orca-ms-walnut-tile'))
-    expect(paintedTiles).toHaveLength(3)
-    expect(paintedTiles.map((tile) => tile.textContent?.trim())).toEqual([
+    const paintedSlots = Array.from(
+      container.querySelectorAll<HTMLElement>('.orca-ms-walnut-slot.orca-ms-walnut-tile')
+    )
+    expect(paintedSlots).toHaveLength(3)
+    expect(container.querySelectorAll('.orca-ms-walnut-body')).toHaveLength(3)
+    expect(paintedSlots.map((slot) => slot.textContent?.trim())).toEqual([
       'Sessions',
       'Bots',
       'Working'
     ])
-    for (const tile of paintedTiles) {
-      expect(tile.textContent).not.toMatch(/\d/)
+    for (const slot of paintedSlots) {
+      expect(slot.textContent).not.toMatch(/\d/)
+      expect(
+        slot.querySelector(':scope > .orca-ms-walnut-body > .orca-ms-walnut-face')
+      ).toBeTruthy()
     }
 
-    // Accessibility & test compatibility preserved inside hit layer buttons.
     const tabs = screen.getAllByRole('tab')
     expect(tabs).toHaveLength(3)
     expect(tabs[0]?.getAttribute('aria-label')).toBe('Sessions, 33 unread')
@@ -107,69 +125,72 @@ describe('MinimalSidebarWalnutDeck Plan C, proportional full-width, and pure-GPU
         onSelectView={() => {}}
       />
     )
-    expect(container.querySelectorAll('.orca-ms-walnut-cnt')).toHaveLength(0)
-    expect(
-      Array.from(container.querySelectorAll<HTMLElement>('.orca-ms-walnut-tile')).map((tile) =>
-        tile.textContent?.trim()
-      )
-    ).toEqual(['Sessions', 'Bots', 'Working'])
     expect(
       screen.getAllByRole('tab')[2]?.querySelector('.orca-ms-view-cnt.sr-only')?.textContent
     ).toBe('9+')
   })
 
-  it('enforces single-factor proportional scaling, outer-edge perspective bleed, AA contrast tokens, and zero legacy dead styles', () => {
+  it('enforces Scheme 1 79u/63.5u/15.5u geometry, outer-slot flat stacking, AA contrast tokens, and 110/79 grain ratio', () => {
     const viewBarRule = sidebarCss.match(/(?:^|\n)\.orca-ms-view-bar\s*\{([^{}]*)\}/)?.[1] ?? ''
     expect(viewBarRule).toContain('container-type: inline-size;')
     expect(viewBarRule).toContain('width: 100%;')
     expect(viewBarRule).toContain('overflow: visible;')
     expect(sidebarCss).not.toMatch(/\.orca-ms-view-bar\s*\{[^{}]*margin-inline:\s*-/)
 
-    // B3: Single uniform scale factor --walnut-u derives all tile geometry synchronously with no decoupled clamps.
     const deckRule = walnutCss.match(/(?:^|\n)\.orca-ms-walnut-deck\s*\{([^{}]*)\}/)?.[1] ?? ''
     expect(deckRule).toContain('width: 100%;')
-    expect(deckRule).toContain('--walnut-u: clamp(0.9px, calc(100cqw / 214), 1.38px);')
-    expect(deckRule).toContain('--walnut-tile-w: calc(88 * var(--walnut-u));')
+    expect(deckRule).toContain('--walnut-u: clamp(0.9px, calc(100cqw / 214), 1.24px);')
+    expect(deckRule).toContain('--walnut-tile-w: calc(79 * var(--walnut-u));')
     expect(deckRule).toContain('--walnut-tile-h: calc(32 * var(--walnut-u));')
-    expect(deckRule).toContain('--walnut-overlap: calc(29 * var(--walnut-u));')
-    expect(deckRule).toContain('--walnut-pitch: calc(59 * var(--walnut-u));')
+    expect(deckRule).toContain('--walnut-pitch: calc(63.5 * var(--walnut-u));')
+    expect(deckRule).toContain('--walnut-overlap: calc(15.5 * var(--walnut-u));')
     expect(deckRule).toContain('--walnut-font-size: calc(11 * var(--walnut-u));')
     expect(deckRule).toContain('--walnut-origin-x: calc((100cqw - 206 * var(--walnut-u)) / 2);')
     expect(deckRule).toContain('--walnut-outer-bleed: clamp(0px, var(--walnut-origin-x), 5px);')
-    expect(deckRule).not.toContain('width: 214px')
-    expect(deckRule).not.toContain('height: 100px')
     expect(deckRule).toContain('--walnut-well-top: 3px;')
+    expect(deckRule).not.toContain('perspective')
 
-    // B4: Active outer slots expand outward by --walnut-outer-bleed to cover translateZ(10px) projection.
+    // Outer slot must never set transform, will-change: transform, or preserve-3d.
+    const slotRule = walnutCss.match(/(?:^|\n)\.orca-ms-walnut-slot\s*\{([^{}]*)\}/)?.[1] ?? ''
+    expect(slotRule).not.toMatch(/\btransform\b|\bwill-change\b|\bpreserve-3d\b/i)
+    expect(walnutCss).not.toMatch(/\bpreserve-3d\b/i)
+
+    const bodyRule = walnutCss.match(/(?:^|\n)\.orca-ms-walnut-body\s*\{([^{}]*)\}/)?.[1] ?? ''
+    expect(bodyRule).toContain('will-change: transform;')
+
+    // Active outer slots expand outward by --walnut-outer-bleed.
     expect(walnutCss).toContain('left: calc(var(--walnut-origin-x) - var(--walnut-outer-bleed));')
     expect(walnutCss).toContain('width: calc(var(--walnut-tile-w) + var(--walnut-outer-bleed));')
 
-    // B1: Bright ivory label + 0.86 inactive opacity + 0.24 dim for >= 4.5:1 WCAG AA over lightest wood grain.
+    // WCAG AA >= 4.5:1 label + dim tokens preserved.
     const dimRule = walnutCss.match(/(?:^|\n)\.orca-ms-walnut-dim\s*\{([^{}]*)\}/)?.[1] ?? ''
     expect(dimRule).toContain('rgba(12, 7, 4, 0.24)')
     const lblRule = walnutCss.match(/(?:^|\n)\.orca-ms-walnut-lbl\s*\{([^{}]*)\}/)?.[1] ?? ''
     expect(lblRule).toContain('color: #fff8f0;')
     expect(lblRule).toContain('opacity: 0.86;')
-    expect(lblRule).not.toMatch(/\btransition\s*:/)
+    expect(lblRule).toContain('transform: translate3d(0%, -14%, 0);')
+    expect(lblRule).not.toMatch(/\bscale\s*\(|\btransition\s*:/)
 
     const grainRule = walnutCss.match(/(?:^|\n)\.orca-ms-walnut-grain\s*\{([^{}]*)\}/)?.[1] ?? ''
-    expect(grainRule).toContain('calc(var(--walnut-tile-w) * 110 / 88)')
-    expect(grainRule).toContain('calc(var(--walnut-tile-w) * 62 / 88)')
+    expect(grainRule).toContain('calc(var(--walnut-tile-w) * 110 / 79)')
+    expect(grainRule).toContain('calc(var(--walnut-tile-w) * 62 / 79)')
 
     expect(walnutCss).not.toContain('.orca-ms-walnut-cnt')
     expect(walnutCss).not.toContain(':has(')
-    expect(walnutCss).toContain('.theme-transition-disabled .orca-ms-walnut-tile')
+    expect(walnutCss).toContain('.theme-transition-disabled .orca-ms-walnut-body')
     expect(walnutCss).toContain('.theme-transition-disabled .orca-ms-walnut-lbl')
   })
 
-  it('enforces 100% pure-GPU keyframes (including catching var(--x) properly) and 0 layout-property jumps on expose/active transitions', () => {
+  it('enforces 100% pure-GPU keyframes (0 z-index, 0 var, 0 horizontal label drift) and faithful 11-point C2 right-hand arc peaks', () => {
     const keyframes = extractKeyframesBlocks(walnutCss)
-    expect(keyframes.length).toBeGreaterThanOrEqual(21)
+    const byName = new Map(keyframes.map((k) => [k.name, k.body]))
+    expect(keyframes).toHaveLength(14)
 
     const forbiddenInKeyframes =
-      /\bvar\s*\(|\b(?:box-shadow|filter|width|height|top|left|right|bottom|padding|margin|font-size|gap|max-width|letter-spacing|position)\b/i
+      /\bz-index\b|\bvar\s*\(|\b(?:box-shadow|filter|width|height|top|left|right|bottom|padding|margin|font-size|gap|max-width|letter-spacing|position)\b/i
 
-    // Negative self-check: ensure regex genuinely catches CSS custom properties inside keyframes.
+    // Negative self-check for both z-index and var().
+    expect('z-index: 12;').toMatch(forbiddenInKeyframes)
     expect('transform: translate3d(var(--walnut-overlap), 0, 0);').toMatch(forbiddenInKeyframes)
 
     for (const kf of keyframes) {
@@ -178,69 +199,183 @@ describe('MinimalSidebarWalnutDeck Plan C, proportional full-width, and pure-GPU
       )
     }
 
-    // State-driven label/face selectors must never mutate layout properties at t=0.
-    const stateLabelRules = Array.from(
-      walnutCss.matchAll(
-        /\.orca-ms-walnut-tile(?:\[data-walnut-expose=[^\]]+\]|\.is-active)[^{]*\.(?:orca-ms-walnut-lbl|orca-ms-walnut-face)\s*\{([^{}]*)\}/g
-      )
-    )
-    expect(stateLabelRules.length).toBeGreaterThanOrEqual(5)
-    const forbiddenLayoutProps =
-      /\b(?:font-size|padding|gap|max-width|letter-spacing|position)\s*:/i
-    for (const match of stateLabelRules) {
-      expect(match[1]).not.toMatch(forbiddenLayoutProps)
+    // Scheme 1 faithful 11-point C2 peaks + perspective(440px) inside body keyframes.
+    for (const name of [
+      'orca-ms-walnut-draw-left',
+      'orca-ms-walnut-draw-mid',
+      'orca-ms-walnut-draw-right'
+    ]) {
+      const body = byName.get(name)!
+      expect(body).toContain('perspective(440px)')
+      expect(body).toContain('-132.81%')
+      expect(body).toContain('32.7px')
+      expect(body).toContain('rotateX(-4.7deg)')
     }
+    expect(byName.get('orca-ms-walnut-draw-left')).toContain('rotateZ(3.3deg)')
+
+    // Exactly 2 pure vertical ease label keyframes (-14% <-> 0%), zero shift/scale/X drift.
+    const lblKeyframes = keyframes.filter((k) => k.name.includes('-lbl-'))
+    expect(lblKeyframes.map((k) => k.name).sort()).toEqual([
+      'orca-ms-walnut-lbl-draw',
+      'orca-ms-walnut-lbl-sink'
+    ])
+    for (const kf of lblKeyframes) {
+      expect(kf.body).not.toMatch(/\bscale\s*\(/i)
+      expect(kf.body).not.toMatch(/translate3d\(\s*-?[1-9]/)
+      expect(kf.body).toContain('translate3d(0%, -14%, 0)')
+      expect(kf.body).toContain('translate3d(0%, 0%, 0)')
+    }
+    expect(walnutCss).toContain('animation: orca-ms-walnut-lbl-draw 1020ms ease both;')
+    expect(walnutCss).toContain('animation: orca-ms-walnut-lbl-sink 1020ms ease both;')
   })
 
-  it('maps synchronized CSSAnimation label tracks for drawing, sinking, and passive-shifting tiles and collects them in WAAPI', () => {
-    // 1 -> 0 (from init-1 / steady-01): slot 0 draws from left, slot 1 sinks to right, slot 2 unchanged.
-    const phase10 = {
-      kind: 'animating' as const,
-      from: 'bots' as const,
-      to: 'status' as const,
-      priorPrevious: 'status' as const,
-      epoch: 1
+  it('syncs discrete data-walnut-z-stage at 235ms/513ms across 1x, -3x reverse, +3x drain, badge re-renders, and body animationend bubbling', async () => {
+    vi.useFakeTimers()
+    let nowMs = 1000
+    vi.spyOn(performance, 'now').mockImplementation(() => nowMs)
+
+    const { container, rerender } = render(
+      <WalnutDeckStatefulHarness initial="status" sessionUnread={33} />
+    )
+    const deck = container.querySelector<HTMLElement>('.orca-ms-walnut-deck')!
+    const tabs = screen.getAllByRole('tab')
+
+    // Normal 1x: pre (0..234ms) -> mid (235..512ms) -> post (513..1020ms) -> cleared on settle.
+    fireEvent.click(tabs[1]!)
+    expect(deck.getAttribute('data-walnut-state')).toBe('01')
+    expect(deck.getAttribute('data-walnut-z-stage')).toBe('pre')
+
+    act(() => {
+      nowMs += WALNUT_Z_SINK_SWAP_MS - 1
+      vi.advanceTimersByTime(WALNUT_Z_SINK_SWAP_MS - 1)
+    })
+    expect(deck.getAttribute('data-walnut-z-stage')).toBe('pre')
+
+    act(() => {
+      nowMs += 1
+      vi.advanceTimersByTime(1)
+    })
+    expect(deck.getAttribute('data-walnut-z-stage')).toBe('mid')
+
+    act(() => {
+      nowMs += WALNUT_Z_DRAW_SWAP_MS - WALNUT_Z_SINK_SWAP_MS
+      vi.advanceTimersByTime(WALNUT_Z_DRAW_SWAP_MS - WALNUT_Z_SINK_SWAP_MS)
+    })
+    expect(deck.getAttribute('data-walnut-z-stage')).toBe('post')
+
+    // Unrelated prop re-render mid-flight must NOT clobber data-walnut-z-stage back to pre.
+    rerender(<WalnutDeckStatefulHarness initial="status" sessionUnread={34} />)
+    expect(deck.getAttribute('data-walnut-z-stage')).toBe('post')
+
+    // Inner .orca-ms-walnut-body animationend bubbles to slot and settles cleanly.
+    const slot1Body = deck.querySelector<HTMLElement>(
+      '.orca-ms-walnut-slot.is-slot-1 .orca-ms-walnut-body'
+    )!
+    const bodyEnd = new Event('animationend', { bubbles: true })
+    Object.defineProperty(bodyEnd, 'animationName', { value: 'orca-ms-walnut-draw-mid' })
+    act(() => {
+      slot1Body.dispatchEvent(bodyEnd)
+    })
+    expect(deck.getAttribute('data-walnut-phase')).toBe('steady')
+    expect(deck.getAttribute('data-walnut-state')).toBe('steady-01')
+    expect(deck.getAttribute('data-walnut-z-stage')).toBeNull()
+
+    // Mid-flight reverse (-3x from 355ms in 'mid'): flips back mid -> pre at (355 - 235) / 3 = 40ms.
+    let anims: {
+      animationName: string
+      currentTime: number
+      playbackRate: number
+      playState: AnimationPlayState
+      finished: Promise<void>
+      play: () => void
+    }[] = []
+    Object.defineProperty(deck, 'getAnimations', {
+      configurable: true,
+      value: () => anims
+    })
+    let resolveRev!: () => void
+    const revAnim: (typeof anims)[number] = {
+      animationName: 'orca-ms-walnut-draw-right',
+      currentTime: 0,
+      playbackRate: 1,
+      playState: 'running',
+      finished: new Promise<void>((res) => {
+        resolveRev = res
+      }),
+      play() {}
     }
-    expect(resolveTileLabelAnim(phase10, '10', 0, false)).toBe('left-to-active')
-    expect(resolveTileLabelAnim(phase10, '10', 1, false)).toBe('active-to-right')
-    expect(resolveTileLabelAnim(phase10, '10', 2, false)).toBeUndefined()
+    anims = [revAnim]
+    fireEvent.click(tabs[2]!)
+    expect(deck.getAttribute('data-walnut-state')).toBe('12')
+    act(() => {
+      nowMs += 355
+      revAnim.currentTime = 355
+      vi.advanceTimersByTime(355)
+    })
+    expect(deck.getAttribute('data-walnut-z-stage')).toBe('mid')
 
-    // 0 -> 2 (from init-0): passive slot 1 shifts right -> mid without t=0 jump.
-    const phase02 = {
-      kind: 'animating' as const,
-      from: 'status' as const,
-      to: 'working' as const,
-      priorPrevious: null,
-      epoch: 1
+    fireEvent.click(tabs[1]!)
+    expect(revAnim.playbackRate).toBe(-3)
+    expect(deck.getAttribute('data-walnut-z-stage')).toBe('mid')
+    act(() => {
+      vi.advanceTimersByTime(40)
+    })
+    expect(deck.getAttribute('data-walnut-z-stage')).toBe('pre')
+
+    await act(async () => {
+      revAnim.currentTime = 0
+      resolveRev()
+      await Promise.resolve()
+    })
+    expect(deck.getAttribute('data-walnut-phase')).toBe('cooldown')
+    expect(deck.getAttribute('data-walnut-z-stage')).toBeNull()
+    act(() => {
+      vi.advanceTimersByTime(32)
+    })
+    expect(deck.getAttribute('data-walnut-phase')).toBe('steady')
+
+    // Post-cutoff (+3x from 504ms in 'mid'): flips mid -> post at (513 - 504) / 3 = 3ms.
+    let resolveFwd!: () => void
+    const fwdAnim: (typeof anims)[number] = {
+      animationName: 'orca-ms-walnut-draw-right',
+      currentTime: 0,
+      playbackRate: 1,
+      playState: 'running',
+      finished: new Promise<void>((res) => {
+        resolveFwd = res
+      }),
+      play() {}
     }
-    expect(resolveTileLabelAnim(phase02, '02', 0, false)).toBe('active-to-full')
-    expect(resolveTileLabelAnim(phase02, '02', 1, false)).toBe('right-to-mid')
-    expect(resolveTileLabelAnim(phase02, '02', 2, false)).toBe('right-to-active')
+    anims = [fwdAnim]
+    fireEvent.click(tabs[2]!)
+    act(() => {
+      nowMs += 504
+      fwdAnim.currentTime = 504
+      vi.advanceTimersByTime(504)
+    })
+    expect(deck.getAttribute('data-walnut-z-stage')).toBe('mid')
+    fireEvent.click(tabs[0]!)
+    expect(fwdAnim.playbackRate).toBe(3)
+    act(() => {
+      vi.advanceTimersByTime(3)
+    })
+    expect(deck.getAttribute('data-walnut-z-stage')).toBe('post')
+    await act(async () => {
+      fwdAnim.currentTime = 1020
+      resolveFwd()
+      await Promise.resolve()
+    })
+    expect(deck.getAttribute('data-walnut-z-stage')).toBeNull()
 
-    // 0 -> 1 (from steady-20): slot 1 draws from mid and passive slot 2 shifts full -> right.
-    const phase01From20 = {
-      kind: 'animating' as const,
-      from: 'status' as const,
-      to: 'bots' as const,
-      priorPrevious: 'working' as const,
-      epoch: 2
-    }
-    expect(resolveTileLabelAnim(phase01From20, '01', 0, false)).toBe('active-to-left')
-    expect(resolveTileLabelAnim(phase01From20, '01', 1, false)).toBe('mid-to-active')
-    expect(resolveTileLabelAnim(phase01From20, '01', 2, false)).toBe('full-to-right')
-
-    // Reduced / theme-disabled returns undefined for all slots.
-    expect(resolveTileLabelAnim(phase10, '10', 0, true)).toBeUndefined()
-
-    // WAAPI collector includes label CSSAnimations alongside tile draw/sink animations.
+    // WAAPI collector includes pure-GPU body + label + shadow + dim tracks.
     const fakeDeck = document.createElement('div')
     Object.defineProperty(fakeDeck, 'getAnimations', {
       configurable: true,
       value: () => [
         { animationName: 'orca-ms-walnut-draw-left' },
         { animationName: 'orca-ms-walnut-sink-mid' },
-        { animationName: 'orca-ms-walnut-lbl-draw-from-left' },
-        { animationName: 'orca-ms-walnut-lbl-sink-to-right' },
+        { animationName: 'orca-ms-walnut-lbl-draw' },
+        { animationName: 'orca-ms-walnut-lbl-sink' },
         { animationName: 'unrelated-fade' }
       ]
     })
@@ -249,8 +384,8 @@ describe('MinimalSidebarWalnutDeck Plan C, proportional full-width, and pure-GPU
     ).toEqual([
       'orca-ms-walnut-draw-left',
       'orca-ms-walnut-sink-mid',
-      'orca-ms-walnut-lbl-draw-from-left',
-      'orca-ms-walnut-lbl-sink-to-right'
+      'orca-ms-walnut-lbl-draw',
+      'orca-ms-walnut-lbl-sink'
     ])
   })
 
@@ -260,27 +395,22 @@ describe('MinimalSidebarWalnutDeck Plan C, proportional full-width, and pure-GPU
     const deck = container.querySelector<HTMLElement>('.orca-ms-walnut-deck')!
     const tabs = screen.getAllByRole('tab')
 
-    // Case 1: Theme transition already active before click -> 0ms instant steady settle.
     document.documentElement.classList.add('theme-transition-disabled')
     fireEvent.click(tabs[0]!)
     expect(deck.getAttribute('data-walnut-phase')).toBe('steady')
     expect(deck.getAttribute('data-walnut-state')).toBe('steady-10')
     expect(deck.getAttribute('data-walnut-motion')).toBe('reduced')
-    expect(deck.querySelector('[data-walnut-lbl-anim]')).toBeNull()
+    expect(deck.getAttribute('data-walnut-z-stage')).toBeNull()
     expect(vi.getTimerCount()).toBe(0)
 
-    // Removing class 2 frames later must not replay the settled transition.
     document.documentElement.classList.remove('theme-transition-disabled')
     expect(deck.getAttribute('data-walnut-phase')).toBe('steady')
     expect(deck.getAttribute('data-walnut-state')).toBe('steady-10')
 
-    // Case 2: Theme switches mid-flight -> MutationObserver settles in-flight deck to steady immediately.
     fireEvent.click(tabs[2]!)
     expect(deck.getAttribute('data-walnut-phase')).toBe('animating')
     expect(deck.getAttribute('data-walnut-state')).toBe('02')
-    expect(
-      deck.querySelector('.orca-ms-walnut-tile.is-slot-2')?.getAttribute('data-walnut-lbl-anim')
-    ).toBe('right-to-active')
+    expect(deck.getAttribute('data-walnut-z-stage')).toBe('pre')
 
     await act(async () => {
       document.documentElement.classList.add('theme-transition-disabled')
@@ -288,12 +418,20 @@ describe('MinimalSidebarWalnutDeck Plan C, proportional full-width, and pure-GPU
     })
     expect(deck.getAttribute('data-walnut-phase')).toBe('steady')
     expect(deck.getAttribute('data-walnut-state')).toBe('steady-02')
-    expect(deck.querySelector('[data-walnut-lbl-anim]')).toBeNull()
+    expect(deck.getAttribute('data-walnut-z-stage')).toBeNull()
     expect(vi.getTimerCount()).toBe(0)
   })
 
   it('marks data-walnut-draw-front="1" exclusively on the 4 B8 history paths and keeps non-B8 paths on back draw', () => {
     vi.useFakeTimers()
+
+    expect(
+      isWalnutDrawFront(
+        { kind: 'animating', from: 'status', to: 'bots', priorPrevious: null, epoch: 1 },
+        1,
+        true
+      )
+    ).toBe(false)
 
     const runScenario = (
       initial: MinimalSidebarView,
@@ -314,7 +452,7 @@ describe('MinimalSidebarWalnutDeck Plan C, proportional full-width, and pure-GPU
       const activeState = deck.getAttribute('data-walnut-state')
       const frontFlags = [0, 1, 2].map((s) =>
         deck
-          .querySelector(`.orca-ms-walnut-tile.is-slot-${s}`)
+          .querySelector(`.orca-ms-walnut-slot.is-slot-${s}`)
           ?.getAttribute('data-walnut-draw-front')
       )
       act(() => {
@@ -322,14 +460,13 @@ describe('MinimalSidebarWalnutDeck Plan C, proportional full-width, and pure-GPU
       })
       const settledFlags = [0, 1, 2].map((s) =>
         deck
-          .querySelector(`.orca-ms-walnut-tile.is-slot-${s}`)
+          .querySelector(`.orca-ms-walnut-slot.is-slot-${s}`)
           ?.getAttribute('data-walnut-draw-front')
       )
       unmount()
       return { beforeState, activeState, frontFlags, settledFlags }
     }
 
-    // All 4 B8 paths (+ init-0 / init-2 equivalents): prior z=6 drawing tile gets data-walnut-draw-front="1".
     expect(runScenario('status', [], 1)).toEqual({
       beforeState: 'init-0',
       activeState: '01',
@@ -367,7 +504,6 @@ describe('MinimalSidebarWalnutDeck Plan C, proportional full-width, and pure-GPU
       settledFlags: [null, null, null]
     })
 
-    // Non-B8 paths: prior z=5 back draw tile (and 10/12 non-overlapping draws) must NOT get data-walnut-draw-front.
     for (const [initial, setup, target, expectedBefore, expectedActive] of [
       ['working', [0], 1, 'steady-20', '01'],
       ['bots', [0], 2, 'steady-10', '02'],
@@ -385,52 +521,74 @@ describe('MinimalSidebarWalnutDeck Plan C, proportional full-width, and pure-GPU
     }
   })
 
-  it('keeps sink 23.5%..100% at z=7 and layers pure-GPU z-draw-front (z=6 -> z=12) cleanly for WAAPI reverse sync', () => {
-    const keyframes = new Map(extractKeyframesBlocks(walnutCss).map((k) => [k.name, k.body]))
-
-    const zFrontBody = keyframes.get('orca-ms-walnut-z-draw-front')
-    expect(zFrontBody).toBeDefined()
-    expect(zFrontBody).toMatch(/0%,\s*49\.7%\s*\{\s*z-index:\s*6;\s*\}/)
-    expect(zFrontBody).toMatch(/51%,\s*100%\s*\{\s*z-index:\s*12;\s*\}/)
-    expect(zFrontBody).not.toMatch(/\bvar\s*\(|\b(?:box-shadow|filter|width|height|top|left)\b/i)
-
-    for (const sinkName of [
-      'orca-ms-walnut-sink-left',
-      'orca-ms-walnut-sink-mid',
-      'orca-ms-walnut-sink-right'
-    ]) {
-      const body = keyframes.get(sinkName)
-      expect(body, `${sinkName} missing`).toBeDefined()
-      expect(body).toMatch(/22\.5%\s*\{[^}]*z-index:\s*10;/)
-      expect(body).toMatch(/23\.5%\s*\{[^}]*z-index:\s*7;/)
-      expect(body).toMatch(/46%,\s*100%\s*\{[^}]*z-index:\s*7;/)
-      expect(body).not.toMatch(/z-index:\s*6;/)
-    }
-
-    // Verify selector wiring covers all 4 B8 state/slot combinations with 1020ms linear both.
-    expect(walnutCss).toMatch(
-      /\[data-walnut-state='20'\]\s+\.orca-ms-walnut-tile\.is-slot-0\[data-walnut-draw-front='1'\]\s*\{[^}]*orca-ms-walnut-draw-left 1020ms linear both,\s*orca-ms-walnut-z-draw-front 1020ms linear both;/
-    )
-    expect(walnutCss).toMatch(
-      /\[data-walnut-state='01'\]\s+\.orca-ms-walnut-tile\.is-slot-1\[data-walnut-draw-front='1'\],\s*\.orca-ms-walnut-deck\[data-walnut-state='21'\]\s+\.orca-ms-walnut-tile\.is-slot-1\[data-walnut-draw-front='1'\]\s*\{[^}]*orca-ms-walnut-draw-mid 1020ms linear both,\s*orca-ms-walnut-z-draw-front 1020ms linear both;/
-    )
-    expect(walnutCss).toMatch(
-      /\[data-walnut-state='02'\]\s+\.orca-ms-walnut-tile\.is-slot-2\[data-walnut-draw-front='1'\]\s*\{[^}]*orca-ms-walnut-draw-right 1020ms linear both,\s*orca-ms-walnut-z-draw-front 1020ms linear both;/
+  it('bounds t=690ms stage cascade scan to viewport rows and terminates immediately past viewport bottom on 45-row lists', () => {
+    vi.useFakeTimers()
+    const rows = Array.from({ length: 45 }, (_, idx) => (
+      <div key={idx} className="orca-ms-row" data-row-idx={idx}>
+        Row {idx}
+      </div>
+    ))
+    const stageView = render(
+      <MinimalSidebarViewStage
+        activeView="status"
+        isScrolled={false}
+        isDragging={false}
+        query=""
+        onQueryChange={() => {}}
+        onScrollToTop={() => {}}
+      >
+        <div className="orca-ms-split-single">{rows}</div>
+      </MinimalSidebarViewStage>
     )
 
-    // Verify WAAPI collector captures orca-ms-walnut-z-draw-front alongside draw/sink/lbl tracks.
-    const fakeDeck = document.createElement('div')
-    Object.defineProperty(fakeDeck, 'getAnimations', {
-      configurable: true,
-      value: () => [
-        { animationName: 'orca-ms-walnut-draw-mid' },
-        { animationName: 'orca-ms-walnut-z-draw-front' },
-        { animationName: 'orca-ms-walnut-sink-left' },
-        { animationName: 'orca-ms-walnut-lbl-draw-from-right' }
-      ]
+    stageView.rerender(
+      <MinimalSidebarViewStage
+        activeView="bots"
+        isScrolled={false}
+        isDragging={false}
+        query=""
+        onQueryChange={() => {}}
+        onScrollToTop={() => {}}
+      >
+        <div className="orca-ms-split-single">{rows}</div>
+      </MinimalSidebarViewStage>
+    )
+
+    const measuredIndices: number[] = []
+    const scrollViewport = stageView.container.querySelector<HTMLElement>('.orca-ms-split-single')!
+    vi.spyOn(scrollViewport, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 100, 260, 300))
+    const rowEls = Array.from(stageView.container.querySelectorAll<HTMLElement>('.orca-ms-row'))
+    rowEls.forEach((el, idx) => {
+      vi.spyOn(el, 'getBoundingClientRect').mockImplementation(() => {
+        measuredIndices.push(idx)
+        // Rows 0..9 sit in [100, 400); row 10 starts at y=400 (past viewport bottom).
+        return new DOMRect(0, 100 + idx * 30, 260, 28)
+      })
     })
-    expect(
-      getWalnutAnimations(fakeDeck).map((a) => ('animationName' in a ? a.animationName : ''))
-    ).toContain('orca-ms-walnut-z-draw-front')
+
+    act(() => {
+      vi.advanceTimersByTime(690)
+    })
+
+    // Measured rows 0..10 (stops immediately on row 10 >= viewport bottom); rows 11..44 untouched!
+    expect(measuredIndices).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10])
+    expect(rowEls.slice(0, 6).map((el) => el.getAttribute('data-ms-stagger'))).toEqual([
+      '0',
+      '1',
+      '2',
+      '3',
+      '4',
+      '5'
+    ])
+    expect(rowEls.slice(6, 10).map((el) => el.getAttribute('data-ms-stagger'))).toEqual([
+      'rest',
+      'rest',
+      'rest',
+      'rest'
+    ])
+    for (const offscreenRow of rowEls.slice(10)) {
+      expect(offscreenRow.getAttribute('data-ms-stagger')).toBeNull()
+      expect(offscreenRow.inert).toBe(false)
+    }
   })
 })

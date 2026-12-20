@@ -10,6 +10,7 @@ import { makeChat } from './minimal-sidebar-model.test-fixture'
 import { parseMinimalSidebarPrefs } from './minimal-sidebar-prefs-codec'
 import {
   MINIMAL_SIDEBAR_PREFS_KEY,
+  flushMinimalSidebarPrefsPersist,
   readMinimalSidebarPrefs,
   resetMinimalSidebarPrefsForTest,
   setMinimalSidebarBotsOpen,
@@ -540,13 +541,16 @@ it('validates split ratios and resets either split view independently across rel
   setMinimalSidebarSplitRatio('bots', 0.62)
   setMinimalSidebarSplitRatio('status', 10)
   setMinimalSidebarSplitRatio('bots', Number.NaN)
+  flushMinimalSidebarPrefsPersist()
   resetMinimalSidebarPrefsForTest()
   expect(readMinimalSidebarPrefs().view).toBe('working')
   expect(readMinimalSidebarPrefs().splitRatio).toEqual({ bots: 0.62, status: 0.85 })
   setMinimalSidebarSplitRatio('status', null)
+  flushMinimalSidebarPrefsPersist()
   resetMinimalSidebarPrefsForTest()
   expect(readMinimalSidebarPrefs().splitRatio).toEqual({ bots: 0.62 })
   setMinimalSidebarSplitRatio('bots', null)
+  flushMinimalSidebarPrefsPersist()
   resetMinimalSidebarPrefsForTest()
   expect(readMinimalSidebarPrefs().splitRatio).toBeUndefined()
 })
@@ -581,6 +585,7 @@ it('keeps other devices’ stored folds and manualOrder byte-equivalent during s
   window.localStorage.setItem(MINIMAL_SIDEBAR_PREFS_KEY, seed)
   setMinimalSidebarProjectsCollapsed([localProject, 'folder:local\u0000misc'], true)
   setMinimalSidebarBotsOpen([botSummary.botKey, 'local\u0000second'], false)
+  flushMinimalSidebarPrefsPersist()
 
   const raw = window.localStorage.getItem(MINIMAL_SIDEBAR_PREFS_KEY)
   expect(raw).toContain(`"manualOrder":${JSON.stringify(manualOrder)}`)

@@ -18,6 +18,7 @@ import type { Repo } from '../../../../shared/repository/repo-types'
 import type { Worktree } from '../../../../shared/worktree/types'
 import {
   MINIMAL_SIDEBAR_PREFS_KEY,
+  flushMinimalSidebarPrefsPersist,
   readMinimalSidebarPrefs,
   recordMinimalSidebarSettledBotChats,
   resetMinimalSidebarPrefsForTest,
@@ -768,6 +769,7 @@ describe('minimal-sidebar controller settlement', () => {
     const replying = { ...turn, live: 'replying' as const, tab: false, lastActiveAt: future }
     update(replying)
     expect(topic()?.status).toBe('working')
+    flushMinimalSidebarPrefsPersist()
     resetMinimalSidebarPrefsForTest()
     const completed = {
       ...replying,

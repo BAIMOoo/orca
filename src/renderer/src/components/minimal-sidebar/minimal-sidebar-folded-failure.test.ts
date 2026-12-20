@@ -30,6 +30,7 @@ import {
 } from './minimal-sidebar-devices'
 import {
   buildSettledBotChatMetaEntry,
+  flushMinimalSidebarPrefsPersist,
   readMinimalSidebarPrefs,
   recordMinimalSidebarSettledBotChats,
   resetMinimalSidebarPrefsForTest,
@@ -297,6 +298,7 @@ describe('minimal-sidebar folded Bot failure', () => {
     expect(settledFolded.headerCounts.failed).toBe(0)
 
     // 4. Cold reload while still folded (empty liveCache, prefs re-decoded from localStorage): still 0 everywhere!
+    flushMinimalSidebarPrefsPersist()
     resetMinimalSidebarPrefsForTest()
     const emptyCache = createMinimalSidebarLiveBotCache()
     const coldFolded = projectAll({

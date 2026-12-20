@@ -12,30 +12,30 @@ import {
 } from '@/hooks/theme/usePrefersReducedMotion'
 import { useTranslate } from '@/i18n/use-translate'
 import { cn } from '@/lib/class-names'
-import type { MinimalSidebarView, MinimalUrgentTone } from './minimal-sidebar-types'
+import type { MinimalSidebarView } from './minimal-sidebar-types'
 import {
   VIEW_SLOT_ORDER,
   WALNUT_DURATION_MS,
+  WALNUT_INTERRUPT_RATE,
   WALNUT_REVERSE_CUTOFF_MS,
+  buildWalnutTabs,
   createWalnutArbiter,
   deriveWalnutPhase,
-  directoryTabAriaLabel,
   formatTabBadgeCount,
   getElementWalnutAnimations,
   getWalnutAnimations,
   isAnimationReversingOrPreCutoff,
+  isWalnutDrawFront,
   readAnimationElapsedMs,
   readThemeTransitionDisabled,
-  resolveTileExpose,
-  resolveTileLabelAnim,
   resolveWalnutState,
   resolveWalnutTabKeySlot,
   resumeWalnutForwardAnimations,
+  scheduleWalnutZStageSync,
   slotClassName,
   startWalnutDrainAnimations,
   subscribeThemeTransitionDisabled,
   urgentToneClass,
-  workingStatusTone,
   type SlotIndex,
   type WalnutArbiter,
   type WalnutPhase
@@ -102,7 +102,14 @@ export const MinimalSidebarWalnutDeck = React.memo(function MinimalSidebarWalnut
 
   useLayoutEffect(() => {
     const arbiter = arbiterRef.current
+    const deckEl = deckRef.current
+    const clearZStage = (): void => {
+      if (deckEl && 'walnutZStage' in deckEl.dataset) {
+        delete deckEl.dataset.walnutZStage
+      }
+    }
     if (reduced) {
+      clearZStage()
       arbiter.epoch = phase.epoch
       arbiter.settledEpoch = Math.max(arbiter.settledEpoch, phase.epoch)
       arbiter.draining = 'none'
@@ -110,6 +117,7 @@ export const MinimalSidebarWalnutDeck = React.memo(function MinimalSidebarWalnut
       return
     }
     if (phase.kind === 'cooldown') {
+      clearZStage()
       const frame = window.requestAnimationFrame(() => {
         setPhase((current) => {
           if (current.kind !== 'cooldown' || current.epoch !== phase.epoch) {
@@ -135,12 +143,13 @@ export const MinimalSidebarWalnutDeck = React.memo(function MinimalSidebarWalnut
       return () => window.cancelAnimationFrame(frame)
     }
     if (phase.kind !== 'animating') {
+      clearZStage()
       arbiter.draining = 'none'
       arbiter.startedAt = 0
       return
     }
 
-    const animations = getWalnutAnimations(deckRef.current)
+    const animations = getWalnutAnimations(deckEl)
     const now = performance.now()
     if (arbiter.epoch !== phase.epoch) {
       arbiter.epoch = phase.epoch
@@ -164,11 +173,11 @@ export const MinimalSidebarWalnutDeck = React.memo(function MinimalSidebarWalnut
       )
     }
 
-    // Normal completion or resumed target: keep playback forward at 1x.
     if (phase.to === view) {
       arbiter.draining = 'none'
       resumeWalnutForwardAnimations(animations)
       const elapsed = readAnimationElapsedMs(animations, now - arbiter.startedAt)
+      const cancelZSync = scheduleWalnutZStageSync(deckEl, elapsed, 1)
       const remaining = Math.max(0, WALNUT_DURATION_MS - elapsed)
       const timer = window.setTimeout(() => {
         settleEpoch({
@@ -180,11 +189,11 @@ export const MinimalSidebarWalnutDeck = React.memo(function MinimalSidebarWalnut
       }, remaining + 120)
       return () => {
         cancelled = true
+        cancelZSync()
         window.clearTimeout(timer)
       }
     }
 
-    // Interrupted mid-flight: reverse smoothly before z-flip or accelerate forward after z-flip.
     const elapsed = readAnimationElapsedMs(animations, now - arbiter.startedAt)
     const shouldReverse = elapsed < WALNUT_REVERSE_CUTOFF_MS
     arbiter.draining = shouldReverse ? 'reverse' : 'forward'
@@ -203,73 +212,30 @@ export const MinimalSidebarWalnutDeck = React.memo(function MinimalSidebarWalnut
       }
     }
 
+    const rate = shouldReverse ? -WALNUT_INTERRUPT_RATE : WALNUT_INTERRUPT_RATE
+    const cancelZSync = scheduleWalnutZStageSync(deckEl, elapsed, rate)
     const fallbackMs = startWalnutDrainAnimations(animations, elapsed, shouldReverse, finishDrain)
     const timer = window.setTimeout(finishDrain, fallbackMs)
 
     return () => {
       cancelled = true
+      cancelZSync()
       window.clearTimeout(timer)
     }
   }, [phase, reduced, view])
 
-  const workingBadgeTone = workingCount > 0 ? workingStatusTone(workingBadgeStatus) : null
-  const sessionsLabel = t('minimalSidebar.viewTodos', 'Sessions')
-  const botsLabel = t('minimalSidebar.viewBots', 'Bots')
-  const workingLabel = t('minimalSidebar.viewWorking', 'Working')
-
-  const tabs: readonly {
-    readonly id: MinimalSidebarView
-    readonly slot: SlotIndex
-    readonly label: string
-    readonly ariaLabel: string
-    readonly count: number | null
-    readonly tone: MinimalUrgentTone | null
-    readonly badgeCap: 9 | 99
-  }[] = [
-    {
-      id: 'status',
-      slot: 0,
-      label: sessionsLabel,
-      ariaLabel: directoryTabAriaLabel(
-        sessionsLabel,
-        sessionDoneUnreadCount,
-        sessionUrgentCount,
-        sessionWorkingCount,
-        t
-      ),
-      count: sessionDoneUnreadCount > 0 ? sessionDoneUnreadCount : null,
-      tone: sessionDoneUnreadCount > 0 ? 'green' : null,
-      badgeCap: 99
-    },
-    {
-      id: 'bots',
-      slot: 1,
-      label: botsLabel,
-      ariaLabel: directoryTabAriaLabel(
-        botsLabel,
-        botDoneUnreadCount,
-        botUrgentCount,
-        botWorkingCount,
-        t
-      ),
-      count: botDoneUnreadCount > 0 ? botDoneUnreadCount : null,
-      tone: botDoneUnreadCount > 0 ? 'green' : null,
-      badgeCap: 99
-    },
-    {
-      id: 'working',
-      slot: 2,
-      label: workingLabel,
-      ariaLabel: t(
-        'minimalSidebar.viewTabWorkingFollowUpAria',
-        '{{label}}, {{count}} active to follow up',
-        { label: workingLabel, count: workingCount }
-      ),
-      count: workingCount,
-      tone: workingBadgeTone,
-      badgeCap: isUltraNarrow ? 9 : 99
-    }
-  ]
+  const tabs = buildWalnutTabs({
+    sessionDoneUnreadCount,
+    sessionUrgentCount,
+    sessionWorkingCount,
+    botDoneUnreadCount,
+    botUrgentCount,
+    botWorkingCount,
+    workingCount,
+    workingBadgeStatus,
+    isUltraNarrow,
+    t
+  })
 
   const deckState = resolveWalnutState(phase, reduced)
   const visualActive = phase.kind === 'animating' ? phase.to : phase.active
@@ -302,14 +268,17 @@ export const MinimalSidebarWalnutDeck = React.memo(function MinimalSidebarWalnut
     event: React.AnimationEvent<HTMLDivElement>,
     tabId: MinimalSidebarView
   ): void => {
-    if (event.target !== event.currentTarget || phase.kind !== 'animating') {
+    const target = event.target
+    const fromSlotOrBody =
+      target === event.currentTarget ||
+      (target instanceof HTMLElement && target.classList.contains('orca-ms-walnut-body'))
+    if (!fromSlotOrBody || phase.kind !== 'animating') {
       return
     }
     if (tabId !== phase.to || !event.animationName.startsWith('orca-ms-walnut-draw-')) {
       return
     }
     const arbiter = arbiterRef.current
-    // Single arbiter: ignore any animationend while draining, for settled/mismatched epochs, or reversed WAAPI runs.
     if (
       phase.to !== view ||
       arbiter.draining !== 'none' ||
@@ -318,11 +287,13 @@ export const MinimalSidebarWalnutDeck = React.memo(function MinimalSidebarWalnut
     ) {
       return
     }
-    if (
-      isAnimationReversingOrPreCutoff(
-        getElementWalnutAnimations(event.currentTarget, event.animationName)
-      )
-    ) {
+    const targetAnims =
+      target instanceof HTMLElement ? getElementWalnutAnimations(target, event.animationName) : []
+    const anims =
+      targetAnims.length > 0
+        ? targetAnims
+        : getElementWalnutAnimations(event.currentTarget, event.animationName)
+    if (isAnimationReversingOrPreCutoff(anims)) {
       return
     }
     const commitEpoch = phase.epoch
@@ -350,34 +321,32 @@ export const MinimalSidebarWalnutDeck = React.memo(function MinimalSidebarWalnut
     >
       <div className="orca-ms-walnut-well" aria-hidden="true" />
       {tabs.map((tab) => {
-        const lblAnim = resolveTileLabelAnim(phase, deckState, tab.slot, reduced)
-        const drawFront =
-          lblAnim === 'full-to-active' ||
-          (tab.slot === 1 && (lblAnim === 'right-to-active' || lblAnim === 'left-to-active'))
+        const drawFront = isWalnutDrawFront(phase, tab.slot, reduced)
         return (
           <div
             key={tab.id}
             aria-hidden="true"
             data-walnut-slot={tab.slot}
-            data-walnut-expose={resolveTileExpose(deckState, tab.slot)}
-            data-walnut-lbl-anim={lblAnim}
             data-walnut-draw-front={drawFront ? '1' : undefined}
             className={cn(
+              'orca-ms-walnut-slot',
               'orca-ms-walnut-tile',
               slotClassName(tab.slot),
               visualActive === tab.id && 'is-active'
             )}
             onAnimationEnd={(event) => handleTileAnimationEnd(event, tab.id)}
           >
-            <span className="orca-ms-walnut-air-shadow" />
-            <span className="orca-ms-walnut-face">
-              <span className="orca-ms-walnut-grain" />
-              <span className="orca-ms-walnut-dim" />
-              <span className="orca-ms-walnut-sheen" />
-              <span className="orca-ms-walnut-lbl">
-                <span className="orca-ms-view-label">{tab.label}</span>
+            <div className="orca-ms-walnut-body">
+              <span className="orca-ms-walnut-air-shadow" />
+              <span className="orca-ms-walnut-face">
+                <span className="orca-ms-walnut-grain" />
+                <span className="orca-ms-walnut-dim" />
+                <span className="orca-ms-walnut-sheen" />
+                <span className="orca-ms-walnut-lbl">
+                  <span className="orca-ms-view-label">{tab.label}</span>
+                </span>
               </span>
-            </span>
+            </div>
           </div>
         )
       })}

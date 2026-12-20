@@ -7,7 +7,9 @@ import type { MinimalSidebarRow } from './minimal-sidebar-types'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   MINIMAL_SIDEBAR_PREFS_KEY,
+  MINIMAL_SIDEBAR_PREFS_PERSIST_DEBOUNCE_MS,
   clearMinimalSidebarDeviceAlias,
+  flushMinimalSidebarPrefsPersist,
   forgetMinimalSidebarSession,
   hideMinimalSidebarDevice,
   markMinimalSidebarRowUnsettled,
@@ -40,22 +42,24 @@ describe('minimal-sidebar-prefs (v4 schema, fusion toggle, closed sessions, devi
   })
 
   afterEach(() => {
+    vi.useRealTimers()
     vi.restoreAllMocks()
     window.localStorage.clear()
     resetMinimalSidebarPrefsForTest()
   })
 
   it('survives blocked localStorage reads and writes with in-memory state', () => {
-    const getItem = vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => {
+    const getItem = vi.spyOn(window.localStorage, 'getItem').mockImplementation(() => {
       throw new Error('SecurityError')
     })
-    const setItem = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+    const setItem = vi.spyOn(window.localStorage, 'setItem').mockImplementation(() => {
       throw new Error('QuotaExceededError')
     })
 
     try {
       setMinimalSidebarEnabled(true)
       setMinimalSidebarView('bots')
+      flushMinimalSidebarPrefsPersist()
       expect(readMinimalSidebarEnabled()).toBe(true)
       expect(readMinimalSidebarPrefs().view).toBe('bots')
     } finally {
@@ -114,6 +118,7 @@ describe('minimal-sidebar-prefs (v4 schema, fusion toggle, closed sessions, devi
     toggleMinimalSidebarSectionFold('settledBotChats')
     toggleMinimalSidebarSectionFold('inactiveBots')
     toggleMinimalSidebarFuseProjectBots()
+    flushMinimalSidebarPrefsPersist()
     resetMinimalSidebarPrefsForTest()
     const reloaded = readMinimalSidebarPrefs()
     expect(reloaded.folds.archive).toBe(true)
@@ -145,6 +150,7 @@ describe('minimal-sidebar-prefs (v4 schema, fusion toggle, closed sessions, devi
     selectMinimalSidebarDevice('ssh:git-kk')
     hideMinimalSidebarDevice('ssh:git-kk')
     expect(readMinimalSidebarPrefs().activeDevice).toBe('all')
+    flushMinimalSidebarPrefsPersist()
     resetMinimalSidebarPrefsForTest()
     expect(readMinimalSidebarPrefs().hiddenHostIds).toEqual(['ssh:git-kk'])
 
@@ -180,6 +186,7 @@ describe('minimal-sidebar-prefs (v4 schema, fusion toggle, closed sessions, devi
     }
     expect(Object.keys(readMinimalSidebarPrefs().unsettledRows)).toHaveLength(200 + 10)
     expect(readMinimalSidebarPrefs().unsettledRows['active-1']).toBe(10)
+    flushMinimalSidebarPrefsPersist()
     resetMinimalSidebarPrefsForTest()
     expect(Object.keys(readMinimalSidebarPrefs().unsettledRows)).toHaveLength(200 + 10)
     expect(readMinimalSidebarPrefs().unsettledRows['active-1']).toBe(10)
@@ -235,6 +242,7 @@ describe('minimal-sidebar-prefs (v4 schema, fusion toggle, closed sessions, devi
     expect(beforeReload.openSettledKeys).toContain(openTabKey)
 
     // Cold reload via real codec JSON round-trip must preserve the open settled tab!
+    flushMinimalSidebarPrefsPersist()
     resetMinimalSidebarPrefsForTest()
     const reloaded = readMinimalSidebarPrefs()
     expect(Object.keys(reloaded.settledRows)).toHaveLength(201)
@@ -267,6 +275,78 @@ describe('minimal-sidebar-prefs (v4 schema, fusion toggle, closed sessions, devi
     ])
     expect(readMinimalSidebarPrefs().openSettledKeys).not.toContain(sessionKey)
     expect(readMinimalSidebarPrefs().closedSessions[sessionKey]?.closedAt).toBe(100)
+  })
+
+  it('defers localStorage serialization off the click frame and flushes synchronously on beforeunload, pagehide, and visibilitychange(hidden)', () => {
+    vi.useFakeTimers()
+    const setItemSpy = vi.spyOn(window.localStorage, 'setItem')
+
+    // Synchronous view switch updates memory cache immediately with 0 localStorage.setItem calls.
+    setMinimalSidebarView('bots')
+    expect(readMinimalSidebarPrefs().view).toBe('bots')
+    expect(setItemSpy).not.toHaveBeenCalled()
+
+    // Rapid consecutive updates coalesce into a single debounced write.
+    setMinimalSidebarView('working')
+    expect(readMinimalSidebarPrefs().view).toBe('working')
+    expect(setItemSpy).not.toHaveBeenCalled()
+
+    vi.advanceTimersByTime(MINIMAL_SIDEBAR_PREFS_PERSIST_DEBOUNCE_MS - 1)
+    expect(setItemSpy).not.toHaveBeenCalled()
+    vi.advanceTimersByTime(300)
+    expect(setItemSpy).toHaveBeenCalledTimes(1)
+    expect(JSON.parse(window.localStorage.getItem(MINIMAL_SIDEBAR_PREFS_KEY) ?? '{}').view).toBe(
+      'working'
+    )
+
+    // beforeunload flushes dirty prefs synchronously before the debounce expires.
+    setItemSpy.mockClear()
+    setMinimalSidebarView('status')
+    expect(setItemSpy).not.toHaveBeenCalled()
+    window.dispatchEvent(new Event('beforeunload'))
+    expect(setItemSpy).toHaveBeenCalledTimes(1)
+    expect(JSON.parse(window.localStorage.getItem(MINIMAL_SIDEBAR_PREFS_KEY) ?? '{}').view).toBe(
+      'status'
+    )
+    // Advancing past debounce after flush must not double-write.
+    vi.advanceTimersByTime(MINIMAL_SIDEBAR_PREFS_PERSIST_DEBOUNCE_MS + 300)
+    expect(setItemSpy).toHaveBeenCalledTimes(1)
+
+    // pagehide flushes dirty prefs synchronously.
+    setItemSpy.mockClear()
+    setMinimalSidebarView('bots')
+    window.dispatchEvent(new Event('pagehide'))
+    expect(setItemSpy).toHaveBeenCalledTimes(1)
+    expect(JSON.parse(window.localStorage.getItem(MINIMAL_SIDEBAR_PREFS_KEY) ?? '{}').view).toBe(
+      'bots'
+    )
+
+    // visibilitychange to hidden flushes dirty prefs synchronously.
+    setItemSpy.mockClear()
+    setMinimalSidebarView('working')
+    Object.defineProperty(document, 'visibilityState', {
+      configurable: true,
+      get: () => 'hidden'
+    })
+    document.dispatchEvent(new Event('visibilitychange'))
+    expect(setItemSpy).toHaveBeenCalledTimes(1)
+    expect(JSON.parse(window.localStorage.getItem(MINIMAL_SIDEBAR_PREFS_KEY) ?? '{}').view).toBe(
+      'working'
+    )
+    Object.defineProperty(document, 'visibilityState', {
+      configurable: true,
+      get: () => 'visible'
+    })
+
+    // resetMinimalSidebarPrefsForTest cancels pending persist timer and never writes dirty state.
+    setItemSpy.mockClear()
+    setMinimalSidebarView('status')
+    resetMinimalSidebarPrefsForTest()
+    vi.advanceTimersByTime(MINIMAL_SIDEBAR_PREFS_PERSIST_DEBOUNCE_MS + 300)
+    expect(setItemSpy).not.toHaveBeenCalled()
+    expect(JSON.parse(window.localStorage.getItem(MINIMAL_SIDEBAR_PREFS_KEY) ?? '{}').view).toBe(
+      'working'
+    )
   })
 })
 

@@ -135,7 +135,7 @@
 .orca-ms-top {
   position: relative;
   z-index: 15;
-  padding: 5px 9px 7px;
+  padding: 9px 9px 7px;
   display: flex;
   flex-direction: column;
   gap: 7px;

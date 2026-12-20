@@ -13,6 +13,7 @@ import type { MinimalSidebarView } from './minimal-sidebar-types'
 
 const WALNUT_LIST_DELAY_MS = 690
 const WALNUT_LIST_STAGGER_LIMIT = 6
+const WALNUT_LIST_VISIBLE_SCAN_LIMIT = 16
 const WALNUT_LIST_CASCADE_SETTLE_MS = 640
 const STAGGER_ROW_SELECTOR =
   '.orca-ms-proj-row, .orca-ms-row, .orca-ms-working-sec-hd, .orca-ms-working-row, .orca-ms-fallback-header, .orca-ms-empty'
@@ -28,43 +29,69 @@ type StageMotionState = {
 
 export type MinimalSidebarViewStageProps = {
   activeView: MinimalSidebarView
+  renderedView?: MinimalSidebarView
   isScrolled: boolean
   isDragging?: boolean
+  hasSearchQuery?: boolean
   query: string
   onQueryChange: (value: string) => void
   onScrollToTop: () => void
+  onCancelMotion?: () => void
   children: React.ReactNode
 }
 
 function collectVisibleRows(stageEl: HTMLDivElement): HTMLElement[] {
-  const candidates = Array.from(stageEl.querySelectorAll<HTMLElement>(STAGGER_ROW_SELECTOR))
+  const viewportEl = stageEl.querySelector<HTMLElement>(PRIMARY_SCROLL_SELECTOR) ?? stageEl
+  const scopedCandidates = Array.from(
+    viewportEl.querySelectorAll<HTMLElement>(STAGGER_ROW_SELECTOR)
+  )
+  const candidates =
+    scopedCandidates.length > 0
+      ? scopedCandidates
+      : Array.from(stageEl.querySelectorAll<HTMLElement>(STAGGER_ROW_SELECTOR))
   if (candidates.length === 0) {
     return []
   }
-  const viewportEl = stageEl.querySelector<HTMLElement>(PRIMARY_SCROLL_SELECTOR) ?? stageEl
   const viewportRect = viewportEl.getBoundingClientRect()
   if (viewportRect.height <= 0) {
-    return candidates
+    return candidates.slice(0, WALNUT_LIST_VISIBLE_SCAN_LIMIT)
   }
-  const visible = candidates.filter((el) => {
+  const visible: HTMLElement[] = []
+  for (const el of candidates) {
     const rect = el.getBoundingClientRect()
-    return rect.height > 0 && rect.bottom > viewportRect.top && rect.top < viewportRect.bottom
-  })
-  return visible.length > 0 ? visible : candidates
+    if (rect.height <= 0) {
+      continue
+    }
+    if (rect.top >= viewportRect.bottom) {
+      break
+    }
+    if (rect.bottom > viewportRect.top) {
+      visible.push(el)
+      if (visible.length >= WALNUT_LIST_VISIBLE_SCAN_LIMIT) {
+        break
+      }
+    }
+  }
+  return visible.length > 0 ? visible : candidates.slice(0, WALNUT_LIST_VISIBLE_SCAN_LIMIT)
 }
 
 export function MinimalSidebarViewStage({
   activeView,
+  renderedView,
   isScrolled,
   isDragging = false,
+  hasSearchQuery = false,
   query,
   onQueryChange,
   onScrollToTop,
+  onCancelMotion,
   children
 }: MinimalSidebarViewStageProps): React.JSX.Element {
   const t = useTranslate()
   const prefersReduced = usePrefersReducedMotion()
   const reduced = prefersReduced || readPrefersReducedMotion()
+  const instant = reduced || isDragging || hasSearchQuery
+  const contentView = renderedView ?? activeView
   const stageRef = useRef<HTMLDivElement | null>(null)
   const [capsuleFocused, setCapsuleFocused] = useState(false)
   const [stageMotion, setStageMotion] = useState<StageMotionState>(() => ({
@@ -75,9 +102,9 @@ export function MinimalSidebarViewStage({
   if (stageMotion.view !== activeView) {
     setStageMotion({
       view: activeView,
-      phase: reduced || isDragging ? 'steady' : 'delay'
+      phase: instant ? 'steady' : 'delay'
     })
-  } else if ((reduced || isDragging) && stageMotion.phase !== 'steady') {
+  } else if (instant && stageMotion.phase !== 'steady') {
     setStageMotion({
       view: activeView,
       phase: 'steady'
@@ -88,10 +115,11 @@ export function MinimalSidebarViewStage({
     setStageMotion((current) =>
       current.phase === 'steady' ? current : { view: current.view, phase: 'steady' }
     )
+    onCancelMotion?.()
   }
 
   useEffect(() => {
-    if (reduced || isDragging || stageMotion.phase === 'steady') {
+    if (instant || stageMotion.phase === 'steady') {
       return
     }
     if (stageMotion.phase === 'delay') {
@@ -112,11 +140,11 @@ export function MinimalSidebarViewStage({
       )
     }, WALNUT_LIST_CASCADE_SETTLE_MS)
     return () => window.clearTimeout(settleTimer)
-  }, [activeView, isDragging, reduced, stageMotion.phase])
+  }, [activeView, instant, stageMotion.phase])
 
   useLayoutEffect(() => {
     const stageEl = stageRef.current
-    if (!stageEl || reduced || isDragging || stageMotion.phase !== 'cascade') {
+    if (!stageEl || instant || stageMotion.phase !== 'cascade' || contentView !== activeView) {
       return
     }
     const rows = collectVisibleRows(stageEl)
@@ -163,17 +191,17 @@ export function MinimalSidebarViewStage({
         clearWaiting(row)
       }
     }
-  }, [activeView, isDragging, reduced, stageMotion.phase])
+  }, [activeView, contentView, instant, stageMotion.phase])
 
   const capsuleOpen = isScrolled || capsuleFocused
   const capsulePresence = useForkPresence(capsuleOpen)
-  const effectivePhase: StageMotionPhase = reduced || isDragging ? 'steady' : stageMotion.phase
+  const effectivePhase: StageMotionPhase = instant ? 'steady' : stageMotion.phase
 
   return (
     <ForkMotionProvider>
       <div className="orca-ms-list-host" onPointerDownCapture={cancelMotion}>
         <div
-          key={activeView}
+          key={contentView}
           ref={stageRef}
           className="orca-ms-view-stage"
           data-view-stage={activeView}

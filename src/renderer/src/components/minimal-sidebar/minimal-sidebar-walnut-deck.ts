@@ -8,10 +8,13 @@ export const PREV_SLOT: readonly [0 | 1 | 2, 0 | 1 | 2, 0 | 1 | 2] = [2, 0, 1]
 export const WALNUT_DURATION_MS = 1020
 export const WALNUT_REVERSE_CUTOFF_MS = 500
 export const WALNUT_INTERRUPT_RATE = 3
+// Midpoints of the stationary clear-air plateaus (22.5%..23.5% sink, 49.7%..51% draw).
+export const WALNUT_Z_SINK_SWAP_MS = 235
+export const WALNUT_Z_DRAW_SWAP_MS = 513
 
 export type SlotIndex = 0 | 1 | 2
-export type TileExposeMode = 'full' | 'left' | 'right' | 'mid'
 export type WalnutDrainDirection = 'none' | 'reverse' | 'forward'
+export type WalnutZStage = 'pre' | 'mid' | 'post'
 
 export type WalnutArbiter = {
   epoch: number
@@ -34,6 +37,16 @@ export type WalnutPhase =
       readonly priorPrevious: MinimalSidebarView | null
       readonly epoch: number
     }
+
+export type WalnutTabDescriptor = {
+  readonly id: MinimalSidebarView
+  readonly slot: SlotIndex
+  readonly label: string
+  readonly ariaLabel: string
+  readonly count: number | null
+  readonly tone: MinimalUrgentTone | null
+  readonly badgeCap: 9 | 99
+}
 
 export function createWalnutArbiter(): WalnutArbiter {
   return { epoch: 0, draining: 'none', settledEpoch: -1, startedAt: 0 }
@@ -131,6 +144,71 @@ export function directoryTabAriaLabel(
   return t('minimalSidebar.viewTabIdleAria', '{{label}}, 0 active', { label })
 }
 
+export function buildWalnutTabs(input: {
+  readonly sessionDoneUnreadCount: number
+  readonly sessionUrgentCount: number
+  readonly sessionWorkingCount: number
+  readonly botDoneUnreadCount: number
+  readonly botUrgentCount: number
+  readonly botWorkingCount: number
+  readonly workingCount: number
+  readonly workingBadgeStatus: MinimalSidebarWorkingStatus | null
+  readonly isUltraNarrow: boolean
+  readonly t: Translate
+}): readonly WalnutTabDescriptor[] {
+  const { t } = input
+  const workingBadgeTone =
+    input.workingCount > 0 ? workingStatusTone(input.workingBadgeStatus) : null
+  const sessionsLabel = t('minimalSidebar.viewTodos', 'Sessions')
+  const botsLabel = t('minimalSidebar.viewBots', 'Bots')
+  const workingLabel = t('minimalSidebar.viewWorking', 'Working')
+  return [
+    {
+      id: 'status',
+      slot: 0,
+      label: sessionsLabel,
+      ariaLabel: directoryTabAriaLabel(
+        sessionsLabel,
+        input.sessionDoneUnreadCount,
+        input.sessionUrgentCount,
+        input.sessionWorkingCount,
+        t
+      ),
+      count: input.sessionDoneUnreadCount > 0 ? input.sessionDoneUnreadCount : null,
+      tone: input.sessionDoneUnreadCount > 0 ? 'green' : null,
+      badgeCap: 99
+    },
+    {
+      id: 'bots',
+      slot: 1,
+      label: botsLabel,
+      ariaLabel: directoryTabAriaLabel(
+        botsLabel,
+        input.botDoneUnreadCount,
+        input.botUrgentCount,
+        input.botWorkingCount,
+        t
+      ),
+      count: input.botDoneUnreadCount > 0 ? input.botDoneUnreadCount : null,
+      tone: input.botDoneUnreadCount > 0 ? 'green' : null,
+      badgeCap: 99
+    },
+    {
+      id: 'working',
+      slot: 2,
+      label: workingLabel,
+      ariaLabel: t(
+        'minimalSidebar.viewTabWorkingFollowUpAria',
+        '{{label}}, {{count}} active to follow up',
+        { label: workingLabel, count: input.workingCount }
+      ),
+      count: input.workingCount,
+      tone: workingBadgeTone,
+      badgeCap: input.isUltraNarrow ? 9 : 99
+    }
+  ]
+}
+
 export function resolveWalnutState(phase: WalnutPhase, reduced: boolean): string {
   if (phase.kind === 'animating') {
     const from = viewSlotIndex(phase.from)
@@ -145,163 +223,35 @@ export function resolveWalnutState(phase: WalnutPhase, reduced: boolean): string
   return `steady-${from}${to}`
 }
 
-const CENTER_STATES = new Set(['init-1', '01', 'steady-01', '21', 'steady-21'])
-
-export function resolveTileExpose(deckState: string, slot: SlotIndex): TileExposeMode {
-  if (deckState === 'init-0' || deckState === '10' || deckState === 'steady-10') {
-    return slot === 0 ? 'full' : 'right'
-  }
-  if (
-    deckState === '20' ||
-    deckState === 'steady-20' ||
-    deckState === 'init-2' ||
-    deckState === '02' ||
-    deckState === 'steady-02'
-  ) {
-    return slot === 1 ? 'mid' : 'full'
-  }
-  if (CENTER_STATES.has(deckState)) {
-    return slot === 0 ? 'left' : slot === 1 ? 'full' : 'right'
-  }
-  return slot === 2 ? 'full' : 'left'
-}
-
-export function resolveTileLabelAnim(
-  phase: WalnutPhase,
-  deckState: string,
-  slot: SlotIndex,
-  reduced: boolean
-): string | undefined {
+export function isWalnutDrawFront(phase: WalnutPhase, slot: SlotIndex, reduced: boolean): boolean {
   if (reduced || phase.kind !== 'animating') {
-    return undefined
+    return false
+  }
+  const from = viewSlotIndex(phase.from)
+  const to = viewSlotIndex(phase.to)
+  if (slot !== to || from === 1) {
+    return false
   }
   const prevState = resolveWalnutState(
     { kind: 'steady', active: phase.from, previous: phase.priorPrevious, epoch: phase.epoch },
     false
   )
-  const fromPose =
-    slot === viewSlotIndex(phase.from) ? 'active' : resolveTileExpose(prevState, slot)
-  const toPose = slot === viewSlotIndex(phase.to) ? 'active' : resolveTileExpose(deckState, slot)
-  return fromPose === toPose ? undefined : `${fromPose}-to-${toPose}`
-}
-
-const themeTransitionListeners = new Set<() => void>()
-let themeTransitionObserver: MutationObserver | null = null
-
-export function readThemeTransitionDisabled(): boolean {
   return (
-    typeof document !== 'undefined' &&
-    document.documentElement.classList.contains('theme-transition-disabled')
+    (to === 1 &&
+      (prevState === 'init-0' || prevState === 'steady-10' || prevState === 'steady-12')) ||
+    (to === 2 && prevState === 'steady-20') ||
+    (to === 0 && (prevState === 'init-2' || prevState === 'steady-02'))
   )
 }
 
-export function subscribeThemeTransitionDisabled(listener: () => void): () => void {
-  themeTransitionListeners.add(listener)
-  if (
-    !themeTransitionObserver &&
-    typeof document !== 'undefined' &&
-    typeof MutationObserver !== 'undefined'
-  ) {
-    themeTransitionObserver = new MutationObserver(() => {
-      for (const callback of themeTransitionListeners) {
-        callback()
-      }
-    })
-    themeTransitionObserver.observe(document.documentElement, {
-      attributes: true,
-      attributeFilter: ['class']
-    })
+export function resolveWalnutZStage(elapsedMs: number): WalnutZStage {
+  if (elapsedMs >= WALNUT_Z_DRAW_SWAP_MS) {
+    return 'post'
   }
-  return () => {
-    themeTransitionListeners.delete(listener)
-    if (themeTransitionListeners.size === 0 && themeTransitionObserver) {
-      themeTransitionObserver.disconnect()
-      themeTransitionObserver = null
-    }
+  if (elapsedMs >= WALNUT_Z_SINK_SWAP_MS) {
+    return 'mid'
   }
-}
-
-export function getWalnutAnimations(deck: HTMLDivElement | null): Animation[] {
-  if (!deck || typeof deck.getAnimations !== 'function') {
-    return []
-  }
-  return deck.getAnimations({ subtree: true }).filter((anim) => {
-    const name = 'animationName' in anim ? String(anim.animationName) : ''
-    return name.startsWith('orca-ms-walnut-')
-  })
-}
-
-export function getElementWalnutAnimations(
-  el: HTMLElement | null,
-  animationName?: string
-): Animation[] {
-  if (!el || typeof el.getAnimations !== 'function') {
-    return []
-  }
-  return el.getAnimations().filter((anim) => {
-    const name = 'animationName' in anim ? String(anim.animationName) : ''
-    return animationName ? name === animationName : name.startsWith('orca-ms-walnut-')
-  })
-}
-
-export function isAnimationReversingOrPreCutoff(animations: readonly Animation[]): boolean {
-  return animations.some(
-    (anim) =>
-      anim.playbackRate < 0 ||
-      (typeof anim.currentTime === 'number' &&
-        Number.isFinite(anim.currentTime) &&
-        anim.currentTime < WALNUT_REVERSE_CUTOFF_MS)
-  )
-}
-
-export function readAnimationElapsedMs(
-  animations: readonly Animation[],
-  fallbackMs: number
-): number {
-  for (const anim of animations) {
-    const current = anim.currentTime
-    if (typeof current === 'number' && Number.isFinite(current)) {
-      return Math.max(0, Math.min(WALNUT_DURATION_MS, current))
-    }
-  }
-  return Math.max(0, Math.min(WALNUT_DURATION_MS, fallbackMs))
-}
-
-export function resumeWalnutForwardAnimations(animations: readonly Animation[]): void {
-  for (const anim of animations) {
-    if (anim.playbackRate !== 1) {
-      anim.playbackRate = 1
-    }
-    if (
-      anim.playState === 'finished' &&
-      typeof anim.currentTime === 'number' &&
-      anim.currentTime < WALNUT_DURATION_MS
-    ) {
-      anim.play()
-    }
-  }
-}
-
-export function startWalnutDrainAnimations(
-  animations: readonly Animation[],
-  elapsed: number,
-  shouldReverse: boolean,
-  onFinished: () => void
-): number {
-  if (animations.length > 0) {
-    const rate = shouldReverse ? -WALNUT_INTERRUPT_RATE : WALNUT_INTERRUPT_RATE
-    for (const anim of animations) {
-      if (anim.currentTime === null) {
-        anim.currentTime = elapsed
-      }
-      anim.playbackRate = rate
-    }
-    void Promise.allSettled(animations.map((anim) => anim.finished)).then(onFinished)
-  }
-  const travelMs = shouldReverse ? elapsed : WALNUT_DURATION_MS - elapsed
-  return animations.length > 0
-    ? Math.ceil(travelMs / WALNUT_INTERRUPT_RATE) + 80
-    : Math.max(24, Math.ceil(travelMs / WALNUT_INTERRUPT_RATE))
+  return 'pre'
 }
 
 export function resolveWalnutTabKeySlot(key: string, slot: SlotIndex): SlotIndex | null {
@@ -315,3 +265,15 @@ export function resolveWalnutTabKeySlot(key: string, slot: SlotIndex): SlotIndex
           ? 2
           : null
 }
+
+export {
+  getElementWalnutAnimations,
+  getWalnutAnimations,
+  isAnimationReversingOrPreCutoff,
+  readAnimationElapsedMs,
+  readThemeTransitionDisabled,
+  resumeWalnutForwardAnimations,
+  scheduleWalnutZStageSync,
+  startWalnutDrainAnimations,
+  subscribeThemeTransitionDisabled
+} from './minimal-sidebar-walnut-waapi'

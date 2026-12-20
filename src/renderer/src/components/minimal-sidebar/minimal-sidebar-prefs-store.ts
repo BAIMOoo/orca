@@ -9,9 +9,13 @@ import type { MinimalSidebarPrefs } from './minimal-sidebar-types'
 
 export const MINIMAL_SIDEBAR_ENABLED_KEY = 'orca.minimalSidebar.enabled'
 export const MINIMAL_SIDEBAR_PREFS_KEY = 'orca.minimalSidebar.prefs'
+export const MINIMAL_SIDEBAR_PREFS_PERSIST_DEBOUNCE_MS = 120
 
 let enabledCache: boolean | null = null
 let prefsCache: MinimalSidebarPrefs | null = null
+let prefsPersistDirty = false
+let prefsPersistTimer: number | null = null
+let persistLifecycleAttached = false
 let storageListenerCount = 0
 const enabledListeners = new Set<() => void>()
 const prefsListeners = new Set<() => void>()
@@ -40,6 +44,69 @@ function writeStorageItem(key: string, value: string): void {
 
 const notify = (listeners: Set<() => void>): void => listeners.forEach((listener) => listener())
 
+function cancelPendingPrefsPersistTimers(): void {
+  if (typeof window === 'undefined') {
+    prefsPersistTimer = null
+    return
+  }
+  if (prefsPersistTimer !== null) {
+    window.clearTimeout(prefsPersistTimer)
+    prefsPersistTimer = null
+  }
+}
+
+export function flushMinimalSidebarPrefsPersist(): void {
+  cancelPendingPrefsPersistTimers()
+  if (!prefsPersistDirty || prefsCache === null) {
+    return
+  }
+  prefsPersistDirty = false
+  writeStorageItem(MINIMAL_SIDEBAR_PREFS_KEY, JSON.stringify(prefsCache))
+}
+
+function onVisibilityChangeFlush(): void {
+  if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+    flushMinimalSidebarPrefsPersist()
+  }
+}
+
+function attachPersistLifecycleListeners(): void {
+  if (persistLifecycleAttached || typeof window === 'undefined') {
+    return
+  }
+  persistLifecycleAttached = true
+  window.addEventListener('beforeunload', flushMinimalSidebarPrefsPersist)
+  window.addEventListener('pagehide', flushMinimalSidebarPrefsPersist)
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', onVisibilityChangeFlush)
+  }
+}
+
+function detachPersistLifecycleListeners(): void {
+  if (!persistLifecycleAttached || typeof window === 'undefined') {
+    return
+  }
+  persistLifecycleAttached = false
+  window.removeEventListener('beforeunload', flushMinimalSidebarPrefsPersist)
+  window.removeEventListener('pagehide', flushMinimalSidebarPrefsPersist)
+  if (typeof document !== 'undefined') {
+    document.removeEventListener('visibilitychange', onVisibilityChangeFlush)
+  }
+}
+
+function schedulePrefsPersist(): void {
+  prefsPersistDirty = true
+  if (typeof window === 'undefined') {
+    return
+  }
+  attachPersistLifecycleListeners()
+  cancelPendingPrefsPersistTimers()
+  prefsPersistTimer = window.setTimeout(() => {
+    prefsPersistTimer = null
+    flushMinimalSidebarPrefsPersist()
+  }, MINIMAL_SIDEBAR_PREFS_PERSIST_DEBOUNCE_MS)
+}
+
 function onStorageEvent(event: StorageEvent): void {
   if (event.key === null || event.key === MINIMAL_SIDEBAR_ENABLED_KEY) {
     const raw = readStorageItem(MINIMAL_SIDEBAR_ENABLED_KEY)
@@ -50,6 +117,8 @@ function onStorageEvent(event: StorageEvent): void {
     }
   }
   if (event.key === null || event.key === MINIMAL_SIDEBAR_PREFS_KEY) {
+    cancelPendingPrefsPersistTimers()
+    prefsPersistDirty = false
     const raw = readStorageItem(MINIMAL_SIDEBAR_PREFS_KEY)
     prefsCache = parseMinimalSidebarPrefs(raw === undefined ? event.newValue : raw)
     notify(prefsListeners)
@@ -125,7 +194,7 @@ export function updateMinimalSidebarPrefs(
   }
   const normalized: MinimalSidebarPrefs = { ...next, version: MINIMAL_SIDEBAR_PREFS_VERSION }
   prefsCache = normalized
-  writeStorageItem(MINIMAL_SIDEBAR_PREFS_KEY, JSON.stringify(normalized))
+  schedulePrefsPersist()
   notify(prefsListeners)
 }
 
@@ -148,6 +217,9 @@ export function omitPrefsRecordKey<T>(
 }
 
 export function resetMinimalSidebarPrefsForTest(): void {
+  cancelPendingPrefsPersistTimers()
+  prefsPersistDirty = false
+  detachPersistLifecycleListeners()
   enabledCache = null
   prefsCache = null
 }
