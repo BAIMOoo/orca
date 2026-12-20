@@ -5,23 +5,28 @@ import {
   parseMinimalSidebarEnabled,
   parseMinimalSidebarPrefs
 } from './minimal-sidebar-prefs-codec'
-import type { MinimalSidebarPrefs } from './minimal-sidebar-types'
+import type { MinimalSidebarPrefs, MinimalSidebarView } from './minimal-sidebar-types'
 
 export const MINIMAL_SIDEBAR_ENABLED_KEY = 'orca.minimalSidebar.enabled'
 export const MINIMAL_SIDEBAR_PREFS_KEY = 'orca.minimalSidebar.prefs'
+export const MINIMAL_SIDEBAR_VIEW_KEY = 'orca.minimalSidebar.view'
 export const MINIMAL_SIDEBAR_PREFS_PERSIST_DEBOUNCE_MS = 120
 
 type PrefsUpdater = (current: MinimalSidebarPrefs) => MinimalSidebarPrefs
 
 let enabledCache: boolean | null = null
 let prefsCache: MinimalSidebarPrefs | null = null
-let prefsPersistDirty = false
-let prefsPersistTimer: number | null = null
+let pendingView: MinimalSidebarView | null = null
+let viewPersistDirty = false
+let viewPersistTimer: number | null = null
 let persistLifecycleAttached = false
 let storageListenerCount = 0
-const pendingUpdaters: PrefsUpdater[] = []
 const enabledListeners = new Set<() => void>()
 const prefsListeners = new Set<() => void>()
+
+function parseStoredView(raw: string | null | undefined): MinimalSidebarView | null {
+  return raw === 'status' || raw === 'bots' || raw === 'working' ? raw : null
+}
 
 function readStorageItem(key: string): string | null | undefined {
   if (typeof window === 'undefined') {
@@ -49,25 +54,25 @@ function writeStorageItem(key: string, value: string): boolean {
 
 const notify = (listeners: Set<() => void>): void => listeners.forEach((listener) => listener())
 
-function cancelPendingPrefsPersistTimers(): void {
+function cancelPendingViewPersistTimer(): void {
   if (typeof window === 'undefined') {
-    prefsPersistTimer = null
+    viewPersistTimer = null
     return
   }
-  if (prefsPersistTimer !== null) {
-    window.clearTimeout(prefsPersistTimer)
-    prefsPersistTimer = null
+  if (viewPersistTimer !== null) {
+    window.clearTimeout(viewPersistTimer)
+    viewPersistTimer = null
   }
 }
 
 export function flushMinimalSidebarPrefsPersist(): void {
-  cancelPendingPrefsPersistTimers()
-  if (!prefsPersistDirty || prefsCache === null) {
+  cancelPendingViewPersistTimer()
+  if (!viewPersistDirty || pendingView === null) {
     return
   }
-  if (writeStorageItem(MINIMAL_SIDEBAR_PREFS_KEY, JSON.stringify(prefsCache))) {
-    prefsPersistDirty = false
-    pendingUpdaters.length = 0
+  if (writeStorageItem(MINIMAL_SIDEBAR_VIEW_KEY, pendingView)) {
+    viewPersistDirty = false
+    pendingView = null
   }
 }
 
@@ -101,15 +106,15 @@ function detachPersistLifecycleListeners(): void {
   }
 }
 
-function schedulePrefsPersist(): void {
-  prefsPersistDirty = true
+function scheduleViewPersist(): void {
+  viewPersistDirty = true
   if (typeof window === 'undefined') {
     return
   }
   attachPersistLifecycleListeners()
-  cancelPendingPrefsPersistTimers()
-  prefsPersistTimer = window.setTimeout(() => {
-    prefsPersistTimer = null
+  cancelPendingViewPersistTimer()
+  viewPersistTimer = window.setTimeout(() => {
+    viewPersistTimer = null
     flushMinimalSidebarPrefsPersist()
   }, MINIMAL_SIDEBAR_PREFS_PERSIST_DEBOUNCE_MS)
 }
@@ -126,19 +131,23 @@ function onStorageEvent(event: StorageEvent): void {
   if (event.key === null || event.key === MINIMAL_SIDEBAR_PREFS_KEY) {
     const raw = readStorageItem(MINIMAL_SIDEBAR_PREFS_KEY)
     const remote = parseMinimalSidebarPrefs(raw === undefined ? event.newValue : raw)
-    if (pendingUpdaters.length === 0) {
-      cancelPendingPrefsPersistTimers()
-      prefsPersistDirty = false
-      prefsCache = remote
-    } else {
-      const rebased = pendingUpdaters.reduce((acc, updater) => updater(acc), remote)
-      prefsCache = { ...rebased, version: MINIMAL_SIDEBAR_PREFS_VERSION }
-      prefsPersistDirty = true
-      if (prefsPersistTimer === null) {
-        schedulePrefsPersist()
+    const resolvedView =
+      (viewPersistDirty ? pendingView : null) ??
+      parseStoredView(readStorageItem(MINIMAL_SIDEBAR_VIEW_KEY)) ??
+      remote.view
+    prefsCache = resolvedView === remote.view ? remote : { ...remote, view: resolvedView }
+    notify(prefsListeners)
+  }
+  if (event.key === MINIMAL_SIDEBAR_VIEW_KEY && !viewPersistDirty) {
+    const storedView =
+      parseStoredView(readStorageItem(MINIMAL_SIDEBAR_VIEW_KEY)) ?? parseStoredView(event.newValue)
+    if (storedView !== null) {
+      const current = readMinimalSidebarPrefs()
+      if (current.view !== storedView) {
+        prefsCache = { ...current, view: storedView, version: MINIMAL_SIDEBAR_PREFS_VERSION }
+        notify(prefsListeners)
       }
     }
-    notify(prefsListeners)
   }
 }
 
@@ -196,9 +205,23 @@ export function useMinimalSidebarEnabled(): boolean {
 export function readMinimalSidebarPrefs(): MinimalSidebarPrefs {
   if (prefsCache === null) {
     const raw = readStorageItem(MINIMAL_SIDEBAR_PREFS_KEY)
-    prefsCache = raw === undefined ? DEFAULT_MINIMAL_SIDEBAR_PREFS : parseMinimalSidebarPrefs(raw)
+    const base = raw === undefined ? DEFAULT_MINIMAL_SIDEBAR_PREFS : parseMinimalSidebarPrefs(raw)
+    const storedView = parseStoredView(readStorageItem(MINIMAL_SIDEBAR_VIEW_KEY))
+    prefsCache =
+      storedView !== null && storedView !== base.view ? { ...base, view: storedView } : base
   }
   return prefsCache
+}
+
+export function setMinimalSidebarViewPref(view: MinimalSidebarView): void {
+  const current = readMinimalSidebarPrefs()
+  if (current.view === view) {
+    return
+  }
+  prefsCache = { ...current, view, version: MINIMAL_SIDEBAR_PREFS_VERSION }
+  pendingView = view
+  scheduleViewPersist()
+  notify(prefsListeners)
 }
 
 export function updateMinimalSidebarPrefs(updater: PrefsUpdater): void {
@@ -207,9 +230,9 @@ export function updateMinimalSidebarPrefs(updater: PrefsUpdater): void {
   if (next === current) {
     return
   }
-  pendingUpdaters.push(updater)
-  prefsCache = { ...next, version: MINIMAL_SIDEBAR_PREFS_VERSION }
-  schedulePrefsPersist()
+  const normalized: MinimalSidebarPrefs = { ...next, version: MINIMAL_SIDEBAR_PREFS_VERSION }
+  prefsCache = normalized
+  writeStorageItem(MINIMAL_SIDEBAR_PREFS_KEY, JSON.stringify(normalized))
   notify(prefsListeners)
 }
 
@@ -232,9 +255,9 @@ export function omitPrefsRecordKey<T>(
 }
 
 export function resetMinimalSidebarPrefsForTest(): void {
-  cancelPendingPrefsPersistTimers()
-  prefsPersistDirty = false
-  pendingUpdaters.length = 0
+  cancelPendingViewPersistTimer()
+  viewPersistDirty = false
+  pendingView = null
   detachPersistLifecycleListeners()
   enabledCache = null
   prefsCache = null

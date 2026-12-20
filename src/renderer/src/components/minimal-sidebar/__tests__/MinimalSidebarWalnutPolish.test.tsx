@@ -706,75 +706,125 @@ describe('MinimalSidebarWalnutDeck Scheme 1 faithful arc, pure-GPU split, and vi
     ).toBe('false')
   })
 
-  it('B5: scans both upper and lower dual-pane split viewports independently at 690ms and stops past each viewport bottom', () => {
-    vi.useFakeTimers()
-    const upperRows = Array.from({ length: 44 }, (_, idx) => (
-      <div key={`u-${idx}`} className="orca-ms-row" data-pane="upper" data-row-idx={idx}>
-        Upper {idx}
-      </div>
-    ))
-    const lowerRows = Array.from({ length: 12 }, (_, idx) => (
-      <div key={`l-${idx}`} className="orca-ms-row" data-pane="lower" data-row-idx={idx}>
-        Lower {idx}
-      </div>
-    ))
-    const stageContent = (
-      <div className="orca-ms-split-pane">
-        <div className="orca-ms-split-upper">{upperRows}</div>
-        <div className="orca-ms-split-lower">{lowerRows}</div>
-      </div>
-    )
-    const stageView = render(
+  const mountSplitCascade = (
+    upperTotal: number,
+    upperVisible: number,
+    lowerTotal: number,
+    lowerVisible: number
+  ) => {
+    const rowH = 30
+    const mkRows = (prefix: string, count: number) =>
+      Array.from({ length: count }, (_, idx) => (
+        <div key={`${prefix}-${idx}`} className="orca-ms-row" data-pane={prefix} data-row-idx={idx}>
+          {prefix} {idx}
+        </div>
+      ))
+    const stageContent =
+      lowerTotal > 0 ? (
+        <div className="orca-ms-split-pane">
+          <div className="orca-ms-split-upper">{mkRows('upper', upperTotal)}</div>
+          <div className="orca-ms-split-lower">{mkRows('lower', lowerTotal)}</div>
+        </div>
+      ) : (
+        <div className="orca-ms-split-single">{mkRows('single', upperTotal)}</div>
+      )
+    const view = render(
       <MinimalSidebarViewStage {...makeStageProps('status')}>
         {stageContent}
       </MinimalSidebarViewStage>
     )
-    stageView.rerender(
+    view.rerender(
       <MinimalSidebarViewStage {...makeStageProps('bots')}>{stageContent}</MinimalSidebarViewStage>
     )
-
-    const upperViewport = stageView.container.querySelector<HTMLElement>('.orca-ms-split-upper')!
-    const lowerViewport = stageView.container.querySelector<HTMLElement>('.orca-ms-split-lower')!
-    vi.spyOn(upperViewport, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 100, 260, 90))
-    vi.spyOn(lowerViewport, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 200, 260, 90))
-
-    const measuredUpper: number[] = []
-    const measuredLower: number[] = []
-    const upperEls = Array.from(upperViewport.querySelectorAll<HTMLElement>('.orca-ms-row'))
-    const lowerEls = Array.from(lowerViewport.querySelectorAll<HTMLElement>('.orca-ms-row'))
-    upperEls.forEach((el, idx) => {
-      vi.spyOn(el, 'getBoundingClientRect').mockImplementation(() => {
-        measuredUpper.push(idx)
-        return new DOMRect(0, 100 + idx * 30, 260, 28)
+    const mockPane = (selector: string, top: number, visibleCount: number) => {
+      const vp = view.container.querySelector<HTMLElement>(selector)!
+      vi.spyOn(vp, 'getBoundingClientRect').mockReturnValue(
+        new DOMRect(0, top, 260, visibleCount * rowH)
+      )
+      const measured: number[] = []
+      const els = Array.from(vp.querySelectorAll<HTMLElement>('.orca-ms-row'))
+      els.forEach((el, idx) => {
+        vi.spyOn(el, 'getBoundingClientRect').mockImplementation(() => {
+          measured.push(idx)
+          return new DOMRect(0, top + idx * rowH, 260, 28)
+        })
       })
-    })
-    lowerEls.forEach((el, idx) => {
-      vi.spyOn(el, 'getBoundingClientRect').mockImplementation(() => {
-        measuredLower.push(idx)
-        return new DOMRect(0, 200 + idx * 30, 260, 28)
-      })
-    })
-
+      return { els, measured }
+    }
+    const upper = mockPane(
+      lowerTotal > 0 ? '.orca-ms-split-upper' : '.orca-ms-split-single',
+      100,
+      upperVisible
+    )
+    const lower =
+      lowerTotal > 0
+        ? mockPane('.orca-ms-split-lower', 120 + upperVisible * rowH, lowerVisible)
+        : null
     act(() => {
       vi.advanceTimersByTime(690)
     })
+    return { view, upper, lower }
+  }
 
-    // Both upper and lower scan rows 0..2 visible + row 3 early-stop, leaving offscreen rows unmeasured.
-    expect(measuredUpper).toEqual([0, 1, 2, 3])
-    expect(measuredLower).toEqual([0, 1, 2, 3])
-    expect(upperEls.slice(0, 3).map((el) => el.getAttribute('data-ms-stagger'))).toEqual([
+  it('B5: scans both upper and lower dual-pane split viewports independently at 690ms and stops past each viewport bottom', () => {
+    vi.useFakeTimers()
+    const { upper, lower } = mountSplitCascade(44, 3, 12, 3)
+
+    expect(upper.measured).toEqual([0, 1, 2, 3])
+    expect(lower!.measured).toEqual([0, 1, 2, 3])
+    expect(upper.els.slice(0, 3).map((el) => el.getAttribute('data-ms-stagger'))).toEqual([
       '0',
       '1',
       '2'
     ])
-    expect(lowerEls.slice(0, 3).map((el) => el.getAttribute('data-ms-stagger'))).toEqual([
+    expect(lower!.els.slice(0, 3).map((el) => el.getAttribute('data-ms-stagger'))).toEqual([
       '3',
       '4',
       '5'
     ])
-    for (const offscreen of [...upperEls.slice(3), ...lowerEls.slice(3)]) {
+    for (const offscreen of [...upper.els.slice(3), ...lower!.els.slice(3)]) {
       expect(offscreen.getAttribute('data-ms-stagger')).toBeNull()
       expect(offscreen.inert).toBe(false)
     }
+  })
+
+  it('b5_tall_splitpane_allocates_fair_stagger_budget: shares 16-row stagger budget fairly on tall SplitPanes without starving lower pane', () => {
+    vi.useFakeTimers()
+
+    // Case A (20 visible upper + 10 visible lower): 8 + 8 = 16, offscreen rows unmeasured & non-inert.
+    const caseA = mountSplitCascade(30, 20, 15, 10)
+    const aUpperMarked = caseA.upper.els.filter((el) => el.hasAttribute('data-ms-stagger'))
+    const aLowerMarked = caseA.lower!.els.filter((el) => el.hasAttribute('data-ms-stagger'))
+    expect(aUpperMarked).toHaveLength(8)
+    expect(aLowerMarked).toHaveLength(8)
+    expect(caseA.upper.measured).toHaveLength(16)
+    expect(caseA.lower!.measured).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10])
+    for (const el of [...caseA.upper.els.slice(8), ...caseA.lower!.els.slice(8)]) {
+      expect(el.getAttribute('data-ms-stagger')).toBeNull()
+      expect(el.inert).toBe(false)
+    }
+    caseA.view.unmount()
+
+    // Case B (20 visible upper + 5 visible lower): surplus refills upper -> 11 + 5 = 16.
+    const caseB = mountSplitCascade(30, 20, 12, 5)
+    expect(caseB.upper.els.filter((el) => el.hasAttribute('data-ms-stagger'))).toHaveLength(11)
+    expect(caseB.lower!.els.filter((el) => el.hasAttribute('data-ms-stagger'))).toHaveLength(5)
+    expect(caseB.upper.measured).toHaveLength(16)
+    expect(caseB.lower!.measured).toEqual([0, 1, 2, 3, 4, 5])
+    for (const el of [...caseB.upper.els.slice(11), ...caseB.lower!.els.slice(5)]) {
+      expect(el.getAttribute('data-ms-stagger')).toBeNull()
+      expect(el.inert).toBe(false)
+    }
+    caseB.view.unmount()
+
+    // Case C (single pane with 25 visible rows): takes top 16, stops measuring immediately at 16.
+    const caseC = mountSplitCascade(30, 25, 0, 0)
+    expect(caseC.upper.els.filter((el) => el.hasAttribute('data-ms-stagger'))).toHaveLength(16)
+    expect(caseC.upper.measured).toHaveLength(16)
+    for (const el of caseC.upper.els.slice(16)) {
+      expect(el.getAttribute('data-ms-stagger')).toBeNull()
+      expect(el.inert).toBe(false)
+    }
+    caseC.view.unmount()
   })
 })

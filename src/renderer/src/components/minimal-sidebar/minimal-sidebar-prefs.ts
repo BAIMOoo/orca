@@ -4,7 +4,11 @@ import {
   MINIMAL_SIDEBAR_PREFS_VERSION,
   normalizeMinimalSidebarSplitRatio
 } from './minimal-sidebar-prefs-codec'
-import { omitPrefsRecordKey, updateMinimalSidebarPrefs } from './minimal-sidebar-prefs-store'
+import {
+  omitPrefsRecordKey,
+  setMinimalSidebarViewPref,
+  updateMinimalSidebarPrefs
+} from './minimal-sidebar-prefs-store'
 import {
   registerMinimalSidebarOrder,
   reorderMinimalSidebarOrder,
@@ -28,6 +32,7 @@ export {
   MINIMAL_SIDEBAR_ENABLED_KEY,
   MINIMAL_SIDEBAR_PREFS_KEY,
   MINIMAL_SIDEBAR_PREFS_PERSIST_DEBOUNCE_MS,
+  MINIMAL_SIDEBAR_VIEW_KEY,
   flushMinimalSidebarPrefsPersist,
   readMinimalSidebarEnabled,
   readMinimalSidebarPrefs,
@@ -51,7 +56,7 @@ export {
 } from './minimal-sidebar-prefs-governance'
 
 export function setMinimalSidebarView(view: MinimalSidebarView): void {
-  updateMinimalSidebarPrefs((current) => (current.view === view ? current : { ...current, view }))
+  setMinimalSidebarViewPref(view)
 }
 
 export function setMinimalSidebarSplitRatio(

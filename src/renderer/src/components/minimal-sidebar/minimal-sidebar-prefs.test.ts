@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   MINIMAL_SIDEBAR_PREFS_KEY,
   MINIMAL_SIDEBAR_PREFS_PERSIST_DEBOUNCE_MS,
+  MINIMAL_SIDEBAR_VIEW_KEY,
   clearMinimalSidebarDeviceAlias,
   flushMinimalSidebarPrefsPersist,
   forgetMinimalSidebarSession,
@@ -279,51 +280,52 @@ describe('minimal-sidebar-prefs (v4 schema, fusion toggle, closed sessions, devi
     expect(readMinimalSidebarPrefs().closedSessions[sessionKey]?.closedAt).toBe(100)
   })
 
-  it('defers localStorage serialization off the click frame and flushes synchronously on beforeunload, pagehide, and visibilitychange(hidden)', () => {
+  it('deferred_persist_and_pagehide_flush: defers view write off the click frame to orthogonal key with zero JSON.stringify and flushes on beforeunload, pagehide, and visibilitychange(hidden)', () => {
     vi.useFakeTimers()
     const setItemSpy = vi.spyOn(window.localStorage, 'setItem')
+    const stringifySpy = vi.spyOn(JSON, 'stringify')
 
-    // Synchronous view switch updates memory cache immediately with 0 localStorage.setItem calls.
+    // Synchronous view switch updates memory cache immediately with 0 localStorage.setItem and 0 JSON.stringify calls.
     setMinimalSidebarView('bots')
     expect(readMinimalSidebarPrefs().view).toBe('bots')
     expect(setItemSpy).not.toHaveBeenCalled()
+    expect(stringifySpy).not.toHaveBeenCalled()
 
-    // Rapid consecutive updates coalesce into a single debounced write.
+    // Rapid consecutive view updates coalesce into a single debounced write to MINIMAL_SIDEBAR_VIEW_KEY.
     setMinimalSidebarView('working')
     expect(readMinimalSidebarPrefs().view).toBe('working')
     expect(setItemSpy).not.toHaveBeenCalled()
+    expect(stringifySpy).not.toHaveBeenCalled()
 
     vi.advanceTimersByTime(MINIMAL_SIDEBAR_PREFS_PERSIST_DEBOUNCE_MS - 1)
     expect(setItemSpy).not.toHaveBeenCalled()
     vi.advanceTimersByTime(300)
     expect(setItemSpy).toHaveBeenCalledTimes(1)
-    expect(JSON.parse(window.localStorage.getItem(MINIMAL_SIDEBAR_PREFS_KEY) ?? '{}').view).toBe(
-      'working'
-    )
+    expect(setItemSpy).toHaveBeenCalledWith(MINIMAL_SIDEBAR_VIEW_KEY, 'working')
+    expect(stringifySpy).not.toHaveBeenCalled()
+    expect(window.localStorage.getItem(MINIMAL_SIDEBAR_VIEW_KEY)).toBe('working')
+    expect(window.localStorage.getItem(MINIMAL_SIDEBAR_PREFS_KEY)).toBeNull()
 
-    // beforeunload flushes dirty prefs synchronously before the debounce expires.
+    // beforeunload flushes dirty view synchronously before the debounce expires.
     setItemSpy.mockClear()
     setMinimalSidebarView('status')
     expect(setItemSpy).not.toHaveBeenCalled()
     window.dispatchEvent(new Event('beforeunload'))
     expect(setItemSpy).toHaveBeenCalledTimes(1)
-    expect(JSON.parse(window.localStorage.getItem(MINIMAL_SIDEBAR_PREFS_KEY) ?? '{}').view).toBe(
-      'status'
-    )
+    expect(setItemSpy).toHaveBeenCalledWith(MINIMAL_SIDEBAR_VIEW_KEY, 'status')
+    expect(window.localStorage.getItem(MINIMAL_SIDEBAR_VIEW_KEY)).toBe('status')
     // Advancing past debounce after flush must not double-write.
     vi.advanceTimersByTime(MINIMAL_SIDEBAR_PREFS_PERSIST_DEBOUNCE_MS + 300)
     expect(setItemSpy).toHaveBeenCalledTimes(1)
 
-    // pagehide flushes dirty prefs synchronously.
+    // pagehide flushes dirty view synchronously.
     setItemSpy.mockClear()
     setMinimalSidebarView('bots')
     window.dispatchEvent(new Event('pagehide'))
     expect(setItemSpy).toHaveBeenCalledTimes(1)
-    expect(JSON.parse(window.localStorage.getItem(MINIMAL_SIDEBAR_PREFS_KEY) ?? '{}').view).toBe(
-      'bots'
-    )
+    expect(window.localStorage.getItem(MINIMAL_SIDEBAR_VIEW_KEY)).toBe('bots')
 
-    // visibilitychange to hidden flushes dirty prefs synchronously.
+    // visibilitychange to hidden flushes dirty view synchronously.
     setItemSpy.mockClear()
     setMinimalSidebarView('working')
     Object.defineProperty(document, 'visibilityState', {
@@ -332,80 +334,130 @@ describe('minimal-sidebar-prefs (v4 schema, fusion toggle, closed sessions, devi
     })
     document.dispatchEvent(new Event('visibilitychange'))
     expect(setItemSpy).toHaveBeenCalledTimes(1)
-    expect(JSON.parse(window.localStorage.getItem(MINIMAL_SIDEBAR_PREFS_KEY) ?? '{}').view).toBe(
-      'working'
-    )
+    expect(window.localStorage.getItem(MINIMAL_SIDEBAR_VIEW_KEY)).toBe('working')
     Object.defineProperty(document, 'visibilityState', {
       configurable: true,
       get: () => 'visible'
     })
 
-    // resetMinimalSidebarPrefsForTest cancels pending persist timer and never writes dirty state.
+    // resetMinimalSidebarPrefsForTest cancels pending view timer and never writes dirty state.
     setItemSpy.mockClear()
     setMinimalSidebarView('status')
     resetMinimalSidebarPrefsForTest()
     vi.advanceTimersByTime(MINIMAL_SIDEBAR_PREFS_PERSIST_DEBOUNCE_MS + 300)
     expect(setItemSpy).not.toHaveBeenCalled()
-    expect(JSON.parse(window.localStorage.getItem(MINIMAL_SIDEBAR_PREFS_KEY) ?? '{}').view).toBe(
-      'working'
-    )
+    expect(window.localStorage.getItem(MINIMAL_SIDEBAR_VIEW_KEY)).toBe('working')
+    expect(readMinimalSidebarPrefs().view).toBe('working')
   })
 
-  it('cross_window_storage_rebase: replays pending local edits onto remote storage snapshots and persists the merged result', () => {
+  it('b1_orthogonal_view_and_prefs_survive_pagehide_race: preserves both view and archive fold across concurrent multi-window pagehide flushes in either order', () => {
     vi.useFakeTimers()
-    const { result, unmount } = renderHook(() => useMinimalSidebarPrefs())
 
+    // Order 1 (sol R2 race): Window A flushes view='bots' to VIEW_KEY while Window B is blocked
+    // and toggles archive + triggers pagehide flush BEFORE receiving A's storage event.
+    const hookA = renderHook(() => useMinimalSidebarPrefs())
     try {
-      // Window B starts at status/archive=false and opens archive drawer (120ms debounce pending).
-      expect(result.current.view).toBe('status')
-      expect(result.current.folds.archive).toBe(false)
+      expect(hookA.result.current.view).toBe('status')
+      expect(hookA.result.current.folds.archive).toBe(false)
 
+      window.localStorage.setItem(MINIMAL_SIDEBAR_VIEW_KEY, 'bots')
       act(() => {
         toggleMinimalSidebarSectionFold('archive')
+        window.dispatchEvent(new Event('pagehide'))
       })
-      expect(result.current.view).toBe('status')
-      expect(result.current.folds.archive).toBe(true)
-      expect(window.localStorage.getItem(MINIMAL_SIDEBAR_PREFS_KEY)).toBeNull()
+      expect(window.localStorage.getItem(MINIMAL_SIDEBAR_VIEW_KEY)).toBe('bots')
+      expect(
+        JSON.parse(window.localStorage.getItem(MINIMAL_SIDEBAR_PREFS_KEY) ?? '{}').folds.archive
+      ).toBe(true)
 
-      // 40ms later, Window A flushes its independent view='working' change and triggers storage event.
-      vi.advanceTimersByTime(40)
-      const windowASnapshot = JSON.stringify({
-        ...readMinimalSidebarPrefs(),
-        view: 'working',
-        folds: { ...readMinimalSidebarPrefs().folds, archive: false }
+      // Late delivery of Window A's view storage event converges Window B cleanly.
+      act(() => {
+        window.dispatchEvent(
+          new StorageEvent('storage', { key: MINIMAL_SIDEBAR_VIEW_KEY, newValue: 'bots' })
+        )
       })
-      window.localStorage.setItem(MINIMAL_SIDEBAR_PREFS_KEY, windowASnapshot)
+      expect(hookA.result.current.view).toBe('bots')
+      expect(hookA.result.current.folds.archive).toBe(true)
+
+      resetMinimalSidebarPrefsForTest()
+      expect(readMinimalSidebarPrefs().view).toBe('bots')
+      expect(readMinimalSidebarPrefs().folds.archive).toBe(true)
+    } finally {
+      hookA.unmount()
+    }
+
+    // Order 2 (reverse race): Window B switches to view='working' (pending 120ms debounce, 0 writes),
+    // Window A synchronously persists archive=true to PREFS_KEY, then Window B triggers pagehide
+    // flush BEFORE receiving Window A's storage event.
+    window.localStorage.clear()
+    resetMinimalSidebarPrefsForTest()
+    const hookB = renderHook(() => useMinimalSidebarPrefs())
+    try {
+      const setItemSpy = vi.spyOn(window.localStorage, 'setItem')
+      act(() => {
+        setMinimalSidebarView('working')
+      })
+      expect(setItemSpy).not.toHaveBeenCalled()
+      setItemSpy.mockRestore()
+
+      const remotePrefsJson = JSON.stringify({
+        ...readMinimalSidebarPrefs(),
+        view: 'status',
+        folds: { ...readMinimalSidebarPrefs().folds, archive: true }
+      })
+      window.localStorage.setItem(MINIMAL_SIDEBAR_PREFS_KEY, remotePrefsJson)
+
+      act(() => {
+        window.dispatchEvent(new Event('pagehide'))
+      })
+      expect(window.localStorage.getItem(MINIMAL_SIDEBAR_VIEW_KEY)).toBe('working')
+      expect(
+        JSON.parse(window.localStorage.getItem(MINIMAL_SIDEBAR_PREFS_KEY) ?? '{}').folds.archive
+      ).toBe(true)
+
+      // Late PREFS_KEY storage event from Window A must keep Window B's persisted view='working'.
       act(() => {
         window.dispatchEvent(
           new StorageEvent('storage', {
             key: MINIMAL_SIDEBAR_PREFS_KEY,
-            newValue: windowASnapshot
+            newValue: remotePrefsJson
           })
         )
       })
+      expect(hookB.result.current.view).toBe('working')
+      expect(hookB.result.current.folds.archive).toBe(true)
 
-      // Window B must preserve both Window A's view and Window B's pending archive fold immediately.
-      expect(result.current.view).toBe('working')
-      expect(result.current.folds.archive).toBe(true)
-
-      // Completing Window B's remaining debounce timer flushes the merged snapshot to localStorage.
+      // In-flight pending view also survives a remote PREFS_KEY storage event before debounce flush.
       act(() => {
-        vi.advanceTimersByTime(MINIMAL_SIDEBAR_PREFS_PERSIST_DEBOUNCE_MS)
+        setMinimalSidebarView('bots')
       })
-      const persisted = JSON.parse(window.localStorage.getItem(MINIMAL_SIDEBAR_PREFS_KEY) ?? '{}')
-      expect(persisted.view).toBe('working')
-      expect(persisted.folds.archive).toBe(true)
+      const remoteCollapsedJson = JSON.stringify({
+        ...readMinimalSidebarPrefs(),
+        view: 'status',
+        folds: { ...readMinimalSidebarPrefs().folds, archive: false }
+      })
+      window.localStorage.setItem(MINIMAL_SIDEBAR_PREFS_KEY, remoteCollapsedJson)
+      act(() => {
+        window.dispatchEvent(
+          new StorageEvent('storage', {
+            key: MINIMAL_SIDEBAR_PREFS_KEY,
+            newValue: remoteCollapsedJson
+          })
+        )
+      })
+      expect(hookB.result.current.view).toBe('bots')
+      expect(hookB.result.current.folds.archive).toBe(false)
+      vi.advanceTimersByTime(MINIMAL_SIDEBAR_PREFS_PERSIST_DEBOUNCE_MS)
 
-      // Cold reload sees both changes intact.
       resetMinimalSidebarPrefsForTest()
-      expect(readMinimalSidebarPrefs().view).toBe('working')
-      expect(readMinimalSidebarPrefs().folds.archive).toBe(true)
+      expect(readMinimalSidebarPrefs().view).toBe('bots')
+      expect(readMinimalSidebarPrefs().folds.archive).toBe(false)
     } finally {
-      unmount()
+      hookB.unmount()
     }
   })
 
-  it('storage_event_without_pending_adopts_remote: adopts remote snapshot directly when no local edits are pending', () => {
+  it('storage_event_without_pending_adopts_remote: adopts remote prefs and view snapshots directly when no local edits are pending', () => {
     vi.useFakeTimers()
     const { result, unmount } = renderHook(() => useMinimalSidebarPrefs())
 
@@ -429,6 +481,19 @@ describe('minimal-sidebar-prefs (v4 schema, fusion toggle, closed sessions, devi
       })
 
       expect(result.current.view).toBe('bots')
+      expect(result.current.folds.archive).toBe(true)
+
+      window.localStorage.setItem(MINIMAL_SIDEBAR_VIEW_KEY, 'working')
+      setItemSpy.mockClear()
+      act(() => {
+        window.dispatchEvent(
+          new StorageEvent('storage', {
+            key: MINIMAL_SIDEBAR_VIEW_KEY,
+            newValue: 'working'
+          })
+        )
+      })
+      expect(result.current.view).toBe('working')
       expect(result.current.folds.archive).toBe(true)
       vi.advanceTimersByTime(MINIMAL_SIDEBAR_PREFS_PERSIST_DEBOUNCE_MS + 100)
       expect(setItemSpy).not.toHaveBeenCalled()

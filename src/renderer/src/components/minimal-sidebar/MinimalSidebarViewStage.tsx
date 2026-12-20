@@ -44,20 +44,55 @@ export type MinimalSidebarViewStageProps = {
   children: React.ReactNode
 }
 
+function allocateVisibleRowBudget(
+  perViewportVisible: readonly (readonly HTMLElement[])[]
+): HTMLElement[] {
+  if (perViewportVisible.length === 0) {
+    return []
+  }
+  if (perViewportVisible.length === 1) {
+    return perViewportVisible[0]!.slice(0, MAX_STAGGER_VISIBLE_ROWS)
+  }
+  let totalVisible = 0
+  for (const pane of perViewportVisible) {
+    totalVisible += pane.length
+  }
+  if (totalVisible <= MAX_STAGGER_VISIBLE_ROWS) {
+    return perViewportVisible.flat()
+  }
+
+  const fairShare = Math.floor(MAX_STAGGER_VISIBLE_ROWS / perViewportVisible.length)
+  const allocations = perViewportVisible.map((pane) => Math.min(pane.length, fairShare))
+  let remaining = MAX_STAGGER_VISIBLE_ROWS - allocations.reduce((sum, count) => sum + count, 0)
+
+  for (let i = 0; i < perViewportVisible.length && remaining > 0; i += 1) {
+    const spare = perViewportVisible[i]!.length - allocations[i]!
+    if (spare <= 0) {
+      continue
+    }
+    const grant = Math.min(spare, remaining)
+    allocations[i] = allocations[i]! + grant
+    remaining -= grant
+  }
+
+  const result: HTMLElement[] = []
+  for (let i = 0; i < perViewportVisible.length; i += 1) {
+    result.push(...perViewportVisible[i]!.slice(0, allocations[i]))
+  }
+  return result
+}
+
 function collectVisibleRows(stageEl: HTMLDivElement): HTMLElement[] {
   const matchedViewports = Array.from(
     stageEl.querySelectorAll<HTMLElement>(PRIMARY_SCROLL_SELECTOR)
   )
   const viewports = matchedViewports.length > 0 ? matchedViewports : [stageEl]
-  const visible: HTMLElement[] = []
+  const perViewportVisible: HTMLElement[][] = []
   const fallbackCandidates: HTMLElement[] = []
   let hasMeasuredViewport = false
   let hasMeasuredRow = false
 
   for (const viewportEl of viewports) {
-    if (visible.length >= MAX_STAGGER_VISIBLE_ROWS) {
-      break
-    }
     const candidates = Array.from(viewportEl.querySelectorAll<HTMLElement>(STAGGER_ROW_SELECTOR))
     if (candidates.length === 0) {
       continue
@@ -75,6 +110,7 @@ function collectVisibleRows(stageEl: HTMLDivElement): HTMLElement[] {
       continue
     }
     hasMeasuredViewport = true
+    const paneVisible: HTMLElement[] = []
     for (const el of candidates) {
       const rect = el.getBoundingClientRect()
       if (rect.height <= 0) {
@@ -85,16 +121,19 @@ function collectVisibleRows(stageEl: HTMLDivElement): HTMLElement[] {
         break
       }
       if (rect.bottom > viewportRect.top) {
-        visible.push(el)
-        if (visible.length >= MAX_STAGGER_VISIBLE_ROWS) {
+        paneVisible.push(el)
+        if (paneVisible.length >= MAX_STAGGER_VISIBLE_ROWS) {
           break
         }
       }
     }
+    if (paneVisible.length > 0) {
+      perViewportVisible.push(paneVisible)
+    }
   }
 
-  if (visible.length > 0 || (hasMeasuredViewport && hasMeasuredRow)) {
-    return visible
+  if (perViewportVisible.length > 0 || (hasMeasuredViewport && hasMeasuredRow)) {
+    return allocateVisibleRowBudget(perViewportVisible)
   }
   if (fallbackCandidates.length > 0) {
     return fallbackCandidates
