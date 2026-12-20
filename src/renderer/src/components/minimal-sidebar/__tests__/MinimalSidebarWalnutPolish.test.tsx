@@ -4,6 +4,7 @@ import { resolve } from 'node:path'
 import { useState } from 'react'
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { MinimalSidebarDrawers } from '../MinimalSidebarViewContent'
 import { MinimalSidebarViewStage } from '../MinimalSidebarViewStage'
 import { MinimalSidebarWalnutDeck } from '../MinimalSidebarWalnutDeck'
 import type { MinimalSidebarView } from '../minimal-sidebar-types'
@@ -11,7 +12,8 @@ import {
   WALNUT_Z_DRAW_SWAP_MS,
   WALNUT_Z_SINK_SWAP_MS,
   getWalnutAnimations,
-  isWalnutDrawFront
+  isWalnutDrawFront,
+  resolveWalnutZStage
 } from '../minimal-sidebar-walnut-deck'
 
 const walnutCss = readFileSync(resolve(__dirname, '../minimal-sidebar-walnut.css'), 'utf8')
@@ -35,6 +37,33 @@ function extractKeyframesBlocks(css: string): { readonly name: string; readonly 
     blocks.push({ name: match[1]!, body: css.slice(re.lastIndex, idx - 1) })
   }
   return blocks
+}
+
+function makeStageProps(activeView: MinimalSidebarView) {
+  return {
+    activeView,
+    isScrolled: false,
+    isDragging: false,
+    query: '',
+    onQueryChange: () => {},
+    onScrollToTop: () => {}
+  }
+}
+
+function makeFakeAnim(animationName: string) {
+  let resolve!: () => void
+  const playState: AnimationPlayState = 'running'
+  const anim = {
+    animationName,
+    currentTime: 0,
+    playbackRate: 1,
+    playState,
+    finished: new Promise<void>((res) => {
+      resolve = res
+    }),
+    play() {}
+  }
+  return { anim, resolve }
 }
 
 function WalnutDeckStatefulHarness({
@@ -229,10 +258,19 @@ describe('MinimalSidebarWalnutDeck Scheme 1 faithful arc, pure-GPU split, and vi
     expect(walnutCss).toContain('animation: orca-ms-walnut-lbl-sink 1020ms ease both;')
   })
 
-  it('syncs discrete data-walnut-z-stage at 235ms/513ms across 1x, -3x reverse, +3x drain, badge re-renders, and body animationend bubbling', async () => {
+  it('syncs discrete data-walnut-z-stage from single WAAPI clock across 1x, -3x reverse, +3x stall, exact boundaries, and body animationend bubbling', async () => {
     vi.useFakeTimers()
     let nowMs = 1000
     vi.spyOn(performance, 'now').mockImplementation(() => nowMs)
+
+    // Exact boundary semantics: forward uses >=, reverse uses strict >, plus clear-air plateau lookahead.
+    expect(resolveWalnutZStage(WALNUT_Z_SINK_SWAP_MS, 1)).toBe('mid')
+    expect(resolveWalnutZStage(WALNUT_Z_SINK_SWAP_MS, -3)).toBe('pre')
+    expect(resolveWalnutZStage(WALNUT_Z_DRAW_SWAP_MS, 1)).toBe('post')
+    expect(resolveWalnutZStage(WALNUT_Z_DRAW_SWAP_MS, -3)).toBe('mid')
+    expect(resolveWalnutZStage(234.4, 1, 5.9)).toBe('mid')
+    expect(resolveWalnutZStage(228, 1, 5.9)).toBe('pre')
+    expect(resolveWalnutZStage(512.5, 1, 8.3)).toBe('post')
 
     const { container, rerender } = render(
       <WalnutDeckStatefulHarness initial="status" sessionUnread={33} />
@@ -240,26 +278,26 @@ describe('MinimalSidebarWalnutDeck Scheme 1 faithful arc, pure-GPU split, and vi
     const deck = container.querySelector<HTMLElement>('.orca-ms-walnut-deck')!
     const tabs = screen.getAllByRole('tab')
 
-    // Normal 1x: pre (0..234ms) -> mid (235..512ms) -> post (513..1020ms) -> cleared on settle.
+    // Normal 1x fallback (no getAnimations): pre (0..234ms) -> mid (235..512ms) -> post (513..1020ms).
     fireEvent.click(tabs[1]!)
     expect(deck.getAttribute('data-walnut-state')).toBe('01')
     expect(deck.getAttribute('data-walnut-z-stage')).toBe('pre')
 
     act(() => {
       nowMs += WALNUT_Z_SINK_SWAP_MS - 1
-      vi.advanceTimersByTime(WALNUT_Z_SINK_SWAP_MS - 1)
+      vi.advanceTimersByTime(16)
     })
     expect(deck.getAttribute('data-walnut-z-stage')).toBe('pre')
 
     act(() => {
       nowMs += 1
-      vi.advanceTimersByTime(1)
+      vi.advanceTimersByTime(16)
     })
     expect(deck.getAttribute('data-walnut-z-stage')).toBe('mid')
 
     act(() => {
       nowMs += WALNUT_Z_DRAW_SWAP_MS - WALNUT_Z_SINK_SWAP_MS
-      vi.advanceTimersByTime(WALNUT_Z_DRAW_SWAP_MS - WALNUT_Z_SINK_SWAP_MS)
+      vi.advanceTimersByTime(16)
     })
     expect(deck.getAttribute('data-walnut-z-stage')).toBe('post')
 
@@ -280,46 +318,22 @@ describe('MinimalSidebarWalnutDeck Scheme 1 faithful arc, pure-GPU split, and vi
     expect(deck.getAttribute('data-walnut-state')).toBe('steady-01')
     expect(deck.getAttribute('data-walnut-z-stage')).toBeNull()
 
-    // Mid-flight reverse (-3x from 355ms in 'mid'): flips back mid -> pre at (355 - 235) / 3 = 40ms.
-    let anims: {
-      animationName: string
-      currentTime: number
-      playbackRate: number
-      playState: AnimationPlayState
-      finished: Promise<void>
-      play: () => void
-    }[] = []
-    Object.defineProperty(deck, 'getAnimations', {
-      configurable: true,
-      value: () => anims
-    })
-    let resolveRev!: () => void
-    const revAnim: (typeof anims)[number] = {
-      animationName: 'orca-ms-walnut-draw-right',
-      currentTime: 0,
-      playbackRate: 1,
-      playState: 'running',
-      finished: new Promise<void>((res) => {
-        resolveRev = res
-      }),
-      play() {}
-    }
+    // Mid-flight reverse (-3x): exact boundary 235ms flips synchronously on click; 355ms flips on rAF.
+    let anims: ReturnType<typeof makeFakeAnim>['anim'][] = []
+    Object.defineProperty(deck, 'getAnimations', { configurable: true, value: () => anims })
+    const { anim: revAnim, resolve: resolveRev } = makeFakeAnim('orca-ms-walnut-draw-right')
     anims = [revAnim]
     fireEvent.click(tabs[2]!)
     expect(deck.getAttribute('data-walnut-state')).toBe('12')
     act(() => {
-      nowMs += 355
-      revAnim.currentTime = 355
-      vi.advanceTimersByTime(355)
+      revAnim.currentTime = WALNUT_Z_SINK_SWAP_MS
+      vi.advanceTimersByTime(16)
     })
     expect(deck.getAttribute('data-walnut-z-stage')).toBe('mid')
 
+    // Reversing at exact currentTime === 235 immediately drops back to 'pre' without skipping.
     fireEvent.click(tabs[1]!)
     expect(revAnim.playbackRate).toBe(-3)
-    expect(deck.getAttribute('data-walnut-z-stage')).toBe('mid')
-    act(() => {
-      vi.advanceTimersByTime(40)
-    })
     expect(deck.getAttribute('data-walnut-z-stage')).toBe('pre')
 
     await act(async () => {
@@ -334,30 +348,23 @@ describe('MinimalSidebarWalnutDeck Scheme 1 faithful arc, pure-GPU split, and vi
     })
     expect(deck.getAttribute('data-walnut-phase')).toBe('steady')
 
-    // Post-cutoff (+3x from 504ms in 'mid'): flips mid -> post at (513 - 504) / 3 = 3ms.
-    let resolveFwd!: () => void
-    const fwdAnim: (typeof anims)[number] = {
-      animationName: 'orca-ms-walnut-draw-right',
-      currentTime: 0,
-      playbackRate: 1,
-      playState: 'running',
-      finished: new Promise<void>((res) => {
-        resolveFwd = res
-      }),
-      play() {}
-    }
+    // B2 stall counterexample: +3x from 508ms followed by 80ms stall jumping WAAPI to 758ms.
+    const { anim: fwdAnim, resolve: resolveFwd } = makeFakeAnim('orca-ms-walnut-draw-right')
     anims = [fwdAnim]
     fireEvent.click(tabs[2]!)
     act(() => {
-      nowMs += 504
-      fwdAnim.currentTime = 504
-      vi.advanceTimersByTime(504)
+      fwdAnim.currentTime = 508
+      vi.advanceTimersByTime(16)
     })
     expect(deck.getAttribute('data-walnut-z-stage')).toBe('mid')
     fireEvent.click(tabs[0]!)
     expect(fwdAnim.playbackRate).toBe(3)
+    expect(deck.getAttribute('data-walnut-z-stage')).toBe('mid')
+
+    // Compositor advances to 758ms during main-thread stall; first post-stall rAF syncs to 'post'.
     act(() => {
-      vi.advanceTimersByTime(3)
+      fwdAnim.currentTime = 758
+      vi.advanceTimersByTime(16)
     })
     expect(deck.getAttribute('data-walnut-z-stage')).toBe('post')
     await act(async () => {
@@ -529,27 +536,12 @@ describe('MinimalSidebarWalnutDeck Scheme 1 faithful arc, pure-GPU split, and vi
       </div>
     ))
     const stageView = render(
-      <MinimalSidebarViewStage
-        activeView="status"
-        isScrolled={false}
-        isDragging={false}
-        query=""
-        onQueryChange={() => {}}
-        onScrollToTop={() => {}}
-      >
+      <MinimalSidebarViewStage {...makeStageProps('status')}>
         <div className="orca-ms-split-single">{rows}</div>
       </MinimalSidebarViewStage>
     )
-
     stageView.rerender(
-      <MinimalSidebarViewStage
-        activeView="bots"
-        isScrolled={false}
-        isDragging={false}
-        query=""
-        onQueryChange={() => {}}
-        onScrollToTop={() => {}}
-      >
+      <MinimalSidebarViewStage {...makeStageProps('bots')}>
         <div className="orca-ms-split-single">{rows}</div>
       </MinimalSidebarViewStage>
     )
@@ -589,6 +581,200 @@ describe('MinimalSidebarWalnutDeck Scheme 1 faithful arc, pure-GPU split, and vi
     for (const offscreenRow of rowEls.slice(10)) {
       expect(offscreenRow.getAttribute('data-ms-stagger')).toBeNull()
       expect(offscreenRow.inert).toBe(false)
+    }
+  })
+
+  it('B3: settles MinimalSidebarViewStage immediately during delay and cascade when .theme-transition-disabled is added', async () => {
+    vi.useFakeTimers()
+    const rows = Array.from({ length: 4 }, (_, idx) => (
+      <div key={idx} className="orca-ms-row">
+        Row {idx}
+      </div>
+    ))
+    const stageView = render(
+      <MinimalSidebarViewStage {...makeStageProps('status')}>
+        <div className="orca-ms-split-single">{rows}</div>
+      </MinimalSidebarViewStage>
+    )
+    const getStage = () => stageView.container.querySelector<HTMLElement>('.orca-ms-view-stage')!
+
+    // Enter delay phase on view switch.
+    stageView.rerender(
+      <MinimalSidebarViewStage {...makeStageProps('bots')}>
+        <div className="orca-ms-split-single">{rows}</div>
+      </MinimalSidebarViewStage>
+    )
+    expect(getStage().getAttribute('data-view-motion')).toBe('delay')
+    expect(getStage().inert).toBe(true)
+    expect(vi.getTimerCount()).toBeGreaterThan(0)
+
+    // Adding .theme-transition-disabled mid-delay settles immediately with 0 timers.
+    await act(async () => {
+      document.documentElement.classList.add('theme-transition-disabled')
+      await Promise.resolve()
+    })
+    expect(getStage().getAttribute('data-view-motion')).toBe('steady')
+    expect(getStage().inert).toBe(false)
+    expect(vi.getTimerCount()).toBe(0)
+
+    // Remove theme guard, switch to working, advance to cascade phase.
+    await act(async () => {
+      document.documentElement.classList.remove('theme-transition-disabled')
+      await Promise.resolve()
+    })
+    stageView.rerender(
+      <MinimalSidebarViewStage {...makeStageProps('working')}>
+        <div className="orca-ms-working-scroll">{rows}</div>
+      </MinimalSidebarViewStage>
+    )
+    act(() => {
+      vi.advanceTimersByTime(690)
+    })
+    expect(getStage().getAttribute('data-view-motion')).toBe('cascade')
+    expect(stageView.container.querySelectorAll('[data-ms-stagger]')).toHaveLength(4)
+    expect(stageView.container.querySelectorAll('[data-ms-stagger-waiting="true"]')).toHaveLength(3)
+    expect(vi.getTimerCount()).toBeGreaterThan(0)
+
+    // Adding .theme-transition-disabled mid-cascade settles immediately, clears stagger attrs & inert.
+    await act(async () => {
+      document.documentElement.classList.add('theme-transition-disabled')
+      await Promise.resolve()
+    })
+    expect(getStage().getAttribute('data-view-motion')).toBe('steady')
+    expect(getStage().inert).toBe(false)
+    expect(stageView.container.querySelectorAll('[data-ms-stagger]')).toHaveLength(0)
+    expect(stageView.container.querySelectorAll('[data-ms-stagger-waiting]')).toHaveLength(0)
+    for (const row of stageView.container.querySelectorAll<HTMLElement>('.orca-ms-row')) {
+      expect(row.inert).toBe(false)
+    }
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('B4: MinimalSidebarDrawers unmounts mismatched drawers and makes residual drawers inert during deferFrozen transition frames', () => {
+    const noop = () => {}
+    const onToggleSection = vi.fn()
+    const baseProps = {
+      settledRows: [],
+      archiveDrawerOpen: true,
+      settledBotChatsOpen: true,
+      inactiveGroups: [],
+      inactiveDrawerOpen: true,
+      // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: minimal callback stub for empty drawers.
+      rowProps: { onHoverEnd: noop } as unknown as Parameters<
+        typeof MinimalSidebarDrawers
+      >[0]['rowProps'],
+      // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: minimal callback stub for empty drawers.
+      botListProps: {} as unknown as Parameters<typeof MinimalSidebarDrawers>[0]['botListProps'],
+      onToggleSection,
+      onHidePeekImmediate: noop,
+      onHoverEnd: noop
+    }
+
+    // Start in Sessions with Settled drawer open.
+    const view = render(
+      <MinimalSidebarDrawers {...baseProps} view="status" activeView="status" deferFrozen={false} />
+    )
+    expect(screen.getByLabelText('Settled')).toBeTruthy()
+    expect(screen.queryByLabelText('Inactive bots')).toBeNull()
+
+    // Urgent Frame 0 of Sessions -> Working (renderedView='status', activeView='working', deferFrozen=true):
+    // Settled drawer must unmount immediately on Frame 0.
+    view.rerender(
+      <MinimalSidebarDrawers {...baseProps} view="status" activeView="working" deferFrozen />
+    )
+    expect(screen.queryByLabelText('Settled')).toBeNull()
+
+    // Start in Bots with both Settled and Inactive bots drawers open.
+    view.rerender(
+      <MinimalSidebarDrawers {...baseProps} view="bots" activeView="bots" deferFrozen={false} />
+    )
+    expect(screen.getByLabelText('Settled')).toBeTruthy()
+    expect(screen.getByLabelText('Inactive bots')).toBeTruthy()
+
+    // Urgent Frame 0 of Bots -> Sessions: Inactive bots unmounts immediately; residual Settled is inert + collapsed.
+    view.rerender(
+      <MinimalSidebarDrawers {...baseProps} view="bots" activeView="status" deferFrozen />
+    )
+    expect(screen.queryByLabelText('Inactive bots')).toBeNull()
+    const pendingSettled = view.container.querySelector<HTMLElement>('.orca-ms-drawer')!
+    expect(pendingSettled.inert).toBe(true)
+    expect(pendingSettled.getAttribute('aria-hidden')).toBe('true')
+    expect(
+      pendingSettled
+        .querySelector<HTMLButtonElement>('.orca-ms-drawer-hd')
+        ?.getAttribute('aria-expanded')
+    ).toBe('false')
+  })
+
+  it('B5: scans both upper and lower dual-pane split viewports independently at 690ms and stops past each viewport bottom', () => {
+    vi.useFakeTimers()
+    const upperRows = Array.from({ length: 44 }, (_, idx) => (
+      <div key={`u-${idx}`} className="orca-ms-row" data-pane="upper" data-row-idx={idx}>
+        Upper {idx}
+      </div>
+    ))
+    const lowerRows = Array.from({ length: 12 }, (_, idx) => (
+      <div key={`l-${idx}`} className="orca-ms-row" data-pane="lower" data-row-idx={idx}>
+        Lower {idx}
+      </div>
+    ))
+    const stageContent = (
+      <div className="orca-ms-split-pane">
+        <div className="orca-ms-split-upper">{upperRows}</div>
+        <div className="orca-ms-split-lower">{lowerRows}</div>
+      </div>
+    )
+    const stageView = render(
+      <MinimalSidebarViewStage {...makeStageProps('status')}>
+        {stageContent}
+      </MinimalSidebarViewStage>
+    )
+    stageView.rerender(
+      <MinimalSidebarViewStage {...makeStageProps('bots')}>{stageContent}</MinimalSidebarViewStage>
+    )
+
+    const upperViewport = stageView.container.querySelector<HTMLElement>('.orca-ms-split-upper')!
+    const lowerViewport = stageView.container.querySelector<HTMLElement>('.orca-ms-split-lower')!
+    vi.spyOn(upperViewport, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 100, 260, 90))
+    vi.spyOn(lowerViewport, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 200, 260, 90))
+
+    const measuredUpper: number[] = []
+    const measuredLower: number[] = []
+    const upperEls = Array.from(upperViewport.querySelectorAll<HTMLElement>('.orca-ms-row'))
+    const lowerEls = Array.from(lowerViewport.querySelectorAll<HTMLElement>('.orca-ms-row'))
+    upperEls.forEach((el, idx) => {
+      vi.spyOn(el, 'getBoundingClientRect').mockImplementation(() => {
+        measuredUpper.push(idx)
+        return new DOMRect(0, 100 + idx * 30, 260, 28)
+      })
+    })
+    lowerEls.forEach((el, idx) => {
+      vi.spyOn(el, 'getBoundingClientRect').mockImplementation(() => {
+        measuredLower.push(idx)
+        return new DOMRect(0, 200 + idx * 30, 260, 28)
+      })
+    })
+
+    act(() => {
+      vi.advanceTimersByTime(690)
+    })
+
+    // Both upper and lower scan rows 0..2 visible + row 3 early-stop, leaving offscreen rows unmeasured.
+    expect(measuredUpper).toEqual([0, 1, 2, 3])
+    expect(measuredLower).toEqual([0, 1, 2, 3])
+    expect(upperEls.slice(0, 3).map((el) => el.getAttribute('data-ms-stagger'))).toEqual([
+      '0',
+      '1',
+      '2'
+    ])
+    expect(lowerEls.slice(0, 3).map((el) => el.getAttribute('data-ms-stagger'))).toEqual([
+      '3',
+      '4',
+      '5'
+    ])
+    for (const offscreen of [...upperEls.slice(3), ...lowerEls.slice(3)]) {
+      expect(offscreen.getAttribute('data-ms-stagger')).toBeNull()
+      expect(offscreen.inert).toBe(false)
     }
   })
 })

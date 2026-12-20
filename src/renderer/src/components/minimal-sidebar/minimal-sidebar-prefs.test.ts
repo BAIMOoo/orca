@@ -4,6 +4,7 @@ import {
 } from './minimal-sidebar-read-ledger'
 import type { MinimalSidebarRow } from './minimal-sidebar-types'
 // @vitest-environment happy-dom
+import { act, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   MINIMAL_SIDEBAR_PREFS_KEY,
@@ -32,7 +33,8 @@ import {
   toggleMinimalSidebarFuseProjectBots,
   toggleMinimalSidebarProjectFold,
   toggleMinimalSidebarSectionFold,
-  unhideMinimalSidebarDevice
+  unhideMinimalSidebarDevice,
+  useMinimalSidebarPrefs
 } from './minimal-sidebar-prefs'
 
 describe('minimal-sidebar-prefs (v4 schema, fusion toggle, closed sessions, device governance)', () => {
@@ -347,6 +349,92 @@ describe('minimal-sidebar-prefs (v4 schema, fusion toggle, closed sessions, devi
     expect(JSON.parse(window.localStorage.getItem(MINIMAL_SIDEBAR_PREFS_KEY) ?? '{}').view).toBe(
       'working'
     )
+  })
+
+  it('cross_window_storage_rebase: replays pending local edits onto remote storage snapshots and persists the merged result', () => {
+    vi.useFakeTimers()
+    const { result, unmount } = renderHook(() => useMinimalSidebarPrefs())
+
+    try {
+      // Window B starts at status/archive=false and opens archive drawer (120ms debounce pending).
+      expect(result.current.view).toBe('status')
+      expect(result.current.folds.archive).toBe(false)
+
+      act(() => {
+        toggleMinimalSidebarSectionFold('archive')
+      })
+      expect(result.current.view).toBe('status')
+      expect(result.current.folds.archive).toBe(true)
+      expect(window.localStorage.getItem(MINIMAL_SIDEBAR_PREFS_KEY)).toBeNull()
+
+      // 40ms later, Window A flushes its independent view='working' change and triggers storage event.
+      vi.advanceTimersByTime(40)
+      const windowASnapshot = JSON.stringify({
+        ...readMinimalSidebarPrefs(),
+        view: 'working',
+        folds: { ...readMinimalSidebarPrefs().folds, archive: false }
+      })
+      window.localStorage.setItem(MINIMAL_SIDEBAR_PREFS_KEY, windowASnapshot)
+      act(() => {
+        window.dispatchEvent(
+          new StorageEvent('storage', {
+            key: MINIMAL_SIDEBAR_PREFS_KEY,
+            newValue: windowASnapshot
+          })
+        )
+      })
+
+      // Window B must preserve both Window A's view and Window B's pending archive fold immediately.
+      expect(result.current.view).toBe('working')
+      expect(result.current.folds.archive).toBe(true)
+
+      // Completing Window B's remaining debounce timer flushes the merged snapshot to localStorage.
+      act(() => {
+        vi.advanceTimersByTime(MINIMAL_SIDEBAR_PREFS_PERSIST_DEBOUNCE_MS)
+      })
+      const persisted = JSON.parse(window.localStorage.getItem(MINIMAL_SIDEBAR_PREFS_KEY) ?? '{}')
+      expect(persisted.view).toBe('working')
+      expect(persisted.folds.archive).toBe(true)
+
+      // Cold reload sees both changes intact.
+      resetMinimalSidebarPrefsForTest()
+      expect(readMinimalSidebarPrefs().view).toBe('working')
+      expect(readMinimalSidebarPrefs().folds.archive).toBe(true)
+    } finally {
+      unmount()
+    }
+  })
+
+  it('storage_event_without_pending_adopts_remote: adopts remote snapshot directly when no local edits are pending', () => {
+    vi.useFakeTimers()
+    const { result, unmount } = renderHook(() => useMinimalSidebarPrefs())
+
+    try {
+      const setItemSpy = vi.spyOn(window.localStorage, 'setItem')
+      const remoteSnapshot = JSON.stringify({
+        ...readMinimalSidebarPrefs(),
+        view: 'bots',
+        folds: { ...readMinimalSidebarPrefs().folds, archive: true }
+      })
+      window.localStorage.setItem(MINIMAL_SIDEBAR_PREFS_KEY, remoteSnapshot)
+      setItemSpy.mockClear()
+
+      act(() => {
+        window.dispatchEvent(
+          new StorageEvent('storage', {
+            key: MINIMAL_SIDEBAR_PREFS_KEY,
+            newValue: remoteSnapshot
+          })
+        )
+      })
+
+      expect(result.current.view).toBe('bots')
+      expect(result.current.folds.archive).toBe(true)
+      vi.advanceTimersByTime(MINIMAL_SIDEBAR_PREFS_PERSIST_DEBOUNCE_MS + 100)
+      expect(setItemSpy).not.toHaveBeenCalled()
+    } finally {
+      unmount()
+    }
   })
 })
 

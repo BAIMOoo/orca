@@ -21,12 +21,14 @@ function settledTag(row: MinimalSidebarRow): string | undefined {
 export function MinimalSidebarSettledDrawer({
   rows,
   open,
+  inert = false,
   onToggle,
   onScroll,
   ...rowProps
 }: MinimalSidebarConversationProps & {
   rows: readonly MinimalSidebarRow[]
   open: boolean
+  inert?: boolean
   onToggle: () => void
   onScroll: () => void
 }): React.JSX.Element {
@@ -37,6 +39,7 @@ export function MinimalSidebarSettledDrawer({
       title={t('minimalSidebar.sectionRecent', 'Settled')}
       count={rows.length}
       open={open}
+      inert={inert}
       icon={<Archive className="size-3.5" />}
       emptyText={t('minimalSidebar.emptyRecent', 'No settled sessions')}
       dropRef={setNodeRef}

@@ -11,12 +11,15 @@ export const MINIMAL_SIDEBAR_ENABLED_KEY = 'orca.minimalSidebar.enabled'
 export const MINIMAL_SIDEBAR_PREFS_KEY = 'orca.minimalSidebar.prefs'
 export const MINIMAL_SIDEBAR_PREFS_PERSIST_DEBOUNCE_MS = 120
 
+type PrefsUpdater = (current: MinimalSidebarPrefs) => MinimalSidebarPrefs
+
 let enabledCache: boolean | null = null
 let prefsCache: MinimalSidebarPrefs | null = null
 let prefsPersistDirty = false
 let prefsPersistTimer: number | null = null
 let persistLifecycleAttached = false
 let storageListenerCount = 0
+const pendingUpdaters: PrefsUpdater[] = []
 const enabledListeners = new Set<() => void>()
 const prefsListeners = new Set<() => void>()
 
@@ -31,14 +34,16 @@ function readStorageItem(key: string): string | null | undefined {
   }
 }
 
-function writeStorageItem(key: string, value: string): void {
+function writeStorageItem(key: string, value: string): boolean {
   if (typeof window === 'undefined') {
-    return
+    return false
   }
   try {
     window.localStorage.setItem(key, value)
+    return true
   } catch {
     // Keep the in-memory cache authoritative when storage is blocked or full.
+    return false
   }
 }
 
@@ -60,8 +65,10 @@ export function flushMinimalSidebarPrefsPersist(): void {
   if (!prefsPersistDirty || prefsCache === null) {
     return
   }
-  prefsPersistDirty = false
-  writeStorageItem(MINIMAL_SIDEBAR_PREFS_KEY, JSON.stringify(prefsCache))
+  if (writeStorageItem(MINIMAL_SIDEBAR_PREFS_KEY, JSON.stringify(prefsCache))) {
+    prefsPersistDirty = false
+    pendingUpdaters.length = 0
+  }
 }
 
 function onVisibilityChangeFlush(): void {
@@ -117,10 +124,20 @@ function onStorageEvent(event: StorageEvent): void {
     }
   }
   if (event.key === null || event.key === MINIMAL_SIDEBAR_PREFS_KEY) {
-    cancelPendingPrefsPersistTimers()
-    prefsPersistDirty = false
     const raw = readStorageItem(MINIMAL_SIDEBAR_PREFS_KEY)
-    prefsCache = parseMinimalSidebarPrefs(raw === undefined ? event.newValue : raw)
+    const remote = parseMinimalSidebarPrefs(raw === undefined ? event.newValue : raw)
+    if (pendingUpdaters.length === 0) {
+      cancelPendingPrefsPersistTimers()
+      prefsPersistDirty = false
+      prefsCache = remote
+    } else {
+      const rebased = pendingUpdaters.reduce((acc, updater) => updater(acc), remote)
+      prefsCache = { ...rebased, version: MINIMAL_SIDEBAR_PREFS_VERSION }
+      prefsPersistDirty = true
+      if (prefsPersistTimer === null) {
+        schedulePrefsPersist()
+      }
+    }
     notify(prefsListeners)
   }
 }
@@ -184,16 +201,14 @@ export function readMinimalSidebarPrefs(): MinimalSidebarPrefs {
   return prefsCache
 }
 
-export function updateMinimalSidebarPrefs(
-  updater: (current: MinimalSidebarPrefs) => MinimalSidebarPrefs
-): void {
+export function updateMinimalSidebarPrefs(updater: PrefsUpdater): void {
   const current = readMinimalSidebarPrefs()
   const next = updater(current)
   if (next === current) {
     return
   }
-  const normalized: MinimalSidebarPrefs = { ...next, version: MINIMAL_SIDEBAR_PREFS_VERSION }
-  prefsCache = normalized
+  pendingUpdaters.push(updater)
+  prefsCache = { ...next, version: MINIMAL_SIDEBAR_PREFS_VERSION }
   schedulePrefsPersist()
   notify(prefsListeners)
 }
@@ -219,6 +234,7 @@ export function omitPrefsRecordKey<T>(
 export function resetMinimalSidebarPrefsForTest(): void {
   cancelPendingPrefsPersistTimers()
   prefsPersistDirty = false
+  pendingUpdaters.length = 0
   detachPersistLifecycleListeners()
   enabledCache = null
   prefsCache = null

@@ -244,16 +244,6 @@ export function isWalnutDrawFront(phase: WalnutPhase, slot: SlotIndex, reduced: 
   )
 }
 
-export function resolveWalnutZStage(elapsedMs: number): WalnutZStage {
-  if (elapsedMs >= WALNUT_Z_DRAW_SWAP_MS) {
-    return 'post'
-  }
-  if (elapsedMs >= WALNUT_Z_SINK_SWAP_MS) {
-    return 'mid'
-  }
-  return 'pre'
-}
-
 export function resolveWalnutTabKeySlot(key: string, slot: SlotIndex): SlotIndex | null {
   return key === 'ArrowRight'
     ? NEXT_SLOT[slot]
@@ -267,13 +257,16 @@ export function resolveWalnutTabKeySlot(key: string, slot: SlotIndex): SlotIndex
 }
 
 export {
+  createWalnutZStageSync,
   getElementWalnutAnimations,
   getWalnutAnimations,
   isAnimationReversingOrPreCutoff,
   readAnimationElapsedMs,
   readThemeTransitionDisabled,
+  resolveWalnutZStage,
   resumeWalnutForwardAnimations,
-  scheduleWalnutZStageSync,
   startWalnutDrainAnimations,
-  subscribeThemeTransitionDisabled
+  subscribeThemeTransitionDisabled,
+  syncZStageFromAnimations,
+  type WalnutZStageController
 } from './minimal-sidebar-walnut-waapi'

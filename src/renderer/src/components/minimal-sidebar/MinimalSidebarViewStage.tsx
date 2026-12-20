@@ -1,4 +1,4 @@
-import React, { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import React, { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import {
   FloatingActionCapsule,
   ForkMotionProvider,
@@ -10,15 +10,19 @@ import {
 } from '@/hooks/theme/usePrefersReducedMotion'
 import { useTranslate } from '@/i18n/use-translate'
 import type { MinimalSidebarView } from './minimal-sidebar-types'
+import {
+  readThemeTransitionDisabled,
+  subscribeThemeTransitionDisabled
+} from './minimal-sidebar-walnut-deck'
 
 const WALNUT_LIST_DELAY_MS = 690
 const WALNUT_LIST_STAGGER_LIMIT = 6
-const WALNUT_LIST_VISIBLE_SCAN_LIMIT = 16
+const MAX_STAGGER_VISIBLE_ROWS = 16
 const WALNUT_LIST_CASCADE_SETTLE_MS = 640
 const STAGGER_ROW_SELECTOR =
   '.orca-ms-proj-row, .orca-ms-row, .orca-ms-working-sec-hd, .orca-ms-working-row, .orca-ms-fallback-header, .orca-ms-empty'
 const PRIMARY_SCROLL_SELECTOR =
-  '.orca-ms-split-upper, .orca-ms-split-single, .orca-ms-working-scroll'
+  '.orca-ms-split-upper, .orca-ms-split-lower, .orca-ms-split-single, .orca-ms-working-scroll'
 
 type StageMotionPhase = 'steady' | 'delay' | 'cascade'
 
@@ -41,38 +45,64 @@ export type MinimalSidebarViewStageProps = {
 }
 
 function collectVisibleRows(stageEl: HTMLDivElement): HTMLElement[] {
-  const viewportEl = stageEl.querySelector<HTMLElement>(PRIMARY_SCROLL_SELECTOR) ?? stageEl
-  const scopedCandidates = Array.from(
-    viewportEl.querySelectorAll<HTMLElement>(STAGGER_ROW_SELECTOR)
+  const matchedViewports = Array.from(
+    stageEl.querySelectorAll<HTMLElement>(PRIMARY_SCROLL_SELECTOR)
   )
-  const candidates =
-    scopedCandidates.length > 0
-      ? scopedCandidates
-      : Array.from(stageEl.querySelectorAll<HTMLElement>(STAGGER_ROW_SELECTOR))
-  if (candidates.length === 0) {
-    return []
-  }
-  const viewportRect = viewportEl.getBoundingClientRect()
-  if (viewportRect.height <= 0) {
-    return candidates.slice(0, WALNUT_LIST_VISIBLE_SCAN_LIMIT)
-  }
+  const viewports = matchedViewports.length > 0 ? matchedViewports : [stageEl]
   const visible: HTMLElement[] = []
-  for (const el of candidates) {
-    const rect = el.getBoundingClientRect()
-    if (rect.height <= 0) {
-      continue
-    }
-    if (rect.top >= viewportRect.bottom) {
+  const fallbackCandidates: HTMLElement[] = []
+  let hasMeasuredViewport = false
+  let hasMeasuredRow = false
+
+  for (const viewportEl of viewports) {
+    if (visible.length >= MAX_STAGGER_VISIBLE_ROWS) {
       break
     }
-    if (rect.bottom > viewportRect.top) {
-      visible.push(el)
-      if (visible.length >= WALNUT_LIST_VISIBLE_SCAN_LIMIT) {
+    const candidates = Array.from(viewportEl.querySelectorAll<HTMLElement>(STAGGER_ROW_SELECTOR))
+    if (candidates.length === 0) {
+      continue
+    }
+    if (fallbackCandidates.length < MAX_STAGGER_VISIBLE_ROWS) {
+      for (const el of candidates) {
+        fallbackCandidates.push(el)
+        if (fallbackCandidates.length >= MAX_STAGGER_VISIBLE_ROWS) {
+          break
+        }
+      }
+    }
+    const viewportRect = viewportEl.getBoundingClientRect()
+    if (viewportRect.height <= 0) {
+      continue
+    }
+    hasMeasuredViewport = true
+    for (const el of candidates) {
+      const rect = el.getBoundingClientRect()
+      if (rect.height <= 0) {
+        continue
+      }
+      hasMeasuredRow = true
+      if (rect.top >= viewportRect.bottom) {
         break
+      }
+      if (rect.bottom > viewportRect.top) {
+        visible.push(el)
+        if (visible.length >= MAX_STAGGER_VISIBLE_ROWS) {
+          break
+        }
       }
     }
   }
-  return visible.length > 0 ? visible : candidates.slice(0, WALNUT_LIST_VISIBLE_SCAN_LIMIT)
+
+  if (visible.length > 0 || (hasMeasuredViewport && hasMeasuredRow)) {
+    return visible
+  }
+  if (fallbackCandidates.length > 0) {
+    return fallbackCandidates
+  }
+  return Array.from(stageEl.querySelectorAll<HTMLElement>(STAGGER_ROW_SELECTOR)).slice(
+    0,
+    MAX_STAGGER_VISIBLE_ROWS
+  )
 }
 
 export function MinimalSidebarViewStage({
@@ -89,7 +119,12 @@ export function MinimalSidebarViewStage({
 }: MinimalSidebarViewStageProps): React.JSX.Element {
   const t = useTranslate()
   const prefersReduced = usePrefersReducedMotion()
-  const reduced = prefersReduced || readPrefersReducedMotion()
+  const themeTransitionDisabled = useSyncExternalStore(
+    subscribeThemeTransitionDisabled,
+    readThemeTransitionDisabled,
+    () => false
+  )
+  const reduced = prefersReduced || readPrefersReducedMotion() || themeTransitionDisabled
   const instant = reduced || isDragging || hasSearchQuery
   const contentView = renderedView ?? activeView
   const stageRef = useRef<HTMLDivElement | null>(null)

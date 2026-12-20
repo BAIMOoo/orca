@@ -305,7 +305,7 @@ function MinimalSidebarView({
 
       <MinimalSidebarRowArrivalProvider value={arrivals}>
         <MinimalSidebarDrag
-          disabled={ctrl.hasSearchQuery || renderedView === 'working'}
+          disabled={ctrl.hasSearchQuery || renderedView === 'working' || activeView === 'working'}
           onReorder={ctrl.handleReorderManualOrder}
           onSettle={ctrl.handleDragSettleRow}
           onRestore={ctrl.handleRestoreRow}
@@ -358,6 +358,7 @@ function MinimalSidebarView({
 
           <MinimalSidebarDrawers
             view={renderedView}
+            activeView={activeView}
             deferFrozen={deferFrozen}
             settledRows={ctrl.projectTree.settledRows}
             archiveDrawerOpen={ctrl.archiveDrawerOpen}

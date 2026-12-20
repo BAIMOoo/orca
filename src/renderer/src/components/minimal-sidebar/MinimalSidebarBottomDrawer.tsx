@@ -7,6 +7,7 @@ export const MinimalSidebarBottomDrawer = React.memo(function MinimalSidebarBott
   title,
   count,
   open,
+  inert = false,
   icon,
   emptyText,
   dropRef,
@@ -19,6 +20,7 @@ export const MinimalSidebarBottomDrawer = React.memo(function MinimalSidebarBott
   title: string
   count: number
   open: boolean
+  inert?: boolean
   icon: React.ReactNode
   emptyText: string
   dropRef?: React.Ref<HTMLElement>
@@ -33,6 +35,8 @@ export const MinimalSidebarBottomDrawer = React.memo(function MinimalSidebarBott
       ref={dropRef}
       className={cn('orca-ms-drawer', open && 'is-open')}
       aria-label={title}
+      aria-hidden={inert || undefined}
+      inert={inert || undefined}
       data-drop-tone={dropHint?.tone}
     >
       <button type="button" className="orca-ms-drawer-hd" aria-expanded={open} onClick={onToggle}>

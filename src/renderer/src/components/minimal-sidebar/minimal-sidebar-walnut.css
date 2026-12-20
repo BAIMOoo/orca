@@ -1098,31 +1098,31 @@
 }
 
 .orca-ms-view-stage[data-view-motion='cascade'] [data-ms-stagger='0'] {
-  animation: orca-ms-walnut-list-fall 400ms cubic-bezier(0.22, 1, 0.36, 1) 0ms backwards;
+  animation: orca-ms-walnut-list-fall 400ms cubic-bezier(0.22, 1, 0.36, 1) 0ms both;
 }
 
 .orca-ms-view-stage[data-view-motion='cascade'] [data-ms-stagger='1'] {
-  animation: orca-ms-walnut-list-fall 400ms cubic-bezier(0.22, 1, 0.36, 1) 42ms backwards;
+  animation: orca-ms-walnut-list-fall 400ms cubic-bezier(0.22, 1, 0.36, 1) 42ms both;
 }
 
 .orca-ms-view-stage[data-view-motion='cascade'] [data-ms-stagger='2'] {
-  animation: orca-ms-walnut-list-fall 400ms cubic-bezier(0.22, 1, 0.36, 1) 84ms backwards;
+  animation: orca-ms-walnut-list-fall 400ms cubic-bezier(0.22, 1, 0.36, 1) 84ms both;
 }
 
 .orca-ms-view-stage[data-view-motion='cascade'] [data-ms-stagger='3'] {
-  animation: orca-ms-walnut-list-fall 400ms cubic-bezier(0.22, 1, 0.36, 1) 126ms backwards;
+  animation: orca-ms-walnut-list-fall 400ms cubic-bezier(0.22, 1, 0.36, 1) 126ms both;
 }
 
 .orca-ms-view-stage[data-view-motion='cascade'] [data-ms-stagger='4'] {
-  animation: orca-ms-walnut-list-fall 400ms cubic-bezier(0.22, 1, 0.36, 1) 168ms backwards;
+  animation: orca-ms-walnut-list-fall 400ms cubic-bezier(0.22, 1, 0.36, 1) 168ms both;
 }
 
 .orca-ms-view-stage[data-view-motion='cascade'] [data-ms-stagger='5'] {
-  animation: orca-ms-walnut-list-fall 400ms cubic-bezier(0.22, 1, 0.36, 1) 210ms backwards;
+  animation: orca-ms-walnut-list-fall 400ms cubic-bezier(0.22, 1, 0.36, 1) 210ms both;
 }
 
 .orca-ms-view-stage[data-view-motion='cascade'] [data-ms-stagger='rest'] {
-  animation: orca-ms-walnut-list-fade 280ms cubic-bezier(0.22, 1, 0.36, 1) 210ms backwards;
+  animation: orca-ms-walnut-list-fade 280ms cubic-bezier(0.22, 1, 0.36, 1) 210ms both;
 }
 
 .orca-ms-view-stage[data-view-dragging='true'],
@@ -1148,6 +1148,14 @@
 .orca-ms-walnut-deck[data-walnut-motion='reduced'] .orca-ms-walnut-lbl {
   animation: none !important;
   transition: none !important;
+}
+
+.theme-transition-disabled .orca-ms-view-stage[data-view-motion='delay'],
+.theme-transition-disabled .orca-ms-view-stage[data-view-motion='cascade'] [data-ms-stagger] {
+  animation: none !important;
+  transform: none;
+  opacity: 1;
+  pointer-events: auto !important;
 }
 
 .theme-transition-disabled

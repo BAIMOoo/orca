@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
+import { flushSync } from 'react-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { botRefKey } from '@/lib/bot-hosts'
 import { useAppStore } from '@/store/index'
@@ -625,5 +626,34 @@ describe('MinimalSidebar v3.3 6-state UI wiring', () => {
       'CTO Bot · Bot overview'
     )
     expect(document.querySelector('.orca-ms-peek .orca-ms-peek-source')).toBeNull()
+  })
+
+  it('B4: removes expanded Sessions Settled drawer on the first synchronous commit when switching to Working', () => {
+    const folder = makeFolder('f-b4', 'orca', '/repo/orca')
+    const worktreeId = folderWorkspaceKey(folder.id)
+    const tab = makeChatTab('tab-b4', worktreeId, 'sess-b4', 'Active Session')
+    useAppStore.setState({
+      folderWorkspaces: [folder],
+      unifiedTabsByWorktree: { [worktreeId]: [tab] }
+    })
+
+    const { container } = render(<MinimalSidebar onOpenTarget={() => {}} />)
+    const settledToggle = screen.getByRole('button', { name: /Settled/i })
+    fireEvent.click(settledToggle)
+    expect(settledToggle.getAttribute('aria-expanded')).toBe('true')
+    expect(container.querySelector('.orca-ms-drawer')).toBeTruthy()
+
+    // Flush only the urgent render of clicking Working (before concurrent deferred render completes).
+    const workingTab = screen.getByRole('tab', { name: /Working/i })
+    flushSync(() => {
+      fireEvent.click(workingTab)
+    })
+
+    // On Frame 0 itself, Working is selected, stage is in delay, and Settled drawer is already gone.
+    expect(workingTab.getAttribute('aria-selected')).toBe('true')
+    expect(container.querySelector('.orca-ms-view-stage')?.getAttribute('data-view-motion')).toBe(
+      'delay'
+    )
+    expect(container.querySelector('.orca-ms-drawer')).toBeNull()
   })
 })

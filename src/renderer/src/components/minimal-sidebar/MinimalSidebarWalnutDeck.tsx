@@ -20,6 +20,7 @@ import {
   WALNUT_REVERSE_CUTOFF_MS,
   buildWalnutTabs,
   createWalnutArbiter,
+  createWalnutZStageSync,
   deriveWalnutPhase,
   formatTabBadgeCount,
   getElementWalnutAnimations,
@@ -31,14 +32,14 @@ import {
   resolveWalnutState,
   resolveWalnutTabKeySlot,
   resumeWalnutForwardAnimations,
-  scheduleWalnutZStageSync,
   slotClassName,
   startWalnutDrainAnimations,
   subscribeThemeTransitionDisabled,
   urgentToneClass,
   type SlotIndex,
   type WalnutArbiter,
-  type WalnutPhase
+  type WalnutPhase,
+  type WalnutZStageController
 } from './minimal-sidebar-walnut-deck'
 import type { MinimalSidebarWorkingStatus } from './minimal-sidebar-working-view'
 import './minimal-sidebar-walnut.css'
@@ -84,6 +85,7 @@ export const MinimalSidebarWalnutDeck = React.memo(function MinimalSidebarWalnut
   const reduced = prefersReduced || readPrefersReducedMotion() || themeTransitionDisabled
   const deckRef = useRef<HTMLDivElement | null>(null)
   const arbiterRef = useRef<WalnutArbiter>(createWalnutArbiter())
+  const zSyncRef = useRef<WalnutZStageController | null>(null)
   const tabRefs = useRef<
     readonly [HTMLButtonElement | null, HTMLButtonElement | null, HTMLButtonElement | null]
   >([null, null, null])
@@ -100,10 +102,15 @@ export const MinimalSidebarWalnutDeck = React.memo(function MinimalSidebarWalnut
     setPhase(derivedPhase)
   }
 
+  useLayoutEffect(() => () => zSyncRef.current?.stop(), [])
+
   useLayoutEffect(() => {
     const arbiter = arbiterRef.current
     const deckEl = deckRef.current
+    const zSync = zSyncRef.current ?? createWalnutZStageSync()
+    zSyncRef.current = zSync
     const clearZStage = (): void => {
+      zSync.stop()
       if (deckEl && 'walnutZStage' in deckEl.dataset) {
         delete deckEl.dataset.walnutZStage
       }
@@ -177,19 +184,20 @@ export const MinimalSidebarWalnutDeck = React.memo(function MinimalSidebarWalnut
       arbiter.draining = 'none'
       resumeWalnutForwardAnimations(animations)
       const elapsed = readAnimationElapsedMs(animations, now - arbiter.startedAt)
-      const cancelZSync = scheduleWalnutZStageSync(deckEl, elapsed, 1)
-      const remaining = Math.max(0, WALNUT_DURATION_MS - elapsed)
-      const timer = window.setTimeout(() => {
-        settleEpoch({
-          kind: 'steady',
-          active: phase.to,
-          previous: phase.from,
-          epoch: currentEpoch
-        })
-      }, remaining + 120)
+      zSync.sync(deckEl, animations, () => elapsed + performance.now() - now, 1)
+      const timer = window.setTimeout(
+        () => {
+          settleEpoch({
+            kind: 'steady',
+            active: phase.to,
+            previous: phase.from,
+            epoch: currentEpoch
+          })
+        },
+        Math.max(0, WALNUT_DURATION_MS - elapsed) + 120
+      )
       return () => {
         cancelled = true
-        cancelZSync()
         window.clearTimeout(timer)
       }
     }
@@ -206,6 +214,7 @@ export const MinimalSidebarWalnutDeck = React.memo(function MinimalSidebarWalnut
     }
 
     if (shouldReverse && elapsed <= 1) {
+      zSync.stop()
       finishDrain()
       return () => {
         cancelled = true
@@ -213,13 +222,12 @@ export const MinimalSidebarWalnutDeck = React.memo(function MinimalSidebarWalnut
     }
 
     const rate = shouldReverse ? -WALNUT_INTERRUPT_RATE : WALNUT_INTERRUPT_RATE
-    const cancelZSync = scheduleWalnutZStageSync(deckEl, elapsed, rate)
     const fallbackMs = startWalnutDrainAnimations(animations, elapsed, shouldReverse, finishDrain)
+    zSync.sync(deckEl, animations, () => elapsed + (performance.now() - now) * rate, rate)
     const timer = window.setTimeout(finishDrain, fallbackMs)
 
     return () => {
       cancelled = true
-      cancelZSync()
       window.clearTimeout(timer)
     }
   }, [phase, reduced, view])
@@ -243,9 +251,7 @@ export const MinimalSidebarWalnutDeck = React.memo(function MinimalSidebarWalnut
 
   const setTabRef = (slot: SlotIndex, node: HTMLButtonElement | null): void => {
     const next: [HTMLButtonElement | null, HTMLButtonElement | null, HTMLButtonElement | null] = [
-      tabRefs.current[0],
-      tabRefs.current[1],
-      tabRefs.current[2]
+      ...tabRefs.current
     ]
     next[slot] = node
     tabRefs.current = next

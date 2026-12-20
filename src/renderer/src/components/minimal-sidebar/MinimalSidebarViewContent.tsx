@@ -59,7 +59,18 @@ export type MinimalSidebarBotListSharedProps = {
   readonly botChatMenuHandlers: MinimalSidebarBotChatMenuHandlers
 }
 
-export function useMinimalSidebarListProps(input: {
+export function useMinimalSidebarListProps({
+  ctrl,
+  pinnedPeekRowId,
+  handleHoverStart,
+  handleHoverEnd,
+  handleTogglePinnedPeek,
+  handleSettleRowWithMotion,
+  handleRestoreRowWithMotion,
+  sessionMenuHandlers,
+  botMenuHandlers,
+  botChatMenuHandlers
+}: {
   readonly ctrl: Controller
   readonly pinnedPeekRowId: string | null
   readonly handleHoverStart: (row: MinimalSidebarRow, element: HTMLElement) => void
@@ -75,18 +86,6 @@ export function useMinimalSidebarListProps(input: {
   readonly botMenuHandlers: MinimalSidebarBotMenuHandlers
   readonly botChatMenuHandlers: MinimalSidebarBotChatMenuHandlers
 }) {
-  const {
-    ctrl,
-    pinnedPeekRowId,
-    handleHoverStart,
-    handleHoverEnd,
-    handleTogglePinnedPeek,
-    handleSettleRowWithMotion,
-    handleRestoreRowWithMotion,
-    sessionMenuHandlers,
-    botMenuHandlers,
-    botChatMenuHandlers
-  } = input
   const rowProps = useMemo<MinimalSidebarConversationProps>(
     () => ({
       query: ctrl.query,
@@ -201,6 +200,7 @@ export type MinimalSidebarStageBodyProps = {
 
 export type MinimalSidebarDrawersProps = {
   readonly view: MinimalSidebarView
+  readonly activeView: MinimalSidebarView
   readonly deferFrozen: boolean
   readonly settledRows: readonly MinimalSidebarRow[]
   readonly archiveDrawerOpen: boolean
@@ -214,24 +214,33 @@ export type MinimalSidebarDrawersProps = {
   readonly onHoverEnd: () => void
 }
 
-// Why: while a deferred view switch hides the outgoing stage at opacity:0 on Frame 0, freeze the
-// outgoing list/drawers so Frame 0 stays lightweight for the walnut GPU animation launch.
+function shallowPropsEqual<P extends object>(prev: P, next: P): boolean {
+  const nextEntries = Object.entries(next)
+  return (
+    nextEntries.length === Object.keys(prev).length &&
+    nextEntries.every(
+      ([key, value]) => Object.hasOwn(prev, key) && Object.is(Reflect.get(prev, key), value)
+    )
+  )
+}
+
+// Why: freeze the outgoing hidden stage during Frame 0 of a deferred view switch.
 function areDeferredViewPropsEqual<
   P extends { readonly view: MinimalSidebarView; readonly deferFrozen: boolean }
 >(prev: P, next: P): boolean {
-  if (next.deferFrozen && prev.view === next.view) {
-    return true
-  }
-  const nextEntries = Object.entries(next)
-  if (nextEntries.length !== Object.keys(prev).length) {
-    return false
-  }
-  for (const [key, value] of nextEntries) {
-    if (!Object.hasOwn(prev, key) || !Object.is(Reflect.get(prev, key), value)) {
-      return false
-    }
-  }
-  return true
+  return (next.deferFrozen && prev.view === next.view) || shallowPropsEqual(prev, next)
+}
+
+function areDrawerPropsEqual(
+  prev: MinimalSidebarDrawersProps,
+  next: MinimalSidebarDrawersProps
+): boolean {
+  const samePending =
+    next.deferFrozen &&
+    prev.deferFrozen &&
+    prev.view === next.view &&
+    prev.activeView === next.activeView
+  return samePending || shallowPropsEqual(prev, next)
 }
 
 export const MinimalSidebarStageBody = React.memo(function MinimalSidebarStageBody({
@@ -338,6 +347,8 @@ export const MinimalSidebarStageBody = React.memo(function MinimalSidebarStageBo
 
 export const MinimalSidebarDrawers = React.memo(function MinimalSidebarDrawers({
   view,
+  activeView,
+  deferFrozen,
   settledRows,
   archiveDrawerOpen,
   settledBotChatsOpen,
@@ -348,28 +359,33 @@ export const MinimalSidebarDrawers = React.memo(function MinimalSidebarDrawers({
   onToggleSection,
   onHidePeekImmediate,
   onHoverEnd
-}: MinimalSidebarDrawersProps): React.JSX.Element {
+}: MinimalSidebarDrawersProps): React.JSX.Element | null {
   const t = useTranslate()
-  const sessionsView = view === 'status'
-  const botsView = view === 'bots'
-  const workingViewActive = view === 'working'
+  const sessionsView = activeView === 'status'
+  const showSettled = activeView !== 'working' && (!deferFrozen || view !== 'working')
+  const showInactive = activeView === 'bots' && (!deferFrozen || view === 'bots')
+  if (!showSettled && !showInactive) {
+    return null
+  }
 
   return (
     <>
-      {!workingViewActive ? (
+      {showSettled ? (
         <MinimalSidebarSettledDrawer
           {...rowProps}
           rows={settledRows}
-          open={sessionsView ? archiveDrawerOpen : settledBotChatsOpen}
+          open={deferFrozen ? false : sessionsView ? archiveDrawerOpen : settledBotChatsOpen}
+          inert={deferFrozen}
           onToggle={() => onToggleSection(sessionsView ? 'archive' : 'settledBotChats')}
           onScroll={onHidePeekImmediate}
         />
       ) : null}
-      {botsView ? (
+      {showInactive ? (
         <MinimalSidebarBottomDrawer
           title={t('minimalSidebar.sectionInactiveBots', 'Inactive bots')}
           count={inactiveGroups.length}
-          open={inactiveDrawerOpen}
+          open={deferFrozen ? false : inactiveDrawerOpen}
+          inert={deferFrozen}
           icon={<Moon className="size-3.5" />}
           emptyText={t('minimalSidebar.emptyInactiveBots', 'No inactive bots')}
           onToggle={() => onToggleSection('inactiveBots')}
@@ -385,4 +401,4 @@ export const MinimalSidebarDrawers = React.memo(function MinimalSidebarDrawers({
       ) : null}
     </>
   )
-}, areDeferredViewPropsEqual)
+}, areDrawerPropsEqual)
