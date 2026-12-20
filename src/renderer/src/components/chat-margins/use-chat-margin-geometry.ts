@@ -1,94 +1,13 @@
 import { useEffect, useState, type RefObject } from 'react'
 import {
-  computeChatMarginLayout,
-  EMPTY_CHAT_MARGIN_GEOMETRY,
-  escapeCssAttributeValue,
-  measureActiveTabAnchorX,
-  type ChatMarginGeometry,
-  type ChatMarginHeaderSpan,
-  type ChatMarginMeasuredColumnBounds
-} from './chat-margins-geometry'
+  hasWatchedChromeMutation,
+  readMeasuredChatMarginGeometry,
+  syncChatMarginObservers
+} from './chat-margins-dom-measure'
+import { EMPTY_CHAT_MARGIN_GEOMETRY, type ChatMarginGeometry } from './chat-margins-geometry'
+import { escapeCssAttributeValue, measureActiveTabAnchorX } from './chat-margins-tab-anchor'
 
-function findTranscriptColumnElement(rootElement: HTMLElement): HTMLElement | null {
-  const direct = rootElement.querySelector<HTMLElement>('[data-native-chat-transcript-column]')
-  if (direct) {
-    return direct
-  }
-  const scrollRoot = rootElement.querySelector<HTMLElement>('[data-native-chat-scroll]')
-  const candidate = scrollRoot?.firstElementChild?.firstElementChild
-  return candidate instanceof HTMLElement ? candidate : null
-}
-
-export function readMeasuredChatMarginGeometry(rootElement: HTMLElement): ChatMarginGeometry {
-  const rootRect = rootElement.getBoundingClientRect()
-  const computed = getComputedStyle(rootElement)
-  const contentMaxWidthCss = computed.getPropertyValue('--chat-content-max-width')
-  const rootFontSizePx = Number.parseFloat(getComputedStyle(document.documentElement).fontSize)
-  const headerEl = rootElement.querySelector<HTMLElement>('.pane-title-bar')
-  const headerActionsEl = headerEl?.querySelector<HTMLElement>('.pane-title-actions') ?? null
-  const headerTopicBadgeEl = headerEl?.querySelector<HTMLElement>('[data-bot-topic-badge]') ?? null
-  const headerHomeBannerEl =
-    headerEl?.querySelector<HTMLElement>('[data-bot-home-banner], .bot-home-banner') ?? null
-  const findBarEl = rootElement.querySelector<HTMLElement>(
-    '[data-native-chat-find-bar], [role="search"]'
-  )
-  const railEl = rootElement.querySelector<HTMLElement>('[data-native-chat-rail]')
-  const columnEl = findTranscriptColumnElement(rootElement)
-  let measuredColumnBounds: ChatMarginMeasuredColumnBounds | null = null
-  if (columnEl && rootRect.width > 0) {
-    const colRect = columnEl.getBoundingClientRect()
-    if (colRect.width > 0) {
-      measuredColumnBounds = {
-        left: colRect.left - rootRect.left,
-        right: colRect.right - rootRect.left
-      }
-    }
-  }
-  let headerLeftOccupiedEndPx = 0
-  if (headerTopicBadgeEl && rootRect.width > 0) {
-    const badgeRect = headerTopicBadgeEl.getBoundingClientRect()
-    if (badgeRect.width > 0 && badgeRect.height > 0) {
-      headerLeftOccupiedEndPx = Math.max(
-        0,
-        Math.min(rootRect.width, badgeRect.right - rootRect.left)
-      )
-    }
-  }
-  let headerCenterBannerBounds: ChatMarginHeaderSpan | null = null
-  if (headerHomeBannerEl && rootRect.width > 0) {
-    const bannerRect = headerHomeBannerEl.getBoundingClientRect()
-    if (bannerRect.width > 0 && bannerRect.height > 0) {
-      const left = Math.max(0, bannerRect.left - rootRect.left)
-      const right = Math.min(rootRect.width, bannerRect.right - rootRect.left)
-      if (right > left) {
-        headerCenterBannerBounds = { left, right }
-      }
-    }
-  }
-  let headerRightOccupiedStartPx: number | undefined
-  if (headerActionsEl && rootRect.width > 0) {
-    const actionsRect = headerActionsEl.getBoundingClientRect()
-    if (actionsRect.width > 0 && actionsRect.height > 0) {
-      headerRightOccupiedStartPx = Math.max(
-        0,
-        Math.min(rootRect.width, actionsRect.left - rootRect.left)
-      )
-    }
-  }
-  return computeChatMarginLayout({
-    containerWidth: rootRect.width,
-    containerHeight: rootRect.height,
-    contentMaxWidthCss,
-    rootFontSizePx: Number.isFinite(rootFontSizePx) ? rootFontSizePx : 16,
-    measuredColumnBounds,
-    headerHeightPx: headerEl ? headerEl.getBoundingClientRect().height : 0,
-    headerLeftOccupiedEndPx,
-    headerCenterBannerBounds,
-    headerRightOccupiedStartPx,
-    findBarHeightPx: findBarEl ? findBarEl.getBoundingClientRect().height : 0,
-    hasMessageRail: railEl !== null || rootRect.width >= 512
-  })
-}
+export { readMeasuredChatMarginGeometry } from './chat-margins-dom-measure'
 
 function sameGeometry(a: ChatMarginGeometry, b: ChatMarginGeometry): boolean {
   return (
@@ -102,6 +21,7 @@ function sameGeometry(a: ChatMarginGeometry, b: ChatMarginGeometry): boolean {
     a.rightRailOffsetPx === b.rightRailOffsetPx &&
     a.rightMemoWidth === b.rightMemoWidth &&
     a.topInsetPx === b.topInsetPx &&
+    a.treeDockedTopPx === b.treeDockedTopPx &&
     a.memoDockedTopPx === b.memoDockedTopPx &&
     a.memoMaxDockedHeightPx === b.memoMaxDockedHeightPx &&
     a.leftPillPlacement === b.leftPillPlacement &&
@@ -129,10 +49,11 @@ export function useChatMarginGeometry(args: {
   const [tabAnchorX, setTabAnchorX] = useState<number | null>(null)
 
   useEffect(() => {
-    const rootElement = rootRef.current
-    if (!rootElement || !isVisible) {
+    const maybeRoot = rootRef.current
+    if (!maybeRoot || !isVisible) {
       return
     }
+    const rootElement: HTMLElement = maybeRoot
     let frameId: number | null = null
 
     const stripSelector = groupId
@@ -143,19 +64,8 @@ export function useChatMarginGeometry(args: {
       stripElement?.querySelector<HTMLElement>('[data-tab-strip-scroller]') ??
       document.querySelector<HTMLElement>('[data-tab-strip-scroller]')
 
-    const measureNow = (): void => {
-      frameId = null
-      if (!rootElement.isConnected) {
-        return
-      }
-      const next = readMeasuredChatMarginGeometry(rootElement)
-      setGeometry((prev) => (sameGeometry(prev, next) ? prev : next))
-      const anchor = measureActiveTabAnchorX(rootElement, groupId, tabId, -1)
-      setTabAnchorX((prev) => {
-        const resolved = anchor >= 0 ? anchor : null
-        return prev === resolved ? prev : resolved
-      })
-    }
+    const observedResizeTargets = new Set<Element>()
+    let observedHeaderEl: HTMLElement | null = null
 
     const schedule = (): void => {
       if (typeof requestAnimationFrame === 'undefined') {
@@ -170,42 +80,59 @@ export function useChatMarginGeometry(args: {
 
     const resizeObserver =
       typeof ResizeObserver !== 'undefined' ? new ResizeObserver(schedule) : null
-    resizeObserver?.observe(rootElement)
-    const columnEl = findTranscriptColumnElement(rootElement)
-    if (columnEl) {
-      resizeObserver?.observe(columnEl)
-    }
-    const headerEl = rootElement.querySelector<HTMLElement>('.pane-title-bar')
-    if (headerEl) {
-      resizeObserver?.observe(headerEl)
-      for (const childSelector of [
-        '[data-bot-topic-badge]',
-        '[data-bot-home-banner], .bot-home-banner',
-        '.pane-title-actions'
-      ]) {
-        const headerChild = headerEl.querySelector<HTMLElement>(childSelector)
-        if (headerChild) {
-          resizeObserver?.observe(headerChild)
-        }
+    const headerMutationObserver =
+      typeof MutationObserver !== 'undefined' ? new MutationObserver(schedule) : null
+
+    const measureNow = (): void => {
+      frameId = null
+      if (!rootElement.isConnected) {
+        return
       }
+      observedHeaderEl = syncChatMarginObservers({
+        rootElement,
+        stripElement,
+        scrollerElement,
+        resizeObserver,
+        headerMutationObserver,
+        observedResizeTargets,
+        observedHeaderEl
+      })
+      const next = readMeasuredChatMarginGeometry(rootElement)
+      setGeometry((prev) => (sameGeometry(prev, next) ? prev : next))
+      const anchor = measureActiveTabAnchorX(rootElement, groupId, tabId, -1)
+      setTabAnchorX((prev) => {
+        const resolved = anchor >= 0 ? anchor : null
+        return prev === resolved ? prev : resolved
+      })
     }
 
     if (stripElement) {
-      resizeObserver?.observe(stripElement)
       // Capture phase catches non-bubbling scroll events from `[data-tab-strip-scroller]` even across remounts.
       stripElement.addEventListener('scroll', schedule, { passive: true, capture: true })
     }
     if (scrollerElement) {
-      resizeObserver?.observe(scrollerElement)
       scrollerElement.addEventListener('scroll', schedule, { passive: true })
     }
     measureNow()
 
-    const rootMutationObserver =
+    const rootAttrObserver =
       typeof MutationObserver !== 'undefined' ? new MutationObserver(schedule) : null
-    rootMutationObserver?.observe(rootElement, {
+    rootAttrObserver?.observe(rootElement, {
       attributes: true,
       attributeFilter: ['style', 'class']
+    })
+
+    const rootTreeObserver =
+      typeof MutationObserver !== 'undefined'
+        ? new MutationObserver((records) => {
+            if (hasWatchedChromeMutation(records)) {
+              schedule()
+            }
+          })
+        : null
+    rootTreeObserver?.observe(rootElement, {
+      childList: true,
+      subtree: true
     })
 
     const stripMutationObserver =
@@ -219,22 +146,15 @@ export function useChatMarginGeometry(args: {
       attributeFilter: ['data-tab-id', 'class', 'style']
     })
 
-    const headerMutationObserver =
-      headerEl && typeof MutationObserver !== 'undefined' ? new MutationObserver(schedule) : null
-    headerMutationObserver?.observe(headerEl!, {
-      childList: true,
-      subtree: true,
-      attributes: true,
-      attributeFilter: ['class', 'style']
-    })
-
     window.addEventListener('resize', schedule)
     return () => {
       if (frameId !== null && typeof cancelAnimationFrame !== 'undefined') {
         cancelAnimationFrame(frameId)
       }
       resizeObserver?.disconnect()
-      rootMutationObserver?.disconnect()
+      observedResizeTargets.clear()
+      rootAttrObserver?.disconnect()
+      rootTreeObserver?.disconnect()
       stripMutationObserver?.disconnect()
       headerMutationObserver?.disconnect()
       scrollerElement?.removeEventListener('scroll', schedule)

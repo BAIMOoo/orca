@@ -146,6 +146,7 @@ export function resolveRetreatedPills(args: {
   containerWidth: number
   containerHeight: number
   topInsetPx: number
+  treeDockedTopPx: number
   memoDockedTopPx: number
   rightRailOffsetPx: number
   leftInMargin: boolean
@@ -156,6 +157,7 @@ export function resolveRetreatedPills(args: {
     containerWidth,
     containerHeight,
     topInsetPx,
+    treeDockedTopPx,
     memoDockedTopPx,
     rightRailOffsetPx,
     leftInMargin,
@@ -166,7 +168,7 @@ export function resolveRetreatedPills(args: {
     leftPillCompact: false,
     leftPillWidthPx: CHAT_MARGIN_LEFT_PILL_WIDTH_PX,
     leftPillLeftPx: CHAT_MARGIN_PILL_EDGE_OFFSET_PX,
-    leftPillTopPx: memoDockedTopPx
+    leftPillTopPx: treeDockedTopPx
   }
   const marginRight = {
     rightPillPlacement: 'margin' as const,

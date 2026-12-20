@@ -235,8 +235,8 @@ export function SessionMemoPanel(props: SessionMemoPanelProps): React.JSX.Elemen
   const cardLeft = resolvedFloatingBox?.left ?? Math.max(0, dockedLeft)
   const cardTop = resolvedFloatingBox?.top ?? geometry.memoDockedTopPx
   const menuAlignLeft = cardLeft < 180
-  const menuSpaceBelow = geometry.containerHeight - (cardTop + 36)
-  const menuSpaceAbove = cardTop - geometry.topInsetPx
+  const menuSpaceBelow = Math.max(0, geometry.containerHeight - (cardTop + 36))
+  const menuSpaceAbove = Math.max(0, cardTop - geometry.topInsetPx)
   const menuOpenUpward = menuSpaceBelow < 244 && menuSpaceAbove > menuSpaceBelow
   const menuAvailableVertical = menuOpenUpward ? menuSpaceAbove : menuSpaceBelow
   const menuMaxHeightPx = Math.min(220, Math.max(96, Math.floor(menuAvailableVertical - 12)))

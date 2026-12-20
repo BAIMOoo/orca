@@ -19,12 +19,15 @@ export {
   CHAT_MARGIN_RIGHT_PILL_WIDTH_PX
 } from './chat-margins-header-pills'
 
+export { escapeCssAttributeValue, measureActiveTabAnchorX } from './chat-margins-tab-anchor'
+
 export const CHAT_MARGIN_MIN_SIDE_WIDTH_PX = 210
 export const CHAT_MARGIN_RIGHT_RAIL_CLEARANCE_PX = 44
 export const CHAT_MARGIN_NO_RAIL_OFFSET_PX = 20
 export const CHAT_MARGIN_BOTTOM_TRIGGER_CLEARANCE_PX = 64
 export const CHAT_MARGIN_TRANSCRIPT_GAP_PX = 12
-export const CHAT_MARGIN_DEFAULT_HEADER_HEIGHT_PX = 38
+export const CHAT_MARGIN_DOCKED_TOP_MIN_PX = 12
+export const CHAT_MARGIN_DOCKED_GAP_PX = 8
 export const CHAT_MARGIN_FALLBACK_CONTENT_MAX_WIDTH_REM = 46
 
 export type ChatMarginPillPlacement = 'margin' | 'header' | 'footer'
@@ -42,9 +45,13 @@ export type ChatMarginGeometryInput = {
   headerLeftInsetPx?: number
   headerRightInsetPx?: number
   headerLeftOccupiedEndPx?: number
+  headerLeftBadgeBottomPx?: number
   headerCenterBannerBounds?: ChatMarginHeaderSpan | null
+  headerCenterBannerBottomPx?: number
   headerRightOccupiedStartPx?: number
   findBarHeightPx?: number
+  findBarBottomPx?: number
+  findBarLeftPx?: number
   hasMessageRail?: boolean
 }
 
@@ -59,6 +66,7 @@ export type ChatMarginGeometry = {
   rightRailOffsetPx: number
   rightMemoWidth: number
   topInsetPx: number
+  treeDockedTopPx: number
   memoDockedTopPx: number
   memoMaxDockedHeightPx: number
 } & ResolvedRetreatedPills
@@ -75,8 +83,9 @@ export const EMPTY_CHAT_MARGIN_GEOMETRY: ChatMarginGeometry = {
   leftZoneWidth: 0,
   rightRailOffsetPx: CHAT_MARGIN_RIGHT_RAIL_CLEARANCE_PX,
   rightMemoWidth: 212,
-  topInsetPx: CHAT_MARGIN_DEFAULT_HEADER_HEIGHT_PX,
-  memoDockedTopPx: CHAT_MARGIN_DEFAULT_HEADER_HEIGHT_PX + 8,
+  topInsetPx: CHAT_MARGIN_DOCKED_TOP_MIN_PX,
+  treeDockedTopPx: CHAT_MARGIN_DOCKED_TOP_MIN_PX,
+  memoDockedTopPx: CHAT_MARGIN_DOCKED_TOP_MIN_PX,
   memoMaxDockedHeightPx: 320,
   ...DEFAULT_RETREATED_PILLS
 }
@@ -115,11 +124,36 @@ export function computeChatMarginLayout(input: ChatMarginGeometryInput): ChatMar
     return EMPTY_CHAT_MARGIN_GEOMETRY
   }
 
+  const positivePx = (value: number | undefined): number =>
+    typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0
+  const dockBelow = (bottomPx: number): number =>
+    bottomPx > 0
+      ? Math.max(CHAT_MARGIN_DOCKED_TOP_MIN_PX, Math.ceil(bottomPx) + CHAT_MARGIN_DOCKED_GAP_PX)
+      : CHAT_MARGIN_DOCKED_TOP_MIN_PX
+  const headerHeightPx = positivePx(input.headerHeightPx)
+  const headerLeftBadgeBottomPx = positivePx(input.headerLeftBadgeBottomPx)
+  const headerCenterBannerBottomPx = positivePx(input.headerCenterBannerBottomPx)
+  const measuredFindBarBottomPx = positivePx(input.findBarBottomPx)
+  const legacyFindBarHeightPx = positivePx(input.findBarHeightPx)
+  const effectiveFindBarBottomPx =
+    measuredFindBarBottomPx > 0
+      ? measuredFindBarBottomPx
+      : legacyFindBarHeightPx > 0
+        ? headerHeightPx + legacyFindBarHeightPx
+        : 0
+
   const topInsetPx = Math.max(
-    CHAT_MARGIN_DEFAULT_HEADER_HEIGHT_PX,
-    Math.ceil(Math.max(0, input.headerHeightPx ?? 0) + Math.max(0, input.findBarHeightPx ?? 0))
+    CHAT_MARGIN_DOCKED_TOP_MIN_PX,
+    Math.ceil(
+      Math.max(
+        headerHeightPx,
+        headerLeftBadgeBottomPx,
+        headerCenterBannerBottomPx,
+        effectiveFindBarBottomPx
+      )
+    )
   )
-  const memoDockedTopPx = topInsetPx + 8
+  const memoDockedTopPx = dockBelow(effectiveFindBarBottomPx)
   const memoMaxDockedHeightPx = Math.max(
     140,
     Math.floor(containerHeight - memoDockedTopPx - CHAT_MARGIN_BOTTOM_TRIGGER_CLEARANCE_PX)
@@ -166,11 +200,34 @@ export function computeChatMarginLayout(input: ChatMarginGeometryInput): ChatMar
   const rightInMargin =
     flooredRightMargin >=
     rightRailOffsetPx + CHAT_MARGIN_RIGHT_PILL_WIDTH_PX + CHAT_MARGIN_TRANSCRIPT_GAP_PX
+  const treeBadgeTopPx = dockBelow(headerLeftBadgeBottomPx)
+  const leftZoneWidthLimit = canDockLeft
+    ? Math.min(176, Math.max(140, leftZoneWidth - CHAT_MARGIN_PILL_EDGE_OFFSET_PX))
+    : leftInMargin
+      ? Math.max(
+          CHAT_MARGIN_LEFT_PILL_WIDTH_PX,
+          Math.min(
+            176,
+            flooredLeftMargin - CHAT_MARGIN_PILL_EDGE_OFFSET_PX - CHAT_MARGIN_TRANSCRIPT_GAP_PX
+          )
+        )
+      : CHAT_MARGIN_LEFT_PILL_WIDTH_PX
+  const leftZoneRightEdge = CHAT_MARGIN_PILL_EDGE_OFFSET_PX + leftZoneWidthLimit
+  const findBarOverlapsLeft =
+    effectiveFindBarBottomPx > 0 &&
+    typeof input.findBarLeftPx === 'number' &&
+    Number.isFinite(input.findBarLeftPx) &&
+    input.findBarLeftPx < leftZoneRightEdge + CHAT_MARGIN_DOCKED_GAP_PX
+  const treeDockedTopPx = findBarOverlapsLeft
+    ? Math.max(treeBadgeTopPx, memoDockedTopPx)
+    : treeBadgeTopPx
+
   const pills = resolveRetreatedPills({
     input,
     containerWidth,
     containerHeight,
     topInsetPx,
+    treeDockedTopPx,
     memoDockedTopPx,
     rightRailOffsetPx,
     leftInMargin,
@@ -188,6 +245,7 @@ export function computeChatMarginLayout(input: ChatMarginGeometryInput): ChatMar
     rightRailOffsetPx,
     rightMemoWidth,
     topInsetPx,
+    treeDockedTopPx,
     memoDockedTopPx,
     memoMaxDockedHeightPx,
     ...pills
@@ -258,51 +316,4 @@ export function resolveFloatingMemoBox(args: {
     ? undefined
     : Math.max(minUsableHeight, Math.floor(safeContainerH - clamped.top - bottomMargin))
   return { left: clamped.left, top: clamped.top, width, maxHeight }
-}
-
-export function escapeCssAttributeValue(value: string): string {
-  return typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
-    ? CSS.escape(value)
-    : value.replaceAll('\\', '\\\\').replaceAll('"', '\\"')
-}
-
-export function measureActiveTabAnchorX(
-  rootElement: HTMLElement | null,
-  groupId: string | undefined,
-  tabId: string | undefined,
-  fallbackX: number
-): number {
-  if (!rootElement || !tabId || typeof document === 'undefined') {
-    return fallbackX
-  }
-  const escapedTab = escapeCssAttributeValue(tabId)
-  const stripElement = groupId
-    ? document.querySelector<HTMLElement>(
-        `[data-tab-group-strip-id="${escapeCssAttributeValue(groupId)}"]`
-      )
-    : null
-  const tabElement =
-    stripElement?.querySelector<HTMLElement>(`[data-tab-id="${escapedTab}"]`) ??
-    document.querySelector<HTMLElement>(`[data-tab-id="${escapedTab}"]`)
-  if (!tabElement) {
-    return fallbackX
-  }
-  const rootRect = rootElement.getBoundingClientRect()
-  const tabRect = tabElement.getBoundingClientRect()
-  if (rootRect.width <= 0 || tabRect.width <= 0) {
-    return fallbackX
-  }
-  let centerClientX = tabRect.left + tabRect.width / 2
-  const scrollerRect = tabElement
-    .closest<HTMLElement>('[data-tab-strip-scroller]')
-    ?.getBoundingClientRect()
-  if (scrollerRect && scrollerRect.width > 0) {
-    const pad = Math.min(8, scrollerRect.width / 2)
-    centerClientX = Math.max(
-      scrollerRect.left + pad,
-      Math.min(scrollerRect.right - pad, centerClientX)
-    )
-  }
-  const relativeX = Math.round(centerClientX - rootRect.left)
-  return Math.max(8, Math.min(Math.max(8, Math.round(rootRect.width) - 8), relativeX))
 }

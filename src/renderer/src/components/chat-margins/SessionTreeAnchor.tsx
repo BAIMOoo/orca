@@ -225,7 +225,7 @@ export function SessionTreeAnchor({
       aria-label={copy.treeRegionLabel}
       style={{
         left: 12,
-        top: geometry.memoDockedTopPx,
+        top: geometry.treeDockedTopPx,
         maxWidth: maxAnchorWidth
       }}
     >
