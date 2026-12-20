@@ -11,17 +11,32 @@ export type MinimalSidebarSettleTabIdentity = {
   readonly tabId: string
 }
 
-export type MinimalSidebarSettleTabCandidate = MinimalSidebarSettleTabIdentity & {
+export type MinimalSidebarSettleTabCandidate = Omit<MinimalSidebarSettleTabIdentity, 'hostId'> & {
+  readonly hostId: ExecutionHostId | null
   readonly contentType: Tab['contentType']
   readonly isPinned?: boolean
   readonly isHome?: boolean
   readonly isProvisional?: boolean
+  readonly isViewedReplica?: boolean
+  readonly isUnverifiedHost?: boolean
 }
+
+export type MinimalSidebarSettleOnlyReason =
+  | 'no_open_tab'
+  | 'pinned'
+  | 'provisional'
+  | 'non_chat_tab'
+  | 'protected_workspace'
+  | 'unverified_host'
 
 export type MinimalSidebarSettlePlan =
   | { readonly kind: 'blocked' }
-  | { readonly kind: 'settle_only' }
-  | { readonly kind: 'close'; readonly target: MinimalSidebarSettleTabIdentity }
+  | { readonly kind: 'settle_only'; readonly reason: MinimalSidebarSettleOnlyReason }
+  | {
+      readonly kind: 'close'
+      readonly target: MinimalSidebarSettleTabIdentity
+      readonly targets: readonly MinimalSidebarSettleTabIdentity[]
+    }
 
 export function planMinimalSidebarSettleTabClose(
   row: MinimalSidebarRow,
@@ -31,45 +46,77 @@ export function planMinimalSidebarSettleTabClose(
     return { kind: 'blocked' }
   }
   const { target } = row
+  const hostId =
+    target.kind === 'session'
+      ? target.hostId
+      : target.kind === 'chat'
+        ? target.bot.hostId
+        : row.hostId
+  const expectedWorkspaceId =
+    target.kind === 'session'
+      ? target.worktreeId
+      : target.kind === 'chat'
+        ? folderWorkspaceKey(target.bot.folderWorkspaceId)
+        : null
   const matches = tabs.filter((tab) => {
     if (target.kind === 'session') {
       return (
-        target.isStructuredChat &&
-        tab.hostId === target.hostId &&
-        tab.sessionId === target.sessionId
+        (tab.hostId === hostId || tab.hostId === null) &&
+        (target.isStructuredChat
+          ? tab.sessionId === target.sessionId
+          : tab.workspaceId === target.worktreeId && tab.tabId === target.tabId)
       )
     }
     return (
       target.kind === 'chat' &&
-      !target.chat.run &&
-      tab.hostId === target.bot.hostId &&
+      (tab.hostId === hostId || tab.hostId === null) &&
       (tab.sessionId === target.chat.chatId || tab.sessionId === target.chat.liveSessionId)
     )
   })
-  const [tab] = matches
   if (matches.some((candidate) => candidate.isHome)) {
     return { kind: 'blocked' }
   }
-  if (
-    matches.length !== 1 ||
-    !tab ||
-    tab.contentType !== 'agent-session' ||
-    row.isPinned ||
-    tab.isPinned ||
-    tab.isProvisional ||
-    (target.kind === 'session' &&
-      (tab.workspaceId !== target.worktreeId || tab.tabId !== target.tabId)) ||
-    (target.kind === 'chat' && tab.workspaceId !== folderWorkspaceKey(target.bot.folderWorkspaceId))
-  ) {
-    return { kind: 'settle_only' }
+  if (matches.length === 0) {
+    return { kind: 'settle_only', reason: 'no_open_tab' }
   }
-  const { hostId, workspaceId, sessionId, tabId } = tab
-  return { kind: 'close', target: { hostId, workspaceId, sessionId, tabId } }
+  if (row.isPinned || matches.some((tab) => tab.isPinned)) {
+    return { kind: 'settle_only', reason: 'pinned' }
+  }
+  if (matches.some((tab) => tab.isProvisional)) {
+    return { kind: 'settle_only', reason: 'provisional' }
+  }
+  if (
+    matches.some((tab) => tab.contentType !== 'agent-session') ||
+    (target.kind === 'session' && !target.isStructuredChat) ||
+    (target.kind === 'chat' && target.chat.run)
+  ) {
+    return { kind: 'settle_only', reason: 'non_chat_tab' }
+  }
+  if (
+    matches.some((tab) => tab.workspaceId !== expectedWorkspaceId || tab.isViewedReplica) ||
+    (target.kind === 'session' && !matches.some((tab) => tab.tabId === target.tabId)) ||
+    new Set(matches.map((tab) => tab.tabId)).size !== matches.length
+  ) {
+    return { kind: 'settle_only', reason: 'protected_workspace' }
+  }
+  if (matches.some((tab) => tab.hostId === null || tab.isUnverifiedHost)) {
+    return { kind: 'settle_only', reason: 'unverified_host' }
+  }
+  const targets = matches.map(({ workspaceId, sessionId, tabId }) => ({
+    hostId,
+    workspaceId,
+    sessionId,
+    tabId
+  }))
+  return { kind: 'close', target: targets[0]!, targets }
 }
 
 export async function executeMinimalSidebarSettle(
   plan: MinimalSidebarSettlePlan,
-  close: (target: MinimalSidebarSettleTabIdentity) => Promise<boolean>,
+  close: (
+    target: MinimalSidebarSettleTabIdentity,
+    targets: readonly MinimalSidebarSettleTabIdentity[]
+  ) => Promise<boolean>,
   settle: () => void
 ): Promise<boolean> {
   if (plan.kind === 'blocked') {
@@ -77,7 +124,7 @@ export async function executeMinimalSidebarSettle(
   }
   if (plan.kind === 'close') {
     try {
-      if (!(await close(plan.target))) {
+      if (!(await close(plan.target, plan.targets))) {
         return false
       }
     } catch {

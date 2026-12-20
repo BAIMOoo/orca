@@ -429,14 +429,17 @@ it('preserves split-view pin and selection when the native planner finds a dupli
         'alpha::main': [tab, { ...tab, id: 'pinned-copy', groupId: 'second', isPinned: true }]
       }
     })
-    expect(planMinimalSidebarNativeSettle(row)).toEqual({ kind: 'settle_only' })
+    expect(planMinimalSidebarNativeSettle(row)).toEqual({ kind: 'settle_only', reason: 'pinned' })
     useAppStore.setState({
       unifiedTabsByWorktree: {
         'alpha::main': [tab],
         'beta::main': [{ ...tab, worktreeId: 'beta::main', id: 'other-copy' }]
       }
     })
-    expect(planMinimalSidebarNativeSettle(row)).toEqual({ kind: 'settle_only' })
+    expect(planMinimalSidebarNativeSettle(row)).toEqual({
+      kind: 'settle_only',
+      reason: 'protected_workspace'
+    })
     const viewed = 'person:home:owner:teammate'
     useAppStore.setState({
       unifiedTabsByWorktree: {
@@ -444,7 +447,10 @@ it('preserves split-view pin and selection when the native planner finds a dupli
         [viewed]: [{ ...tab, worktreeId: viewed, id: 'viewed-copy' }]
       }
     })
-    expect(planMinimalSidebarNativeSettle(row)).toEqual({ kind: 'settle_only' })
+    expect(planMinimalSidebarNativeSettle(row)).toEqual({
+      kind: 'settle_only',
+      reason: 'protected_workspace'
+    })
   } finally {
     useAppStore.setState({ unifiedTabsByWorktree: saved })
   }
@@ -618,7 +624,10 @@ it.each([
         unifiedTabsByWorktree: { [workspaceId]: [{ ...tab, isPinned: true }] }
       })
     }
-    expect(planMinimalSidebarNativeSettle(observed)).toEqual({ kind: 'settle_only' })
+    expect(planMinimalSidebarNativeSettle(observed)).toEqual({
+      kind: 'settle_only',
+      reason: reappears ? 'pinned' : 'no_open_tab'
+    })
     expect(await settleMinimalSidebarConversation(observed, liveCache)).toBe(true)
     expect(readMinimalSidebarPrefs().settledRows[topic.id]).toEqual(expect.any(Number))
   } finally {

@@ -1,3 +1,4 @@
+import { CloseSettledTabsMenuItem } from '@/components/minimal-sidebar/CloseSettledTabsMenuItem'
 import { CopyX, Files, Pin, PinOff, Volume2, VolumeX, X } from 'lucide-react'
 import {
   ContextMenuContent,
@@ -102,6 +103,7 @@ export function BrowserTabContextMenu({
         <CopyX className="size-3.5" />
         {t('components.tab.bar.BrowserTab.closeOthers', 'Close Others')}
       </ContextMenuItem>
+      <CloseSettledTabsMenuItem worktreeId={tab.worktreeId} groupId={groupId} />
       <CloseSplitPaneMenuItem menuKind="context" onCloseSplitPane={onCloseSplitPane} />
       <BrowserTabOpenExternallyItem tab={tab} onOpen={onOpenExternally} />
     </ContextMenuContent>

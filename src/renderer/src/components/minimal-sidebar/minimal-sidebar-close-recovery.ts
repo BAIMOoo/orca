@@ -98,8 +98,17 @@ export function createMinimalSidebarHeldCloses() {
     },
     async settle(
       row: MinimalSidebarRow,
-      plan: MinimalSidebarSettlePlan,
-      close: (target: MinimalSidebarSettleTabIdentity) => Promise<MinimalSidebarCloseResult>,
+      plan:
+        | MinimalSidebarSettlePlan
+        | {
+            readonly kind: 'close'
+            readonly target: MinimalSidebarSettleTabIdentity
+            readonly targets?: readonly MinimalSidebarSettleTabIdentity[]
+          },
+      close: (
+        target: MinimalSidebarSettleTabIdentity,
+        targets: readonly MinimalSidebarSettleTabIdentity[]
+      ) => Promise<MinimalSidebarCloseResult>,
       commit: (closedTab?: MinimalSidebarSettleTabIdentity) => void
     ): Promise<boolean> {
       const key = minimalSidebarRowSettlementKey(row)
@@ -118,7 +127,7 @@ export function createMinimalSidebarHeldCloses() {
       publish(new Map(held).set(key, attempt))
       let result: MinimalSidebarCloseResult = 'not_started'
       try {
-        result = await close(plan.target)
+        result = await close(plan.target, plan.targets ?? [plan.target])
       } catch {
         // The native adapter reports optimistic removal explicitly.
       }

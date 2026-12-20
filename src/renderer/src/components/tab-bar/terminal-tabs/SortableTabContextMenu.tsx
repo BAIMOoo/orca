@@ -1,3 +1,4 @@
+import { CloseSettledTabsMenuItem } from '@/components/minimal-sidebar/CloseSettledTabsMenuItem'
 import { CopyX, Pencil, Pin, PinOff, RefreshCw, SquareTerminal, Timer, X } from 'lucide-react'
 import {
   ContextMenuItem,
@@ -192,6 +193,7 @@ export function SortableTabContextMenu({
         <CopyX className="size-3.5" />
         {t('auto.components.tab.bar.SortableTabContextMenu.8d16f9cd30', 'Close Others')}
       </ContextMenuItem>
+      <CloseSettledTabsMenuItem worktreeId={tab.worktreeId} groupId={groupId} open={open} />
       <CloseSplitPaneMenuItem menuKind="context" onCloseSplitPane={onCloseSplitPane} />
       <ContextMenuSeparator />
       {closable ? (

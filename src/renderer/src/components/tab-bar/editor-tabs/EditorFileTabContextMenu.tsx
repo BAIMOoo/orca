@@ -1,3 +1,4 @@
+import { CloseSettledTabsMenuItem } from '@/components/minimal-sidebar/CloseSettledTabsMenuItem'
 import { Copy, CopyX, ExternalLink, Eye, ListX, Pencil, Pin, PinOff, X } from 'lucide-react'
 import {
   ContextMenuItem,
@@ -148,6 +149,7 @@ export function EditorFileTabContextMenu({
         <CopyX className="size-3.5" />
         {t('components.tab.bar.EditorFileTabContextMenu.closeOthers', 'Close Others')}
       </ContextMenuItem>
+      <CloseSettledTabsMenuItem worktreeId={file.worktreeId} groupId={groupId} />
       <ContextMenuItem onSelect={onCloseAll}>
         <ListX className="size-3.5" />
         {t('auto.components.tab.bar.EditorFileTabContextMenu.ba1369dd24', 'Close All Editor Tabs')}
