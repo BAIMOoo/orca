@@ -11,26 +11,41 @@ const HEADER_CHROME_SELECTORS = [
   '.pane-title-actions'
 ] as const
 
+const TRANSCRIPT_SCROLL_SELECTOR = '[data-native-chat-scroll]'
+const IN_FLOW_TOP_BANNER_SELECTOR = '.native-chat-worker-auto-close-banner'
+const MARGINS_LAYER_SELECTOR = '[data-chat-margins-layer]'
+
 const WATCHED_CHROME_SELECTOR = [
   '[data-native-chat-find-bar]',
   '.pane-title-bar',
   ...HEADER_CHROME_SELECTORS
 ].join(', ')
 
-const IGNORED_MUTATION_SUBTREE_SELECTOR = '[data-native-chat-scroll], [data-chat-margins-layer]'
+const WATCHED_NODE_SELECTOR = [
+  WATCHED_CHROME_SELECTOR,
+  IN_FLOW_TOP_BANNER_SELECTOR,
+  TRANSCRIPT_SCROLL_SELECTOR
+].join(', ')
+
+const IGNORED_MUTATION_SUBTREE_SELECTOR = `${TRANSCRIPT_SCROLL_SELECTOR}, ${MARGINS_LAYER_SELECTOR}`
 
 function nodeInvolvesWatchedChrome(node: Node): boolean {
   return (
     node instanceof Element &&
-    !node.matches(IGNORED_MUTATION_SUBTREE_SELECTOR) &&
-    (node.matches(WATCHED_CHROME_SELECTOR) || node.querySelector(WATCHED_CHROME_SELECTOR) !== null)
+    !node.matches(MARGINS_LAYER_SELECTOR) &&
+    (node.matches(WATCHED_NODE_SELECTOR) || node.querySelector(WATCHED_NODE_SELECTOR) !== null)
   )
 }
 
 export function hasWatchedChromeMutation(records: readonly MutationRecord[]): boolean {
   for (const record of records) {
     const targetEl = record.target instanceof Element ? record.target : record.target.parentElement
-    if (!targetEl || targetEl.closest(IGNORED_MUTATION_SUBTREE_SELECTOR) !== null) {
+    if (
+      !targetEl ||
+      targetEl.closest(IGNORED_MUTATION_SUBTREE_SELECTOR) !== null ||
+      // Ignore countdown text / progress bar updates inside the banner; only its mount/unmount or resize matters.
+      targetEl.closest(IN_FLOW_TOP_BANNER_SELECTOR) !== null
+    ) {
       continue
     }
     if (targetEl.closest(WATCHED_CHROME_SELECTOR) !== null) {
@@ -50,13 +65,17 @@ export function hasWatchedChromeMutation(records: readonly MutationRecord[]): bo
   return false
 }
 
-function findTranscriptColumnElement(rootElement: HTMLElement): HTMLElement | null {
+function findTranscriptColumnElement(
+  rootElement: HTMLElement,
+  scrollRoot?: HTMLElement | null
+): HTMLElement | null {
   const direct = rootElement.querySelector<HTMLElement>('[data-native-chat-transcript-column]')
   if (direct) {
     return direct
   }
-  const scrollRoot = rootElement.querySelector<HTMLElement>('[data-native-chat-scroll]')
-  const candidate = scrollRoot?.firstElementChild?.firstElementChild
+  const resolvedScroll =
+    scrollRoot ?? rootElement.querySelector<HTMLElement>(TRANSCRIPT_SCROLL_SELECTOR)
+  const candidate = resolvedScroll?.firstElementChild?.firstElementChild
   return candidate instanceof HTMLElement ? candidate : null
 }
 
@@ -95,7 +114,11 @@ export function syncChatMarginObservers(args: {
     return nextObservedHeaderEl
   }
   const nextTargets = new Set<Element>([rootElement])
-  const columnEl = findTranscriptColumnElement(rootElement)
+  const transcriptScrollEl = rootElement.querySelector<HTMLElement>(TRANSCRIPT_SCROLL_SELECTOR)
+  if (transcriptScrollEl) {
+    nextTargets.add(transcriptScrollEl)
+  }
+  const columnEl = findTranscriptColumnElement(rootElement, transcriptScrollEl)
   if (columnEl) {
     nextTargets.add(columnEl)
   }
@@ -111,6 +134,10 @@ export function syncChatMarginObservers(args: {
   const findBarEl = rootElement.querySelector<HTMLElement>('[data-native-chat-find-bar]')
   if (findBarEl) {
     nextTargets.add(findBarEl)
+  }
+  const inFlowBannerEl = rootElement.querySelector<HTMLElement>(IN_FLOW_TOP_BANNER_SELECTOR)
+  if (inFlowBannerEl) {
+    nextTargets.add(inFlowBannerEl)
   }
   if (stripElement) {
     nextTargets.add(stripElement)
@@ -145,7 +172,15 @@ export function readMeasuredChatMarginGeometry(rootElement: HTMLElement): ChatMa
     headerEl?.querySelector<HTMLElement>('[data-bot-home-banner], .bot-home-banner') ?? null
   const findBarEl = rootElement.querySelector<HTMLElement>('[data-native-chat-find-bar]')
   const railEl = rootElement.querySelector<HTMLElement>('[data-native-chat-rail]')
-  const columnEl = findTranscriptColumnElement(rootElement)
+  const transcriptScrollEl = rootElement.querySelector<HTMLElement>(TRANSCRIPT_SCROLL_SELECTOR)
+  const columnEl = findTranscriptColumnElement(rootElement, transcriptScrollEl)
+  let inFlowTopPx = 0
+  if (transcriptScrollEl && rootRect.width > 0 && rootRect.height > 0) {
+    const scrollRect = transcriptScrollEl.getBoundingClientRect()
+    if (scrollRect.width > 0 && scrollRect.height > 0) {
+      inFlowTopPx = Math.max(0, Math.ceil(scrollRect.top - rootRect.top))
+    }
+  }
   let measuredColumnBounds: ChatMarginMeasuredColumnBounds | null = null
   if (columnEl && rootRect.width > 0) {
     const colRect = columnEl.getBoundingClientRect()
@@ -217,6 +252,7 @@ export function readMeasuredChatMarginGeometry(rootElement: HTMLElement): ChatMa
     findBarHeightPx,
     findBarBottomPx,
     findBarLeftPx,
+    inFlowTopPx,
     hasMessageRail: railEl !== null || rootRect.width >= 512
   })
 }

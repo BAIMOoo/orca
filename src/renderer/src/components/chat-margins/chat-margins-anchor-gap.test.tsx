@@ -1,186 +1,33 @@
 // @vitest-environment happy-dom
 import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react'
-import { useRef } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { useFloatingTerminalTriggerKeepClearRects } from '@/components/floating-terminal/trigger/floating-terminal-trigger-keep-clear'
 import {
   keepFloatingTerminalTriggerClear,
   type FloatingTerminalTriggerKeepClearRect
 } from '@/components/floating-terminal/trigger/floating-terminal-trigger-position'
-import type { ChatMarginBriefState, ChatMarginTreeModel } from './chat-margins-contracts'
+import type { ChatMarginBriefState } from './chat-margins-contracts'
 import {
   computeChatMarginLayout,
   EMPTY_CHAT_MARGIN_GEOMETRY,
   resolveFloatingMemoBox,
   type ChatMarginGeometry
 } from './chat-margins-geometry'
-import { getChatMarginsCopy } from './chat-margins-i18n'
 import {
   clampTreePanelRect,
   getDefaultTreePanelRect,
   getMaximizedTreePanelRect
 } from './chat-margins-tree-panel-geometry'
-import { SessionMemoPanel } from './SessionMemoPanel'
-import { SessionTreeAnchor } from './SessionTreeAnchor'
-import { readMeasuredChatMarginGeometry, useChatMarginGeometry } from './use-chat-margin-geometry'
-
-const copy = getChatMarginsCopy('zh')
-
-function makeRect(left: number, top: number, width: number, height: number): DOMRect {
-  return {
-    x: left,
-    y: top,
-    left,
-    top,
-    width,
-    height,
-    right: left + width,
-    bottom: top + height,
-    toJSON: () => ({ left, top, width, height })
-  }
-}
-
-const sampleTree: ChatMarginTreeModel = {
-  rootId: 'root-1',
-  currentNodeId: 'child-1',
-  clearedFromSessionId: null,
-  truncated: false,
-  nodes: [
-    {
-      id: 'root-1',
-      parentId: null,
-      kind: 'root',
-      sessionId: 's-root',
-      dispatchId: null,
-      botItemId: null,
-      workspaceId: null,
-      environmentId: null,
-      label: '父会话',
-      meta: '',
-      status: 'done',
-      createdAt: null,
-      isCurrent: false
-    },
-    {
-      id: 'child-1',
-      parentId: 'root-1',
-      kind: 'worker',
-      sessionId: 's-child',
-      dispatchId: null,
-      botItemId: null,
-      workspaceId: null,
-      environmentId: null,
-      label: '当前派生会话',
-      meta: '',
-      status: 'working',
-      createdAt: null,
-      isCurrent: true
-    }
-  ]
-}
-
-function GeometryProbe({
-  rootElement,
-  onGeometry
-}: {
-  rootElement: HTMLElement
-  onGeometry: (geometry: ChatMarginGeometry) => void
-}): React.JSX.Element {
-  const rootRef = useRef<HTMLElement | null>(rootElement)
-  rootRef.current = rootElement
-  const { geometry } = useChatMarginGeometry({
-    rootRef,
-    groupId: undefined,
-    tabId: 'tab-1',
-    isVisible: true,
-    contentMaxWidthToken: '46rem'
-  })
-  onGeometry(geometry)
-  return (
-    <output
-      data-probe-tree-top={geometry.treeDockedTopPx}
-      data-probe-memo-top={geometry.memoDockedTopPx}
-      data-probe-top-inset={geometry.topInsetPx}
-    />
-  )
-}
-
-function MemoPanelFixture({
-  geometry,
-  collapsed = false,
-  brief = null
-}: {
-  geometry: ChatMarginGeometry
-  collapsed?: boolean
-  brief?: ChatMarginBriefState | null
-}): React.JSX.Element {
-  return (
-    <SessionMemoPanel
-      rootRef={{ current: null }}
-      sessionKey="local:s-child"
-      geometry={geometry}
-      isVisible
-      collapsed={collapsed}
-      lifted={false}
-      floatingPosition={null}
-      preferredModelId={null}
-      brief={brief}
-      notes={[]}
-      preClearMemo={null}
-      preClearCarried={false}
-      generating={false}
-      errorMessage={null}
-      models={[
-        {
-          id: 'm1',
-          agentId: 'codex',
-          model: 'gpt-5-mini',
-          label: 'GPT-5 Mini',
-          isDefault: true,
-          leavesCliHistory: false
-        },
-        {
-          id: 'm2',
-          agentId: 'claude',
-          model: 'haiku',
-          label: 'Claude Haiku',
-          isDefault: false,
-          leavesCliHistory: false
-        }
-      ]}
-      copy={copy}
-      onLoadModels={() => undefined}
-      onSelectModelId={() => undefined}
-      onChangeCollapsed={() => undefined}
-      onCommitFloatingPosition={() => undefined}
-      onResetDock={() => undefined}
-      onTriggerBrief={() => undefined}
-      onAddNote={() => true}
-      onUpdateNote={() => true}
-      onDeleteNote={() => true}
-      onCarryOverPreClear={() => true}
-    />
-  )
-}
-
-function TreeAnchorFixture({ geometry }: { geometry: ChatMarginGeometry }): React.JSX.Element {
-  return (
-    <SessionTreeAnchor
-      tree={sampleTree}
-      geometry={geometry}
-      panelOpen={false}
-      copy={copy}
-      anchorRef={{ current: null }}
-      triggerRef={{ current: null }}
-      onOpenPanel={() => undefined}
-      onJumpNode={() => undefined}
-    />
-  )
-}
-
-function renderDockedMemo(geometry: ChatMarginGeometry, collapsed = false) {
-  return render(<MemoPanelFixture geometry={geometry} collapsed={collapsed} />)
-}
+import {
+  createMockResizeObserver,
+  createWorkerBannerDom,
+  GeometryProbe,
+  makeRect,
+  MemoPanelFixture,
+  renderDockedMemo,
+  TreeAnchorFixture
+} from './chat-margins-anchor-gap.test-fixture'
+import { readMeasuredChatMarginGeometry } from './use-chat-margin-geometry'
 
 describe('chat-margins anchor top gap (Scheme B)', () => {
   afterEach(() => {
@@ -880,5 +727,187 @@ describe('chat-margins anchor top gap (Scheme B)', () => {
       left: 1164,
       top: 230
     })
+
+    // In-flow 32px top banner shifts docked memo 12 -> 40 -> 12 and updates floating terminal keep-clear live.
+    const bannerOpenGeo = computeChatMarginLayout({
+      containerWidth: 1424,
+      containerHeight: 760,
+      contentMaxWidthCss: '46rem',
+      headerHeightPx: 24,
+      headerRightOccupiedStartPx: 1350,
+      inFlowTopPx: 32,
+      hasMessageRail: true
+    })
+    expect(bannerOpenGeo.memoDockedTopPx).toBe(40)
+    rerender(<KeepClearHarness geometry={bannerOpenGeo} />)
+    expect(aside.style.top).toBe('40px')
+    await waitFor(() => {
+      expect(latestRects).toEqual([
+        { left: 1106, top: 112, right: 1342, bottom: 248, paneBottom: 832 }
+      ])
+    })
+    expect(keepFloatingTerminalTriggerClear(parkedTrigger, latestRects)).toEqual({
+      left: 1164,
+      top: 256
+    })
+    rerender(<KeepClearHarness geometry={baseGeo} />)
+    expect(aside.style.top).toBe('12px')
+    await waitFor(() => {
+      expect(latestRects).toEqual([
+        { left: 1106, top: 84, right: 1342, bottom: 220, paneBottom: 832 }
+      ])
+    })
+  })
+
+  it('tracks in-flow worker top banner mount/unmount live with zero remeasures on countdown ticks and retreats narrow pills to footer', async () => {
+    const { MockResizeObserver, observed, triggerAll } = createMockResizeObserver()
+    vi.stubGlobal('ResizeObserver', MockResizeObserver)
+    const rafSpy = vi.spyOn(window, 'requestAnimationFrame')
+
+    const root = document.createElement('div')
+    root.style.setProperty('--chat-content-max-width', '46rem')
+    const header = document.createElement('div')
+    header.className = 'pane-title-bar'
+    const scrollHost = document.createElement('div')
+    scrollHost.setAttribute('data-native-chat-scroll', '')
+    const marginsLayer = document.createElement('div')
+    marginsLayer.setAttribute('data-chat-margins-layer', 'true')
+    root.append(header, scrollHost, marginsLayer)
+    document.body.append(root)
+
+    let scrollerOffsetPx = 0
+    let scrollerRectReads = 0
+    root.getBoundingClientRect = () => makeRect(0, 40, 1440, 900)
+    header.getBoundingClientRect = () => makeRect(0, 40, 1440, 24)
+    scrollHost.getBoundingClientRect = () => {
+      scrollerRectReads += 1
+      return makeRect(0, 40 + scrollerOffsetPx, 1440, 900 - scrollerOffsetPx)
+    }
+
+    let latestGeometry: ChatMarginGeometry = EMPTY_CHAT_MARGIN_GEOMETRY
+    let renderCount = 0
+    const { unmount } = render(
+      <GeometryProbe
+        rootElement={root}
+        onGeometry={(geo) => {
+          renderCount += 1
+          latestGeometry = geo
+        }}
+      />
+    )
+    expect([
+      latestGeometry.treeDockedTopPx,
+      latestGeometry.memoDockedTopPx,
+      latestGeometry.topInsetPx
+    ]).toEqual([12, 12, 24])
+    expect(observed.has(scrollHost)).toBe(true)
+
+    // Mount worker auto-close banner -> both sides clear 32px banner (40/40) and banner is observed.
+    const { banner, liveStatus, titleEl, progressEl } = createWorkerBannerDom()
+
+    scrollerOffsetPx = 32
+    await act(async () => {
+      root.insertBefore(banner, scrollHost)
+    })
+    await waitFor(() => {
+      expect(latestGeometry.treeDockedTopPx).toBe(40)
+      expect(latestGeometry.memoDockedTopPx).toBe(40)
+    })
+    expect(latestGeometry.topInsetPx).toBe(32)
+    expect(observed.has(banner)).toBe(true)
+
+    // Countdown ticks (text node edit, textContent child replacement, live region update, progress scaleX)
+    // must trigger ZERO scheduled rAFs, ZERO scroller rect remeasures, and ZERO React re-renders.
+    const geometryBeforeTicks = latestGeometry
+    const rendersBeforeTicks = renderCount
+    const rafCallsBeforeTicks = rafSpy.mock.calls.length
+    const scrollerReadsBeforeTicks = scrollerRectReads
+
+    await act(async () => {
+      if (titleEl.firstChild) {
+        titleEl.firstChild.nodeValue = '已完成 · 1:25后关闭'
+      }
+      progressEl.style.transform = 'scaleX(0.71)'
+      titleEl.textContent = '已完成 · 1:24后关闭'
+      liveStatus.textContent = 'Worker finished · closes soon'
+      progressEl.style.transform = 'scaleX(0.70)'
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    expect(rafSpy.mock.calls.length).toBe(rafCallsBeforeTicks)
+    expect(scrollerRectReads).toBe(scrollerReadsBeforeTicks)
+    expect(renderCount).toBe(rendersBeforeTicks)
+    expect(latestGeometry).toBe(geometryBeforeTicks)
+
+    // Rendered wide docked tree anchor & memo panel apply 40px top.
+    const { container: treeContainer, unmount: unmountTree } = render(
+      <TreeAnchorFixture geometry={latestGeometry} />
+    )
+    expect(
+      treeContainer.querySelector<HTMLElement>('[data-session-tree-anchor="mini"]')?.style.top
+    ).toBe('40px')
+    const { container: memoContainer, unmount: unmountMemo } = renderDockedMemo(latestGeometry)
+    expect(
+      memoContainer.querySelector<HTMLElement>('[data-session-memo-panel="docked"]')?.style.top
+    ).toBe('40px')
+    unmountTree()
+    unmountMemo()
+
+    // Narrow 600px pane with 32px in-flow banner retreats pills to footer (never top=6 header row).
+    root.getBoundingClientRect = () => makeRect(0, 40, 600, 760)
+    header.getBoundingClientRect = () => makeRect(0, 40, 600, 24)
+    const narrowWithBanner = readMeasuredChatMarginGeometry(root)
+    expect([
+      narrowWithBanner.leftPillPlacement,
+      narrowWithBanner.rightPillPlacement,
+      narrowWithBanner.leftPillTopPx,
+      narrowWithBanner.rightPillTopPx
+    ]).toEqual(['footer', 'footer', 730, 730])
+    const { container: narrowTree, unmount: unmountNarrowTree } = render(
+      <TreeAnchorFixture geometry={narrowWithBanner} />
+    )
+    const narrowTreeTrigger = narrowTree.querySelector<HTMLButtonElement>(
+      '[data-session-tree-trigger="true"]'
+    )!
+    expect([narrowTreeTrigger.dataset.pillPlacement, narrowTreeTrigger.style.top]).toEqual([
+      'footer',
+      '730px'
+    ])
+    const { container: narrowMemo, unmount: unmountNarrowMemo } = renderDockedMemo(narrowWithBanner)
+    const narrowMemoTrigger = narrowMemo.querySelector<HTMLButtonElement>(
+      '[data-session-memo-trigger="true"]'
+    )!
+    expect([narrowMemoTrigger.dataset.pillPlacement, narrowMemoTrigger.style.top]).toEqual([
+      'footer',
+      '730px'
+    ])
+    unmountNarrowTree()
+    unmountNarrowMemo()
+
+    // Restore wide rect and unmount banner ("保持打开") -> returns live to 12/12/24.
+    root.getBoundingClientRect = () => makeRect(0, 40, 1440, 900)
+    header.getBoundingClientRect = () => makeRect(0, 40, 1440, 24)
+    scrollerOffsetPx = 0
+    await act(async () => {
+      banner.remove()
+    })
+    await waitFor(() => {
+      expect(latestGeometry.treeDockedTopPx).toBe(12)
+      expect(latestGeometry.memoDockedTopPx).toBe(12)
+    })
+    expect(latestGeometry.topInsetPx).toBe(24)
+
+    // Generic fallback channel: unknown future in-flow banner resizes [data-native-chat-scroll].
+    scrollerOffsetPx = 36
+    await act(async () => {
+      triggerAll()
+    })
+    await waitFor(() => {
+      expect(latestGeometry.treeDockedTopPx).toBe(44)
+      expect(latestGeometry.memoDockedTopPx).toBe(44)
+    })
+    expect(latestGeometry.topInsetPx).toBe(36)
+    unmount()
+    vi.unstubAllGlobals()
   })
 })

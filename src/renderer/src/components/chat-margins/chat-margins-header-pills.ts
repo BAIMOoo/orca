@@ -146,6 +146,7 @@ export function resolveRetreatedPills(args: {
   containerWidth: number
   containerHeight: number
   topInsetPx: number
+  inFlowTopPx: number
   treeDockedTopPx: number
   memoDockedTopPx: number
   rightRailOffsetPx: number
@@ -157,6 +158,7 @@ export function resolveRetreatedPills(args: {
     containerWidth,
     containerHeight,
     topInsetPx,
+    inFlowTopPx,
     treeDockedTopPx,
     memoDockedTopPx,
     rightRailOffsetPx,
@@ -181,10 +183,11 @@ export function resolveRetreatedPills(args: {
     return { ...marginLeft, ...marginRight }
   }
 
-  const { slots, banner, preferredLeft, preferredRight } = computeFreeHeaderSlots(
-    input,
-    containerWidth
-  )
+  // A full-width in-flow top banner spans the top=6..30 header pill row, so header placement must yield to footer.
+  const { slots, banner, preferredLeft, preferredRight } =
+    inFlowTopPx > CHAT_MARGIN_HEADER_PILL_TOP_PX
+      ? { slots: [], banner: null, preferredLeft: 0, preferredRight: 0 }
+      : computeFreeHeaderSlots(input, containerWidth)
   const footerTop = Math.max(topInsetPx, Math.floor(containerHeight - 30))
   const toRightOffset = (endX: number): number => Math.max(0, Math.round(containerWidth - endX))
   const compactW = CHAT_MARGIN_COMPACT_PILL_WIDTH_PX

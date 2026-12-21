@@ -18,6 +18,7 @@ import {
   parseChatContentMaxWidthPx,
   resolveFloatingMemoBox
 } from './chat-margins-geometry'
+import { makeRect } from './chat-margins-anchor-gap.test-fixture'
 import { getChatMarginsCopy } from './chat-margins-i18n'
 import { SessionMemoPanel } from './SessionMemoPanel'
 import { SessionTreePanel } from './SessionTreePanel'
@@ -122,18 +123,6 @@ describe('chat-margins-geometry', () => {
     strip.appendChild(tab)
     const root = document.createElement('div')
     document.body.append(strip, root)
-
-    const makeRect = (left: number, top: number, width: number, height: number): DOMRect => ({
-      x: left,
-      y: top,
-      left,
-      top,
-      width,
-      height,
-      right: left + width,
-      bottom: top + height,
-      toJSON: () => ({ left, top, width, height })
-    })
 
     root.getBoundingClientRect = () => makeRect(200, 40, 1200, 800)
     tab.getBoundingClientRect = () => makeRect(260, 0, 120, 38)
@@ -626,17 +615,6 @@ describe('chat-margins-geometry', () => {
     }
 
     // Verify real DOM measurement reads Topic badge, Home banner, and right actions simultaneously.
-    const makeRect = (left: number, top: number, width: number, height: number): DOMRect => ({
-      x: left,
-      y: top,
-      left,
-      top,
-      width,
-      height,
-      right: left + width,
-      bottom: top + height,
-      toJSON: () => ({ left, top, width, height })
-    })
     const root = document.createElement('div')
     root.style.setProperty('--chat-content-max-width', '46rem')
     const header = document.createElement('div')
@@ -744,5 +722,143 @@ describe('chat-margins-geometry', () => {
     expect(memoHtml).toContain(
       `right:${measuredHome.rightPillRightPx}px;top:${measuredHome.rightPillTopPx}px`
     )
+  })
+
+  it('clears in-flow top banners symmetrically, preserves Home banner asymmetry, retreats narrow pills to footer, and measures first valid scroller', () => {
+    const layout = (extra: Partial<Parameters<typeof computeChatMarginLayout>[0]> = {}) =>
+      computeChatMarginLayout({
+        containerWidth: 1440,
+        containerHeight: 900,
+        contentMaxWidthCss: '46rem',
+        headerHeightPx: 24,
+        ...extra
+      })
+    const plain = layout({ inFlowTopPx: 0 })
+    const withBanner = layout({ inFlowTopPx: 32 })
+    expect([
+      withBanner.treeDockedTopPx,
+      withBanner.memoDockedTopPx,
+      withBanner.topInsetPx,
+      withBanner.memoMaxDockedHeightPx
+    ]).toEqual([40, 40, 32, plain.memoMaxDockedHeightPx - 28])
+    expect(
+      resolveFloatingMemoBox({
+        position: { left: 600, top: 0 },
+        cardWidth: 220,
+        measuredHeight: 200,
+        collapsed: false,
+        containerWidth: 1440,
+        containerHeight: 900,
+        topInsetPx: withBanner.topInsetPx
+      }).top
+    ).toBe(32)
+
+    // Bot Topic badge + 32px in-flow banner takes max(badge+8, banner+8) on left and banner+8 on right.
+    const topicBanner = layout({ headerLeftBadgeBottomPx: 20, inFlowTopPx: 32 })
+    const tallBadgeBanner = layout({ headerLeftBadgeBottomPx: 36, inFlowTopPx: 32 })
+    expect([topicBanner.treeDockedTopPx, topicBanner.memoDockedTopPx]).toEqual([40, 40])
+    expect([tallBadgeBanner.treeDockedTopPx, tallBadgeBanner.memoDockedTopPx]).toEqual([44, 40])
+
+    // FindBar + 32px in-flow banner: findBarBottomPx already includes the banner offset and leads right side.
+    const findBanner = layout({ findBarBottomPx: 100, findBarLeftPx: 1084, inFlowTopPx: 32 })
+    expect([findBanner.memoDockedTopPx, findBanner.treeDockedTopPx, findBanner.topInsetPx]).toEqual(
+      [108, 40, 100]
+    )
+
+    // Counterexample: Bot Home centered pill (40px) without in-flow banner must NOT push docked anchors.
+    const homeOnly = layout({ headerCenterBannerBottomPx: 40, inFlowTopPx: 0 })
+    expect([homeOnly.treeDockedTopPx, homeOnly.memoDockedTopPx, homeOnly.topInsetPx]).toEqual([
+      12, 12, 40
+    ])
+
+    // Margin-pill width keeps margin placement at 40px when in-flow banner is present.
+    const marginPills = layout({
+      containerWidth: 980,
+      containerHeight: 800,
+      inFlowTopPx: 32,
+      hasMessageRail: true
+    })
+    expect([
+      marginPills.leftPillPlacement,
+      marginPills.rightPillPlacement,
+      marginPills.leftPillTopPx,
+      marginPills.rightPillTopPx
+    ]).toEqual(['margin', 'margin', 40, 40])
+
+    // Narrow / full-width retreated pills yield from top=6 header row to footer when in-flow banner covers top=6..30.
+    for (const [containerWidth, containerHeight, contentMaxWidthCss, headerHeightPx] of [
+      [600, 760, '46rem', 24],
+      [600, 760, '46rem', 36],
+      [290, 760, '46rem', 24],
+      [1440, 900, 'none', 24]
+    ] as const) {
+      const retreated = layout({
+        containerWidth,
+        containerHeight,
+        contentMaxWidthCss,
+        headerHeightPx,
+        inFlowTopPx: 32,
+        hasMessageRail: containerWidth >= 512
+      })
+      expect([
+        retreated.leftPillPlacement,
+        retreated.rightPillPlacement,
+        retreated.leftPillTopPx,
+        retreated.rightPillTopPx
+      ]).toEqual([
+        'footer',
+        'footer',
+        Math.max(retreated.topInsetPx, containerHeight - 30),
+        Math.max(retreated.topInsetPx, containerHeight - 30)
+      ])
+      expect(retreated.leftPillTopPx).toBeGreaterThanOrEqual(32)
+      expect(retreated.leftPillLeftPx + retreated.leftPillWidthPx).toBeLessThan(
+        containerWidth - retreated.rightPillRightPx - retreated.rightPillWidthPx
+      )
+    }
+
+    // Asymmetric narrow side: side fitting in margin stays margin@40 while cramped side retreats to footer.
+    const asymmetric = layout({
+      containerWidth: 1200,
+      containerHeight: 760,
+      measuredColumnBounds: { left: 260, right: 1120 },
+      inFlowTopPx: 32,
+      hasMessageRail: true
+    })
+    expect([
+      asymmetric.leftPillPlacement,
+      asymmetric.leftPillTopPx,
+      asymmetric.rightPillPlacement,
+      asymmetric.rightPillTopPx
+    ]).toEqual(['margin', 40, 'footer', 730])
+
+    // DOM measurement edge cases: missing scroller (history placeholder), zero-rect stub, multi-scroller & scrolled column.
+    const root = document.createElement('div')
+    root.style.setProperty('--chat-content-max-width', '46rem')
+    root.getBoundingClientRect = () => makeRect(0, 40, 1440, 900)
+    document.body.append(root)
+    expect(readMeasuredChatMarginGeometry(root).treeDockedTopPx).toBe(12)
+
+    const mainScroll = document.createElement('div')
+    mainScroll.setAttribute('data-native-chat-scroll', '')
+    const column = document.createElement('div')
+    column.setAttribute('data-native-chat-transcript-column', '')
+    mainScroll.append(column)
+    const subagentScroll = document.createElement('div')
+    subagentScroll.setAttribute('data-native-chat-scroll', '')
+    root.append(mainScroll, subagentScroll)
+
+    mainScroll.getBoundingClientRect = () => makeRect(0, 72, 0, 0)
+    subagentScroll.getBoundingClientRect = () => makeRect(0, 240, 1440, 600)
+    expect(readMeasuredChatMarginGeometry(root).treeDockedTopPx).toBe(12)
+
+    mainScroll.getBoundingClientRect = () => makeRect(0, 72, 1440, 828)
+    column.getBoundingClientRect = () => makeRect(352, -500, 736, 4000)
+    const measuredBanner = readMeasuredChatMarginGeometry(root)
+    expect([
+      measuredBanner.treeDockedTopPx,
+      measuredBanner.memoDockedTopPx,
+      measuredBanner.topInsetPx
+    ]).toEqual([40, 40, 32])
   })
 })

@@ -52,6 +52,7 @@ export type ChatMarginGeometryInput = {
   findBarHeightPx?: number
   findBarBottomPx?: number
   findBarLeftPx?: number
+  inFlowTopPx?: number
   hasMessageRail?: boolean
 }
 
@@ -102,30 +103,22 @@ export function parseChatContentMaxWidthPx(
   }
   const fallback = CHAT_MARGIN_FALLBACK_CONTENT_MAX_WIDTH_REM * safeRootFont
   const match = /^([0-9]+(?:\.[0-9]+)?)(rem|px)$/.exec(value)
-  if (!match) {
+  const parsed = match ? Number.parseFloat(match[1] ?? '') : Number.NaN
+  if (!match || !Number.isFinite(parsed) || parsed <= 0) {
     return fallback
   }
-  const parsed = Number.parseFloat(match[1] ?? '')
-  return Number.isFinite(parsed) && parsed > 0
-    ? match[2] === 'rem'
-      ? parsed * safeRootFont
-      : parsed
-    : fallback
+  return match[2] === 'rem' ? parsed * safeRootFont : parsed
 }
 
 export function computeChatMarginLayout(input: ChatMarginGeometryInput): ChatMarginGeometry {
-  const containerWidth = Number.isFinite(input.containerWidth)
-    ? Math.max(0, input.containerWidth)
-    : 0
-  const containerHeight = Number.isFinite(input.containerHeight)
-    ? Math.max(0, input.containerHeight)
-    : 0
+  const positivePx = (value: number | undefined): number =>
+    typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0
+  const containerWidth = positivePx(input.containerWidth)
+  const containerHeight = positivePx(input.containerHeight)
   if (containerWidth <= 0 || containerHeight <= 0) {
     return EMPTY_CHAT_MARGIN_GEOMETRY
   }
 
-  const positivePx = (value: number | undefined): number =>
-    typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0
   const dockBelow = (bottomPx: number): number =>
     bottomPx > 0
       ? Math.max(CHAT_MARGIN_DOCKED_TOP_MIN_PX, Math.ceil(bottomPx) + CHAT_MARGIN_DOCKED_GAP_PX)
@@ -133,6 +126,7 @@ export function computeChatMarginLayout(input: ChatMarginGeometryInput): ChatMar
   const headerHeightPx = positivePx(input.headerHeightPx)
   const headerLeftBadgeBottomPx = positivePx(input.headerLeftBadgeBottomPx)
   const headerCenterBannerBottomPx = positivePx(input.headerCenterBannerBottomPx)
+  const inFlowTopPx = positivePx(input.inFlowTopPx)
   const measuredFindBarBottomPx = positivePx(input.findBarBottomPx)
   const legacyFindBarHeightPx = positivePx(input.findBarHeightPx)
   const effectiveFindBarBottomPx =
@@ -149,11 +143,13 @@ export function computeChatMarginLayout(input: ChatMarginGeometryInput): ChatMar
         headerHeightPx,
         headerLeftBadgeBottomPx,
         headerCenterBannerBottomPx,
-        effectiveFindBarBottomPx
+        effectiveFindBarBottomPx,
+        inFlowTopPx
       )
     )
   )
-  const memoDockedTopPx = dockBelow(effectiveFindBarBottomPx)
+  const inFlowDockedTopPx = dockBelow(inFlowTopPx)
+  const memoDockedTopPx = Math.max(dockBelow(effectiveFindBarBottomPx), inFlowDockedTopPx)
   const memoMaxDockedHeightPx = Math.max(
     140,
     Math.floor(containerHeight - memoDockedTopPx - CHAT_MARGIN_BOTTOM_TRIGGER_CLEARANCE_PX)
@@ -203,7 +199,7 @@ export function computeChatMarginLayout(input: ChatMarginGeometryInput): ChatMar
   const rightInMargin =
     flooredRightMargin >=
     rightRailOffsetPx + CHAT_MARGIN_RIGHT_PILL_WIDTH_PX + CHAT_MARGIN_TRANSCRIPT_GAP_PX
-  const treeBadgeTopPx = dockBelow(headerLeftBadgeBottomPx)
+  const treeBadgeTopPx = Math.max(dockBelow(headerLeftBadgeBottomPx), inFlowDockedTopPx)
   const leftZoneWidthLimit = canDockLeft
     ? Math.min(176, Math.max(140, leftZoneWidth - CHAT_MARGIN_PILL_EDGE_OFFSET_PX))
     : leftInMargin
@@ -230,6 +226,7 @@ export function computeChatMarginLayout(input: ChatMarginGeometryInput): ChatMar
     containerWidth,
     containerHeight,
     topInsetPx,
+    inFlowTopPx,
     treeDockedTopPx,
     memoDockedTopPx,
     rightRailOffsetPx,
