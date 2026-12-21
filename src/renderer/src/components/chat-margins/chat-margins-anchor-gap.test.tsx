@@ -886,6 +886,11 @@ describe('chat-margins anchor top gap (Scheme B)', () => {
     const narrowBannerFind = readMeasuredChatMarginGeometry(root)
     expect(pills(narrowBannerFind)).toEqual(['header', 'header', 40, 40])
     expect(429 - narrowBannerFind.rightPillRightPx).toBeLessThanOrEqual(69)
+    // B2: 409px narrow pane + FindBar parks below FindBar (top=84) instead of dropping to footer@908.
+    root.getBoundingClientRect = () => makeRect(0, 40, 409, 938)
+    narrowFindBar.getBoundingClientRect = () => makeRect(53, 80, 340, 36)
+    expect(pills(readMeasuredChatMarginGeometry(root))).toEqual(['header', 'header', 84, 84])
+    root.getBoundingClientRect = () => makeRect(0, 40, 429, 938)
     narrowFindBar.remove()
 
     scrollerOffsetPx = 0

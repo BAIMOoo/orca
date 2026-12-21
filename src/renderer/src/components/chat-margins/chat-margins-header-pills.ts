@@ -105,6 +105,7 @@ function computeSlots(args: ResolveRetreatedPillsArgs, top: number, below: boole
   let maxRight = Math.max(0, cw - gap)
   let preferredRight = Math.max(0, cw - CHAT_MARGIN_HEADER_LEFT_DEFAULT_INSET_PX)
   let banner: ChatMarginHeaderSpan | null
+  let findBlockedBottom = 0
 
   if (!below) {
     const leftEnd = Math.min(cw, Math.ceil(positivePx(input.headerLeftOccupiedEndPx)))
@@ -152,6 +153,7 @@ function computeSlots(args: ResolveRetreatedPillsArgs, top: number, below: boole
       positivePx(input.findBarBottomPx) || (legacyFind > 0 ? headerHeightPx + legacyFind : 0)
     if (findBottom > top && isFiniteNum(input.findBarLeftPx) && input.findBarLeftPx < cw) {
       clampRight(input.findBarLeftPx)
+      findBlockedBottom = findBottom
     }
     banner =
       positivePx(input.headerCenterBannerBottomPx) > top
@@ -159,7 +161,7 @@ function computeSlots(args: ResolveRetreatedPillsArgs, top: number, below: boole
         : null
   }
   const slots = splitSlotsByBanner(minLeft, maxRight, banner)
-  return { slots, banner, preferredLeft, preferredRight }
+  return { slots, banner, preferredLeft, preferredRight, findBlockedBottom }
 }
 
 export function resolveRetreatedPills(args: ResolveRetreatedPillsArgs): ResolvedRetreatedPills {
@@ -186,16 +188,29 @@ export function resolveRetreatedPills(args: ResolveRetreatedPillsArgs): Resolved
     return { ...marginLeft, ...marginRight }
   }
 
-  // When an in-flow top banner intersects the top=6 header pill row, park pills in the safe band below it (footer only if compact icons cannot fit).
+  // When an in-flow top banner intersects top=6, park pills below it (or below FindBar if squeezed; footer only as last resort).
   const hasBanner = inFlowTopPx > CHAT_MARGIN_HEADER_PILL_TOP_PX
-  const pillRowTopPx = hasBanner
-    ? Math.ceil(inFlowTopPx) + CHAT_MARGIN_HEADER_COMFORT_GAP_PX
-    : CHAT_MARGIN_HEADER_PILL_TOP_PX
-  const { slots, banner, preferredLeft, preferredRight } = computeSlots(
-    args,
-    pillRowTopPx,
-    hasBanner
-  )
+  const gap = CHAT_MARGIN_HEADER_COMFORT_GAP_PX
+  const compactPairW = compactW * 2 + CHAT_MARGIN_HEADER_COMPACT_GAP_PX
+  let pillRowTopPx = hasBanner ? Math.ceil(inFlowTopPx) + gap : CHAT_MARGIN_HEADER_PILL_TOP_PX
+  let row = computeSlots(args, pillRowTopPx, hasBanner)
+  const fits = (s: ChatMarginHeaderSpan[]): boolean =>
+    leftInMargin || rightInMargin
+      ? s.some((x) => slotWidth(x) >= compactW)
+      : (s.length >= 2 && slotWidth(s[0]!) >= compactW && slotWidth(s.at(-1)!) >= compactW) ||
+        s.some((x) => slotWidth(x) >= compactPairW)
+  // Keep below-FindBar pills above the ~80px bottom composer/workspace strip.
+  if (row.findBlockedBottom > 0 && !fits(row.slots)) {
+    const belowTop = Math.max(pillRowTopPx, Math.ceil(row.findBlockedBottom) + gap)
+    if (belowTop + CHAT_MARGIN_HEADER_PILL_HEIGHT_PX <= containerHeight - 80) {
+      const nextRow = computeSlots(args, belowTop, true)
+      if (fits(nextRow.slots)) {
+        pillRowTopPx = belowTop
+        row = nextRow
+      }
+    }
+  }
+  const { slots, banner, preferredLeft, preferredRight } = row
   const footerTop = Math.max(topInsetPx, Math.floor(containerHeight - 30))
   const toRightOffset = (endX: number): number => Math.max(0, Math.round(containerWidth - endX))
   const headerPill = (
@@ -238,7 +253,6 @@ export function resolveRetreatedPills(args: ResolveRetreatedPillsArgs): Resolved
     }
 
     // Tier 2: both compact 24x24 icon triggers in collision-free header slot(s).
-    const compactPairW = compactW * 2 + CHAT_MARGIN_HEADER_COMPACT_GAP_PX
     if (hasPair && slotWidth(firstSlot) >= compactW && slotWidth(lastSlot) >= compactW) {
       return headerPill(
         pickLeft(firstSlot, compactW, preferredLeft),

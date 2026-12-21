@@ -838,6 +838,20 @@ describe('chat-margins-geometry', () => {
       1200 - asymRight.rightRailOffsetPx - asymRight.rightMemoWidth
     )
 
+    // B2: 400-419px banner+FindBar parks below FindBar (84/108, never footer@908) with 2D zero overlap; no-banner stays top=6; short pane falls back to footer; single-side margin+FindBar clears margin.
+    const f = { findBarLeftPx: 53, findBarBottomPx: 76 }
+    for (const [w, fb] of [400, 409, 419, 409].map((w, i) => [w, i < 3 ? 76 : 100] as const)) {
+      const g = pane(w, 938, { findBarLeftPx: w - 356, findBarBottomPx: fb, inFlowTopPx: 32 })
+      const s = g.leftPillLeftPx + g.leftPillWidthPx + g.rightPillWidthPx + g.rightPillRightPx
+      expect(pills(g)).toEqual(['header', 'header', fb + 8, fb + 8])
+      expect([s < w, g.leftPillTopPx + 24 < 900]).toEqual([true, true])
+    }
+    expect(pills(pane(409, 938, { ...f, inFlowTopPx: 0 }))).toEqual(['header', 'header', 6, 6])
+    expect(pills(pane(409, 160, { ...f, inFlowTopPx: 32 }))).toEqual(['footer', 'footer', 130, 130])
+    const mCol = { measuredColumnBounds: { left: 260, right: 1120 }, inFlowTopPx: 32 }
+    const af = pane(1200, 760, { ...mCol, findBarLeftPx: 200, findBarBottomPx: 76 })
+    expect([...pills(af), af.rightPillRightPx]).toEqual(['margin', 'header', 40, 84, 12])
+
     // DOM measurement edge cases: missing scroller (history placeholder), zero-rect stub, multi-scroller & scrolled column.
     const root = document.createElement('div')
     root.style.setProperty('--chat-content-max-width', '46rem')
