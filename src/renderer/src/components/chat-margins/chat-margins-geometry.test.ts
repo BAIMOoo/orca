@@ -724,7 +724,7 @@ describe('chat-margins-geometry', () => {
     )
   })
 
-  it('clears in-flow top banners symmetrically, preserves Home banner asymmetry, retreats narrow pills to footer, and measures first valid scroller', () => {
+  it('clears in-flow top banners symmetrically, preserves Home banner asymmetry, parks narrow pills below banner, and falls back to zero on invalid primary scroller', () => {
     const layout = (extra: Partial<Parameters<typeof computeChatMarginLayout>[0]> = {}) =>
       computeChatMarginLayout({
         containerWidth: 1440,
@@ -771,66 +771,72 @@ describe('chat-margins-geometry', () => {
       12, 12, 40
     ])
 
-    // Margin-pill width keeps margin placement at 40px when in-flow banner is present.
-    const marginPills = layout({
-      containerWidth: 980,
-      containerHeight: 800,
-      inFlowTopPx: 32,
-      hasMessageRail: true
-    })
-    expect([
-      marginPills.leftPillPlacement,
-      marginPills.rightPillPlacement,
-      marginPills.leftPillTopPx,
-      marginPills.rightPillTopPx
-    ]).toEqual(['margin', 'margin', 40, 40])
+    const pills = (g: ReturnType<typeof computeChatMarginLayout>) => [
+      g.leftPillPlacement,
+      g.rightPillPlacement,
+      g.leftPillTopPx,
+      g.rightPillTopPx
+    ]
+    const pane = (
+      containerWidth: number,
+      containerHeight: number,
+      extra: Partial<Parameters<typeof computeChatMarginLayout>[0]> = {}
+    ) =>
+      layout({ containerWidth, containerHeight, hasMessageRail: containerWidth >= 512, ...extra })
 
-    // Narrow / full-width retreated pills yield from top=6 header row to footer when in-flow banner covers top=6..30.
-    for (const [containerWidth, containerHeight, contentMaxWidthCss, headerHeightPx] of [
-      [600, 760, '46rem', 24],
+    // Margin-pill width keeps margin placement at 40px when in-flow banner is present.
+    expect(pills(pane(980, 800, { inFlowTopPx: 32 }))).toEqual(['margin', 'margin', 40, 40])
+
+    // Narrow / full-width retreated pills park in the below-banner safe band (top=40, never top=6 or footer).
+    for (const [w, h, contentMaxWidthCss, headerHeightPx] of [
+      [429, 938, '46rem', 24],
       [600, 760, '46rem', 36],
       [290, 760, '46rem', 24],
       [1440, 900, 'none', 24]
     ] as const) {
-      const retreated = layout({
-        containerWidth,
-        containerHeight,
+      const g = pane(w, h, {
         contentMaxWidthCss,
         headerHeightPx,
-        inFlowTopPx: 32,
-        hasMessageRail: containerWidth >= 512
+        headerRightOccupiedStartPx: w - 75,
+        inFlowTopPx: 32
       })
-      expect([
-        retreated.leftPillPlacement,
-        retreated.rightPillPlacement,
-        retreated.leftPillTopPx,
-        retreated.rightPillTopPx
-      ]).toEqual([
-        'footer',
-        'footer',
-        Math.max(retreated.topInsetPx, containerHeight - 30),
-        Math.max(retreated.topInsetPx, containerHeight - 30)
-      ])
-      expect(retreated.leftPillTopPx).toBeGreaterThanOrEqual(32)
-      expect(retreated.leftPillLeftPx + retreated.leftPillWidthPx).toBeLessThan(
-        containerWidth - retreated.rightPillRightPx - retreated.rightPillWidthPx
-      )
+      const rightEnd = w - g.rightPillRightPx
+      expect(pills(g)).toEqual(['header', 'header', 40, 40])
+      expect(g.leftPillLeftPx).toBeGreaterThanOrEqual(8)
+      expect(rightEnd).toBeLessThanOrEqual(w - 8)
+      expect(g.leftPillLeftPx + g.leftPillWidthPx).toBeLessThan(rightEnd - g.rightPillWidthPx)
     }
 
-    // Asymmetric narrow side: side fitting in margin stays margin@40 while cramped side retreats to footer.
-    const asymmetric = layout({
-      containerWidth: 1200,
-      containerHeight: 760,
+    // Opposite: same 429x938 viewport without an in-flow banner keeps top=6 header pills clearing right actions.
+    const noBanner = pane(429, 938, { headerRightOccupiedStartPx: 354, inFlowTopPx: 0 })
+    expect(pills(noBanner)).toEqual(['header', 'header', 6, 6])
+    expect(429 - noBanner.rightPillRightPx).toBeLessThanOrEqual(350)
+
+    // Below-banner safe row avoids FindBar horizontally; extreme micro-widths still fall back to footer.
+    const narrowFind = pane(429, 938, { findBarBottomPx: 76, findBarLeftPx: 73, inFlowTopPx: 32 })
+    const findRightEnd = 429 - narrowFind.rightPillRightPx
+    expect(pills(narrowFind)).toEqual(['header', 'header', 40, 40])
+    expect(findRightEnd).toBeLessThanOrEqual(69)
+    expect(narrowFind.leftPillLeftPx + narrowFind.leftPillWidthPx).toBeLessThan(
+      findRightEnd - narrowFind.rightPillWidthPx
+    )
+    expect(pills(pane(60, 760, { inFlowTopPx: 32 }))).toEqual(['footer', 'footer', 730, 730])
+
+    // Asymmetric single-side margin keeps docked side in margin@40 and parks retreated side below banner without overlap.
+    const asymLeft = pane(1200, 760, {
       measuredColumnBounds: { left: 260, right: 1120 },
-      inFlowTopPx: 32,
-      hasMessageRail: true
+      inFlowTopPx: 32
     })
-    expect([
-      asymmetric.leftPillPlacement,
-      asymmetric.leftPillTopPx,
-      asymmetric.rightPillPlacement,
-      asymmetric.rightPillTopPx
-    ]).toEqual(['margin', 40, 'footer', 730])
+    expect(pills(asymLeft)).toEqual(['margin', 'header', 40, 40])
+    expect(1200 - asymLeft.rightPillRightPx - asymLeft.rightPillWidthPx).toBeGreaterThan(188)
+    const asymRight = pane(1200, 760, {
+      measuredColumnBounds: { left: 80, right: 940 },
+      inFlowTopPx: 32
+    })
+    expect(pills(asymRight)).toEqual(['header', 'margin', 40, 40])
+    expect(asymRight.leftPillLeftPx + asymRight.leftPillWidthPx).toBeLessThan(
+      1200 - asymRight.rightRailOffsetPx - asymRight.rightMemoWidth
+    )
 
     // DOM measurement edge cases: missing scroller (history placeholder), zero-rect stub, multi-scroller & scrolled column.
     const root = document.createElement('div')

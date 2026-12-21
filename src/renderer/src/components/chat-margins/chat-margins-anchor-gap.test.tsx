@@ -34,6 +34,7 @@ describe('chat-margins anchor top gap (Scheme B)', () => {
     cleanup()
     document.body.innerHTML = ''
     vi.restoreAllMocks()
+    vi.unstubAllGlobals()
   })
 
   it('measures real 24px header and Bot Topic badge bottom so treeDockedTopPx hugs badge while memoDockedTopPx stays 12px', () => {
@@ -759,7 +760,7 @@ describe('chat-margins anchor top gap (Scheme B)', () => {
     })
   })
 
-  it('tracks in-flow worker top banner mount/unmount live with zero remeasures on countdown ticks and retreats narrow pills to footer', async () => {
+  it('tracks in-flow worker top banner mount/unmount live with zero remeasures on countdown ticks and parks narrow pills below banner', async () => {
     const { MockResizeObserver, observed, triggerAll } = createMockResizeObserver()
     vi.stubGlobal('ResizeObserver', MockResizeObserver)
     const rafSpy = vi.spyOn(window, 'requestAnimationFrame')
@@ -840,57 +841,65 @@ describe('chat-margins anchor top gap (Scheme B)', () => {
     expect(latestGeometry).toBe(geometryBeforeTicks)
 
     // Rendered wide docked tree anchor & memo panel apply 40px top.
-    const { container: treeContainer, unmount: unmountTree } = render(
-      <TreeAnchorFixture geometry={latestGeometry} />
-    )
-    expect(
-      treeContainer.querySelector<HTMLElement>('[data-session-tree-anchor="mini"]')?.style.top
-    ).toBe('40px')
-    const { container: memoContainer, unmount: unmountMemo } = renderDockedMemo(latestGeometry)
-    expect(
-      memoContainer.querySelector<HTMLElement>('[data-session-memo-panel="docked"]')?.style.top
-    ).toBe('40px')
-    unmountTree()
-    unmountMemo()
+    const topStyle = (el: HTMLElement, sel: string) => el.querySelector<HTMLElement>(sel)?.style.top
+    const treeView = render(<TreeAnchorFixture geometry={latestGeometry} />)
+    const memoView = renderDockedMemo(latestGeometry)
+    expect(topStyle(treeView.container, '[data-session-tree-anchor="mini"]')).toBe('40px')
+    expect(topStyle(memoView.container, '[data-session-memo-panel="docked"]')).toBe('40px')
+    treeView.unmount()
+    memoView.unmount()
 
-    // Narrow 600px pane with 32px in-flow banner retreats pills to footer (never top=6 header row).
-    root.getBoundingClientRect = () => makeRect(0, 40, 600, 760)
-    header.getBoundingClientRect = () => makeRect(0, 40, 600, 24)
+    // Narrow 429x938 pane with 32px in-flow banner parks pills at top=40 (never top=6 or footer) and avoids FindBar;
+    // removing the banner restores top=6 header pills clearing .pane-title-actions.
+    const pills = (g: ChatMarginGeometry) => [
+      g.leftPillPlacement,
+      g.rightPillPlacement,
+      g.leftPillTopPx,
+      g.rightPillTopPx
+    ]
+    const expectPill = (v: { container: HTMLElement; unmount: () => void }, sel: string) => {
+      const btn = v.container.querySelector<HTMLButtonElement>(sel)!
+      expect([btn.dataset.pillPlacement, btn.style.top]).toEqual(['header', '40px'])
+      v.unmount()
+    }
+    const actions = document.createElement('div')
+    actions.className = 'pane-title-actions'
+    header.append(actions)
+    root.getBoundingClientRect = () => makeRect(0, 40, 429, 938)
+    header.getBoundingClientRect = () => makeRect(0, 40, 429, 24)
+    actions.getBoundingClientRect = () => makeRect(354, 40, 75, 24)
     const narrowWithBanner = readMeasuredChatMarginGeometry(root)
-    expect([
-      narrowWithBanner.leftPillPlacement,
-      narrowWithBanner.rightPillPlacement,
-      narrowWithBanner.leftPillTopPx,
-      narrowWithBanner.rightPillTopPx
-    ]).toEqual(['footer', 'footer', 730, 730])
-    const { container: narrowTree, unmount: unmountNarrowTree } = render(
-      <TreeAnchorFixture geometry={narrowWithBanner} />
+    expect(pills(narrowWithBanner)).toEqual(['header', 'header', 40, 40])
+    expect(narrowWithBanner.leftPillLeftPx + narrowWithBanner.leftPillWidthPx).toBeLessThan(
+      429 - narrowWithBanner.rightPillRightPx - narrowWithBanner.rightPillWidthPx
     )
-    const narrowTreeTrigger = narrowTree.querySelector<HTMLButtonElement>(
+    expectPill(
+      render(<TreeAnchorFixture geometry={narrowWithBanner} />),
       '[data-session-tree-trigger="true"]'
-    )!
-    expect([narrowTreeTrigger.dataset.pillPlacement, narrowTreeTrigger.style.top]).toEqual([
-      'footer',
-      '730px'
-    ])
-    const { container: narrowMemo, unmount: unmountNarrowMemo } = renderDockedMemo(narrowWithBanner)
-    const narrowMemoTrigger = narrowMemo.querySelector<HTMLButtonElement>(
-      '[data-session-memo-trigger="true"]'
-    )!
-    expect([narrowMemoTrigger.dataset.pillPlacement, narrowMemoTrigger.style.top]).toEqual([
-      'footer',
-      '730px'
-    ])
-    unmountNarrowTree()
-    unmountNarrowMemo()
+    )
+    expectPill(renderDockedMemo(narrowWithBanner), '[data-session-memo-trigger="true"]')
+
+    const narrowFindBar = document.createElement('div')
+    narrowFindBar.setAttribute('data-native-chat-find-bar', 'true')
+    narrowFindBar.getBoundingClientRect = () => makeRect(73, 80, 340, 36)
+    root.append(narrowFindBar)
+    const narrowBannerFind = readMeasuredChatMarginGeometry(root)
+    expect(pills(narrowBannerFind)).toEqual(['header', 'header', 40, 40])
+    expect(429 - narrowBannerFind.rightPillRightPx).toBeLessThanOrEqual(69)
+    narrowFindBar.remove()
+
+    scrollerOffsetPx = 0
+    const narrowNoBanner = readMeasuredChatMarginGeometry(root)
+    expect(pills(narrowNoBanner)).toEqual(['header', 'header', 6, 6])
+    expect(429 - narrowNoBanner.rightPillRightPx).toBeLessThanOrEqual(350)
+    actions.remove()
+    scrollerOffsetPx = 32
 
     // Restore wide rect and unmount banner ("保持打开") -> returns live to 12/12/24.
     root.getBoundingClientRect = () => makeRect(0, 40, 1440, 900)
     header.getBoundingClientRect = () => makeRect(0, 40, 1440, 24)
     scrollerOffsetPx = 0
-    await act(async () => {
-      banner.remove()
-    })
+    act(() => banner.remove())
     await waitFor(() => {
       expect(latestGeometry.treeDockedTopPx).toBe(12)
       expect(latestGeometry.memoDockedTopPx).toBe(12)
@@ -899,15 +908,12 @@ describe('chat-margins anchor top gap (Scheme B)', () => {
 
     // Generic fallback channel: unknown future in-flow banner resizes [data-native-chat-scroll].
     scrollerOffsetPx = 36
-    await act(async () => {
-      triggerAll()
-    })
+    act(() => triggerAll())
     await waitFor(() => {
       expect(latestGeometry.treeDockedTopPx).toBe(44)
       expect(latestGeometry.memoDockedTopPx).toBe(44)
     })
     expect(latestGeometry.topInsetPx).toBe(36)
     unmount()
-    vi.unstubAllGlobals()
   })
 })

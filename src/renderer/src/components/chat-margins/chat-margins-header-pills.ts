@@ -44,104 +44,15 @@ export const DEFAULT_RETREATED_PILLS: ResolvedRetreatedPills = {
 }
 
 const slotWidth = (slot: ChatMarginHeaderSpan): number => slot.right - slot.left
+const pickLeft = (s: ChatMarginHeaderSpan, w: number, pref: number): number =>
+  Math.round(Math.max(s.left, Math.min(s.right - w, pref)))
+const pickRightEnd = (s: ChatMarginHeaderSpan, w: number, pref: number): number =>
+  Math.round(Math.min(s.right, Math.max(s.left + w, pref)))
+const isFiniteNum = (v: number | undefined): v is number =>
+  typeof v === 'number' && Number.isFinite(v)
+const positivePx = (v: number | undefined): number => (isFiniteNum(v) && v > 0 ? v : 0)
 
-const pickLeftInSlot = (
-  slot: ChatMarginHeaderSpan,
-  width: number,
-  preferredStart: number
-): number => Math.round(Math.max(slot.left, Math.min(slot.right - width, preferredStart)))
-
-const pickRightEndInSlot = (
-  slot: ChatMarginHeaderSpan,
-  width: number,
-  preferredEnd: number
-): number => Math.round(Math.min(slot.right, Math.max(slot.left + width, preferredEnd)))
-
-function computeFreeHeaderSlots(
-  input: ChatMarginGeometryInput,
-  containerWidth: number
-): {
-  slots: ChatMarginHeaderSpan[]
-  banner: ChatMarginHeaderSpan | null
-  preferredLeft: number
-  preferredRight: number
-} {
-  const leftOccupiedEnd =
-    typeof input.headerLeftOccupiedEndPx === 'number' &&
-    Number.isFinite(input.headerLeftOccupiedEndPx) &&
-    input.headerLeftOccupiedEndPx > 0
-      ? Math.min(containerWidth, Math.ceil(input.headerLeftOccupiedEndPx))
-      : 0
-  const legacyLeftInset =
-    typeof input.headerLeftInsetPx === 'number' &&
-    Number.isFinite(input.headerLeftInsetPx) &&
-    input.headerLeftInsetPx > 0
-      ? Math.min(containerWidth, Math.ceil(input.headerLeftInsetPx))
-      : 0
-  const minLeft =
-    leftOccupiedEnd > 0
-      ? leftOccupiedEnd + CHAT_MARGIN_HEADER_CLEARANCE_PX
-      : legacyLeftInset > 0
-        ? legacyLeftInset
-        : CHAT_MARGIN_HEADER_CLEARANCE_PX
-  const preferredLeft =
-    leftOccupiedEnd > 0
-      ? leftOccupiedEnd + CHAT_MARGIN_HEADER_COMFORT_GAP_PX
-      : legacyLeftInset > 0
-        ? legacyLeftInset
-        : CHAT_MARGIN_HEADER_LEFT_DEFAULT_INSET_PX
-
-  const hasMeasuredRightStart =
-    typeof input.headerRightOccupiedStartPx === 'number' &&
-    Number.isFinite(input.headerRightOccupiedStartPx) &&
-    input.headerRightOccupiedStartPx >= 0 &&
-    input.headerRightOccupiedStartPx < containerWidth
-  const legacyRightInset =
-    typeof input.headerRightInsetPx === 'number' &&
-    Number.isFinite(input.headerRightInsetPx) &&
-    input.headerRightInsetPx > 0
-      ? Math.ceil(input.headerRightInsetPx)
-      : 0
-  const maxRight = hasMeasuredRightStart
-    ? Math.max(0, Math.floor(input.headerRightOccupiedStartPx!) - CHAT_MARGIN_HEADER_CLEARANCE_PX)
-    : legacyRightInset > 0
-      ? Math.max(0, containerWidth - legacyRightInset)
-      : Math.max(0, containerWidth - CHAT_MARGIN_HEADER_RIGHT_DEFAULT_RESERVE_PX)
-  const preferredRight = hasMeasuredRightStart
-    ? Math.max(0, Math.floor(input.headerRightOccupiedStartPx!) - CHAT_MARGIN_HEADER_COMFORT_GAP_PX)
-    : maxRight
-
-  const rawBanner = input.headerCenterBannerBounds
-  const banner =
-    rawBanner &&
-    Number.isFinite(rawBanner.left) &&
-    Number.isFinite(rawBanner.right) &&
-    rawBanner.right > rawBanner.left
-      ? {
-          left: Math.floor(rawBanner.left) - CHAT_MARGIN_HEADER_CLEARANCE_PX,
-          right: Math.ceil(rawBanner.right) + CHAT_MARGIN_HEADER_CLEARANCE_PX
-        }
-      : null
-
-  const slots: ChatMarginHeaderSpan[] = []
-  if (!banner || banner.right <= minLeft || banner.left >= maxRight) {
-    if (maxRight > minLeft) {
-      slots.push({ left: minLeft, right: maxRight })
-    }
-  } else {
-    const leftSlotEnd = Math.min(maxRight, banner.left)
-    if (leftSlotEnd > minLeft) {
-      slots.push({ left: minLeft, right: leftSlotEnd })
-    }
-    const rightSlotStart = Math.max(minLeft, banner.right)
-    if (maxRight > rightSlotStart) {
-      slots.push({ left: rightSlotStart, right: maxRight })
-    }
-  }
-  return { slots, banner, preferredLeft, preferredRight }
-}
-
-export function resolveRetreatedPills(args: {
+export type ResolveRetreatedPillsArgs = {
   input: ChatMarginGeometryInput
   containerWidth: number
   containerHeight: number
@@ -152,60 +63,156 @@ export function resolveRetreatedPills(args: {
   rightRailOffsetPx: number
   leftInMargin: boolean
   rightInMargin: boolean
-}): ResolvedRetreatedPills {
-  const {
-    input,
-    containerWidth,
-    containerHeight,
-    topInsetPx,
-    inFlowTopPx,
-    treeDockedTopPx,
-    memoDockedTopPx,
-    rightRailOffsetPx,
-    leftInMargin,
-    rightInMargin
-  } = args
+  leftMarginEndPx?: number
+  rightDockedWidthPx?: number
+}
+
+function parseBannerSpan(raw: ChatMarginHeaderSpan | null | undefined) {
+  return raw && Number.isFinite(raw.left) && Number.isFinite(raw.right) && raw.right > raw.left
+    ? {
+        left: Math.floor(raw.left) - CHAT_MARGIN_HEADER_CLEARANCE_PX,
+        right: Math.ceil(raw.right) + CHAT_MARGIN_HEADER_CLEARANCE_PX
+      }
+    : null
+}
+
+function splitSlotsByBanner(
+  minLeft: number,
+  maxRight: number,
+  banner: ChatMarginHeaderSpan | null
+) {
+  if (!banner || banner.right <= minLeft || banner.left >= maxRight) {
+    return maxRight > minLeft ? [{ left: minLeft, right: maxRight }] : []
+  }
+  const slots: ChatMarginHeaderSpan[] = []
+  if (Math.min(maxRight, banner.left) > minLeft) {
+    slots.push({ left: minLeft, right: Math.min(maxRight, banner.left) })
+  }
+  if (maxRight > Math.max(minLeft, banner.right)) {
+    slots.push({ left: Math.max(minLeft, banner.right), right: maxRight })
+  }
+  return slots
+}
+
+function computeSlots(args: ResolveRetreatedPillsArgs, top: number, below: boolean) {
+  const { input, containerWidth: cw, rightRailOffsetPx, leftInMargin, rightInMargin } = args
+  const rightStart = input.headerRightOccupiedStartPx
+  const hasRightStart = isFiniteNum(rightStart) && rightStart >= 0 && rightStart < cw
+  const clear = CHAT_MARGIN_HEADER_CLEARANCE_PX
+  const gap = CHAT_MARGIN_HEADER_COMFORT_GAP_PX
+  let minLeft = gap
+  let preferredLeft = CHAT_MARGIN_HEADER_LEFT_DEFAULT_INSET_PX
+  let maxRight = Math.max(0, cw - gap)
+  let preferredRight = Math.max(0, cw - CHAT_MARGIN_HEADER_LEFT_DEFAULT_INSET_PX)
+  let banner: ChatMarginHeaderSpan | null
+
+  if (!below) {
+    const leftEnd = Math.min(cw, Math.ceil(positivePx(input.headerLeftOccupiedEndPx)))
+    const legacyLeft = Math.min(cw, Math.ceil(positivePx(input.headerLeftInsetPx)))
+    minLeft = leftEnd > 0 ? leftEnd + clear : legacyLeft || clear
+    preferredLeft =
+      leftEnd > 0 ? leftEnd + gap : legacyLeft || CHAT_MARGIN_HEADER_LEFT_DEFAULT_INSET_PX
+    const legacyRight = Math.ceil(positivePx(input.headerRightInsetPx))
+    maxRight = hasRightStart
+      ? Math.max(0, Math.floor(rightStart) - clear)
+      : Math.max(0, cw - (legacyRight || CHAT_MARGIN_HEADER_RIGHT_DEFAULT_RESERVE_PX))
+    preferredRight = hasRightStart ? Math.max(0, Math.floor(rightStart) - gap) : maxRight
+    banner = parseBannerSpan(input.headerCenterBannerBounds)
+  } else {
+    const clampLeft = (x: number): void => {
+      const c = Math.ceil(x)
+      minLeft = Math.max(minLeft, c + clear)
+      preferredLeft = Math.max(preferredLeft, c + gap)
+    }
+    const clampRight = (x: number): void => {
+      const f = Math.floor(x)
+      maxRight = Math.min(maxRight, Math.max(0, f - clear))
+      preferredRight = Math.min(preferredRight, Math.max(0, f - gap))
+    }
+    if (leftInMargin) {
+      const end =
+        positivePx(args.leftMarginEndPx) ||
+        CHAT_MARGIN_PILL_EDGE_OFFSET_PX + CHAT_MARGIN_LEFT_PILL_WIDTH_PX
+      clampLeft(Math.min(cw, end))
+    } else if (positivePx(input.headerLeftBadgeBottomPx) > top) {
+      const badgeEnd = Math.min(cw, Math.ceil(positivePx(input.headerLeftOccupiedEndPx)))
+      if (badgeEnd > 0) {
+        clampLeft(badgeEnd)
+      }
+    }
+    const headerHeightPx = positivePx(input.headerHeightPx)
+    if (rightInMargin) {
+      const rightW = positivePx(args.rightDockedWidthPx) || CHAT_MARGIN_RIGHT_PILL_WIDTH_PX
+      clampRight(Math.max(0, cw - rightRailOffsetPx - rightW))
+    } else if (headerHeightPx > top && hasRightStart) {
+      clampRight(rightStart)
+    }
+    const legacyFind = positivePx(input.findBarHeightPx)
+    const findBottom =
+      positivePx(input.findBarBottomPx) || (legacyFind > 0 ? headerHeightPx + legacyFind : 0)
+    if (findBottom > top && isFiniteNum(input.findBarLeftPx) && input.findBarLeftPx < cw) {
+      clampRight(input.findBarLeftPx)
+    }
+    banner =
+      positivePx(input.headerCenterBannerBottomPx) > top
+        ? parseBannerSpan(input.headerCenterBannerBounds)
+        : null
+  }
+  const slots = splitSlotsByBanner(minLeft, maxRight, banner)
+  return { slots, banner, preferredLeft, preferredRight }
+}
+
+export function resolveRetreatedPills(args: ResolveRetreatedPillsArgs): ResolvedRetreatedPills {
+  const { containerWidth, containerHeight, topInsetPx, inFlowTopPx, rightRailOffsetPx } = args
+  const { leftInMargin, rightInMargin } = args
+  const leftW = CHAT_MARGIN_LEFT_PILL_WIDTH_PX
+  const rightW = CHAT_MARGIN_RIGHT_PILL_WIDTH_PX
+  const compactW = CHAT_MARGIN_COMPACT_PILL_WIDTH_PX
   const marginLeft = {
     leftPillPlacement: 'margin' as const,
     leftPillCompact: false,
-    leftPillWidthPx: CHAT_MARGIN_LEFT_PILL_WIDTH_PX,
+    leftPillWidthPx: leftW,
     leftPillLeftPx: CHAT_MARGIN_PILL_EDGE_OFFSET_PX,
-    leftPillTopPx: treeDockedTopPx
+    leftPillTopPx: args.treeDockedTopPx
   }
   const marginRight = {
     rightPillPlacement: 'margin' as const,
     rightPillCompact: false,
-    rightPillWidthPx: CHAT_MARGIN_RIGHT_PILL_WIDTH_PX,
+    rightPillWidthPx: rightW,
     rightPillRightPx: rightRailOffsetPx,
-    rightPillTopPx: memoDockedTopPx
+    rightPillTopPx: args.memoDockedTopPx
   }
   if (leftInMargin && rightInMargin) {
     return { ...marginLeft, ...marginRight }
   }
 
-  // A full-width in-flow top banner spans the top=6..30 header pill row, so header placement must yield to footer.
-  const { slots, banner, preferredLeft, preferredRight } =
-    inFlowTopPx > CHAT_MARGIN_HEADER_PILL_TOP_PX
-      ? { slots: [], banner: null, preferredLeft: 0, preferredRight: 0 }
-      : computeFreeHeaderSlots(input, containerWidth)
+  // When an in-flow top banner intersects the top=6 header pill row, park pills in the safe band below it (footer only if compact icons cannot fit).
+  const hasBanner = inFlowTopPx > CHAT_MARGIN_HEADER_PILL_TOP_PX
+  const pillRowTopPx = hasBanner
+    ? Math.ceil(inFlowTopPx) + CHAT_MARGIN_HEADER_COMFORT_GAP_PX
+    : CHAT_MARGIN_HEADER_PILL_TOP_PX
+  const { slots, banner, preferredLeft, preferredRight } = computeSlots(
+    args,
+    pillRowTopPx,
+    hasBanner
+  )
   const footerTop = Math.max(topInsetPx, Math.floor(containerHeight - 30))
   const toRightOffset = (endX: number): number => Math.max(0, Math.round(containerWidth - endX))
-  const compactW = CHAT_MARGIN_COMPACT_PILL_WIDTH_PX
   const headerPill = (
     leftX: number,
     rightEndX: number,
     compact: boolean,
     placement: ChatMarginPillPlacement = 'header',
-    top = CHAT_MARGIN_HEADER_PILL_TOP_PX
+    top = pillRowTopPx
   ): ResolvedRetreatedPills => ({
     leftPillPlacement: placement,
     leftPillCompact: compact,
-    leftPillWidthPx: compact ? compactW : CHAT_MARGIN_LEFT_PILL_WIDTH_PX,
+    leftPillWidthPx: compact ? compactW : leftW,
     leftPillLeftPx: leftX,
     leftPillTopPx: top,
     rightPillPlacement: placement,
     rightPillCompact: compact,
-    rightPillWidthPx: compact ? compactW : CHAT_MARGIN_RIGHT_PILL_WIDTH_PX,
+    rightPillWidthPx: compact ? compactW : rightW,
     rightPillRightPx: toRightOffset(rightEndX),
     rightPillTopPx: top
   })
@@ -213,44 +220,29 @@ export function resolveRetreatedPills(args: {
   if (!leftInMargin && !rightInMargin) {
     const firstSlot = slots.at(0)
     const lastSlot = slots.at(-1)
+    const hasPair = slots.length >= 2 && firstSlot !== undefined && lastSlot !== undefined
     // Tier 1: both full text pills in collision-free header slot(s).
-    if (
-      slots.length >= 2 &&
-      firstSlot &&
-      lastSlot &&
-      slotWidth(firstSlot) >= CHAT_MARGIN_LEFT_PILL_WIDTH_PX &&
-      slotWidth(lastSlot) >= CHAT_MARGIN_RIGHT_PILL_WIDTH_PX
-    ) {
+    if (hasPair && slotWidth(firstSlot) >= leftW && slotWidth(lastSlot) >= rightW) {
       return headerPill(
-        pickLeftInSlot(firstSlot, CHAT_MARGIN_LEFT_PILL_WIDTH_PX, preferredLeft),
-        pickRightEndInSlot(lastSlot, CHAT_MARGIN_RIGHT_PILL_WIDTH_PX, preferredRight),
+        pickLeft(firstSlot, leftW, preferredLeft),
+        pickRightEnd(lastSlot, rightW, preferredRight),
         false
       )
     }
     if (slots.length === 1 && firstSlot) {
       const comfortLeft = Math.max(firstSlot.left, preferredLeft)
       const comfortRight = Math.min(firstSlot.right, preferredRight)
-      const fullNeeded =
-        CHAT_MARGIN_LEFT_PILL_WIDTH_PX +
-        CHAT_MARGIN_HEADER_PILL_GAP_PX +
-        CHAT_MARGIN_RIGHT_PILL_WIDTH_PX
-      if (comfortRight - comfortLeft >= fullNeeded) {
+      if (comfortRight - comfortLeft >= leftW + CHAT_MARGIN_HEADER_PILL_GAP_PX + rightW) {
         return headerPill(Math.round(comfortLeft), comfortRight, false)
       }
     }
 
     // Tier 2: both compact 24x24 icon triggers in collision-free header slot(s).
     const compactPairW = compactW * 2 + CHAT_MARGIN_HEADER_COMPACT_GAP_PX
-    if (
-      slots.length >= 2 &&
-      firstSlot &&
-      lastSlot &&
-      slotWidth(firstSlot) >= compactW &&
-      slotWidth(lastSlot) >= compactW
-    ) {
+    if (hasPair && slotWidth(firstSlot) >= compactW && slotWidth(lastSlot) >= compactW) {
       return headerPill(
-        pickLeftInSlot(firstSlot, compactW, preferredLeft),
-        pickRightEndInSlot(lastSlot, compactW, preferredRight),
+        pickLeft(firstSlot, compactW, preferredLeft),
+        pickRightEnd(lastSlot, compactW, preferredRight),
         true
       )
     }
@@ -262,56 +254,54 @@ export function resolveRetreatedPills(args: {
       let leftX: number
       let rightEndX: number
       if (slots.length === 1 && !banner) {
-        leftX = pickLeftInSlot(widest, compactW, preferredLeft)
-        rightEndX = pickRightEndInSlot(widest, compactW, preferredRight)
+        leftX = pickLeft(widest, compactW, preferredLeft)
+        rightEndX = pickRightEnd(widest, compactW, preferredRight)
         if (leftX + compactW + CHAT_MARGIN_HEADER_COMPACT_GAP_PX > rightEndX - compactW) {
           leftX = Math.round(widest.left)
           rightEndX = Math.round(widest.right)
         }
       } else if (banner && widest.right <= banner.left) {
-        leftX = pickLeftInSlot(widest, compactPairW, Math.max(widest.left, 8))
+        leftX = pickLeft(widest, compactPairW, Math.max(widest.left, 8))
         rightEndX = leftX + compactPairW
       } else {
-        rightEndX = pickRightEndInSlot(widest, compactPairW, preferredRight)
+        rightEndX = pickRightEnd(widest, compactPairW, preferredRight)
         leftX = rightEndX - compactPairW
       }
       return headerPill(leftX, rightEndX, true)
     }
 
-    // Tier 3: header cannot fit two 24x24 icons without colliding; fall back to bottom-left corner.
+    // Tier 3: cannot fit two 24x24 icons without colliding; fall back to bottom-left corner.
     const fallbackLeftX = Math.max(4, Math.round(Math.min(containerWidth - compactPairW - 4, 8)))
     return headerPill(fallbackLeftX, fallbackLeftX + compactPairW, true, 'footer', footerTop)
   }
 
   if (!leftInMargin) {
-    const fullSlot = slots.find((slot) => slotWidth(slot) >= CHAT_MARGIN_LEFT_PILL_WIDTH_PX)
+    const fullSlot = slots.find((slot) => slotWidth(slot) >= leftW)
     const compactSlot = fullSlot ?? slots.find((slot) => slotWidth(slot) >= compactW)
-    const compact = !fullSlot
-    const width = compact ? compactW : CHAT_MARGIN_LEFT_PILL_WIDTH_PX
+    const width = fullSlot ? leftW : compactW
     return {
       leftPillPlacement: compactSlot ? 'header' : 'footer',
-      leftPillCompact: compact,
+      leftPillCompact: !fullSlot,
       leftPillWidthPx: width,
-      leftPillLeftPx: compactSlot ? pickLeftInSlot(compactSlot, width, preferredLeft) : 8,
-      leftPillTopPx: compactSlot ? CHAT_MARGIN_HEADER_PILL_TOP_PX : footerTop,
+      leftPillLeftPx: compactSlot ? pickLeft(compactSlot, width, preferredLeft) : 8,
+      leftPillTopPx: compactSlot ? pillRowTopPx : footerTop,
       ...marginRight
     }
   }
 
-  const fullRightSlot = slots.findLast((slot) => slotWidth(slot) >= CHAT_MARGIN_RIGHT_PILL_WIDTH_PX)
-  const compactRightSlot = fullRightSlot ?? slots.findLast((slot) => slotWidth(slot) >= compactW)
-  const compact = !fullRightSlot
-  const width = compact ? compactW : CHAT_MARGIN_RIGHT_PILL_WIDTH_PX
+  const fullRight = slots.findLast((slot) => slotWidth(slot) >= rightW)
+  const compactRight = fullRight ?? slots.findLast((slot) => slotWidth(slot) >= compactW)
+  const width = fullRight ? rightW : compactW
   return {
     ...marginLeft,
-    rightPillPlacement: compactRightSlot ? 'header' : 'footer',
-    rightPillCompact: compact,
+    rightPillPlacement: compactRight ? 'header' : 'footer',
+    rightPillCompact: !fullRight,
     rightPillWidthPx: width,
     rightPillRightPx: toRightOffset(
-      compactRightSlot
-        ? pickRightEndInSlot(compactRightSlot, width, preferredRight)
+      compactRight
+        ? pickRightEnd(compactRight, width, preferredRight)
         : Math.min(containerWidth - 4, 8 + compactW)
     ),
-    rightPillTopPx: compactRightSlot ? CHAT_MARGIN_HEADER_PILL_TOP_PX : footerTop
+    rightPillTopPx: compactRight ? pillRowTopPx : footerTop
   }
 }

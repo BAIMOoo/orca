@@ -231,7 +231,9 @@ export function computeChatMarginLayout(input: ChatMarginGeometryInput): ChatMar
     memoDockedTopPx,
     rightRailOffsetPx,
     leftInMargin,
-    rightInMargin
+    rightInMargin,
+    leftMarginEndPx: leftZoneRightEdge,
+    rightDockedWidthPx: canDockRight ? rightMemoWidth : CHAT_MARGIN_RIGHT_PILL_WIDTH_PX
   })
 
   return {
